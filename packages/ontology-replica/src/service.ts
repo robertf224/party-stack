@@ -482,22 +482,23 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 Effect.sync(() => {
                     pinManagerOpened = true;
                 })
-            ),
-            // Keep the system ontology's `Replica` row current while it is open.
-            Effect.tap((manager) =>
-                Stream.runForEach(Stream.concat(Stream.make(undefined), engine.statuses), () =>
-                    engine.status.pipe(
-                        Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
-                        Effect.catchCause((cause) =>
-                            Effect.logWarning("Could not save replica status", cause)
-                        )
-                    )
-                ).pipe(Effect.forkIn(pinOwner))
             )
         )
     );
+    // Keep the system ontology's `Replica` row current once something reads the system ontology:
+    // reconciling downloads alone does not need it, and each write wakes the reconciler.
+    const statusWriter = yield* Effect.cached(
+        Effect.flatMap(pinManager, (manager) =>
+            Stream.runForEach(Stream.concat(Stream.make(undefined), engine.statuses), () =>
+                engine.status.pipe(
+                    Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
+                    Effect.catchCause((cause) => Effect.logWarning("Could not save replica status", cause))
+                )
+            ).pipe(Effect.forkIn(pinOwner), Effect.asVoid)
+        )
+    );
     const pins: ReplicaPins = {
-        backend: Effect.flatMap(pinManager, (pins) => pins.backend),
+        backend: Effect.flatMap(pinManager, (pins) => Effect.andThen(statusWriter, pins.backend)),
         list: Effect.flatMap(pinManager, (pins) => pins.list),
         changes: Stream.unwrap(Effect.map(pinManager, (pins) => pins.changes)),
         set: (pin) => Effect.flatMap(pinManager, (pins) => pins.set(pin)),
