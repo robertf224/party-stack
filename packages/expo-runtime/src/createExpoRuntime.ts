@@ -1,7 +1,13 @@
 import { configureNativeSha256 } from "@party-stack/ontology-storage/blobs";
 import { storageError } from "@party-stack/ontology-storage/driver";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import { Runtime, RuntimeError, RuntimePartition, makeKeyMaterialStoreKeyring } from "@party-stack/runtime";
+import {
+    Runtime,
+    RuntimeError,
+    RuntimePartition,
+    makeKeyMaterialStoreKeyring,
+    INTERNET_LINK,
+} from "@party-stack/runtime";
 import { Runtimes, MemoryBlobBytesStore, type KeyMaterialStore } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
@@ -59,7 +65,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
             encryptionKeyring: yield* makeKeyMaterialStoreKeyring(secrets, nativeKeyCodec),
             browserAuthentication: createExpoBrowserAuthentication(),
             geolocation: geolocationOf(options),
-            connectivity,
+            links: { [INTERNET_LINK]: connectivity },
             capacity: { memory: Effect.succeed(undefined), storage: Effect.succeed(undefined) },
         });
     }
@@ -121,7 +127,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
         browserAuthentication: createExpoBrowserAuthentication(),
         geolocation: geolocationOf(options),
         encryptionKeyring,
-        connectivity,
+        links: { [INTERNET_LINK]: connectivity },
 
         tables: ownedTables,
         destroy: Effect.tryPromise({

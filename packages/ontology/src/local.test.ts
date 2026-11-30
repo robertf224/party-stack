@@ -4,7 +4,13 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import {
+    INTERNET_LINK,
+    makeNetworkConnectivity,
+    MemoryRuntime,
+    Runtime,
+    Runtimes,
+} from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
@@ -141,4 +147,84 @@ test("a failed local server factory releases its partial acquisition immediately
     });
     await expect(createOntologyClient(localClient(server))).rejects.toBe(failure);
     expect(closed).toBe(true);
+});
+
+test("a view over a server on the same device syncs while the device's internet link is down", async () => {
+    const server = Effect.gen(function* () {
+        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            replicas: {},
+            routes: {
+                // An owned route, like Connect's accounts: views load it through its backend.
+                "workspaces/demo": {
+                    kind: "owned",
+                    backend: yield* makeBackend(),
+                    dangerouslyAllowInternalAccess: true,
+                },
+            },
+        }).pipe(Effect.provideContext(platform));
+    });
+    // The view's runtime reports the internet as down, as a stale platform monitor would.
+    const offline = Runtimes.layer(
+        Layer.effect(
+            Runtime,
+            Effect.gen(function* () {
+                const memory = yield* MemoryRuntime.make();
+                return { ...memory, links: { [INTERNET_LINK]: yield* makeNetworkConnectivity(false) } };
+            })
+        )
+    );
+    const client = await createOntologyClient(localClient(server));
+    try {
+        const live = await createLiveOntology({ client, ontology: "workspaces/demo", runtime: offline });
+        try {
+            expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
+                { id: "one" },
+            ]);
+        } finally {
+            await live.cleanup();
+        }
+    } finally {
+        await client.cleanup();
+    }
+});
+
+test("a view reads its serving replica's status from the server's system ontology", async () => {
+    const server = Effect.gen(function* () {
+        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            replicas: {},
+            routes: {
+                "workspaces/demo": {
+                    kind: "replica",
+                    definition: { kind: "static", ir },
+                    backend: yield* makeBackend(),
+                    dangerouslyAllowInternalAccess: true,
+                },
+            },
+        }).pipe(Effect.provideContext(platform));
+    });
+    const client = await createOntologyClient(localClient(server));
+    try {
+        const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
+        try {
+            const status = await new Promise<NonNullable<ReturnType<typeof live.upstream.getSnapshot>>>(
+                (resolve) => {
+                    const check = () => {
+                        const snapshot = live.upstream.getSnapshot();
+                        if (snapshot) resolve(snapshot);
+                    };
+                    live.upstream.subscribe(check);
+                    check();
+                }
+            );
+            expect(status).toMatchObject({ id: "replica", reachable: true, pendingActions: 0 });
+        } finally {
+            await live.cleanup();
+        }
+    } finally {
+        await client.cleanup();
+    }
 });

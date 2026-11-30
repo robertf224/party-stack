@@ -15,7 +15,7 @@ import {
     ObjectSelectionCodec,
 } from "@party-stack/ontology-backend/protocol";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { pinOntology } from "@party-stack/ontology-replica";
+import { systemOntology } from "@party-stack/ontology-replica";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import {
     ontologyDefinitionSignature,
@@ -159,6 +159,9 @@ export const makeOntologyRpcClient = makeTracedRpcClient(OntologyRpcs);
 
 export type { OntologyDescription } from "@party-stack/ontology-backend/description";
 export interface OntologyClientOptions {
+    /** @internal The network links the transport reaches the server over, for the client's
+     * backends (`OntologyBackendService.links`). A transport on the same device names none. */
+    readonly links?: readonly string[];
     /** Previously accepted, public source binding; never inferred from cached rows. */
     readonly description?: OntologyDescription;
     /** The definition `description` was accepted with. Required with `description`; otherwise
@@ -204,8 +207,8 @@ export interface OntologyClient {
     readonly ir?: import("@party-stack/ontology-spec").OntologyIR;
     readonly context?: Record<string, unknown>;
     readonly operations: OntologyOperationsClient;
-    /** Ordinary ontology operations over the selected replica's download inventory. */
-    readonly pinBackend?: Effect.Effect<
+    /** Ordinary ontology operations over the endpoint's system ontology: its downloads and replica status. */
+    readonly systemBackend?: Effect.Effect<
         import("@party-stack/ontology-backend").OntologyBackendService,
         BackendError,
         Scope.Scope
@@ -461,7 +464,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                 options.backend?.resolveActionParameters || options.replica
                             ),
                             queries: Boolean(options.backend),
-                            pins: Boolean(options.replica),
+                            system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: options.backend
                                 ? options.backend.attachments && {
@@ -652,11 +655,11 @@ export const ontologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) =>
         Effect.gen(function* () {
             const scope = yield* Effect.scope;
             const ordinary = yield* Layer.buildWithScope(baseOntologyRpcHandlers(options), scope);
-            const pins = yield* Effect.cached(
+            const system = yield* Effect.cached(
                 Effect.gen(function* () {
                     if (!options.replica)
                         return yield* new BackendError({
-                            operation: "pins",
+                            operation: "system",
                             kind: "NotImplemented",
                             retryable: false,
                             message: "This endpoint does not own downloads.",
@@ -665,11 +668,11 @@ export const ontologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) =>
                     return yield* Layer.buildWithScope(
                         baseOntologyRpcHandlers({
                             backend,
-                            ir: pinOntology,
+                            ir: systemOntology,
                             context: options.context,
                             enableRealtime: options.enableRealtime,
                             errors: options.errors,
-                            authorize: (_, headers) => options.authorize({ operation: "Pins" }, headers),
+                            authorize: (_, headers) => options.authorize({ operation: "System" }, headers),
                         }),
                         scope
                     );
@@ -718,18 +721,18 @@ export const ontologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) =>
                     const invoke = (payload: never, request: Parameters<Handler>[1]) =>
                         Effect.gen(function* () {
                             const resource = request.headers[resourceHeader];
-                            if (resource !== undefined && resource !== "pins" && resource !== "meta")
+                            if (resource !== undefined && resource !== "system" && resource !== "meta")
                                 return yield* new BackendError({
                                     operation: "ontology.resource",
                                     kind: "NotFound",
                                     retryable: false,
                                     message: "Unknown ontology resource.",
                                 });
-                            if (resource === "pins")
-                                yield* options.authorize({ operation: "Pins" }, request.headers);
+                            if (resource === "system")
+                                yield* options.authorize({ operation: "System" }, request.headers);
                             const context =
-                                resource === "pins"
-                                    ? yield* pins
+                                resource === "system"
+                                    ? yield* system
                                     : resource === "meta"
                                       ? yield* meta
                                       : ordinary;
@@ -769,8 +772,8 @@ export const ontologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) =>
         })
     );
 
-export type OntologyResource = "pins" | "meta";
-const resourceDefinitions = { pins: pinOntology, meta: metaOntology } as const;
+export type OntologyResource = "system" | "meta";
+const resourceDefinitions = { system: systemOntology, meta: metaOntology } as const;
 const selectResource = (client: OntologyRpcClient, resource: OntologyResource): OntologyRpcClient =>
     Object.fromEntries(
         [...OntologyRpcs.requests.keys()].map((tag) => [
@@ -827,7 +830,7 @@ const protocolIdentity = (description: OntologyDescription) => ({
     watchSubset: Boolean(description.watchSubset),
     actionParameterResolution: Boolean(description.actionParameterResolution),
     queries: Boolean(description.queries),
-    pins: Boolean(description.pins),
+    system: Boolean(description.system),
     meta: Boolean(description.meta),
     attachments: Boolean(description.attachments),
     stageAttachments: Boolean(description.attachments?.stage),
@@ -1167,13 +1170,17 @@ const openProtocolClient = Effect.fnUntraced(function* (
         });
     if (!ir && description.meta) ({ description, ir } = yield* readDefinition(client, description, open));
     const described = yield* makeDefinitionClient(client, description, ir, options);
-    const pinBackend =
-        description.pins && !options?.resource
-            ? open(base, { resource: "pins" }).pipe(Effect.map((resource) => resource.backend))
+    const systemBackend =
+        description.system && !options?.resource
+            ? open(base, { resource: "system", links: options?.links }).pipe(
+                  Effect.map((resource) => resource.backend)
+              )
             : undefined;
     const metaBackend =
         description.meta && !options?.resource
-            ? open(base, { resource: "meta" }).pipe(Effect.map((resource) => resource.backend))
+            ? open(base, { resource: "meta", links: options?.links }).pipe(
+                  Effect.map((resource) => resource.backend)
+              )
             : undefined;
     client = described.client;
     const operations = yield* makeOntologyOperationsClient(client);
@@ -1184,13 +1191,16 @@ const openProtocolClient = Effect.fnUntraced(function* (
                 ? watchDefinition(described.definition, metaBackend)
                 : described.definition,
         operations,
-        pinBackend,
+        systemBackend,
         metaBackend,
         sourceId: description.sourceId,
         definitionHash: description.definitionHash,
         ir,
         context: description.context,
-        backend: makeRpcBackend(client, description, operations),
+        backend: {
+            ...makeRpcBackend(client, description, operations),
+            ...(options?.links && { links: options.links }),
+        },
     };
     if (description.replication === "committed") return { ...common, replication: { kind: "committed" } };
     const source: OntologySource = {

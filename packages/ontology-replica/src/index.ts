@@ -24,8 +24,16 @@ export type {
 import type { ReplicaOptions } from "./make.js";
 export { ReplicaStatusSchema, makeReplicaMonitor } from "./status.js";
 export type { ReplicaStatus, ReplicaLoad, ReplicaMonitor } from "./status.js";
-export { pinOntology, pinMutators, pinRecordKey, pinDefinitionKey } from "./pinModel.js";
-export type { PinWrite, PinRecord, PinUpdate } from "./pinModel.js";
+export {
+    pinOntology,
+    pinMutators,
+    pinRecordKey,
+    pinDefinitionKey,
+    REPLICA_STATUS_ID,
+    replicaStatusObjectType,
+    systemOntology,
+} from "./pinModel.js";
+export type { PinWrite, PinRecord, PinUpdate, ReplicaStatusRecord } from "./pinModel.js";
 export type { ReplicaPins } from "./pinManager.js";
 export type { DemandPolicy, DemandRefreshPolicy } from "./demandCache.js";
 export { ReplicaUpstream } from "./upstream.js";

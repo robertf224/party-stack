@@ -22,7 +22,8 @@ export const OntologyDescriptionCodec = Schema.Struct({
     watchSubset: Schema.optional(Schema.Boolean),
     actionParameterResolution: Schema.optional(Schema.Boolean),
     queries: Schema.optional(Schema.Boolean),
-    pins: Schema.optional(Schema.Boolean),
+    /** The endpoint serves its system ontology (downloads and replica status) as the `system` resource. */
+    system: Schema.optional(Schema.Boolean),
     /** The definition is also served as meta ontology rows on the `meta` resource. */
     meta: Schema.optional(Schema.Boolean),
     attachments: Schema.optional(Schema.Struct({ stage: Schema.Boolean })),

@@ -129,7 +129,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                             replica: host.replica,
                             writes: opts.writes,
                             attachments: host.attachments,
-                            pinBackend: client?.pinBackend,
+                            systemBackend: client?.systemBackend,
                             diagnosticLabel: opts.label,
                             parentDiagnostics:
                                 client && (source || opts.parent)

@@ -247,6 +247,12 @@ export interface OntologyBackendService {
      * Merely receiving an ID, or an action being naturally idempotent, is insufficient.
      */
     readonly supportsIdempotency: boolean;
+    /**
+     * The network links this source is reached over (the runtime's `links`), for a replica to wait
+     * on while they are down. Omitted means the internet. A source on the same device (in the same
+     * process, a worker or a message port) names none, so its replicas sync whatever the network.
+     */
+    readonly links?: readonly string[];
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
     /** Return the request or explicitly describe the region actually fulfilled.

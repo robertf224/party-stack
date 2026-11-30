@@ -2,7 +2,7 @@ import * as IndexedDb from "@effect/platform-browser/IndexedDb";
 import { makeEncryptionKeyring } from "@party-stack/indexeddb-ontology-storage/encryption-keyring";
 import * as IndexedDbTables from "@party-stack/indexeddb-ontology-storage/tables";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore } from "@party-stack/runtime";
+import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore, INTERNET_LINK } from "@party-stack/runtime";
 import { Runtime, RuntimeError, RuntimePartition, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { createWebBrowserAuthentication } from "./createWebBrowserAuthentication.js";
@@ -80,7 +80,7 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
                   })
                 : Effect.succeed(undefined),
         },
-        connectivity,
+        links: { [INTERNET_LINK]: connectivity },
         blobBytes,
         tables:
             customTables?.tables ??

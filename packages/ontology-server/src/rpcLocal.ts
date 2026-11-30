@@ -39,6 +39,8 @@ export const makeOntologyLocalClient = Effect.fn("OntologyClient.local")(functio
                 name === undefined ? rpc : selectOntology(rpc, name),
                 {
                     ...clientOptions,
+                    // The same process: no network link to wait on.
+                    links: [],
                     // The definition object the server serves this route now, instead of a copy.
                     localDefinition: Effect.scoped(server.bind(name ?? server.defaultOntology ?? "")).pipe(
                         Effect.map((bound) => bound.options.ir),

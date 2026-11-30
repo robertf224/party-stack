@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Runtimes, collectByteBlob } from "@party-stack/runtime";
-import { RuntimePartition } from "@party-stack/runtime";
+import { INTERNET_LINK, RuntimePartition } from "@party-stack/runtime";
 import { acquireRuntime } from "@party-stack/runtime/testing";
 import { runtimeFixtureContext } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
@@ -215,7 +215,7 @@ it("public memory runtime retains native capabilities without acquiring persiste
                 const same = yield* runtimes.acquire({ owner: "device", namespace: "connect" });
                 const other = yield* runtimes.acquire({ owner: "device", namespace: "notes" });
                 expect(first).toBe(same);
-                expect(yield* first.connectivity.online).toBe(true);
+                expect(yield* first.links[INTERNET_LINK]!.online).toBe(true);
                 expect(first.browserAuthentication).toBeDefined();
                 // Device location is a native capability too, shared by every partition.
                 expect(runtimes.geolocation).toBeDefined();

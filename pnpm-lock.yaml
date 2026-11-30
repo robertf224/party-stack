@@ -1917,6 +1917,9 @@ importers:
       image-dimensions:
         specifier: ^2.5.1
         version: 2.5.1
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
     devDependencies:
       '@effect/vitest':
         specifier: ^4.0.5

@@ -1,9 +1,13 @@
 ---
 "@party-stack/ontology-spec": patch
 "@party-stack/ontology-storage": patch
-"@party-stack/ontology-backend": patch
-"@party-stack/ontology-replica": patch
-"@party-stack/ontology-server": patch
+"@party-stack/ontology-backend": minor
+"@party-stack/ontology-replica": minor
+"@party-stack/ontology-server": minor
+"@party-stack/ontology": minor
+"@party-stack/runtime": minor
+"@party-stack/web-runtime": minor
+"@party-stack/expo-runtime": minor
 "@party-stack/foundry-ontology": patch
 "@party-stack/connect": patch
 ---
@@ -18,3 +22,5 @@ Keep definition hashes stable, report why a definition cannot load, and compare 
 - A connection that needs a sign-in records why in its new `statusReason` property (for example "The provider rejected the saved credentials (invalid_grant).") and logs it, and the connection's `needs-auth` state carries it as `error`. Connect's storage moves to version 4 and imports version 3 records unchanged.
 - Foundry submission criteria compare a draft's values in Foundry's form (a date is `"2026-11-20"`); a value that is not plain data leaves its criterion unknown instead of comparing it field by field.
 - A retained replica bootstrap matches its context whatever order the app wrote the context's fields in, so it reopens offline. Endpoint, record and delivery-selection identities go through the value codec, so dates, bigints, maps, sets and `undefined` are kept distinct.
+- Network links. A runtime reports the networks it monitors by name (`links`; web and Expo report `"internet"`), replacing `connectivity`. A backend names the links it is reached over (`OntologyBackendService.links`, default `["internet"]`), and its replica syncs while any of them is available. In-process, worker and message-port clients name none, so views of a server on the same device keep syncing when the device reports it is offline (for example, a sign-in completed in the app now shows immediately). `linkConnectivity` combines links; a link the platform does not monitor is treated as available.
+- The `pins` resource is now the `system` resource, serving the endpoint's system ontology (`systemOntology`): its downloads (`Pin`) and one `Replica` row with the serving replica's status (reachable, sign-in, pending and blocked actions, last sync, definition). `OntologyClient.pinBackend` is `systemBackend`, the description's `pins` flag is `system`, and the `Pins` authorization operation is `System`. `LiveOntology.upstream` reads the `Replica` row. Downloads saved under the earlier pin-only storage move on first open.

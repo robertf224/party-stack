@@ -2,12 +2,18 @@ export { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
 export { BrowserAuthenticationError } from "./BrowserAuthenticationError.js";
 export { GeolocationError, geolocationErrorCode } from "./Geolocation.js";
 export type { Geolocation, GeolocationOptions, GeolocationPosition } from "./Geolocation.js";
-export { alwaysOnlineConnectivity, makeNetworkConnectivity } from "./NetworkConnectivity.js";
+export {
+    alwaysOnlineConnectivity,
+    INTERNET_LINK,
+    linkConnectivity,
+    makeNetworkConnectivity,
+} from "./NetworkConnectivity.js";
 export type {
     BrowserAuthentication,
     BrowserAuthenticationPresentation,
     BrowserAuthenticationSession,
     NetworkConnectivity,
+    NetworkLinks,
     RuntimeOptions,
     RuntimeAcquisitionError,
 } from "./types.js";

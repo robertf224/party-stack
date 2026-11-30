@@ -12,6 +12,7 @@ import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
 import { makePinManager } from "./pinManager.js";
+import { replicaStatusRecord } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
@@ -481,6 +482,17 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 Effect.sync(() => {
                     pinManagerOpened = true;
                 })
+            ),
+            // Keep the system ontology's `Replica` row current while it is open.
+            Effect.tap((manager) =>
+                Stream.runForEach(Stream.concat(Stream.make(undefined), engine.statuses), () =>
+                    engine.status.pipe(
+                        Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
+                        Effect.catchCause((cause) =>
+                            Effect.logWarning("Could not save replica status", cause)
+                        )
+                    )
+                ).pipe(Effect.forkIn(pinOwner))
             )
         )
     );

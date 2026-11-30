@@ -8,11 +8,21 @@ import type { EncryptionError, EncryptionKeyringService } from "@party-stack/ont
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Effect, Scope, Stream } from "effect";
 
+/** Whether something can be reached now: one network link as the platform reports it, or a
+ * source reached over one or more links. */
 export interface NetworkConnectivity {
     readonly online: Effect.Effect<boolean>;
     /** Includes the current state; intermediate transitions may be coalesced. */
     readonly changes: Stream.Stream<boolean>;
 }
+
+/**
+ * The networks this device reaches sources over, by name. Web and Expo runtimes report
+ * `"internet"`; a platform that can reach a hub over Bluetooth, or peers over a mesh, adds its
+ * own. A backend names the links it is reached over (`OntologyBackendService.links`); a source on
+ * the same device names none, and is never offline.
+ */
+export type NetworkLinks = Readonly<Record<string, NetworkConnectivity>>;
 
 export type BrowserAuthenticationPresentation = "popup" | "redirect";
 
@@ -31,7 +41,8 @@ export interface BrowserAuthentication {
 export interface RuntimeOptions {
     readonly capacity?: ResourceCapacity;
     blobBytes: BlobBytesService;
-    connectivity?: NetworkConnectivity;
+    /** The networks the platform monitors. A link it does not report is treated as available. */
+    links?: NetworkLinks;
     browserAuthentication?: BrowserAuthentication;
     /** Device location, where the platform provides it. */
     geolocation?: Geolocation;

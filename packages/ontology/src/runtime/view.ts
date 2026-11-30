@@ -72,7 +72,7 @@ export interface ReplicaViewOptions {
     readonly writes?: LiveOntologyWrites;
     readonly replica: ReplicaService;
     readonly attachments: LiveOntologyAttachments;
-    readonly pinBackend?: Effect.Effect<
+    readonly systemBackend?: Effect.Effect<
         import("@party-stack/ontology-backend").OntologyBackendService,
         BackendError,
         Scope.Scope
@@ -320,8 +320,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             }),
         ])
     );
-    const downloadPins = yield* makeOntologyPins({
-        backend: options.pinBackend ?? replica.demand.pins.backend,
+    const system = yield* makeOntologyPins({
+        backend: options.systemBackend ?? replica.demand.pins.backend,
         dbClient,
     });
     return {
@@ -332,7 +332,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         cachedObjects,
         actions,
         outbox,
-        pins: downloadPins,
+        pins: system.pins,
+        upstream: system.upstream,
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,

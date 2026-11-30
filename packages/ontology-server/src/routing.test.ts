@@ -255,8 +255,8 @@ test("one worker routes ordinary clients and download controls to the selected r
                     })
                 );
                 expect(yield* client.backend.query(query)).toEqual({ issues: [{ id: "issues" }] });
-                expect(client.pinBackend).toBeDefined();
-                const downloads = yield* client.pinBackend!;
+                expect(client.systemBackend).toBeDefined();
+                const downloads = yield* client.systemBackend!;
                 expect((yield* downloads.loadSubset(objectSubset("Pin"))).rows).toEqual([]);
                 yield* downloads.applyAction({
                     id: "download",
