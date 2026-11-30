@@ -68,7 +68,7 @@ test("pin collections use ordinary optimistic replica writes before the owner co
                 };
                 const dbClient = new DbClient();
                 yield* Effect.addFinalizer(() => Effect.promise(() => dbClient.cleanup()));
-                const pins = yield* makeOntologyPins({ backend: Effect.succeed(delayed), dbClient }).pipe(
+                const { pins } = yield* makeOntologyPins({ backend: Effect.succeed(delayed), dbClient }).pipe(
                     Effect.provideService(Runtime, runtime)
                 );
                 const definition = definePin("allNotes", { query: document });

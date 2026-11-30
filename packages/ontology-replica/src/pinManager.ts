@@ -6,9 +6,9 @@ import { equalValues } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
-import { pinMutators, pinOntology, PinRecordSchema } from "./pinModel.js";
+import { pinMutators, pinOntology, PinRecordSchema, REPLICA_STATUS_ID, systemOntology } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
-import type { PinRecord, PinUpdate, PinWrite } from "./pinModel.js";
+import type { PinRecord, PinUpdate, PinWrite, ReplicaStatusRecord } from "./pinModel.js";
 import type { PinState } from "./pins.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
@@ -22,8 +22,9 @@ export interface ReplicaPins {
     readonly clear: (name: string) => Effect.Effect<void, BackendError>;
 }
 
-/** An ordinary owned ontology for durable intent/status. The reconciler alone
- * acquires graph demand; writes use the normal action/receipt/journal path. */
+/** An ordinary owned ontology for durable intent/status: the replica's system ontology (its
+ * downloads, and its own status row). The reconciler alone acquires graph demand; writes use the
+ * normal action/receipt/journal path. */
 export const makePinManager = Effect.fn("Replica.pins")(function* (
     options: Parameters<typeof makeQueryPin>[0]
 ) {
@@ -32,9 +33,9 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
     const boundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
     const backend = yield* makeOwnedBackend({
-        ir: pinOntology,
+        ir: systemOntology,
         tables,
-        namespace: JSON.stringify(["replica", options.namespace, "pin-control"]),
+        namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
         maintenance: false,
         mutators: {
             updatePins: (tx, invocation) =>
@@ -42,7 +43,7 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
                     {
                         ...tx,
                         query: (query, settings) =>
-                            executeQuery(query, { reader: { ...tx, ir: pinOntology }, ...settings }).pipe(
+                            executeQuery(query, { reader: { ...tx, ir: systemOntology }, ...settings }).pipe(
                                 Effect.map((result) => result.value)
                             ),
                         put: (type, value) =>
@@ -89,6 +90,34 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
                 ),
         },
     });
+    // Downloads saved before the system ontology lived under the pin-only ontology: move them.
+    const legacyNamespace = JSON.stringify(["replica", options.namespace, "pin-control"]);
+    const legacyRows = Table.make<unknown>({
+        name: JSON.stringify(["ontology", legacyNamespace, "object", "Pin"]),
+    });
+    if ((yield* boundary(tables.keys(legacyRows))).length) {
+        const legacy = yield* makeOwnedBackend({
+            ir: pinOntology,
+            tables,
+            namespace: legacyNamespace,
+            maintenance: false,
+            mutators: {},
+        });
+        const { rows } = yield* legacy.loadSubset(objectSubset("Pin"));
+        yield* backend.storage.transaction((tx) =>
+            Effect.forEach(
+                rows,
+                (row) =>
+                    Effect.flatMap(tx.get("Pin", String(row.key)), (existing) =>
+                        existing ? Effect.void : tx.put("Pin", row.value as never)
+                    ),
+                { discard: true }
+            )
+        );
+        yield* legacy.storage.transaction((tx) =>
+            Effect.forEach(rows, (row) => tx.delete("Pin", String(row.key)), { discard: true })
+        );
+    }
     const owner = yield* Effect.scope;
     const queue = yield* Queue.sliding<void>(1);
     yield* Effect.addFinalizer(() => Queue.shutdown(queue));
@@ -186,8 +215,18 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
         remove: (id) => update({ remove: [id] }),
         clear: (name) => update({ clearName: name }),
     };
+    /** Save the replica's status row when it changed. */
+    const writeStatus = (record: ReplicaStatusRecord) =>
+        backend.storage.transaction((tx) =>
+            Effect.gen(function* () {
+                const current = yield* tx.get("Replica", REPLICA_STATUS_ID);
+                if (current && equalValues(current, record)) return;
+                yield* tx.put("Replica", record as never);
+            })
+        );
     return {
         ...pins,
+        writeStatus,
         refresh: Effect.gen(function* () {
             yield* reconcile();
             for (const job of jobs.values()) yield* job.pin.refresh;

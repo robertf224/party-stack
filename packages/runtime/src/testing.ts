@@ -2,24 +2,27 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 /** Test boundaries for driving scoped services from Promise-based assertions. */
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
-import { makeNetworkConnectivity } from "./NetworkConnectivity.js";
+import { INTERNET, makeNetworkConnectivity, singleNetworkLink } from "./NetworkConnectivity.js";
 import { Runtime, RuntimeError } from "./Runtime.js";
 import { RuntimePartition } from "./RuntimePartition.js";
 import { Runtimes } from "./Runtimes.js";
-import type { RuntimeOptions, RuntimeService, NetworkConnectivity } from "./index.js";
+import type { RuntimeOptions, RuntimeService, NetworkConnectivity, NetworkLinks } from "./index.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { EncryptionError, EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
 export type RuntimeFixtureOptions = Omit<
     RuntimeOptions,
-    "destroy" | "tables" | "encryptionKeyring" | "connectivity"
+    "destroy" | "tables" | "encryptionKeyring" | "links"
 > & {
     readonly tables?: Effect.Effect<TablesService, OntologyStorageError, Scope.Scope>;
     readonly encryptionKeyring?: Effect.Effect<EncryptionKeyringService, EncryptionError, Scope.Scope>;
+    /** One link to the internet, available as this reports. */
     readonly connectivity?:
         | NetworkConnectivity
         | { isConnected: boolean; subscribe(callback: (online: boolean) => void): () => void };
+    /** The links, instead of `connectivity`. */
+    readonly links?: NetworkLinks;
     readonly owner: string;
     readonly namespace: string;
     readonly destroy?: RuntimeOptions["destroy"] | (() => void | Promise<void>);
@@ -68,7 +71,10 @@ const optionsFor = Effect.fnUntraced(function* (value: RuntimeFixtureOptions) {
         ...original,
         tables: yield* original.tables ?? Memory.make(),
         encryptionKeyring: original.encryptionKeyring ? yield* original.encryptionKeyring : undefined,
-        connectivity,
+        links:
+            original.links ??
+            (connectivity &&
+                singleNetworkLink(connectivity, () => ({ kind: "unknown", networks: [INTERNET] }))),
         destroy: destroyFor(value),
     } satisfies RuntimeOptions;
 });
@@ -109,7 +115,7 @@ export async function acquireRuntime<E>(
                 ? Effect.succeed(service.encryptionKeyring)
                 : undefined,
             browserAuthentication: service.browserAuthentication,
-            connectivity: service.connectivity,
+            links: service.links,
             blobBytes: service.bytes,
             destroy: service.destroy,
         });

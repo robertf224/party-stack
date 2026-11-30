@@ -284,7 +284,7 @@ test("catalog retains a portable accepted bootstrap before the next replica open
                     watchSubset: true,
                     actionParameterResolution: false,
                     queries: true,
-                    pins: false,
+                    system: false,
                     attachments: { stage: false },
                     encrypted: false,
                 };

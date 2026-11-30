@@ -4,6 +4,8 @@ import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { Table, eq, field } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
+import { Temporal } from "temporal-polyfill";
+import type { ReplicaStatus } from "./status.js";
 import type { ActionMutatorRegistry } from "@party-stack/ontology-backend/actions";
 import type { OntologyIR, QueryDocument, TypeDef } from "@party-stack/ontology-spec";
 
@@ -136,3 +138,99 @@ export const pinMutators = {
         }
     }),
 } satisfies ActionMutatorRegistry;
+
+/** The key of the one `Replica` row: the replica serving this endpoint. */
+export const REPLICA_STATUS_ID = "replica";
+/**
+ * The replica serving an endpoint, as its clients see it: whether it reaches its own source, its
+ * sign-in, its last sync and its definition. Only state that changes when the replica
+ * does, not per load, so clients can sync it like any row; detailed diagnostics stay with devtools.
+ */
+export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
+    name: "Replica",
+    displayName: "Replica",
+    pluralDisplayName: "Replicas",
+    primaryKey: "id",
+    icon: { name: "database" },
+    properties: [
+        property("id", o.string({})),
+        property("sourceId", o.string({})),
+        property("upstreamId", o.string({})),
+        {
+            ...property("reachable", o.boolean({})),
+            description: "Whether the replica can reach its source over the network links it uses.",
+        },
+        property(
+            "authentication",
+            o.optional({
+                type: o.string({
+                    constraint: o.StringConstraint.enum({
+                        options: ["pending", "active", "inactive", "needs-auth", "error"].map((value) => ({
+                            value,
+                            label: value,
+                        })),
+                    }),
+                }),
+            })
+        ),
+        {
+            ...property("authenticationError", o.optional({ type: o.string({}) })),
+            description: "Why the connection needs a sign-in or failed, when known.",
+        },
+        property("lastSyncedAt", o.optional({ type: o.timestamp({}) })),
+        property("lastSyncError", o.optional({ type: o.string({}) })),
+        property("definitionHash", o.optional({ type: o.string({}) })),
+        property("definitionError", o.optional({ type: o.string({}) })),
+        property("replicationError", o.optional({ type: o.string({}) })),
+    ],
+};
+
+/**
+ * An endpoint's system ontology: its offline downloads (`Pin`, changed with `updatePins`) and the
+ * replica serving it (`Replica`, one row). Served as the `system` resource and synced by clients
+ * like any other ontology; access is the endpoint's internal access for now.
+ */
+export const systemOntology: OntologyIR = {
+    ...pinOntology,
+    objectTypes: [...pinOntology.objectTypes, replicaStatusObjectType],
+};
+
+export interface ReplicaStatusRecord {
+    readonly id: string;
+    readonly sourceId: string;
+    readonly upstreamId: string;
+    readonly reachable: boolean;
+    readonly authentication?: "pending" | "active" | "inactive" | "needs-auth" | "error";
+    readonly authenticationError?: string;
+    readonly lastSyncedAt?: Temporal.Instant;
+    readonly lastSyncError?: string;
+    readonly definitionHash?: string;
+    readonly definitionError?: string;
+    readonly replicationError?: string;
+}
+
+/** The `Replica` row for a replica's status. */
+export function replicaStatusRecord(status: ReplicaStatus): ReplicaStatusRecord {
+    const authentication = status.authentication;
+    const lastSuccess =
+        status.lastSync?.outcome === "success"
+            ? Temporal.Instant.fromEpochMilliseconds(status.lastSync.finishedAt)
+            : undefined;
+    const record: ReplicaStatusRecord = {
+        id: REPLICA_STATUS_ID,
+        sourceId: status.sourceId,
+        upstreamId: status.upstreamId,
+        reachable: status.networkOnline,
+        authentication: authentication?.status,
+        authenticationError: authentication && "error" in authentication ? authentication.error : undefined,
+        lastSyncedAt: lastSuccess,
+        lastSyncError: status.lastSync?.outcome === "failure" ? status.lastSync.error?.message : undefined,
+        definitionHash: status.definition?.hash,
+        definitionError: status.definition?.error?.message,
+        replicationError: status.replicationError?.message,
+    };
+    // Stored rows leave unset properties out; so does the record, so an unchanged status compares equal.
+    return Object.fromEntries(
+        Object.entries(record).filter(([, value]) => value !== undefined)
+    ) as unknown as ReplicaStatusRecord;
+}

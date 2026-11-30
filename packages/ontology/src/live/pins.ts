@@ -1,12 +1,13 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import {
     makeReplica,
-    pinOntology,
     pinMutators,
+    systemOntology,
     pinRecordKey,
     pinDefinitionKey,
     type PinRecord,
     type PinWrite,
+    type ReplicaStatusRecord,
 } from "@party-stack/ontology-replica";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { Runtime } from "@party-stack/runtime";
@@ -58,6 +59,28 @@ export interface OntologyPins {
     readonly clear: (name: string) => Promise<void>;
 }
 
+/**
+ * A view's system ontology, as collections: its downloads (`Pin`, changed with `updatePins`; `pins`
+ * is the convenience API over them) and one `Replica` row (key `"replica"`), the status of the
+ * replica the view's data syncs through. That is the server's replica for a view over another
+ * server, otherwise the view's own.
+ */
+export interface OntologySystem {
+    readonly objects: {
+        readonly Pin: Collection<PinRecord, string>;
+        readonly Replica: Collection<ReplicaStatusRecord, string>;
+    };
+    readonly actions: {
+        readonly updatePins: (parameters: {
+            readonly change: {
+                readonly set?: readonly PinWrite[];
+                readonly remove?: readonly string[];
+                readonly clearName?: string;
+            };
+        }) => Promise<void>;
+    };
+}
+
 export const makeOntologyPins = Effect.fnUntraced(function* (options: {
     readonly backend: Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
     readonly dbClient: DbClient;
@@ -72,8 +95,8 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
             Effect.gen(function* () {
                 const backend = yield* options.backend;
                 return yield* makeReplica({
-                    id: JSON.stringify([runtime.namespace, "pin-view"]),
-                    definition: { kind: "static", ir: pinOntology },
+                    id: JSON.stringify([runtime.namespace, "system-view"]),
+                    definition: { kind: "static", ir: systemOntology },
                     backend,
                     context: {},
                     mutators: pinMutators,
@@ -82,41 +105,44 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
             owner
         )
     );
-    const collection = yield* scopedCollection(
-        yield* persistedCollectionOptions<PinRecord, string>({
-            id: JSON.stringify([runtime.namespace, "pins"]),
-            getKey: (row) => row.id,
-            primaryKey: "id",
-            changes: Stream.empty,
-            load: (subset) =>
-                Effect.flatMap(control, (replica) =>
-                    replica.readSubset(ontologySubset(subset, pinOntology, "Pin"))
-                ).pipe(
-                    Effect.map((rows) =>
-                        rows.map((row) => ({ key: row.key, value: row.value as unknown as PinRecord }))
-                    )
-                ),
-            observe: (subset) =>
-                Stream.unwrap(
-                    Effect.map(control, (replica) =>
-                        replica.observeSubset(ontologySubset(subset, pinOntology, "Pin"))
-                    )
-                ).pipe(
-                    Stream.map((batch) => ({
-                        ...batch,
-                        rows: batch.rows.map((row) => ({
-                            key: row.key,
-                            value: row.value as unknown as PinRecord,
-                        })),
-                    }))
-                ),
-            acquireDemand: (subset) =>
-                Effect.flatMap(control, (replica) =>
-                    replica.demand.acquire(ontologySubset(subset, pinOntology, "Pin"))
-                ),
-        }),
-        options.dbClient
-    );
+    const systemCollection = <Row extends object>(objectType: "Pin" | "Replica", name: string) =>
+        Effect.flatMap(
+            persistedCollectionOptions<Row, string>({
+                id: JSON.stringify([runtime.namespace, name]),
+                getKey: (row) => (row as { readonly id: string }).id,
+                primaryKey: "id",
+                changes: Stream.empty,
+                load: (subset) =>
+                    Effect.flatMap(control, (replica) =>
+                        replica.readSubset(ontologySubset(subset, systemOntology, objectType))
+                    ).pipe(
+                        Effect.map((rows) =>
+                            rows.map((row) => ({ key: row.key, value: row.value as unknown as Row }))
+                        )
+                    ),
+                observe: (subset) =>
+                    Stream.unwrap(
+                        Effect.map(control, (replica) =>
+                            replica.observeSubset(ontologySubset(subset, systemOntology, objectType))
+                        )
+                    ).pipe(
+                        Stream.map((batch) => ({
+                            ...batch,
+                            rows: batch.rows.map((row) => ({
+                                key: row.key,
+                                value: row.value as unknown as Row,
+                            })),
+                        }))
+                    ),
+                acquireDemand: (subset) =>
+                    Effect.flatMap(control, (replica) =>
+                        replica.demand.acquire(ontologySubset(subset, systemOntology, objectType))
+                    ),
+            }),
+            (collectionOptions) => scopedCollection(collectionOptions, options.dbClient)
+        );
+    const collection = yield* systemCollection<PinRecord>("Pin", "pins");
+    const replicaCollection = yield* systemCollection<ReplicaStatusRecord>("Replica", "replica-status");
     const update = (change: { set?: readonly PinWrite[]; remove?: readonly string[]; clearName?: string }) =>
         Effect.runPromiseWith(captured)(
             Effect.suspend(() =>
@@ -200,11 +226,16 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
         families.set(key, family);
         return family as BoundPins<Inputs>;
     };
-    return Object.assign(bind, {
+    const pins = Object.assign(bind, {
         collection,
         remove: (id: string) => update({ remove: [id] }),
         clear: (name: string) => update({ clearName: name }),
     }) satisfies OntologyPins;
+    const system: OntologySystem = {
+        objects: { Pin: collection, Replica: replicaCollection },
+        actions: { updatePins: ({ change }) => update(change) },
+    };
+    return { pins, system };
 });
 
-export type { PinRecord } from "@party-stack/ontology-replica";
+export type { PinRecord, ReplicaStatusRecord } from "@party-stack/ontology-replica";

@@ -8,10 +8,37 @@ import type { EncryptionError, EncryptionKeyringService } from "@party-stack/ont
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Effect, Scope, Stream } from "effect";
 
+/** Whether something can be reached now, such as a source over the networks it is on. */
 export interface NetworkConnectivity {
     readonly online: Effect.Effect<boolean>;
     /** Includes the current state; intermediate transitions may be coalesced. */
     readonly changes: Stream.Stream<boolean>;
+}
+
+export type NetworkLinkKind = "wifi" | "cellular" | "ethernet" | "bluetooth" | "other" | "unknown";
+/**
+ * One way the device connects (Wi-Fi, cellular, ...), as the platform reports it, and the networks
+ * it reaches. Web and Expo runtimes report their connection as reaching `"internet"`; a deployment
+ * on a private network says which network its links reach instead.
+ */
+export interface NetworkLink {
+    readonly kind: NetworkLinkKind;
+    readonly available: boolean;
+    /** Networks reachable over this link, such as `"internet"`. */
+    readonly networks: readonly string[];
+    /** Charged by usage or capped, such as cellular or a phone hotspot. Unset when unknown. */
+    readonly metered?: boolean;
+    /** The user turned on data saving for this link (Low Data Mode, Data Saver, Save-Data).
+     * Unset when unknown. */
+    readonly prefersReducedData?: boolean;
+}
+/** The device's links. A backend names the networks it is on (`OntologyBackendService.networks`);
+ * its replica syncs while a link reaching one of them is available. */
+export interface NetworkLinks {
+    /** The links now, read from the platform. */
+    readonly current: Effect.Effect<readonly NetworkLink[]>;
+    /** Includes the current links first; intermediate transitions may be coalesced. */
+    readonly changes: Stream.Stream<readonly NetworkLink[]>;
 }
 
 export type BrowserAuthenticationPresentation = "popup" | "redirect";
@@ -31,7 +58,8 @@ export interface BrowserAuthentication {
 export interface RuntimeOptions {
     readonly capacity?: ResourceCapacity;
     blobBytes: BlobBytesService;
-    connectivity?: NetworkConnectivity;
+    /** The links the platform monitors. A network no link reaches is treated as available. */
+    links?: NetworkLinks;
     browserAuthentication?: BrowserAuthentication;
     /** Device location, where the platform provides it. */
     geolocation?: Geolocation;

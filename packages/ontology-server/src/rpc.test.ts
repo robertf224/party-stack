@@ -9,7 +9,7 @@ import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { eq, field } from "@party-stack/ontology-storage";
 import { collectByteBlob, digestBytes, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Exit, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Schedule, Scope, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { RpcTest } from "effect/rpc";
 import { Temporal } from "temporal-polyfill";
@@ -215,10 +215,10 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                             ir,
                             enableRealtime: true,
                             authorize: (request) =>
-                                request.operation === "Pins" && !allowed
+                                request.operation === "System" && !allowed
                                     ? Effect.fail(
                                           new BackendError({
-                                              operation: "pins",
+                                              operation: "system",
                                               kind: "Forbidden",
                                               retryable: false,
                                               message: "Denied",
@@ -229,7 +229,7 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                     )
                 );
                 const remote = yield* makeOntologyProtocolClient(client);
-                const pins = yield* remote.pinBackend!;
+                const pins = yield* remote.systemBackend!;
                 const query = {
                     select: [
                         q.sub("counters", {
@@ -247,6 +247,21 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                 });
                 expect((yield* pins.loadSubset(objectSubset("Pin"))).rows).toHaveLength(1);
                 expect(yield* replica.demand.pins.list).toMatchObject([{ name: "counters" }]);
+                // The same resource serves the replica's status as its one `Replica` row.
+                const status = yield* pins.loadSubset(objectSubset("Replica")).pipe(
+                    Effect.map((snapshot) => snapshot.rows),
+                    Effect.repeat({
+                        until: (rows) => rows.length > 0,
+                        schedule: Schedule.spaced("10 millis"),
+                        times: 100,
+                    })
+                );
+                expect(status).toMatchObject([
+                    {
+                        key: "replica",
+                        value: { id: "replica", reachable: true },
+                    },
+                ]);
                 allowed = false;
                 const denied = yield* Effect.result(pins.loadSubset(objectSubset("Pin")));
                 expect(denied).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });

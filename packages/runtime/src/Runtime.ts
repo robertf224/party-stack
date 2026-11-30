@@ -1,9 +1,9 @@
 import { Context, Effect, Schema } from "effect";
-import { alwaysOnlineConnectivity } from "./NetworkConnectivity.js";
+import { noNetworkLinks } from "./NetworkConnectivity.js";
 import { RuntimePartition } from "./RuntimePartition.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
-import type { RuntimeOptions, BrowserAuthentication, NetworkConnectivity } from "./types.js";
+import type { RuntimeOptions, BrowserAuthentication, NetworkLinks } from "./types.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
@@ -24,7 +24,8 @@ export interface RuntimeService {
     readonly destroy: Effect.Effect<void, RuntimeError>;
     readonly tables: TablesService;
     readonly encryptionKeyring?: EncryptionKeyringService;
-    readonly connectivity: NetworkConnectivity;
+    /** The device's links (Wi-Fi, cellular, ...) and the networks they reach. */
+    readonly links: NetworkLinks;
     readonly bytes: BlobBytesService;
 }
 export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-stack/runtime/Runtime") {
@@ -40,7 +41,7 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             destroy: adapter.destroy ?? Effect.void,
             tables: adapter.tables,
             encryptionKeyring: adapter.encryptionKeyring,
-            connectivity: adapter.connectivity ?? alwaysOnlineConnectivity,
+            links: adapter.links ?? noNetworkLinks,
             bytes: adapter.blobBytes,
         });
         return service;

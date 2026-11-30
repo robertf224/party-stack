@@ -49,9 +49,12 @@ vi.mock("expo-crypto", () => ({
 vi.mock("expo-location", () => ({ Accuracy: { Balanced: 3, High: 4 } }));
 vi.mock("expo-sqlite", () => ({ openDatabaseAsync: state.open, deleteDatabaseAsync: state.delete }));
 vi.mock("./ExpoNetworkConnectivity.js", () => ({
-    makeExpoNetworkConnectivity: () =>
+    makeExpoNetworkLinks: () =>
         Effect.acquireRelease(
-            Effect.succeed({ online: Effect.succeed(true), changes: Stream.make(true) }),
+            Effect.succeed({
+                current: Effect.succeed([{ kind: "wifi", available: true, networks: ["internet"] }]),
+                changes: Stream.make([{ kind: "wifi", available: true, networks: ["internet"] }]),
+            }),
             () => Effect.sync(state.disconnect)
         ),
 }));
@@ -215,7 +218,9 @@ it("public memory runtime retains native capabilities without acquiring persiste
                 const same = yield* runtimes.acquire({ owner: "device", namespace: "connect" });
                 const other = yield* runtimes.acquire({ owner: "device", namespace: "notes" });
                 expect(first).toBe(same);
-                expect(yield* first.connectivity.online).toBe(true);
+                expect(yield* first.links.current).toMatchObject([
+                    { available: true, networks: ["internet"] },
+                ]);
                 expect(first.browserAuthentication).toBeDefined();
                 // Device location is a native capability too, shared by every partition.
                 expect(runtimes.geolocation).toBeDefined();

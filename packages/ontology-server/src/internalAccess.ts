@@ -14,7 +14,7 @@ export const withInternalCommands =
     ): OntologyRpcServerOptions<R>["authorize"] =>
     (request, headers) =>
         enabled &&
-        ["ReplicaStatus", "Traces", "ControlOutbox", "Pins", "DeleteLocalData", "ReleaseOwner"].includes(
+        ["ReplicaStatus", "Traces", "ControlOutbox", "System", "DeleteLocalData", "ReleaseOwner"].includes(
             request.operation
         )
             ? Effect.void

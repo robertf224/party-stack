@@ -16,9 +16,17 @@ same model.
 
 ## Done
 
-- **Offline downloads (pins).** `pinOntology` (`packages/ontology-replica/src/pinModel.ts`)
-  has a `Pin` object type and an `updatePins` action. It is served as an ordinary ontology
-  through the `pins` resource header (`packages/ontology-server/src/rpc.ts`).
+- **One `system` resource.** `systemOntology` (`packages/ontology-replica/src/pinModel.ts`) holds
+  an endpoint's offline downloads (`Pin`, changed with `updatePins`) and the replica serving it
+  (`Replica`, one row under the key `"replica"`: whether it reaches its source, its sign-in, its
+  last sync and definition). It is one owned ontology the replica
+  keeps current, served through the `system` resource header (`packages/ontology-server/src/rpc.ts`)
+  and synced by clients like any ontology: `LiveOntology.system` exposes it as collections, and
+  `useReplicaStatus()` (ontology-react) reads the `Replica` row. Outbox counts are left to
+  `PendingAction` objects (candidate 1), so an authorized view counts only what it may see. Access
+  is the endpoint's internal access (`System`) until the resource has a policy. Downloads saved
+  under the earlier pin-only ontology move on first open. Per-load diagnostics (demands, loads,
+  capacity) stay on the internal `ReplicaStatus` stream for devtools, until telemetry moves.
 - **Account inventory.** Signed-in accounts are the Connect ontology, read with ordinary
   queries (`packages/ontology/src/authentication.ts`, `packages/connect`).
 - **Single-pin API removed.** `ReadPin`, `WatchPin`, `SetPin` and `ClearPin`, the replica's
@@ -46,14 +54,18 @@ same model.
 2. **A `definition` query function** on the meta ontology, returning the whole definition in
    one consistent read (see the live definitions spec), and value type references lifted into
    links so selected reads can follow them.
-3. **Singletons and endpoint settings.** Some system state is one object, not a collection:
+3. **Singletons and endpoint settings.** Today a singleton is an ordinary type with one row
+   under a fixed key (`Replica` uses `"replica"`). A native form could be `singleton: true` on an
+   object type, with no primary key property and a reserved key, so clients read it as one value
+   (`objects.Replica.get()`) and policies need not name the key. Some system state is one object, not a collection:
    an endpoint's settings (for example how often clients should check for a new definition when
    it offers no watch), or a replica's own status. A notion of singleton object types (one row,
    no key) would let the meta ontology carry a settings object that clients sync like any other
    row, instead of options on each client.
 4. **Definition status.** Retained, current or incompatible becomes a subscription to the meta
    `Ontology` row's hash. The typed `SchemaMismatch` error on operations stays.
-5. **Replica status.** Read-only `Replica`, `Demand` and `Load` objects for devtools. Load
+5. **Replica status.** `Replica` is done (see above). Still to come: read-only `Demand` and
+   `Load` objects for devtools, replacing the internal `ReplicaStatus` stream. Load
    changes constantly, so watch the delivery traffic.
 6. **Traces as an OpenTelemetry ontology.** Replace the `Traces` RPC (a stream of the replica's
    in-memory trace store, read by devtools) with a standard OpenTelemetry ontology: span, trace

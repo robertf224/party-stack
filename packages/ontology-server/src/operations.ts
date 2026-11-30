@@ -212,8 +212,9 @@ export type OntologyOperationRequest =
           readonly command: "remove" | "retry" | "edit";
           readonly invocation?: Schema.Schema.Type<typeof ActionRequestSchema>;
       }
-    /** Reads and writes of the replica's download inventory (the `pins` resource). */
-    | { readonly operation: "Pins" }
+    /** Reads and writes of the endpoint's system ontology (the `system` resource): its replica's
+     * downloads and status. */
+    | { readonly operation: "System" }
     | { readonly operation: "ReplicaStatus" | "Traces" | "DeleteLocalData" | "ReleaseOwner" };
 
 const failure = (cause: unknown) => classifyBackendFailure("ontology.operations", cause);

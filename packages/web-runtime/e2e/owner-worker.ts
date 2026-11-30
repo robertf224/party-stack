@@ -3,7 +3,13 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
-import { Runtime, RuntimePartition, makeNetworkConnectivity } from "@party-stack/runtime";
+import {
+    INTERNET,
+    Runtime,
+    RuntimePartition,
+    makeNetworkConnectivity,
+    singleNetworkLink,
+} from "@party-stack/runtime";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import * as WebRuntime from "../src/WebRuntime.js";
 import { increment, ir } from "./replica-fixture.js";
@@ -38,7 +44,12 @@ Effect.runFork(
                 backend,
                 mutators: { increment },
                 demand: { refresh: { pollIntervalMs: 600_000 } },
-            }).pipe(Effect.provideService(Runtime, { ...runtime, connectivity }));
+            }).pipe(
+                Effect.provideService(Runtime, {
+                    ...runtime,
+                    links: singleNetworkLink(connectivity, () => ({ kind: "unknown", networks: [INTERNET] })),
+                })
+            );
             const server = yield* serveOntologyWorker({
                 enableRealtime: true,
                 source: replicaStateSource(owner),
