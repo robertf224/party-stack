@@ -19,9 +19,11 @@ same model.
 - **One `system` resource.** `systemOntology` (`packages/ontology-replica/src/pinModel.ts`) holds
   an endpoint's offline downloads (`Pin`, changed with `updatePins`) and the replica serving it
   (`Replica`, one row under the key `"replica"`: whether it reaches its source, its sign-in, its
-  pending and blocked actions, last sync and definition). It is one owned ontology the replica
+  last sync and definition). It is one owned ontology the replica
   keeps current, served through the `system` resource header (`packages/ontology-server/src/rpc.ts`)
-  and synced by clients like any ontology; `LiveOntology.upstream` reads the `Replica` row. Access
+  and synced by clients like any ontology: `LiveOntology.system` exposes it as collections, and
+  `useReplicaStatus()` (ontology-react) reads the `Replica` row. Outbox counts are left to
+  `PendingAction` objects (candidate 1), so an authorized view counts only what it may see. Access
   is the endpoint's internal access (`System`) until the resource has a policy. Downloads saved
   under the earlier pin-only ontology move on first open. Per-load diagnostics (demands, loads,
   capacity) stay on the internal `ReplicaStatus` stream for devtools, until telemetry moves.

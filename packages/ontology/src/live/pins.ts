@@ -1,9 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
 import {
     makeReplica,
     pinMutators,
-    REPLICA_STATUS_ID,
     systemOntology,
     pinRecordKey,
     pinDefinitionKey,
@@ -61,12 +59,26 @@ export interface OntologyPins {
     readonly clear: (name: string) => Promise<void>;
 }
 
-/** The status of the replica serving a view's data: its parent's for a view over another server,
- * otherwise the view's own. Read from the system ontology's `Replica` row. */
-export interface OntologyUpstream {
-    /** Undefined until the row is read. */
-    readonly getSnapshot: () => ReplicaStatusRecord | undefined;
-    readonly subscribe: (listener: () => void) => () => void;
+/**
+ * A view's system ontology, as collections: its downloads (`Pin`, changed with `updatePins`; `pins`
+ * is the convenience API over them) and one `Replica` row (key `"replica"`), the status of the
+ * replica the view's data syncs through. That is the server's replica for a view over another
+ * server, otherwise the view's own.
+ */
+export interface OntologySystem {
+    readonly objects: {
+        readonly Pin: Collection<PinRecord, string>;
+        readonly Replica: Collection<ReplicaStatusRecord, string>;
+    };
+    readonly actions: {
+        readonly updatePins: (parameters: {
+            readonly change: {
+                readonly set?: readonly PinWrite[];
+                readonly remove?: readonly string[];
+                readonly clearName?: string;
+            };
+        }) => Promise<void>;
+    };
 }
 
 export const makeOntologyPins = Effect.fnUntraced(function* (options: {
@@ -93,41 +105,44 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
             owner
         )
     );
-    const collection = yield* scopedCollection(
-        yield* persistedCollectionOptions<PinRecord, string>({
-            id: JSON.stringify([runtime.namespace, "pins"]),
-            getKey: (row) => row.id,
-            primaryKey: "id",
-            changes: Stream.empty,
-            load: (subset) =>
-                Effect.flatMap(control, (replica) =>
-                    replica.readSubset(ontologySubset(subset, systemOntology, "Pin"))
-                ).pipe(
-                    Effect.map((rows) =>
-                        rows.map((row) => ({ key: row.key, value: row.value as unknown as PinRecord }))
-                    )
-                ),
-            observe: (subset) =>
-                Stream.unwrap(
-                    Effect.map(control, (replica) =>
-                        replica.observeSubset(ontologySubset(subset, systemOntology, "Pin"))
-                    )
-                ).pipe(
-                    Stream.map((batch) => ({
-                        ...batch,
-                        rows: batch.rows.map((row) => ({
-                            key: row.key,
-                            value: row.value as unknown as PinRecord,
-                        })),
-                    }))
-                ),
-            acquireDemand: (subset) =>
-                Effect.flatMap(control, (replica) =>
-                    replica.demand.acquire(ontologySubset(subset, systemOntology, "Pin"))
-                ),
-        }),
-        options.dbClient
-    );
+    const systemCollection = <Row extends object>(objectType: "Pin" | "Replica", name: string) =>
+        Effect.flatMap(
+            persistedCollectionOptions<Row, string>({
+                id: JSON.stringify([runtime.namespace, name]),
+                getKey: (row) => (row as { readonly id: string }).id,
+                primaryKey: "id",
+                changes: Stream.empty,
+                load: (subset) =>
+                    Effect.flatMap(control, (replica) =>
+                        replica.readSubset(ontologySubset(subset, systemOntology, objectType))
+                    ).pipe(
+                        Effect.map((rows) =>
+                            rows.map((row) => ({ key: row.key, value: row.value as unknown as Row }))
+                        )
+                    ),
+                observe: (subset) =>
+                    Stream.unwrap(
+                        Effect.map(control, (replica) =>
+                            replica.observeSubset(ontologySubset(subset, systemOntology, objectType))
+                        )
+                    ).pipe(
+                        Stream.map((batch) => ({
+                            ...batch,
+                            rows: batch.rows.map((row) => ({
+                                key: row.key,
+                                value: row.value as unknown as Row,
+                            })),
+                        }))
+                    ),
+                acquireDemand: (subset) =>
+                    Effect.flatMap(control, (replica) =>
+                        replica.demand.acquire(ontologySubset(subset, systemOntology, objectType))
+                    ),
+            }),
+            (collectionOptions) => scopedCollection(collectionOptions, options.dbClient)
+        );
+    const collection = yield* systemCollection<PinRecord>("Pin", "pins");
+    const replicaCollection = yield* systemCollection<ReplicaStatusRecord>("Replica", "replica-status");
     const update = (change: { set?: readonly PinWrite[]; remove?: readonly string[]; clearName?: string }) =>
         Effect.runPromiseWith(captured)(
             Effect.suspend(() =>
@@ -216,43 +231,11 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
         remove: (id: string) => update({ remove: [id] }),
         clear: (name: string) => update({ clearName: name }),
     }) satisfies OntologyPins;
-    // Opened on first subscription, like the downloads: a view that never asks reads nothing.
-    let snapshot: ReplicaStatusRecord | undefined;
-    const listeners = new Set<() => void>();
-    let watching = false;
-    const subset = objectSubset("Replica");
-    const watch = Effect.scoped(
-        Effect.gen(function* () {
-            const replica = yield* control;
-            yield* replica.demand.acquire(subset);
-            yield* Stream.runForEach(replica.observeSubset(subset), () =>
-                Effect.map(replica.readSubset(subset), (rows) => {
-                    snapshot = rows.find((row) => row.key === REPLICA_STATUS_ID)?.value as
-                        | ReplicaStatusRecord
-                        | undefined;
-                    for (const listener of listeners) {
-                        try {
-                            listener();
-                        } catch {
-                            /* Observers do not own the view. */
-                        }
-                    }
-                })
-            );
-        })
-    ).pipe(Effect.catchCause((cause) => Effect.logWarning("Upstream status stopped", cause)));
-    const upstream: OntologyUpstream = {
-        getSnapshot: () => snapshot,
-        subscribe: (listener) => {
-            listeners.add(listener);
-            if (!watching && owner.state._tag !== "Closed") {
-                watching = true;
-                Effect.runForkWith(captured)(Effect.forkIn(watch, owner));
-            }
-            return () => listeners.delete(listener);
-        },
+    const system: OntologySystem = {
+        objects: { Pin: collection, Replica: replicaCollection },
+        actions: { updatePins: ({ change }) => update(change) },
     };
-    return { pins, upstream };
+    return { pins, system };
 });
 
-export type { PinRecord } from "@party-stack/ontology-replica";
+export type { PinRecord, ReplicaStatusRecord } from "@party-stack/ontology-replica";

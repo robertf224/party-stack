@@ -1,5 +1,6 @@
-import { makeNetworkConnectivity } from "@party-stack/runtime";
+import { INTERNET, makeNetworkConnectivity, singleNetworkLink } from "@party-stack/runtime";
 import { Effect, PubSub, Stream } from "effect";
+import type { NetworkLink, NetworkLinks } from "@party-stack/runtime";
 
 const WORKER_CONNECTIVITY_SAMPLE_MS = 1_000;
 
@@ -51,4 +52,30 @@ export const makeNavigatorNetworkConnectivity = Effect.fnUntraced(function* () {
         }),
         changes: state.changes,
     };
+});
+
+/** The Network Information API, where the browser has it (Chromium). */
+interface NavigatorConnection {
+    readonly type?: string;
+    readonly saveData?: boolean;
+}
+const linkKinds = new Set<NetworkLink["kind"]>(["wifi", "cellular", "ethernet", "bluetooth", "other"]);
+
+/** The browser's connection as one link to the internet: available as `navigator.onLine`
+ * reports, of the kind and with the data-saving preference the browser exposes, if any. */
+export const makeNavigatorNetworkLinks = Effect.fnUntraced(function* (): Effect.fn.Return<
+    NetworkLinks,
+    never,
+    import("effect").Scope.Scope
+> {
+    const connectivity = yield* makeNavigatorNetworkConnectivity();
+    return singleNetworkLink(connectivity, () => {
+        const connection = (navigator as { readonly connection?: NavigatorConnection }).connection;
+        const kind = connection?.type as NetworkLink["kind"] | undefined;
+        return {
+            kind: kind && linkKinds.has(kind) ? kind : "unknown",
+            networks: [INTERNET],
+            ...(connection?.saveData !== undefined && { prefersReducedData: connection.saveData }),
+        };
+    });
 });

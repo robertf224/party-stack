@@ -1,4 +1,5 @@
 import { Context, Effect, Schema } from "effect";
+import { noNetworkLinks } from "./NetworkConnectivity.js";
 import { RuntimePartition } from "./RuntimePartition.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
@@ -23,7 +24,7 @@ export interface RuntimeService {
     readonly destroy: Effect.Effect<void, RuntimeError>;
     readonly tables: TablesService;
     readonly encryptionKeyring?: EncryptionKeyringService;
-    /** The networks the platform monitors, by name (`"internet"` on web and Expo). */
+    /** The device's links (Wi-Fi, cellular, ...) and the networks they reach. */
     readonly links: NetworkLinks;
     readonly bytes: BlobBytesService;
 }
@@ -40,7 +41,7 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             destroy: adapter.destroy ?? Effect.void,
             tables: adapter.tables,
             encryptionKeyring: adapter.encryptionKeyring,
-            links: adapter.links ?? {},
+            links: adapter.links ?? noNetworkLinks,
             bytes: adapter.blobBytes,
         });
         return service;

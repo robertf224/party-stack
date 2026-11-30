@@ -1,7 +1,7 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { makeBlobStorage, exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
-import { linkConnectivity, Runtime } from "@party-stack/runtime";
+import { networkConnectivity, Runtime } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { makeReplicaDeliveries } from "./engine.js";
 import { followReplicaDefinition, revalidateOnMismatch } from "./follow.js";
@@ -87,7 +87,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
             namespace: options.id ?? runtime.namespace,
             tables: runtime.tables,
             blobs,
-            network: linkConnectivity(runtime.links, connection.backend.links),
+            network: networkConnectivity(runtime.links, connection.backend.networks),
             capacity: runtime.capacity,
             encrypted: connection.backend.encrypted,
             encryptionKeyring: runtime.encryptionKeyring,
@@ -109,7 +109,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
             authentication: options.authentication,
             onDefinitionChange: "reset",
             tables: runtime.tables,
-            network: linkConnectivity(runtime.links, definition.meta.links),
+            network: networkConnectivity(runtime.links, definition.meta.networks),
             capacity: runtime.capacity,
         }),
         definition.select

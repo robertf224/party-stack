@@ -187,8 +187,8 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(funct
                 ) {
                     const name = selected ?? options?.ontology;
                     const client = name === undefined ? rpc : selectOntology(rpc, name);
-                    // A worker or message port is on the same device: no network link to wait on.
-                    return yield* makeOntologyProtocolClient(client, { ...clientOptions, links: [] });
+                    // A worker or message port is on the same device: no network to wait on.
+                    return yield* makeOntologyProtocolClient(client, { ...clientOptions, networks: [] });
                 }),
             };
         }),

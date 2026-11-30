@@ -1,13 +1,7 @@
 import { configureNativeSha256 } from "@party-stack/ontology-storage/blobs";
 import { storageError } from "@party-stack/ontology-storage/driver";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
-import {
-    Runtime,
-    RuntimeError,
-    RuntimePartition,
-    makeKeyMaterialStoreKeyring,
-    INTERNET_LINK,
-} from "@party-stack/runtime";
+import { Runtime, RuntimeError, RuntimePartition, makeKeyMaterialStoreKeyring } from "@party-stack/runtime";
 import { Runtimes, MemoryBlobBytesStore, type KeyMaterialStore } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
@@ -22,7 +16,7 @@ import { createExpoGeolocation } from "./createExpoGeolocation.js";
 import { nativeKeyCodec } from "./encryptionKeys.js";
 import { ExpoFileSystemBlobBytesStore } from "./ExpoFileSystemBlobBytesStore.js";
 import { makeKeyMaterialStore } from "./ExpoKeyMaterialStore.js";
-import { makeExpoNetworkConnectivity } from "./ExpoNetworkConnectivity.js";
+import { makeExpoNetworkLinks } from "./ExpoNetworkConnectivity.js";
 import { hashStorageName } from "./hashStorageName.js";
 import type { Geolocation } from "@party-stack/runtime";
 import type { SQLiteBindValue } from "expo-sqlite";
@@ -45,7 +39,7 @@ const geolocationOf = (options: ExpoRuntimeOptions) =>
 
 export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntimeOptions = {}) {
     const { owner, namespace } = yield* RuntimePartition;
-    const connectivity = yield* makeExpoNetworkConnectivity();
+    const links = yield* makeExpoNetworkLinks();
     if (options.storage === "memory") {
         const materials = new Map<string, string>();
         const secrets: KeyMaterialStore = {
@@ -65,7 +59,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
             encryptionKeyring: yield* makeKeyMaterialStoreKeyring(secrets, nativeKeyCodec),
             browserAuthentication: createExpoBrowserAuthentication(),
             geolocation: geolocationOf(options),
-            links: { [INTERNET_LINK]: connectivity },
+            links,
             capacity: { memory: Effect.succeed(undefined), storage: Effect.succeed(undefined) },
         });
     }
@@ -127,7 +121,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
         browserAuthentication: createExpoBrowserAuthentication(),
         geolocation: geolocationOf(options),
         encryptionKeyring,
-        links: { [INTERNET_LINK]: connectivity },
+        links,
 
         tables: ownedTables,
         destroy: Effect.tryPromise({

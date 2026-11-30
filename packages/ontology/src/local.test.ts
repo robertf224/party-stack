@@ -4,19 +4,14 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import {
-    INTERNET_LINK,
-    makeNetworkConnectivity,
-    MemoryRuntime,
-    Runtime,
-    Runtimes,
-} from "@party-stack/runtime";
+import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
 import { localClient } from "./local.js";
+import type { NetworkLink } from "@party-stack/runtime";
 
 const ir = {
     types: [],
@@ -171,7 +166,10 @@ test("a view over a server on the same device syncs while the device's internet 
             Runtime,
             Effect.gen(function* () {
                 const memory = yield* MemoryRuntime.make();
-                return { ...memory, links: { [INTERNET_LINK]: yield* makeNetworkConnectivity(false) } };
+                const links = yield* makeNetworkLinks([
+                    { kind: "wifi", available: false, networks: [INTERNET] },
+                ]);
+                return { ...memory, links };
             })
         )
     );
@@ -190,9 +188,24 @@ test("a view over a server on the same device syncs while the device's internet 
     }
 });
 
-test("a view reads its serving replica's status from the server's system ontology", async () => {
+test("a view reads its serving replica's status from the server's system ontology, as it changes", async () => {
+    // The server's runtime: its internet link, which the test turns off.
+    const wifi = (available: boolean): NetworkLink => ({ kind: "wifi", available, networks: [INTERNET] });
+    let setLinks!: (links: readonly NetworkLink[]) => Effect.Effect<void>;
     const server = Effect.gen(function* () {
-        const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
+        const platform = yield* Layer.build(
+            Runtimes.layer(
+                Layer.effect(
+                    Runtime,
+                    Effect.gen(function* () {
+                        const memory = yield* MemoryRuntime.make();
+                        const links = yield* makeNetworkLinks([wifi(true)]);
+                        setLinks = links.set;
+                        return { ...memory, links };
+                    })
+                )
+            )
+        );
         return yield* makeOntologyServer({
             enableRealtime: true,
             replicas: {},
@@ -210,17 +223,17 @@ test("a view reads its serving replica's status from the server's system ontolog
     try {
         const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
         try {
-            const status = await new Promise<NonNullable<ReturnType<typeof live.upstream.getSnapshot>>>(
-                (resolve) => {
-                    const check = () => {
-                        const snapshot = live.upstream.getSnapshot();
-                        if (snapshot) resolve(snapshot);
-                    };
-                    live.upstream.subscribe(check);
-                    check();
+            const replicaRow = async (reachable: boolean) => {
+                for (let attempt = 0; attempt < 200; attempt++) {
+                    const rows = await queryOnce((q) => q.from({ replica: live.system.objects.Replica }));
+                    if (rows[0]?.reachable === reachable) return rows;
+                    await new Promise((resolve) => setTimeout(resolve, 10));
                 }
-            );
-            expect(status).toMatchObject({ id: "replica", reachable: true, pendingActions: 0 });
+                throw new Error(`The Replica row never reported reachable: ${reachable}.`);
+            };
+            expect(await replicaRow(true)).toMatchObject([{ id: "replica", reachable: true }]);
+            await Effect.runPromise(setLinks([wifi(false)]));
+            expect(await replicaRow(false)).toMatchObject([{ id: "replica", reachable: false }]);
         } finally {
             await live.cleanup();
         }

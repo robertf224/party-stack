@@ -2,7 +2,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 /** Test boundaries for driving scoped services from Promise-based assertions. */
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
-import { INTERNET_LINK, makeNetworkConnectivity } from "./NetworkConnectivity.js";
+import { INTERNET, makeNetworkConnectivity, singleNetworkLink } from "./NetworkConnectivity.js";
 import { Runtime, RuntimeError } from "./Runtime.js";
 import { RuntimePartition } from "./RuntimePartition.js";
 import { Runtimes } from "./Runtimes.js";
@@ -17,11 +17,11 @@ export type RuntimeFixtureOptions = Omit<
 > & {
     readonly tables?: Effect.Effect<TablesService, OntologyStorageError, Scope.Scope>;
     readonly encryptionKeyring?: Effect.Effect<EncryptionKeyringService, EncryptionError, Scope.Scope>;
-    /** The `"internet"` link. */
+    /** One link to the internet, available as this reports. */
     readonly connectivity?:
         | NetworkConnectivity
         | { isConnected: boolean; subscribe(callback: (online: boolean) => void): () => void };
-    /** Other links, by name. */
+    /** The links, instead of `connectivity`. */
     readonly links?: NetworkLinks;
     readonly owner: string;
     readonly namespace: string;
@@ -71,7 +71,10 @@ const optionsFor = Effect.fnUntraced(function* (value: RuntimeFixtureOptions) {
         ...original,
         tables: yield* original.tables ?? Memory.make(),
         encryptionKeyring: original.encryptionKeyring ? yield* original.encryptionKeyring : undefined,
-        links: { ...original.links, ...(connectivity && { [INTERNET_LINK]: connectivity }) },
+        links:
+            original.links ??
+            (connectivity &&
+                singleNetworkLink(connectivity, () => ({ kind: "unknown", networks: [INTERNET] }))),
         destroy: destroyFor(value),
     } satisfies RuntimeOptions;
 });

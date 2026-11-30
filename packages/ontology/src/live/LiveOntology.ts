@@ -18,7 +18,7 @@ import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAt
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
 import type { OntologyCollection } from "./objects/types.js";
 import type { OntologyOutbox } from "./outbox/types.js";
-import type { OntologyPins, OntologyUpstream } from "./pins.js";
+import type { OntologyPins, OntologySystem } from "./pins.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
@@ -138,9 +138,9 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     outbox: OntologyOutbox;
     /** Named offline downloads: bind a family with `pins({ name, query, attachments })`. */
     readonly pins: OntologyPins;
-    /** The status of the replica serving this view's data (its parent's, for a view over another
-     * server): whether it reaches its source, its sign-in, and what it still has to send. */
-    readonly upstream: OntologyUpstream;
+    /** The view's system ontology: downloads, and the status of the replica its data syncs through
+     * (`system.objects.Replica`, one row). */
+    readonly system: OntologySystem;
     cleanup: () => Promise<void>;
 }
 

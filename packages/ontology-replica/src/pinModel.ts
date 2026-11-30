@@ -143,7 +143,7 @@ export const pinMutators = {
 export const REPLICA_STATUS_ID = "replica";
 /**
  * The replica serving an endpoint, as its clients see it: whether it reaches its own source, its
- * sign-in, what it still has to send, and its definition. Only state that changes when the replica
+ * sign-in, its last sync and its definition. Only state that changes when the replica
  * does, not per load, so clients can sync it like any row; detailed diagnostics stay with devtools.
  */
 export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
@@ -177,14 +177,6 @@ export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
             ...property("authenticationError", o.optional({ type: o.string({}) })),
             description: "Why the connection needs a sign-in or failed, when known.",
         },
-        {
-            ...property("pendingActions", o.integer({})),
-            description: "Actions in the outbox not yet confirmed by the source.",
-        },
-        {
-            ...property("blockedActions", o.integer({})),
-            description: "Outbox actions waiting on a decision (retry, edit or remove).",
-        },
         property("lastSyncedAt", o.optional({ type: o.timestamp({}) })),
         property("lastSyncError", o.optional({ type: o.string({}) })),
         property("definitionHash", o.optional({ type: o.string({}) })),
@@ -210,8 +202,6 @@ export interface ReplicaStatusRecord {
     readonly reachable: boolean;
     readonly authentication?: "pending" | "active" | "inactive" | "needs-auth" | "error";
     readonly authenticationError?: string;
-    readonly pendingActions: number;
-    readonly blockedActions: number;
     readonly lastSyncedAt?: Temporal.Instant;
     readonly lastSyncError?: string;
     readonly definitionHash?: string;
@@ -233,8 +223,6 @@ export function replicaStatusRecord(status: ReplicaStatus): ReplicaStatusRecord 
         reachable: status.networkOnline,
         authentication: authentication?.status,
         authenticationError: authentication && "error" in authentication ? authentication.error : undefined,
-        pendingActions: Object.values(status.outbox).reduce((total, count) => total + count, 0),
-        blockedActions: status.outbox.blocked ?? 0,
         lastSyncedAt: lastSuccess,
         lastSyncError: status.lastSync?.outcome === "failure" ? status.lastSync.error?.message : undefined,
         definitionHash: status.definition?.hash,

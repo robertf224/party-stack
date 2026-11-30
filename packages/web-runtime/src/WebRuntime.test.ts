@@ -1,6 +1,6 @@
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { collectByteBlob, INTERNET_LINK } from "@party-stack/runtime";
+import { collectByteBlob } from "@party-stack/runtime";
 import { Runtime, RuntimeError, RuntimePartition } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -32,7 +32,7 @@ test("the platform runtime is acquired lazily and scope closure releases its res
     await Effect.runPromise(
         Effect.gen(function* () {
             const runtime = yield* Runtime;
-            expect(yield* runtime.links[INTERNET_LINK]!.online).toBe(true);
+            expect(yield* runtime.links.current).toMatchObject([{ available: true, networks: ["internet"] }]);
             yield* runtime.tables.put(Table.make<number>({ name: "rows" }), "one", 1);
             yield* runtime.bytes.write("bytes", new Blob(["data"]));
             const bytes = yield* runtime.bytes.read("bytes");

@@ -248,11 +248,12 @@ export interface OntologyBackendService {
      */
     readonly supportsIdempotency: boolean;
     /**
-     * The network links this source is reached over (the runtime's `links`), for a replica to wait
-     * on while they are down. Omitted means the internet. A source on the same device (in the same
-     * process, a worker or a message port) names none, so its replicas sync whatever the network.
+     * The networks this source is on, such as `"internet"`: its replica syncs while a device link
+     * reaching one of them is available (the runtime's `links`). Omitted means the internet. A
+     * source on the same device (in the same process, a worker or a message port) is on none, so
+     * its replicas sync whatever the device's links report.
      */
-    readonly links?: readonly string[];
+    readonly networks?: readonly string[];
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
     /** Return the request or explicitly describe the region actually fulfilled.

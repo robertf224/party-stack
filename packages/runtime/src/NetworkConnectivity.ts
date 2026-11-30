@@ -1,5 +1,5 @@
 import { Effect, PubSub, Stream } from "effect";
-import type { NetworkConnectivity, NetworkLinks } from "./types.js";
+import type { NetworkConnectivity, NetworkLink, NetworkLinks } from "./types.js";
 
 /** Platforms without a monitor still handle individual request failures normally. */
 export const alwaysOnlineConnectivity: NetworkConnectivity = {
@@ -27,36 +27,59 @@ export const makeNetworkConnectivity = Effect.fnUntraced(function* (initial: boo
     };
 });
 
-/** The link web and Expo runtimes report, and the one a source is reached over by default. */
-export const INTERNET_LINK = "internet";
+/** The network web and Expo runtimes report their connection as reaching, and the one a source
+ * is on by default. */
+export const INTERNET = "internet";
+
+/** A platform that monitors no links. */
+export const noNetworkLinks: NetworkLinks = { current: Effect.succeed([]), changes: Stream.make([]) };
+
+/** Latest-value links, owned by the platform scope. */
+export const makeNetworkLinks = Effect.fnUntraced(function* (initial: readonly NetworkLink[]) {
+    const events = yield* Effect.acquireRelease(
+        PubSub.sliding<readonly NetworkLink[]>({ capacity: 1, replay: 1 }),
+        PubSub.shutdown
+    );
+    let current = initial;
+    yield* PubSub.publish(events, initial);
+    return {
+        current: Effect.sync(() => current),
+        changes: Stream.fromPubSub(events),
+        set: (links: readonly NetworkLink[]) =>
+            Effect.sync(() => {
+                current = links;
+                PubSub.publishUnsafe(events, links);
+            }),
+    };
+});
+
+/** One link whose availability a platform monitor reports. */
+export const singleNetworkLink = (
+    connectivity: NetworkConnectivity,
+    describe: () => Omit<NetworkLink, "available">
+): NetworkLinks => ({
+    current: Effect.map(connectivity.online, (available) => [{ ...describe(), available }]),
+    changes: Stream.map(connectivity.changes, (available) => [{ ...describe(), available }]),
+});
 
 /**
- * Whether a source reached over `names` can be reached now: available while any of them is. A
- * source on the same device names no links and is always reachable. A link the platform does not
- * monitor is treated as available, so only a link known to be down holds a source back. Without
- * names, the source is reached over the internet.
+ * Whether a source on `networks` can be reached now: while a link reaching one of them is
+ * available. A source on the same device is on no network and is always reachable. A network no
+ * link reaches is treated as available (nothing monitors it), so only links known to be down hold
+ * a source back. Without `networks`, the source is on the internet.
  */
-export function linkConnectivity(
+export function networkConnectivity(
     links: NetworkLinks,
-    names: readonly string[] = [INTERNET_LINK]
+    networks: readonly string[] = [INTERNET]
 ): NetworkConnectivity {
-    const unique = [...new Set(names)];
-    const monitored = unique.flatMap((name) => (links[name] ? [links[name]] : []));
-    // Same device, or reachable over a link nothing monitors: never held back.
-    if (monitored.length === 0 || monitored.length < unique.length) return alwaysOnlineConnectivity;
-    if (monitored.length === 1) return monitored[0]!;
-    const online = Effect.map(
-        Effect.forEach(monitored, (link) => link.online),
-        (states) => states.some(Boolean)
-    );
+    if (networks.length === 0) return alwaysOnlineConnectivity;
+    const reachable = (current: readonly NetworkLink[]) =>
+        networks.some((network) => {
+            const reaching = current.filter((link) => link.networks.includes(network));
+            return reaching.length === 0 || reaching.some((link) => link.available);
+        });
     return {
-        online,
-        changes: Stream.mergeAll(
-            monitored.map((link) => link.changes),
-            { concurrency: "unbounded" }
-        ).pipe(
-            Stream.mapEffect(() => online),
-            Stream.changes
-        ),
+        online: Effect.map(links.current, reachable),
+        changes: links.changes.pipe(Stream.map(reachable), Stream.changes),
     };
 }

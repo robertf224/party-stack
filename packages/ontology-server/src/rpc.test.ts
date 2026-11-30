@@ -259,7 +259,7 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                 expect(status).toMatchObject([
                     {
                         key: "replica",
-                        value: { id: "replica", reachable: true, pendingActions: 0, blockedActions: 0 },
+                        value: { id: "replica", reachable: true },
                     },
                 ]);
                 allowed = false;

@@ -1,6 +1,7 @@
 "use client";
 import { OntologyContext } from "./context.js";
 export { useOntology } from "./context.js";
+export { useReplicaStatus } from "./replicaStatus.js";
 
 import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";

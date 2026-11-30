@@ -2,12 +2,12 @@ import * as IndexedDb from "@effect/platform-browser/IndexedDb";
 import { makeEncryptionKeyring } from "@party-stack/indexeddb-ontology-storage/encryption-keyring";
 import * as IndexedDbTables from "@party-stack/indexeddb-ontology-storage/tables";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore, INTERNET_LINK } from "@party-stack/runtime";
+import { makeMemoryEncryptionKeyring, MemoryBlobBytesStore } from "@party-stack/runtime";
 import { Runtime, RuntimeError, RuntimePartition, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { createWebBrowserAuthentication } from "./createWebBrowserAuthentication.js";
 import { createWebGeolocation } from "./createWebGeolocation.js";
-import { makeNavigatorNetworkConnectivity } from "./NavigatorNetworkConnectivity.js";
+import { makeNavigatorNetworkLinks } from "./NavigatorNetworkConnectivity.js";
 import { OPFSBlobBytesStore } from "./OPFSBlobBytesStore.js";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { RuntimeOptions, RuntimeAcquisitionError } from "@party-stack/runtime";
@@ -49,7 +49,7 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
             ),
         });
     const name = `party-stack:${JSON.stringify([owner, namespace])}`;
-    const connectivity = yield* makeNavigatorNetworkConnectivity();
+    const links = yield* makeNavigatorNetworkLinks();
     // Effect's layerWindow reads window; supplying the factory explicitly also works in workers.
     const indexedDb = Layer.sync(IndexedDb.IndexedDb)(() =>
         IndexedDb.make({ indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange })
@@ -80,7 +80,7 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
                   })
                 : Effect.succeed(undefined),
         },
-        links: { [INTERNET_LINK]: connectivity },
+        links,
         blobBytes,
         tables:
             customTables?.tables ??

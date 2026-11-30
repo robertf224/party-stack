@@ -159,9 +159,9 @@ export const makeOntologyRpcClient = makeTracedRpcClient(OntologyRpcs);
 
 export type { OntologyDescription } from "@party-stack/ontology-backend/description";
 export interface OntologyClientOptions {
-    /** @internal The network links the transport reaches the server over, for the client's
-     * backends (`OntologyBackendService.links`). A transport on the same device names none. */
-    readonly links?: readonly string[];
+    /** @internal The networks the transport reaches the server on, for the client's backends
+     * (`OntologyBackendService.networks`). A transport on the same device is on none. */
+    readonly networks?: readonly string[];
     /** Previously accepted, public source binding; never inferred from cached rows. */
     readonly description?: OntologyDescription;
     /** The definition `description` was accepted with. Required with `description`; otherwise
@@ -1172,13 +1172,13 @@ const openProtocolClient = Effect.fnUntraced(function* (
     const described = yield* makeDefinitionClient(client, description, ir, options);
     const systemBackend =
         description.system && !options?.resource
-            ? open(base, { resource: "system", links: options?.links }).pipe(
+            ? open(base, { resource: "system", networks: options?.networks }).pipe(
                   Effect.map((resource) => resource.backend)
               )
             : undefined;
     const metaBackend =
         description.meta && !options?.resource
-            ? open(base, { resource: "meta", links: options?.links }).pipe(
+            ? open(base, { resource: "meta", networks: options?.networks }).pipe(
                   Effect.map((resource) => resource.backend)
               )
             : undefined;
@@ -1199,7 +1199,7 @@ const openProtocolClient = Effect.fnUntraced(function* (
         context: description.context,
         backend: {
             ...makeRpcBackend(client, description, operations),
-            ...(options?.links && { links: options.links }),
+            ...(options?.networks && { networks: options.networks }),
         },
     };
     if (description.replication === "committed") return { ...common, replication: { kind: "committed" } };

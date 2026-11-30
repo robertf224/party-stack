@@ -333,7 +333,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         actions,
         outbox,
         pins: system.pins,
-        upstream: system.upstream,
+        system: system.system,
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
