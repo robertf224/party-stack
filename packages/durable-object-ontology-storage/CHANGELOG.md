@@ -1,5 +1,17 @@
 # @party-stack/durable-object-ontology-storage
 
+## 0.4.12
+
+### Patch Changes
+
+- Updated dependencies [a8e5856]
+    - @party-stack/ontology-spec@0.5.1
+    - @party-stack/ontology-storage@0.4.1
+    - @party-stack/ontology-backend@0.7.0
+    - @party-stack/ontology-server@0.14.0
+    - @party-stack/runtime@0.7.0
+    - @party-stack/sql-ontology-storage@0.3.3
+
 ## 0.4.11
 
 ### Patch Changes
