@@ -255,7 +255,7 @@ test("a failed rebase prediction keeps the action pending, its dependencies, and
                     "row1",
                     "row2",
                 ]);
-                yield* replica.remove("pending", { allowUnknownOutcome: true });
+                yield* replica.remove("pending");
                 expect(yield* replica.collectGarbage({ minUnusedAgeMs: 0 })).toBe(3);
             })
         )

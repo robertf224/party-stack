@@ -7,7 +7,7 @@ import { MemoryRuntime, RuntimePartition } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { makeBlobManagerFromStorage, type BlobManagerOptions } from "./manager.js";
-import { prepareActionParameters } from "./prepare.js";
+import { prepareActionParameters, uploadAllowanceMs } from "./prepare.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 const ir: OntologyIR = {
     types: [],
@@ -29,6 +29,35 @@ const ir: OntologyIR = {
     ],
     queryFunctionTypes: [],
 };
+
+describe("uploadAllowanceMs", () => {
+    it("adds time for staged bytes still to upload, and none once they have a remote ID", async () => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const manager = yield* makeBlobManager({
+                        remote: { read: () => Effect.die("Unexpected remote read") },
+                    });
+                    yield* manager.stage("photo", new Blob([new Uint8Array(2_000_000)]));
+                    const allowance = () =>
+                        uploadAllowanceMs({
+                            ir,
+                            actionTypeName: "uploadDocument",
+                            parameters: { file: { id: "photo" } },
+                            blobManager: manager,
+                        });
+                    // About 100 KB/s: 10 seconds per megabyte.
+                    expect(yield* allowance()).toBe(20_000);
+                    yield* manager.storage.bindRemoteId("photo", "uploaded-photo");
+                    expect(yield* allowance()).toBe(0);
+                })
+            ).pipe(
+                Effect.provide(MemoryRuntime.layer),
+                Effect.provideService(RuntimePartition, { owner: "test", namespace: "upload-allowance" })
+            )
+        );
+    });
+});
 
 describe("prepareActionParameters", () => {
     it.each(["NotFound", "Unavailable"] as const)(

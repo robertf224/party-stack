@@ -1,3 +1,4 @@
+import type { Effect } from "effect";
 export interface ActionWaitOptions {
     /** Accepted by the immediate parent, or committed upstream and reconciled locally. */
     readonly until?: "accepted" | "confirmed";
@@ -7,6 +8,15 @@ export interface ReplicaOutboxPolicy {
     readonly maxRetries?: number;
     /** Exponential retry delay, capped at 60 seconds. Defaults to 1 second. */
     readonly retryDelayMs?: number;
+    /** How long one attempt to send an action may take, attachment uploads included, in
+     * milliseconds. Defaults to 30 seconds; Infinity disables it. An action's own `timeoutMs`
+     * overrides it. A timeout has an unknown outcome and follows the retry and failure policies. */
+    readonly timeoutMs?: number;
+    /** @internal Extra time added to `timeoutMs` for an action without its own `timeoutMs`,
+     * such as for the attachment bytes it still has to upload. */
+    readonly timeoutAllowanceMs?: (
+        invocation: import("@party-stack/ontology-backend").ActionRequest
+    ) => Effect.Effect<number>;
     /** Abandon pending intent on terminal failure, including unknown remote outcomes. */
     readonly failureStrategy?: "pause" | "discard-all";
     /** See ReplicaConfiguration.outbox.prediction. */

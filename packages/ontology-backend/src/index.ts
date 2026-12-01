@@ -107,6 +107,9 @@ export interface ActionRequest {
     readonly attachmentUploads?: readonly AttachmentUpload[];
     /** Portable replay inputs, preserved across rebases, forwarding and authoritative execution. */
     readonly replay?: { readonly now: string; readonly seed: string };
+    /** How long one attempt to send this action may take, in milliseconds, overriding the
+     * outbox's `timeoutMs`. For actions known to take long, such as large uploads. */
+    readonly timeoutMs?: number;
 }
 export interface ActionReceipt {
     /** The submitted ActionRequest.id, also supplied as the application's idempotencyKey. */

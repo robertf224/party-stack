@@ -157,12 +157,8 @@ export function OutboxEntryCard({
     const [confirmation, setConfirmation] = useState<"retry" | "remove">();
     const busy = entry.status === "sending" || entry.status === "acknowledged";
     const choose = (action: "retry" | "remove") => {
-        if (
-            action === "retry"
-                ? entry.retryRequiresAcknowledgement
-                : entry.lastError?.actionOutcome === "unknown"
-        )
-            setConfirmation(action);
+        // The last send may have committed: retrying can run it twice, removing doesn't undo it.
+        if (entry.lastError?.actionOutcome === "unknown") setConfirmation(action);
         else void run(action);
     };
 
@@ -170,11 +166,8 @@ export function OutboxEntryCard({
         setPending(action);
         setActionError(undefined);
         try {
-            if (action === "retry") {
-                await outbox.retry(entry.id, { allowUnknownOutcome: confirmation === "retry" });
-            } else {
-                await outbox.remove(entry.id, { allowUnknownOutcome: confirmation === "remove" });
-            }
+            if (action === "retry") await outbox.retry(entry.id);
+            else await outbox.remove(entry.id);
         } catch (error) {
             setActionError(error instanceof Error ? error.message : String(error));
         } finally {

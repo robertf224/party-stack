@@ -192,8 +192,10 @@ test("ambiguous non-deduplicated actions survive restart without automatic dupli
                 const reopened = yield* makeReplica(options);
                 yield* reopened.syncOnce;
                 expect(dispatches).toBe(1);
-                expect(Result.isFailure(yield* Effect.result(reopened.retry("ambiguous")))).toBe(true);
-                expect(Result.isFailure(yield* Effect.result(reopened.remove("ambiguous")))).toBe(true);
+                // Nothing resends it on its own; the user can still remove it.
+                yield* reopened.remove("ambiguous");
+                expect(yield* reopened.pending).toEqual([]);
+                expect(dispatches).toBe(1);
             })
         )
     );

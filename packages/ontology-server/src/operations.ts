@@ -152,7 +152,6 @@ const HelperRpcs = RpcGroup.make(
                 operation: Schema.Literals(["remove", "retry", "edit"]),
                 id: Schema.NonEmptyString,
                 invocation: Schema.optional(ActionRequestSchema),
-                allowUnknownOutcome: Schema.optional(Schema.Boolean),
             })
         ),
         error: BackendError,
@@ -490,9 +489,8 @@ export const ontologyOperationHandlers = <R>(
                     if (!request.invocation || request.invocation.id !== request.id)
                         return yield* missing("edit invocation");
                     yield* outbox.edit(request.id, request.invocation);
-                } else if (request.operation === "remove")
-                    yield* outbox.remove(request.id, { allowUnknownOutcome: request.allowUnknownOutcome });
-                else yield* outbox.retry(request.id, { allowUnknownOutcome: request.allowUnknownOutcome });
+                } else if (request.operation === "remove") yield* outbox.remove(request.id);
+                else yield* outbox.retry(request.id);
             }),
         ReplicaStatus: (_, context) =>
             Stream.unwrap(
@@ -790,22 +788,8 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             client.ValidateAction({ name, parameters, knownParameters }).pipe(Effect.mapError(failure)),
         attachments,
         outbox: {
-            remove: (id, settings) =>
-                client
-                    .ControlOutbox({
-                        operation: "remove",
-                        id,
-                        allowUnknownOutcome: settings?.allowUnknownOutcome,
-                    })
-                    .pipe(Effect.mapError(failure)),
-            retry: (id, settings) =>
-                client
-                    .ControlOutbox({
-                        operation: "retry",
-                        id,
-                        allowUnknownOutcome: settings?.allowUnknownOutcome,
-                    })
-                    .pipe(Effect.mapError(failure)),
+            remove: (id) => client.ControlOutbox({ operation: "remove", id }).pipe(Effect.mapError(failure)),
+            retry: (id) => client.ControlOutbox({ operation: "retry", id }).pipe(Effect.mapError(failure)),
             edit: (id, invocation) =>
                 client.ControlOutbox({ operation: "edit", id, invocation }).pipe(Effect.mapError(failure)),
         },

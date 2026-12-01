@@ -20,6 +20,8 @@ export interface PendingAction {
     readonly state: "queued" | "sending" | "acknowledged" | "blocked";
     readonly optimistic: boolean;
     readonly attempts: number;
+    /** Earlier action stopping this queue. A selected view carries true when it omits that action. */
+    readonly blockedBy?: string | true;
     /** Total attempts at the last explicit retry; automatic retry budgets start here. */
     readonly retryFromAttempt?: number;
     readonly nextAttemptAt?: number;
@@ -102,14 +104,8 @@ export interface ClientSubmission {
 export interface OntologySource {
     readonly sourceId: string;
     readonly outbox?: {
-        readonly remove: (
-            id: string,
-            options?: { readonly allowUnknownOutcome?: boolean }
-        ) => Effect.Effect<void, BackendError>;
-        readonly retry: (
-            id: string,
-            options?: { readonly allowUnknownOutcome?: boolean }
-        ) => Effect.Effect<void, BackendError>;
+        readonly remove: (id: string) => Effect.Effect<void, BackendError>;
+        readonly retry: (id: string) => Effect.Effect<void, BackendError>;
         readonly edit: (id: string, request: ActionRequest) => Effect.Effect<void, BackendError>;
     };
     readonly supportsIdempotency: boolean;
@@ -176,6 +172,7 @@ export const ActionRequestSchema = Schema.Struct({
     name: Schema.NonEmptyString,
     parameters: ValueSchema,
     replay: Schema.optional(Schema.Struct({ now: Schema.String, seed: Schema.NonEmptyString })),
+    timeoutMs: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
 });
 export const PendingActionSchema = Schema.Struct({
     invocation: ActionRequestSchema,
@@ -185,6 +182,7 @@ export const PendingActionSchema = Schema.Struct({
     state: Schema.Literals(["queued", "sending", "acknowledged", "blocked"]),
     optimistic: Schema.Boolean,
     attempts: Counter,
+    blockedBy: Schema.optional(Schema.Union([Schema.NonEmptyString, Schema.Literal(true)])),
     retryFromAttempt: Schema.optional(Counter),
     nextAttemptAt: Schema.optional(Schema.Finite),
     failureMessage: Schema.optional(Schema.String),

@@ -474,8 +474,8 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             get: (id) => read((service) => service.outbox.get(id)),
             wait: (id, settings) => read((service) => service.outbox.wait(id, settings)),
             edit: (id, request) => write((service) => service.outbox.edit(id, request)),
-            retry: (id, settings) => write((service) => service.outbox.retry(id, settings)),
-            remove: (id, settings) => write((service) => service.outbox.remove(id, settings)),
+            retry: (id) => write((service) => service.outbox.retry(id)),
+            remove: (id) => write((service) => service.outbox.remove(id)),
         },
         status: {
             get: Effect.zipWith(
