@@ -1,5 +1,14 @@
 # @party-stack/ontology-storage
 
+## 0.4.2
+
+### Patch Changes
+
+- b2c7d07: SQLite storage reads several rows with one statement (`getMany`, and the rows a batched write replaces) instead of one statement per row. Each statement is a native call on mobile; installing a large Ontology's metadata made tens of thousands of single-row reads, now a few hundred.
+- 6bf1653: SQLite storage keeps one native index per index name, shared by every table with an index of that name, instead of one per table. Every table lives in the same SQLite table, and SQLite evaluates each of its indexes on every write and statement prepare, so writes slowed with the number of tables: a replica of a large Ontology (~1.2k object types, so ~2.5k indexes) spent ~15 ms per row write and seconds per startup. Storage written by an older version is migrated once when it opens. SQLite unique indexes are now enforced by the write path, which probes them before inserting as it already did before updating. PostgreSQL is unchanged.
+- Updated dependencies [3f602c2]
+    - @party-stack/ontology-spec@0.5.2
+
 ## 0.4.1
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @party-stack/ontology-replica
 
+## 0.8.1
+
+### Patch Changes
+
+- b1b788a: Replicas of large Ontologies do less work per write and per definition read:
+
+    - Rebasing predictions after a base write (every install, delivery and confirmation) clears only the overlays that may hold predictions, instead of every object type's (three statements each: ~3.6k for ~1.2k object types). The first rebase after opening still clears them all.
+    - A dynamic definition is no longer read and compiled a second time on open: installing its metadata advanced the replica's revision while it was being read, which looked like a change.
+
+- Updated dependencies [b2c7d07]
+- Updated dependencies [6bf1653]
+- Updated dependencies [3f602c2]
+    - @party-stack/ontology-storage@0.4.2
+    - @party-stack/ontology-spec@0.5.2
+    - @party-stack/connect@0.4.5
+    - @party-stack/ontology-backend@0.8.1
+    - @party-stack/runtime@0.7.1
+
 ## 0.8.0
 
 ### Minor Changes
