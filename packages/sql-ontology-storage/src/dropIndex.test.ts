@@ -1,6 +1,6 @@
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
-import { Table, field } from "@party-stack/ontology-storage/tables";
+import { Table, eq, field } from "@party-stack/ontology-storage/tables";
 import { Effect, type Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, test } from "vitest";
@@ -70,7 +70,10 @@ for (const [dialect, layer] of dialects)
                 yield* define(kept);
                 const keptIndexes = yield* native();
                 yield* define(reset);
-                expect((yield* native()).length).toBeGreaterThan(keptIndexes.length);
+                // SQLite shares one native index per index name across tables; PostgreSQL has one
+                // per table.
+                if (sqlite) expect(yield* native()).toEqual(keptIndexes);
+                else expect((yield* native()).length).toBeGreaterThan(keptIndexes.length);
 
                 yield* tables.transaction((tx) =>
                     Effect.gen(function* () {
@@ -94,6 +97,17 @@ for (const [dialect, layer] of dialects)
                 expect(yield* tables.insert(reset, "west", { code: "N1", region: "east", wings: [] })).toBe(
                     true
                 );
+                expect(yield* tables.query(reset, { where: eq(field("region"), "east") })).toHaveLength(3);
+
+                // Dropping the last table with an index of a name drops its native indexes.
+                yield* tables.transaction((tx) =>
+                    Effect.gen(function* () {
+                        for (const table of [kept, reset])
+                            for (const index of yield* tx.indexes(table))
+                                yield* tx.dropIndex(table, index.name);
+                    })
+                );
+                expect(yield* native()).toEqual([]);
             }).pipe(Effect.provide(layer()))
         );
     }, 30_000);

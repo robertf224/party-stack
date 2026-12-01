@@ -59,12 +59,22 @@ export interface DriverTransaction {
     ) => Effect.Effect<number, OntologyStorageError>;
     /** Native indexes are maintained from StoredRow.indexValues rather than entry writes. */
     readonly nativeIndexes?: boolean;
+    /** Whether native indexes enforce `unique` themselves (default true). When false, a write
+     * probes each unique index before it inserts, as it does before an update. */
+    readonly nativeUnique?: boolean;
     readonly clear: (table: string) => Effect.Effect<void, OntologyStorageError>;
     readonly get: (
         table: string,
         key: string,
         forUpdate?: boolean
     ) => Effect.Effect<StoredRow | undefined, OntologyStorageError>;
+    /** Several rows at once, in the order of `keys` (undefined where absent). Optional: without
+     * it, each key is read with `get`. A driver whose every statement crosses a native bridge
+     * reads a batch in one. */
+    readonly getMany?: (
+        table: string,
+        keys: readonly string[]
+    ) => Effect.Effect<readonly (StoredRow | undefined)[], OntologyStorageError>;
     /** Exact encoded primary keys in ascending order. Optional for custom drivers;
      * the shared boundary falls back to the ordinary unfiltered query path. */
     readonly keys?: (

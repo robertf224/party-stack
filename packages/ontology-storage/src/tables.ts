@@ -315,11 +315,15 @@ function transaction(
         }
         return indexes.filter((index) => index.name !== schemaIndex);
     });
+    const readMany = (table: string, codes: readonly string[]) =>
+        raw.getMany
+            ? raw.getMany(table, codes)
+            : Effect.forEach(codes, (code) => raw.get(table, code), { concurrency: 128 });
     const getMany = Effect.fnUntraced(function* <A>(table: Table<A>, keys: readonly Key[]) {
         if (!keys.length) return [];
         const codes = yield* attempt("key", () => keys.map(keyCode));
         yield* definitions(table);
-        const rows = yield* Effect.forEach(codes, (code) => raw.get(table.name, code), { concurrency: 128 });
+        const rows = yield* readMany(table.name, codes);
         return yield* codec("decode", () =>
             rows.flatMap((row, i) => (row ? [{ key: keys[i]!, value: table.decode(row.data) }] : []))
         );
@@ -593,25 +597,27 @@ function transaction(
         key: Key,
         value: A,
         insertOnly: boolean,
-        prepared?: PreparedWrite<A>
+        prepared?: PreparedWrite<A>,
+        /** The stored row, when the caller already read it in this transaction. */
+        known?: { readonly previous: StoredRow | undefined }
     ) {
         const plan = prepared ?? (yield* prepareWrite(table, key, value));
         const { code, data, canonical, indexes } = plan;
         if (insertOnly && !raw.insert && (yield* raw.get(table.name, code))) return false;
         // Validate every entry before mutating, even when the caller catches
         // a uniqueness/codec error and continues the surrounding transaction.
-        const nativeInsert = insertOnly && raw.insert && raw.nativeIndexes;
+        // Native unique indexes reject a conflicting insert themselves; without them, probe first.
+        const nativeUnique = raw.nativeIndexes && raw.nativeUnique !== false;
+        const nativeInsert = insertOnly && raw.insert && nativeUnique;
         const previous =
             !insertOnly &&
             ((!raw.nativeIndexes && indexes.length > 0) || indexes.some((index) => index.unique))
-                ? yield* raw.get(table.name, code)
+                ? known
+                    ? known.previous
+                    : yield* raw.get(table.name, code)
                 : undefined;
         const nativeNew =
-            !insertOnly &&
-            !previous &&
-            raw.insert &&
-            raw.nativeIndexes &&
-            indexes.some((index) => index.unique);
+            !insertOnly && !previous && raw.insert && nativeUnique && indexes.some((index) => index.unique);
         const preparedEntries = yield* prepareEntries(table, plan, previous, !!nativeInsert, !!nativeNew);
         const { entries } = preparedEntries;
         if (raw.nativeIndexes) {
@@ -800,6 +806,19 @@ function transaction(
                               )
                             : undefined;
                     const concurrency = prepared || (independentKeys && !unique) ? 128 : 1;
+                    // Native writes go one at a time and read each row they replace for its
+                    // unique values. With distinct keys no write changes another's previous row,
+                    // so read them all at once.
+                    const previousRows =
+                        raw.nativeIndexes &&
+                        unique &&
+                        raw.getMany &&
+                        new Set(plans.map((plan) => plan.code)).size === plans.length
+                            ? yield* raw.getMany(
+                                  table.name,
+                                  plans.map((plan) => plan.code)
+                              )
+                            : undefined;
                     yield* bulkAttributes(diagnostic, {
                         indexes: plans[0]?.indexes.length ?? 0,
                         concurrency,
@@ -825,7 +844,14 @@ function transaction(
                         (plan, i) => {
                             const write = prepared
                                 ? writePortable(table, plan, prepared[i]!.previous, prepared[i]!.entries)
-                                : writeRow(table, rows[i]!.key, rows[i]!.value, false, plan);
+                                : writeRow(
+                                      table,
+                                      rows[i]!.key,
+                                      rows[i]!.value,
+                                      false,
+                                      plan,
+                                      previousRows && { previous: previousRows[i] }
+                                  );
                             return !diagnostic
                                 ? write
                                 : Effect.suspend(() => {

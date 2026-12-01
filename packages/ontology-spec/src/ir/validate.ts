@@ -9,7 +9,6 @@ import type {
     ActionParameterDef,
     ActionTypeDef,
     Expression,
-    LinkTypeDef,
     ObjectTypeDef,
     OntologyIR,
     PropertyAssignment,
@@ -311,29 +310,37 @@ function resolveFieldType(
     }
 }
 
+/** What every action expression in one Ontology is checked against, built once per validation:
+ * building it per expression made validating a large Ontology quadratic. */
+interface ActionScope {
+    readonly valueTypes: ReadonlyMap<string, TypeDef>;
+    readonly objectTypes: ReadonlyMap<string, ObjectTypeDef>;
+    readonly valueTypeNames: Set<string>;
+    readonly objectTypeNames: Set<string>;
+    readonly contextType: TypeDef | undefined;
+    /** The definitions expressions read, in the shape query analysis takes. */
+    readonly ir: OntologyIR;
+}
+
 /** Actions and queries share one expression checker. Only execution-context
  * capabilities differ; provider compilation has its own target limitations. */
 function analyzeActionExpression(
     expression: Expression,
     parameters: ReadonlyMap<string, ActionParameterDef>,
-    valueTypes: ReadonlyMap<string, TypeDef>,
-    objectTypes: ReadonlyMap<string, ObjectTypeDef>,
-    linkTypes: readonly LinkTypeDef[],
-    contextType: TypeDef | undefined
+    scope: ActionScope
 ) {
     const analysis = analyzeQueryDocument(
-        {
-            types: [...valueTypes].map(([name, type]) => ({ name, type })),
-            objectTypes: [...objectTypes.values()],
-            linkTypes: [...linkTypes],
-            actionTypes: [],
-            queryFunctionTypes: [],
-            context: contextType ? { type: contextType } : undefined,
-        },
+        scope.ir,
         {
             select: [{ kind: "field", value: { name: "expression", expression } }],
         },
-        { inputs: [...parameters.values()], execution: "action", untypedContext: !contextType }
+        {
+            inputs: [...parameters.values()],
+            execution: "action",
+            untypedContext: !scope.contextType,
+            // The analyzed object types are `[...objectTypes.values()]`, so the map finds the same ones.
+            objectTypes: scope.objectTypes,
+        }
     );
     return { type: analysis.expressionTypes.get(expression), issues: analysis.issues };
 }
@@ -448,11 +455,9 @@ function validateActionPropertyAssignment(
     target: ObjectTypeDef,
     parameters: ReadonlyMap<string, ActionParameterDef>,
     path: (string | number)[],
-    valueTypes: ReadonlyMap<string, TypeDef>,
-    objectTypes: ReadonlyMap<string, ObjectTypeDef>,
-    linkTypes: readonly LinkTypeDef[],
-    contextType: TypeDef | undefined
+    scope: ActionScope
 ): ValidationIssue[] {
+    const { valueTypes, objectTypes } = scope;
     if (assignment.property.length === 0) {
         return [
             { message: "Action property assignments must specify a property.", path: [...path, "property"] },
@@ -471,14 +476,7 @@ function validateActionPropertyAssignment(
     }
 
     const resolved = resolveFieldType(property.type, rest, valueTypes);
-    const analysis = analyzeActionExpression(
-        assignment.value,
-        parameters,
-        valueTypes,
-        objectTypes,
-        linkTypes,
-        contextType
-    );
+    const analysis = analyzeActionExpression(assignment.value, parameters, scope);
     const errors: ValidationIssue[] = analysis.issues.map((issue) => ({
         ...issue,
         path: [...path, "value", ...(issue.path?.slice(4) ?? [])],
@@ -524,11 +522,9 @@ function describeType(type: TypeDef): string {
 function validateAction(
     action: ActionTypeDef,
     path: (string | number)[],
-    valueTypes: ReadonlyMap<string, TypeDef>,
-    objectTypes: ReadonlyMap<string, ObjectTypeDef>,
-    linkTypes: readonly LinkTypeDef[],
-    contextType: TypeDef | undefined
+    scope: ActionScope
 ): ValidationIssue[] {
+    const { valueTypes, objectTypes } = scope;
     const errors: ValidationIssue[] = [];
     const parameters = new Map(action.parameters.map((parameter) => [parameter.name, parameter]));
     const seenParameters = new Set<string>();
@@ -549,20 +545,13 @@ function validateAction(
             ...validateTypeDef(
                 parameter.type,
                 [...parameterPath, "type"],
-                new Set(valueTypes.keys()),
-                new Set(objectTypes.keys())
+                scope.valueTypeNames,
+                scope.objectTypeNames
             )
         );
 
         if (parameter.defaultValue) {
-            const analysis = analyzeActionExpression(
-                parameter.defaultValue,
-                parameters,
-                valueTypes,
-                objectTypes,
-                linkTypes,
-                contextType
-            );
+            const analysis = analyzeActionExpression(parameter.defaultValue, parameters, scope);
             errors.push(
                 ...analysis.issues.map((issue) => ({
                     ...issue,
@@ -601,10 +590,7 @@ function validateAction(
                             objectType,
                             parameters,
                             [...stepPath, "value", "values", valueIndex],
-                            valueTypes,
-                            objectTypes,
-                            linkTypes,
-                            contextType
+                            scope
                         )
                     );
                 }
@@ -629,10 +615,7 @@ function validateAction(
                             target.objectType,
                             parameters,
                             [...stepPath, "value", "values", valueIndex],
-                            valueTypes,
-                            objectTypes,
-                            linkTypes,
-                            contextType
+                            scope
                         )
                     );
                 }
@@ -728,6 +711,25 @@ export function validate(ontology: OntologyIR): ValidationResult {
 
     const valueTypes = new Map(ontology.types.map((type) => [type.name, type.type]));
     const objectTypes = new Map(ontology.objectTypes.map((objectType) => [objectType.name, objectType]));
+    // The first object type of each name, as a link's source.
+    const sourceTypes = new Map<string, ObjectTypeDef>();
+    for (const objectType of ontology.objectTypes)
+        if (!sourceTypes.has(objectType.name)) sourceTypes.set(objectType.name, objectType);
+    const actionScope: ActionScope = {
+        valueTypes,
+        objectTypes,
+        valueTypeNames,
+        objectTypeNames,
+        contextType: ontology.context?.type,
+        ir: {
+            types: [...valueTypes].map(([name, type]) => ({ name, type })),
+            objectTypes: [...objectTypes.values()],
+            linkTypes: [...ontology.linkTypes],
+            actionTypes: [],
+            queryFunctionTypes: [],
+            context: ontology.context?.type ? { type: ontology.context.type } : undefined,
+        },
+    };
 
     if (ontology.context?.type) {
         errors.push(
@@ -808,7 +810,7 @@ export function validate(ontology: OntologyIR): ValidationResult {
         }
 
         const foreignKeyRoot = lt.foreignKey.split(".")[0]!;
-        const sourceType = ontology.objectTypes.find((candidate) => candidate.name === lt.source.objectType);
+        const sourceType = sourceTypes.get(lt.source.objectType);
         const sourceHasFk =
             sourceType?.properties.some((property) => property.name === foreignKeyRoot) ?? false;
         if (sourceType && !sourceHasFk) {
@@ -836,21 +838,12 @@ export function validate(ontology: OntologyIR): ValidationResult {
                 ...validateTypeDef(
                     action.returnType,
                     [...actionPath, "returnType"],
-                    new Set(valueTypes.keys()),
-                    new Set(objectTypes.keys())
+                    valueTypeNames,
+                    objectTypeNames
                 )
             );
 
-        errors.push(
-            ...validateAction(
-                action,
-                actionPath,
-                valueTypes,
-                objectTypes,
-                ontology.linkTypes,
-                ontology.context?.type
-            )
-        );
+        errors.push(...validateAction(action, actionPath, actionScope));
     }
 
     const queryFunctionTypeNames = new Set<string>();

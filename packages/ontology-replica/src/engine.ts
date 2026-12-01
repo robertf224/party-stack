@@ -675,6 +675,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 }),
                             });
                         const tracked = trackVisible(primaryKeyQueries(tx, primaryKeys), views);
+                        const hooks: Array<() => void> = [];
+                        commitHooks.set(tracked.tx, hooks);
                         const result = yield* body(tracked.tx);
                         const delta = yield* tracked.finish;
                         const head = yield* tx.get(stateHead, "head");
@@ -696,10 +698,17 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         return {
                             result,
                             commit: changed ? { ...delta, previous, revision: visibleRevision } : undefined,
+                            hooks,
                         };
                     })
                 )
                 .pipe(
+                    // Only the attempt that committed: a retried transaction runs its body again.
+                    Effect.tap(({ hooks }) =>
+                        Effect.sync(() => {
+                            for (const hook of hooks) hook();
+                        })
+                    ),
                     Effect.tap(({ commit }) =>
                         commit
                             ? PubSub.publish(visibleEvents, commit).pipe(
@@ -769,6 +778,23 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             : undefined;
         views.set(type.name, overlay(base, { name: name(`overlay:${type.name}`), inherited }));
     }
+    // Object types whose overlay may hold predictions, so a rebase clears only those instead of
+    // every type's (three statements each, after every base write). A prediction adds its type
+    // before it is written; a rebase removes a type only once its transaction has committed the
+    // cleared overlay and nothing has written that overlay since. Unknown at startup, where the
+    // first rebase clears them all.
+    const overlaysInUse = new Set(views.keys());
+    const overlayWrites = new Map<string, number>();
+    const notePrediction = (type: string) => {
+        overlaysInUse.add(type);
+        overlayWrites.set(type, (overlayWrites.get(type) ?? 0) + 1);
+    };
+    // Run once a transaction this engine opened has committed; see `tables.transaction`. A
+    // transaction opened elsewhere (a delivery receiver's) runs none, which only keeps types.
+    const commitHooks = new WeakMap<object, Array<() => void>>();
+    const afterCommit = (tx: object, hook: () => void) => {
+        commitHooks.get(tx)?.push(hook);
+    };
     const attachmentTypes = objectTypesWithAttachments(options.ir);
     const blobGroup = (type: string, kind: "base" | "overlay") =>
         JSON.stringify(["replica-row", options.namespace, kind, type]);
@@ -1502,6 +1528,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         if (entry.optimistic)
             for (const write of staged.values()) {
                 const v = views.get(write.type)!;
+                notePrediction(write.type);
                 yield* retainRowBlobs(tx, write.type, write.key, write.value, "overlay");
                 if (write.value === undefined) yield* deleteVisible(tx, v, write.key);
                 else yield* putVisible(tx, v, write.key, write.value);
@@ -1607,10 +1634,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         ).pipe(Effect.andThen(wakeState));
     });
     const rebase = Effect.fn("Replica.rebase")(function* (tx: Transaction) {
-        for (const [type, v] of views) {
+        const cleared = [...overlaysInUse];
+        yield* Effect.annotateCurrentSpan({ overlays: cleared.length });
+        for (const type of cleared) {
             yield* clearRowBlobs(tx, type, "overlay");
-            yield* tx.clear(v.overrides);
+            yield* tx.clear(views.get(type)!.overrides);
         }
+        // A type stays if anything (this rebase's replays included) wrote its overlay after the clear.
+        const writes = new Map(cleared.map((type) => [type, overlayWrites.get(type) ?? 0]));
+        afterCommit(tx, () => {
+            for (const type of cleared)
+                if ((overlayWrites.get(type) ?? 0) === writes.get(type)) overlaysInUse.delete(type);
+        });
         let blocked = false;
         for (const entry of yield* pendingIn(tx)) {
             if (blocked || entry.state === "blocked") {
