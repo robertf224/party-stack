@@ -43,11 +43,16 @@ import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
 import { Effect, Exit, Layer, Option, Scope, Tracer } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { makeLiveOntology } from "../lib/live/LiveOntology.js";
-import { localClient } from "../lib/local.js";
 import { describeOntology, syntheticOntology } from "./syntheticOntology.ts";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
+
+// This package's own modules run from its build; checks run before it, so take their types from
+// the sources and load the built modules by path.
+const built = <A>(path: string) => import(new URL(`../lib/${path}`, import.meta.url).href) as Promise<A>;
+const { makeLiveOntology } =
+    await built<typeof import("../src/live/LiveOntology.js")>("live/LiveOntology.js");
+const { localClient } = await built<typeof import("../src/local.js")>("local.js");
 
 const { values: args } = parseArgs({
     options: {
