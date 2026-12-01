@@ -1,5 +1,26 @@
 # @party-stack/ontology-replica
 
+## 0.8.0
+
+### Minor Changes
+
+- a487c50: An action can set its own timeout with `timeoutMs`, overriding the outbox's `outbox.timeoutMs`, for actions known to take long. Pass it in `outbox.enqueue` requests or as an action option. It is saved with the action, so it survives restarts and travels to the parent replica that sends it. Without one, the default grows by about 10 seconds per megabyte of attachment bytes the action still has to upload.
+
+    `outbox.remove` and `outbox.retry` no longer take `allowUnknownOutcome`. An action whose last send may have committed can now be retried or removed directly; only an action being sent or awaiting confirmation is refused. Removing one rereads what it could have changed. An app can tell the case from `lastError.actionOutcome === "unknown"` and confirm with the user first. `OntologyOutboxEntry.retryRequiresAcknowledgement` is removed.
+
+    A child replica now sends newly staged attachment bytes to its parent before its first submit, instead of submitting, being turned away for missing bytes, and sending them then. Bytes already handed over are not resent on forwarding retries. If the parent no longer has them, the child still sends them again.
+
+### Patch Changes
+
+- 42fe34d: Waiting for an action behind a blocked outbox entry now returns a `Conflict`. The action stays queued and can still complete after the blocker is resolved. `BackendError.blockedBy` identifies the blocking action when it is visible to the caller. Child replicas also receive the conflict when their selected view omits the blocker.
+
+    Sending an action now times out after 30 seconds by default, attachment uploads included. Configure the default with `outbox.timeoutMs`, or set it to `Infinity` to disable it. A timeout reports an unknown outcome. Only backends that support idempotent retries can retry it automatically. Once retries stop, the configured outbox failure strategy applies.
+
+- Updated dependencies [42fe34d]
+- Updated dependencies [a487c50]
+    - @party-stack/ontology-backend@0.8.0
+    - @party-stack/connect@0.4.4
+
 ## 0.7.0
 
 ### Minor Changes

@@ -1,5 +1,15 @@
 # @party-stack/foundry-ontology
 
+## 0.21.10
+
+### Patch Changes
+
+- Updated dependencies [42fe34d]
+- Updated dependencies [a487c50]
+    - @party-stack/ontology-backend@0.8.0
+    - @party-stack/ontology@0.26.0
+    - @party-stack/connect@0.4.4
+
 ## 0.21.9
 
 ### Patch Changes
