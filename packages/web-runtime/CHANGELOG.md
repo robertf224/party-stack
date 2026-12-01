@@ -1,5 +1,15 @@
 # @party-stack/web-runtime
 
+## 0.6.1
+
+### Patch Changes
+
+- Updated dependencies [b2c7d07]
+- Updated dependencies [6bf1653]
+    - @party-stack/ontology-storage@0.4.2
+    - @party-stack/indexeddb-ontology-storage@0.2.7
+    - @party-stack/runtime@0.7.1
+
 ## 0.6.0
 
 ### Minor Changes
