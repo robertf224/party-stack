@@ -33,6 +33,7 @@ import {
 import { executeQuery } from "./query/execute.js";
 import { FieldSchema, IndexSchema } from "./query/schema.js";
 import { StoredIndexSchema } from "./storage/schema.js";
+import { utf8Bytes } from "./storage/values.js";
 import { CurrentTransactions, provideTransaction, TransactionIdentity } from "./transactionContext.js";
 import type { Driver, DriverTransaction, Entry, StoredIndex, StoredRow } from "./driver/index.js";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
@@ -86,6 +87,12 @@ export interface ReadTransaction {
     ) => Effect.Effect<Row<A>[] | undefined, OntologyStorageError>;
     /** The table's current index definitions, as passed to `ensureIndex`, in no particular order. */
     readonly indexes: <A>(table: ReadTable<A>) => Effect.Effect<Index[], OntologyStorageError>;
+    /** UTF-8 bytes of each table's rows as stored, keyed by table name (0 for an empty table).
+     * Rows are sized where they are stored, never decoded, so this costs far less than reading
+     * them; native drivers sum in the store. For usage inspection and cache budgets. */
+    readonly storedBytes: (
+        tables: readonly ReadTable<unknown>[]
+    ) => Effect.Effect<Record<string, number>, OntologyStorageError>;
 }
 export interface Transaction extends ReadTransaction {
     /** Request write intent before reading to avoid shared-lock upgrade deadlocks. */
@@ -975,6 +982,21 @@ function transaction(
                 ({ table: _table, version: _version, ...index }): Index => index
             );
         }),
+        storedBytes: Effect.fnUntraced(function* (tables: readonly ReadTable<unknown>[]) {
+            const names = [...new Set(tables.map((table) => table.name))];
+            const measured = raw.dataBytes
+                ? yield* raw.dataBytes(names)
+                : Object.fromEntries(
+                      yield* Effect.forEach(names, (name) =>
+                          Stream.runFold(
+                              raw.scanRows(name),
+                              () => 0,
+                              (total, row) => total + utf8Bytes(row.data)
+                          ).pipe(Effect.map((total) => [name, total] as const))
+                      )
+                  );
+            return Object.fromEntries(names.map((name) => [name, measured[name] ?? 0]));
+        }),
     };
     function guardedQuery(
         document: QueryDocument,
@@ -1009,6 +1031,7 @@ function transaction(
         ensureIndex: (table, index) => guarded(api.ensureIndex(table, index)),
         dropIndex: (table, name) => guarded(api.dropIndex(table, name)),
         indexes: (table) => guarded(api.indexes(table)),
+        storedBytes: (tables) => guarded(api.storedBytes(tables)),
     };
 }
 export function makeTables(driver: Driver): TablesService {
@@ -1078,5 +1101,6 @@ export function makeTables(driver: Driver): TablesService {
         ensureIndex: (table, index) => operation("readwrite", (tx) => tx.ensureIndex(table, index)),
         dropIndex: (table, name) => operation("readwrite", (tx) => tx.dropIndex(table, name)),
         indexes: (table) => operation("readonly", (tx) => tx.indexes(table)),
+        storedBytes: (tables) => operation("readonly", (tx) => tx.storedBytes(tables)),
     };
 }

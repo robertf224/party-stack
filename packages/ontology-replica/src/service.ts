@@ -14,6 +14,7 @@ import { kernel, upstream } from "./internal.js";
 import { makePinManager } from "./pinManager.js";
 import { replicaStatusRecord } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
+import { makeSampler } from "./status.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -41,6 +42,9 @@ import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { NetworkConnectivity, ResourceCapacity } from "@party-stack/runtime";
+
+/** How often a status stream measures cache usage and capacity, at most. */
+const USAGE_SAMPLE_INTERVAL_MS = 2_000;
 
 /** A fixed definition. The replica opens under it, and a stored cache written under a different
  * contract is handled by `onDefinitionChange`. */
@@ -229,7 +233,11 @@ export interface ReplicaService extends ReplicaReads {
     };
     readonly outbox: ReplicaOutbox;
     readonly status: {
+        /** The status now, with its cache usage and capacity measured for this read. */
         readonly get: Effect.Effect<ReplicaStatus, BackendError>;
+        /** The status after every change. Its cache usage and capacity are sampled: measured at
+         * most every couple of seconds, with a final emission once activity stops, so following
+         * the status stays cheap however much is cached. */
         readonly changes: Stream.Stream<ReplicaStatus, BackendError>;
     };
     /** Explicit bounded checkpoint, including existing pending actions in one-shot mode. */
@@ -513,7 +521,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     // reconciling downloads alone does not need it, and each write wakes the reconciler.
     const statusWriter = yield* Effect.cached(
         Effect.flatMap(pinManager, (manager) =>
-            Stream.runForEach(Stream.concat(Stream.make(undefined), engine.statuses), () =>
+            Stream.runForEach(engine.statusChanges, () =>
                 engine.status.pipe(
                     Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
                     Effect.catchCause((cause) => Effect.logWarning("Could not save replica status", cause))
@@ -539,20 +547,21 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         )
     )
         yield* pinManager;
-    const status = Effect.gen(function* () {
-        const current = yield* engine.status;
+    // What the replica stores and has room for. Measuring reads sizes from storage and asks the
+    // platform, so only a caller that shows these pays for them: the engine's own status, which
+    // the `Replica` row above is written from on every change, has none of it.
+    const usage = Effect.gen(function* () {
         const memory = options.capacity && (yield* Effect.result(options.capacity.memory));
         const storage = options.capacity && (yield* Effect.result(options.capacity.storage));
         return {
-            ...current,
             capacity: options.capacity && {
                 memory: memory?._tag === "Success" ? memory.success : undefined,
                 storage: storage?._tag === "Success" ? storage.success : undefined,
                 memoryError: memory?._tag === "Failure" ? "Memory estimate unavailable." : undefined,
                 storageError: storage?._tag === "Failure" ? "Storage estimate unavailable." : undefined,
             },
-            cache: current.cache && {
-                ...current.cache,
+            cache: {
+                objects: yield* engine.cacheUsage,
                 attachments: options.blobs && {
                     bytes: yield* options.blobs.usage.pipe(
                         Effect.mapError((cause) => classifyBackendFailure("replica.cache", cause))
@@ -571,7 +580,19 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 },
             },
         };
-    }).pipe(Effect.withSpan("Replica.status"));
+    }).pipe(Effect.withSpan("Replica.usage"));
+    // A status stream emits on every change; it samples usage rather than measuring each time.
+    const sampledUsage = yield* makeSampler({
+        measure: usage,
+        revision: engine.statusRevision,
+        minIntervalMs: USAGE_SAMPLE_INTERVAL_MS,
+        refresh: engine.statusChanged,
+    });
+    const status = (measured: typeof usage) =>
+        Effect.gen(function* () {
+            const current = yield* engine.status;
+            return { ...current, ...(yield* measured) };
+        }).pipe(Effect.withSpan("Replica.status"));
     const compile = (subset: ObjectSubset) => compileObjectSubset(options.ir, subset, options.context);
     const reads = (confirmed: boolean): ReplicaReads => ({
         get: (type, key) => (confirmed ? engine.confirmed : engine).get(type, key),
@@ -768,8 +789,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 ),
         },
         status: {
-            get: status,
-            changes: engine.statuses.pipe(Stream.mapEffect(() => status)),
+            get: status(usage),
+            changes: engine.statusChanges.pipe(Stream.mapEffect(() => status(sampledUsage))),
         },
         syncOnce: checkpoint,
         revalidate: Effect.andThen(engine.markDemandedStale, checkpoint),

@@ -402,6 +402,28 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                     ).pipe(Effect.map((result) => result.map((row) => row.row_key)))
                                 )
                             ),
+                        // One aggregate per batch of tables, summed by the database. A statistic:
+                        // it takes no coordination locks.
+                        dataBytes: (tables) =>
+                            check(
+                                Effect.gen(function* () {
+                                    const result: Record<string, number> = {};
+                                    const bytes = sql.literal(
+                                        dialect === "pg"
+                                            ? "sum(octet_length(data))"
+                                            : "sum(length(CAST(data AS BLOB)))"
+                                    );
+                                    for (let offset = 0; offset < tables.length; offset += 400)
+                                        for (const row of yield* run(
+                                            sql<{
+                                                table_name: string;
+                                                bytes: number | string | null;
+                                            }>`SELECT table_name, ${bytes} AS bytes FROM ${sql(rows)} WHERE table_name IN ${sql.in(tables.slice(offset, offset + 400))} GROUP BY table_name`
+                                        ))
+                                            result[row.table_name] = Number(row.bytes ?? 0);
+                                    return result;
+                                })
+                            ),
                         rows: (table) =>
                             check(
                                 coordinate(

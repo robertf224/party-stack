@@ -81,6 +81,13 @@ export interface DriverTransaction {
         table: string,
         options: { readonly after?: string; readonly limit?: number }
     ) => Effect.Effect<readonly string[], OntologyStorageError>;
+    /** Total UTF-8 bytes of the stored `data` of each named table's rows, keyed by table name; a
+     * table without rows may be omitted. A statistic, not a transactional read: it needs no
+     * coordination. Optional: without it, the shared boundary reads each table's stored rows and
+     * sizes them, still without decoding. A driver computes it where the data lives. */
+    readonly dataBytes?: (
+        tables: readonly string[]
+    ) => Effect.Effect<Readonly<Record<string, number>>, OntologyStorageError>;
     readonly rows: (table: string) => Effect.Effect<readonly StoredRow[], OntologyStorageError>;
     /** Bounded batches/iteration within the active transaction; do not buffer the whole table. */
     readonly scanRows: (table: string) => Stream.Stream<StoredRow, OntologyStorageError>;

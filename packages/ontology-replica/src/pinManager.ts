@@ -215,14 +215,29 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
         remove: (id) => update({ remove: [id] }),
         clear: (name) => update({ clearName: name }),
     };
+    // The row as last saved or found. Only this function writes it, and the status is recomputed
+    // on every change of the replica, so an unchanged record skips storage altogether.
+    let saved: ReplicaStatusRecord | undefined;
     /** Save the replica's status row when it changed. */
     const writeStatus = (record: ReplicaStatusRecord) =>
-        backend.storage.transaction((tx) =>
-            Effect.gen(function* () {
-                const current = yield* tx.get("Replica", REPLICA_STATUS_ID);
-                if (current && equalValues(current, record)) return;
-                yield* tx.put("Replica", record as never);
-            })
+        Effect.suspend(() =>
+            saved && equalValues(saved, record)
+                ? Effect.void
+                : backend.storage
+                      .transaction((tx) =>
+                          Effect.gen(function* () {
+                              const current = yield* tx.get("Replica", REPLICA_STATUS_ID);
+                              if (current && equalValues(current, record)) return;
+                              yield* tx.put("Replica", record as never);
+                          })
+                      )
+                      .pipe(
+                          Effect.tap(() =>
+                              Effect.sync(() => {
+                                  saved = record;
+                              })
+                          )
+                      )
         );
     return {
         ...pins,

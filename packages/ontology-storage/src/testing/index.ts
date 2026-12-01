@@ -687,6 +687,43 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
         (yield* tables.get(counter, "key")) === 12,
         "Concurrent transactions serialize without lost updates"
     );
+    // Stored sizes are the UTF-8 length of each row's encoding, summed without decoding a row.
+    const sized = Table.make<string>({ name: "stored-bytes" });
+    const unsized = Table.make<string>({ name: "stored-bytes-empty" });
+    const texts = ["", "ascii", "é", "💛", "\0", "x".repeat(5000), ...Array.from({ length: 300 }, String)];
+    const utf8 = new TextEncoder();
+    const expectedBytes = (values: readonly string[]) =>
+        values.reduce((total, value) => total + utf8.encode(sized.encode(value)).byteLength, 0);
+    yield* tables.putMany(
+        sized,
+        texts.map((value, key) => ({ key, value }))
+    );
+    const undecodable: typeof sized = {
+        ...sized,
+        decode: () => {
+            throw new Error("Sizing must not decode rows.");
+        },
+    };
+    const storedBytes = yield* tables.storedBytes([undecodable, unsized, undecodable]);
+    assert(
+        storedBytes[sized.name] === expectedBytes(texts) && storedBytes[unsized.name] === 0,
+        "Stored sizes count encoded UTF-8 bytes per table, and zero for an empty table"
+    );
+    yield* tables.transaction((tx) =>
+        Effect.gen(function* () {
+            yield* tx.delete(sized, 5);
+            yield* tx.put(sized, 3, "💛💛");
+            const remaining = texts
+                .filter((_, key) => key !== 5)
+                .map((value, key) => (key === 3 ? "💛💛" : value));
+            assert(
+                (yield* tx.storedBytes([sized]))[sized.name] === expectedBytes(remaining),
+                "Stored sizes include the transaction's own replacements and deletions"
+            );
+            yield* tx.clear(sized);
+            assert((yield* tx.storedBytes([sized]))[sized.name] === 0, "A cleared table stores nothing");
+        })
+    );
     yield* runIndexRemovalContract(tables);
 });
 

@@ -101,17 +101,15 @@ const properties: PropertyDef[] = [
 /** An edit form: the task, then one parameter per property, each defaulting to the task's value. */
 const parameters: ParameterDef[] = [
     { name: "task", displayName: "Task", type: o.objectReference({ objectType: "Task" }) },
-    ...properties.slice(1).map(
-        (property): ParameterDef => ({
-            name: property.name,
-            displayName: property.displayName,
-            type: property.type,
-            defaultValue: o.Expression.getAt({
-                source: o.Expression.lookup({ reference: o.Expression.inputReference({ name: "task" }) }),
-                path: [property.name],
-            }),
-        })
-    ),
+    ...properties.slice(1).map((property): ParameterDef => ({
+        name: property.name,
+        displayName: property.displayName,
+        type: property.type,
+        defaultValue: o.Expression.getAt({
+            source: o.Expression.lookup({ reference: o.Expression.inputReference({ name: "task" }) }),
+            path: [property.name],
+        }),
+    })),
 ];
 const ir: OntologyIR = {
     types: [],

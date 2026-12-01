@@ -162,3 +162,7 @@ export function decodeValue(encoded: string): unknown {
     };
     return decode((stored as { value: unknown }).value);
 }
+
+const utf8 = new TextEncoder();
+/** UTF-8 byte length of stored text. */
+export const utf8Bytes = (text: string): number => utf8.encode(text).byteLength;

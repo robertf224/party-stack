@@ -3,6 +3,7 @@ import { Effect, Equal, Exit, HashMap, HashSet, Layer, Option, Order, Semaphore,
 import { caseInsensitiveIndex, INDEX_BACKFILL_BATCH_SIZE } from "../driver/index.js";
 import { transactionError, type OntologyStorageError } from "../errors.js";
 import { queryRows } from "../planner/index.js";
+import { utf8Bytes } from "../storage/values.js";
 import { makeTables, Tables } from "../tables.js";
 import * as BTree from "./btree.js";
 import type { DriverTransaction, Entry, Range, StoredIndex, StoredRow } from "../driver/index.js";
@@ -131,6 +132,19 @@ export const make = () =>
                                     return rows
                                         ? Array.from(BTree.values(rows.keys), (key) => get(rows.byKey, key)!)
                                         : [];
+                                }),
+                            dataBytes: (tables) =>
+                                run(false, () => {
+                                    const result: Record<string, number> = {};
+                                    for (const table of tables) {
+                                        let bytes = 0;
+                                        const rows = get(working.rows, table);
+                                        if (rows)
+                                            for (const row of HashMap.values(rows.byKey))
+                                                bytes += utf8Bytes(row.data);
+                                        result[table] = bytes;
+                                    }
+                                    return result;
                                 }),
                             scanRows: (table) =>
                                 Stream.unwrap(

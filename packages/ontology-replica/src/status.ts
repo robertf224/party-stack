@@ -194,11 +194,66 @@ export const makeReplicaMonitor = Effect.fnUntraced(function* (
     };
 });
 
+/**
+ * A measurement too costly to repeat on every status change (stored sizes, platform capacity),
+ * sampled for a status stream instead. The returned effect reuses the last measurement while
+ * nothing has changed since (`revision`), and otherwise measures at most once per interval:
+ * `minIntervalMs`, or twenty times what the last measurement took if that is longer, so sampling
+ * stays a small share of the thread however much is stored. A change that arrives inside the
+ * interval gets the previous sample now, and `refresh` runs when the interval ends so the stream
+ * emits again with a current one.
+ */
+export const makeSampler = Effect.fnUntraced(function* <A, E>(options: {
+    readonly measure: Effect.Effect<A, E>;
+    readonly revision: () => number;
+    readonly minIntervalMs: number;
+    readonly refresh: Effect.Effect<void>;
+}): Effect.fn.Return<Effect.Effect<A, E>, never, Scope.Scope> {
+    const scope = yield* Effect.scope;
+    let sample:
+        | { readonly value: A; readonly revision: number; readonly at: number; readonly costMs: number }
+        | undefined;
+    let refreshing = false;
+    return Effect.gen(function* () {
+        const started = yield* Clock.currentTimeMillis;
+        const revision = options.revision();
+        if (sample) {
+            if (sample.revision === revision) return sample.value;
+            const age = started - sample.at;
+            const interval = Math.max(options.minIntervalMs, sample.costMs * 20);
+            // A negative age is a clock corrected backwards: measure rather than wait it out.
+            if (age >= 0 && age < interval) {
+                if (!refreshing) {
+                    refreshing = true;
+                    yield* Effect.sleep(interval - age).pipe(
+                        Effect.andThen(
+                            Effect.suspend(() => {
+                                refreshing = false;
+                                return options.refresh;
+                            })
+                        ),
+                        Effect.forkIn(scope)
+                    );
+                }
+                return sample.value;
+            }
+        }
+        const value = yield* options.measure;
+        const finished = yield* Clock.currentTimeMillis;
+        sample = { value, revision, at: finished, costMs: finished - started };
+        return value;
+    });
+});
+
 /** Bounded metadata only: no returned object rows, action parameters, or blob bytes. */
 export const makeReplicaDiagnostics = Effect.fnUntraced(function* () {
     const events = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(events));
-    const changed = PubSub.publish(events, undefined).pipe(Effect.asVoid);
+    let revision = 0;
+    const changed = Effect.suspend(() => {
+        revision++;
+        return PubSub.publish(events, undefined);
+    }).pipe(Effect.asVoid);
     let loads: readonly ReplicaLoad[] = [];
     let count = 0;
     let active = 0;
@@ -289,6 +344,7 @@ export const makeReplicaDiagnostics = Effect.fnUntraced(function* () {
     });
     return {
         changed,
+        revision: () => revision,
         subscribe: PubSub.subscribe(events).pipe(Effect.map(Stream.fromSubscription)),
         load,
         sync,
