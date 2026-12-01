@@ -2,11 +2,15 @@ import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
+import metaOntology from "@party-stack/ontology-spec/meta";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
+import { alwaysOnlineConnectivity, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, PubSub, Stream, SubscriptionRef } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./make.js";
+import { followMetaReplica } from "./metaDefinition.js";
+import { makeReplica as makeStorageReplica } from "./service.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -358,5 +362,46 @@ test("a definition source that dies fails the open instead of leaving it waiting
             );
             expect(failure).toMatchObject({ _tag: "BackendError" });
         }).pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+    );
+});
+
+test("an unchanged definition is read once, and read again when its metadata changes", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const metadata = yield* editableMetadata(v1);
+            const meta = yield* makeStorageReplica({
+                ir: metaOntology,
+                backend: metadata.backend,
+                namespace: "meta",
+                live: true,
+                onDefinitionChange: "reset",
+                tables: yield* MemoryTables.make(),
+                network: alwaysOnlineConnectivity,
+            });
+            const followed = yield* followMetaReplica(meta);
+            const reads = yield* SubscriptionRef.make<OntologyIR[]>([]);
+            yield* followed.changes.pipe(
+                Stream.runForEach((ir) => SubscriptionRef.update(reads, (all) => [...all, ir])),
+                Effect.forkScoped
+            );
+            const atLeast = (count: number) =>
+                SubscriptionRef.changes(reads).pipe(
+                    Stream.filter((all) => all.length >= count),
+                    Stream.runHead,
+                    Effect.timeout("5 seconds")
+                );
+            yield* atLeast(1);
+            // Reading installs every metadata type, which advances the replica's revision while the
+            // read is under way: that alone is no change to read again.
+            yield* Effect.sleep("300 millis");
+            expect((yield* SubscriptionRef.get(reads)).map(names)).toEqual([["Item", "Other"]]);
+
+            yield* metadata.edit({ ...v1, objectTypes: [type("Item", [label]), type("Other")] });
+            yield* atLeast(2);
+            expect((yield* SubscriptionRef.get(reads)).map(itemProperties)).toEqual([
+                ["id"],
+                ["id", "label"],
+            ]);
+        }).pipe(Effect.scoped)
     );
 });

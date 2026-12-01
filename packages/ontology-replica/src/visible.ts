@@ -26,15 +26,29 @@ export interface ReplicaRowsBatch {
 }
 const codec = Table.make<Value>({ name: "visible-row" });
 
+// Each table's object type, per set of views: every transaction tracks the same views, and a
+// large Ontology has thousands of tables.
+const tableTypeCache = new WeakMap<
+    ReadonlyMap<string, Overlay<Value>>,
+    { size: number; types: Map<string, string> }
+>();
+const typesByTable = (views: ReadonlyMap<string, Overlay<Value>>) => {
+    const cached = tableTypeCache.get(views);
+    if (cached?.size === views.size) return cached.types;
+    const types = new Map<string, string>();
+    for (const [type, view] of views)
+        for (const table of [view.base, view.inherited, view.overrides])
+            if (table) types.set(table.name, type);
+    tableTypeCache.set(views, { size: views.size, types });
+    return types;
+};
+
 /** Capture before/after composed rows inside the write transaction. A large
  * transaction produces a reset hint instead of an unbounded in-memory event.
  */
 export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay<Value>>) {
     const before = new Map<string, { objectType: string; key: Key; encoded: string | undefined }>();
-    const tableTypes = new Map<string, string>();
-    for (const [type, view] of views)
-        for (const table of [view.base, view.inherited, view.overrides])
-            if (table) tableTypes.set(table.name, type);
+    const tableTypes = typesByTable(views);
     let reset = false;
     let bytes = 0;
     const remember = (objectType: string, key: Key, value: Value | undefined) => {
