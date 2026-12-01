@@ -17,6 +17,35 @@ const failure = (cause: unknown) => {
     });
 };
 
+/** Extra send time for attachment bytes, assuming at least about 100 KB/s. */
+const UPLOAD_ALLOWANCE_MS_PER_MB = 10_000;
+/** For a staged file whose size was never recorded. */
+const UPLOAD_ALLOWANCE_MS_UNKNOWN_SIZE = 30_000;
+
+/** How much longer than the outbox timeout sending this action may take, for the staged bytes
+ * it still has to upload. Nothing for attachments already uploaded. */
+export const uploadAllowanceMs = Effect.fn("Ontology.uploadAllowanceMs")(function* (opts: {
+    ir: OntologyIR;
+    actionTypeName: string;
+    parameters: Record<string, unknown>;
+    blobManager?: Pick<BlobManagerService, "storage">;
+}) {
+    const manager = opts.blobManager;
+    if (!manager) return 0;
+    let allowance = 0;
+    for (const entry of collectActionAttachments(opts.ir, opts.actionTypeName, opts.parameters)) {
+        const record = yield* manager.storage
+            .metadata(entry.attachment.id)
+            .pipe(Effect.orElseSucceed(() => undefined));
+        if (record?.state !== "staged" || record.remoteId) continue;
+        allowance +=
+            record.size === undefined
+                ? UPLOAD_ALLOWANCE_MS_UNKNOWN_SIZE
+                : (record.size / 1_000_000) * UPLOAD_ALLOWANCE_MS_PER_MB;
+    }
+    return Math.ceil(allowance);
+});
+
 /** Collect only locally staged bytes. Provider upload/rewriting belongs to applyAction;
  * cached remote handles must not trigger downloads just because an action reuses them.
  */

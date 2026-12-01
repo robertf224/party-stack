@@ -25,9 +25,6 @@ export interface OntologyOutboxEntry {
     attemptStage?: "forwarding" | "execution";
     retryable: boolean;
     nextAttemptAt: number;
-    /** The last send may have committed (for example, it timed out or the app closed during
-     * it). Retrying may run the action twice, and removing it does not undo it. */
-    outcomeUnknown?: boolean;
     lastError?: import("@party-stack/ontology-backend").BackendError;
     /** Whether this action's local prediction is reflected in the data you read.
      * `dropped`: not reflected locally. Either the latest replay failed (for example,
@@ -61,10 +58,11 @@ export interface OntologyOutbox {
     /** Resolves when the owner accepts the edit; the collection updates through replication. */
     edit(id: string, update: (request: OntologyActionRequest) => void): Promise<void>;
     /** Drops an action unless it is being sent or awaiting confirmation. If its last send may
-     * have committed (`outcomeUnknown`), removal does not undo that; confirm with the user first. */
+     * have committed (`lastError.actionOutcome === "unknown"`), removal does not undo that;
+     * confirm with the user first. */
     remove(id: string): Promise<void>;
-    /** Resends a blocked action. If its last send may have committed (`outcomeUnknown`), it may
-     * run twice; confirm with the user first. */
+    /** Resends a blocked action. If its last send may have committed
+     * (`lastError.actionOutcome === "unknown"`), it may run twice; confirm with the user first. */
     retry(id: string): Promise<void>;
     /** Cancel/timeout the observation with an AbortSignal; the action remains queued. */
     wait<Result = unknown>(

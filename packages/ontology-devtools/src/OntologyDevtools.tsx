@@ -158,7 +158,7 @@ export function OutboxEntryCard({
     const busy = entry.status === "sending" || entry.status === "acknowledged";
     const choose = (action: "retry" | "remove") => {
         // The last send may have committed: retrying can run it twice, removing doesn't undo it.
-        if (entry.outcomeUnknown) setConfirmation(action);
+        if (entry.lastError?.actionOutcome === "unknown") setConfirmation(action);
         else void run(action);
     };
 

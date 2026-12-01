@@ -6,7 +6,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream, Scope } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
-import { prepareActionParameters } from "./attachments/prepare.js";
+import { prepareActionParameters, uploadAllowanceMs } from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
@@ -440,6 +440,13 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             failureStrategy: options.outbox?.failureStrategy,
             prediction: options.outbox?.prediction,
             timeoutMs: options.outbox?.timeoutMs,
+            timeoutAllowanceMs: (invocation: ActionRequest) =>
+                uploadAllowanceMs({
+                    ir: options.ir,
+                    actionTypeName: invocation.name,
+                    parameters: invocation.parameters,
+                    blobManager: manager,
+                }),
         },
         execute: (tx, request, settings) =>
             executeAction({

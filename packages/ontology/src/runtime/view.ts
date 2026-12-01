@@ -38,7 +38,6 @@ const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry 
     attempts: entry.attempts,
     attemptStage: forwarding ? "forwarding" : "execution",
     retryable: entry.failureRetryable ?? true,
-    ...(entry.failureOutcome === "unknown" && { outcomeUnknown: true }),
     nextAttemptAt: entry.nextAttemptAt ?? 0,
     lastError: entry.failure
         ? new BackendError({

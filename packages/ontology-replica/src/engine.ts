@@ -557,26 +557,33 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     if (!(timeoutMs > 0))
         return yield* fault("InvalidConfiguration", "The outbox timeout must be positive or Infinity.");
     // A lost reply may follow a commit. Let recordFailure decide whether a resend is safe.
+    // An action's own timeout is used as given; the default grows with the bytes left to upload.
+    const timeoutFor = (invocation: ActionRequest) =>
+        invocation.timeoutMs !== undefined
+            ? Effect.succeed(invocation.timeoutMs)
+            : Number.isFinite(timeoutMs) && options.outbox?.timeoutAllowanceMs
+              ? options.outbox.timeoutAllowanceMs(invocation).pipe(Effect.map((extra) => timeoutMs + extra))
+              : Effect.succeed(timeoutMs);
     const withTimeout =
         (invocation: ActionRequest) =>
-        <A>(send: Effect.Effect<A, BackendError>) => {
-            const limit = invocation.timeoutMs ?? timeoutMs;
-            return Number.isFinite(limit)
-                ? Effect.timeoutOrElse(send, {
-                      duration: limit,
-                      orElse: () =>
-                          Effect.fail(
-                              new BackendError({
-                                  operation: "applyAction",
-                                  kind: "Unavailable",
-                                  message: "Sending the action timed out, and it may have committed.",
-                                  retryable: true,
-                                  actionOutcome: "unknown",
-                              })
-                          ),
-                  })
-                : send;
-        };
+        <A>(send: Effect.Effect<A, BackendError>) =>
+            Effect.flatMap(timeoutFor(invocation), (limit) =>
+                Number.isFinite(limit)
+                    ? Effect.timeoutOrElse(send, {
+                          duration: limit,
+                          orElse: () =>
+                              Effect.fail(
+                                  new BackendError({
+                                      operation: "applyAction",
+                                      kind: "Unavailable",
+                                      message: "Sending the action timed out, and it may have committed.",
+                                      retryable: true,
+                                      actionOutcome: "unknown",
+                                  })
+                              ),
+                      })
+                    : send
+            );
     if (
         options.resultRetentionMs !== undefined &&
         (options.resultRetentionMs <= 0 || Number.isNaN(options.resultRetentionMs))

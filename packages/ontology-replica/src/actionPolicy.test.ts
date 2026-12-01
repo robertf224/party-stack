@@ -637,6 +637,32 @@ it.effect("invalid dispatch deadlines fail when opening the replica", () =>
     })
 );
 
+it.effect("the outbox timeout grows by the allowance for an action without its own timeout", () =>
+    Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const replica = yield* makeReplica({
+            namespace: "timeout-allowance",
+            ir,
+            tables: yield* Memory.make(),
+            outbox: { timeoutMs: 1_000, timeoutAllowanceMs: () => Effect.succeed(4_000) },
+            backend: backend(
+                () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+                false
+            ),
+            execute: () => Effect.void,
+            startSync: false,
+        });
+        yield* replica.enqueue(invocation("upload"));
+        const sending = yield* Effect.forkScoped(Effect.result(replica.syncOnce));
+        yield* Deferred.await(started);
+        yield* TestClock.adjust(1_000);
+        expect(sending.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(4_000);
+        yield* Fiber.join(sending);
+        expect((yield* replica.pending)[0]).toMatchObject({ failureOutcome: "unknown" });
+    })
+);
+
 it.effect("an action's own timeout overrides the outbox's", () =>
     Effect.gen(function* () {
         const started = yield* Deferred.make<void>();
