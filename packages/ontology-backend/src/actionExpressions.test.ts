@@ -5,7 +5,8 @@ import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Arbitrary, Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
-import { actionExpressions, executeAction } from "./actions.js";
+import { actionExpressions, executeAction, resolveReadActionParameters } from "./actions.js";
+import { BackendError } from "./errors.js";
 import { makeOwnedBackend } from "./owned.js";
 import { executeQuery } from "./query.js";
 import { objectSubset } from "./subset.js";
@@ -544,6 +545,180 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
                 expect((yield* backend.loadSubset(objectSubset("Result"))).rows.map((r) => r.value)).toEqual([
                     { id: "first", value: 3 },
                     { id: "second", value: 4 },
+                ]);
+            })
+        )
+    );
+});
+
+const projects = (): OntologyIR => {
+    const ir = definition();
+    ir.objectTypes = [
+        {
+            name: "Project",
+            displayName: "Project",
+            pluralDisplayName: "Projects",
+            primaryKey: "id",
+            properties: [
+                p("id", o.string({})),
+                p("title", o.string({})),
+                p("status", o.string({})),
+                p("parentId", o.optional({ type: o.string({}) })),
+            ],
+        },
+    ];
+    ir.linkTypes = [
+        {
+            id: "parent",
+            source: { objectType: "Project", name: "children", displayName: "Children" },
+            target: { objectType: "Project", name: "parent", displayName: "Parent" },
+            foreignKey: "parentId",
+            cardinality: "many",
+        },
+    ];
+    return ir;
+};
+
+test("a resolution reads each looked-up object and related subset once, however many defaults read it", async () => {
+    const ir = projects();
+    const project = q.lookup(q.input("project"));
+    const own = (path: string) => o.Expression.getAt({ source: project, path: [path] });
+    const inherited = (path: string) =>
+        o.Expression.getAt({
+            source: o.Expression.related({ source: project, link: "parent" }),
+            path: [path],
+        });
+    ir.actionTypes[0]!.parameters = [
+        p("project", o.objectReference({ objectType: "Project" })),
+        ...["title", "status", "parentId"].map((name) => ({
+            ...p(name, o.optional({ type: o.string({}) })),
+            defaultValue: own(name),
+        })),
+        ...["title", "status"].map((name) => ({
+            ...p(`parent${name}`, o.optional({ type: o.string({}) })),
+            defaultValue: inherited(name),
+        })),
+    ];
+    expect(validate(ir).kind).toBe("ok");
+    const rows = [
+        { id: "child", title: "Child", status: "open", parentId: "parent" },
+        { id: "parent", title: "Parent", status: "closed" },
+    ];
+    const reads: string[] = [];
+    const read: OwnedTransaction = {
+        ...noIO,
+        get: (type, key) =>
+            Effect.sync(() => {
+                reads.push(`get ${type} ${String(key)}`);
+                return rows.find((row) => row.id === key);
+            }),
+        loadSubset: (type, scan) =>
+            Effect.sync(() => {
+                reads.push(`subset ${type}`);
+                return evaluateQuery(
+                    rows.map((value) => ({ key: value.id, value })),
+                    scan
+                );
+            }),
+    };
+    const resolve = (parameters: Record<string, unknown>) =>
+        Effect.runPromise(resolveReadActionParameters({ ir, read, name: "test", parameters }));
+    expect(await resolve({ project: "child" })).toEqual({
+        project: "child",
+        title: "Child",
+        status: "open",
+        parentId: "parent",
+        parenttitle: "Parent",
+        parentstatus: "closed",
+    });
+    // Five defaults read the project and two of them its parent: one read each.
+    expect(reads).toEqual(["get Project child", "subset Project"]);
+    // Nothing is remembered between resolutions, and each object has its own read.
+    reads.length = 0;
+    expect(await resolve({ project: "parent" })).toMatchObject({ title: "Parent", status: "closed" });
+    expect(reads).toEqual(["get Project parent"]);
+    // A read that fails is not remembered as a missing object.
+    let failures = 0;
+    const flaky: OwnedTransaction = {
+        ...read,
+        get: (type, key) =>
+            failures++ === 0
+                ? Effect.fail(
+                      new BackendError({
+                          operation: "get",
+                          kind: "Unavailable",
+                          retryable: true,
+                          message: "Source unavailable.",
+                      })
+                  )
+                : read.get(type, key),
+    };
+    const unavailable = await Effect.runPromise(
+        Effect.result(
+            resolveReadActionParameters({ ir, read: flaky, name: "test", parameters: { project: "child" } })
+        )
+    );
+    expect(unavailable).toMatchObject({ _tag: "Failure", failure: { kind: "Unavailable" } });
+});
+
+test("an executing action reads its own earlier writes through the transaction", async () => {
+    // Shared reads belong to resolution, which only reads. Execution must not reuse a lookup made
+    // before one of its own steps changed the object.
+    const ir = projects();
+    ir.actionTypes[0]!.parameters = [
+        p("project", o.objectReference({ objectType: "Project" })),
+        p("other", o.objectReference({ objectType: "Project" })),
+        {
+            ...p("before", o.optional({ type: o.string({}) })),
+            defaultValue: o.Expression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
+        },
+    ];
+    ir.actionTypes[0]!.logic = [
+        o.ActionLogicStep.updateObject({
+            object: { name: "project" },
+            values: [{ property: ["title"], value: q.literal("Renamed") }],
+        }),
+        o.ActionLogicStep.updateObject({
+            object: { name: "other" },
+            values: [
+                {
+                    property: ["title"],
+                    value: o.Expression.getAt({ source: q.lookup(q.input("project")), path: ["title"] }),
+                },
+                { property: ["status"], value: q.input("before") },
+            ],
+        }),
+    ];
+    expect(validate(ir).kind).toBe("ok");
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* makeOwnedBackend({
+                    ir,
+                    tables: yield* Memory.make(),
+                    namespace: "own-writes",
+                    mutators: {
+                        test: (tx, request) => executeAction({ ir, tx, request }).pipe(Effect.asVoid),
+                    },
+                });
+                yield* backend.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        yield* tx.put("Project", { id: "one", title: "Original", status: "open" });
+                        yield* tx.put("Project", { id: "two", title: "Two", status: "open" });
+                    })
+                );
+                yield* backend.applyAction({
+                    id: "rename",
+                    name: "test",
+                    parameters: { n: 0, text: "", flag: false, project: "one", other: "two" },
+                });
+                const rows = (yield* backend.loadSubset(objectSubset("Project"))).rows.map(
+                    (row) => row.value
+                );
+                expect(rows).toEqual([
+                    { id: "one", title: "Renamed", status: "open" },
+                    // The default resolved before the write; the step's own lookup saw it.
+                    { id: "two", title: "Renamed", status: "Original" },
                 ]);
             })
         )

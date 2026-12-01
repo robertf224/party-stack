@@ -396,6 +396,23 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly pin: (objectType: string, key: Key, pinned: boolean) => Effect.Effect<void, BackendError>;
     /** Explicit full checkpoint: refresh state and process pending actions. Not a read-readiness API. */
     readonly syncOnce: Effect.Effect<void, BackendError>;
+    /**
+     * A subset's confirmed rows when current coverage already proves them, without acquiring
+     * demand; `undefined` when they need a load, which `demand` and `syncSubset` then provide.
+     * For one-shot reads such as an action's parameter defaults: reading an object a workspace
+     * already holds then costs one read transaction, not a demand, a subscription at the source
+     * and a sync pass.
+     *
+     * The proof is the one gate-free admission accepts, fresh proofs only (a stale proof needs a
+     * demand to revalidate it), and it is checked in the transaction that reads the rows, so the
+     * rows are exactly what that proof covers.
+     */
+    readonly readCovered: (
+        subset: CompiledSubset
+    ) => Effect.Effect<
+        readonly { readonly key: Key; readonly value: Record<string, unknown> }[] | undefined,
+        BackendError
+    >;
     /** Refresh state only, or accept a retained previous confirmation. Never submits actions. */
     readonly syncSubset: (
         subset: CompiledSubset,
@@ -6235,6 +6252,38 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 Effect.tap(() => wakeOutbox)
             ),
         wake,
+        readCovered: Effect.fn("Replica.readCovered")(function* (subset: CompiledSubset) {
+            // As for gate-free admission: journal-backed sources pull before they serve, and
+            // delivery and protocol children have their own readiness.
+            if (!adapter || adapter.changes || options.source || deliveryActive) return undefined;
+            if (replicationError?.recovery === "stop") return undefined;
+            yield* view(subset.objectType);
+            yield* Effect.try({
+                try: () => evaluateQuery([], subset.query ?? {}),
+                catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
+            });
+            const now = yield* currentTime;
+            return yield* access(
+                tables.read((tx) =>
+                    Effect.gen(function* () {
+                        const proof = yield* coverageProofIn(
+                            tx,
+                            adapter,
+                            now,
+                            subset,
+                            yield* tx.query(coverage, {
+                                where: eq(field("subset", "objectType"), subset.objectType),
+                            })
+                        );
+                        if (!proof || proof.stale) return undefined;
+                        return publicRows(
+                            subset.objectType,
+                            yield* reader(tx, true).loadSubset(subset.objectType, subset.query)
+                        );
+                    })
+                )
+            );
+        }),
         syncSubset: (subset, settings) =>
             settings?.resultType === "cached"
                 ? access(tables.read((tx) => cachedCoverageFor(tx, subset))).pipe(

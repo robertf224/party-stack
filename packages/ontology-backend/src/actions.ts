@@ -12,6 +12,7 @@ import {
     certain,
 } from "@party-stack/ontology-spec/utils";
 import { eq, field } from "@party-stack/ontology-storage";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { BackendError } from "./errors.js";
@@ -410,6 +411,31 @@ export const executeAction = Effect.fn("Action.execute")(function* (options: Act
     return { parameters, result };
 }, Effect.catchDefect(defect));
 
+// Through the value codec: a key or a filter value may be a date, a bigint or undefined, which
+// JSON text would reject, confuse with a string, or drop.
+const readIdentity = Table.make<unknown>({ name: "action-read" });
+/**
+ * One read per object and per subset for a whole resolution. Every default then reads the same
+ * moment whatever the reader's own consistency, and a form whose defaults each look up the
+ * edited object reads it once rather than once per parameter. Failures are not remembered.
+ */
+const sharedReads = (read: OwnedReadTransaction): OwnedReadTransaction => {
+    const results = new Map<string, unknown>();
+    const once = <A>(identity: unknown, load: Effect.Effect<A, BackendError>) =>
+        Effect.suspend(() => {
+            const key = readIdentity.encode(identity);
+            return results.has(key)
+                ? Effect.succeed(results.get(key) as A)
+                : Effect.tap(load, (result) => Effect.sync(() => results.set(key, result)));
+        });
+    return {
+        ...read,
+        get: (objectType, key) => once(["get", objectType, key], read.get(objectType, key)),
+        loadSubset: (objectType, query) =>
+            once(["subset", objectType, query], read.loadSubset(objectType, query)),
+    };
+};
+
 /** Resolve defaults against an authorized transaction-consistent native reader. */
 export const resolveReadActionParameters = Effect.fn("Action.resolveParameters")(function* (options: {
     readonly ir: OntologyIR;
@@ -420,7 +446,7 @@ export const resolveReadActionParameters = Effect.fn("Action.resolveParameters")
 }) {
     return yield* actionExpressions({
         ir: options.ir,
-        tx: options.read,
+        tx: sharedReads(options.read),
         request: { id: "resolve", name: options.name, parameters: options.parameters },
         context: options.context,
     }).resolve;

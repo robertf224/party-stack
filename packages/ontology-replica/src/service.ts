@@ -616,16 +616,23 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         return yield* Effect.scoped(
             Effect.gen(function* () {
                 const scope = yield* Effect.scope;
-                const loadSubset = (type: string, query?: Query) =>
-                    Scope.provide(
+                // Rows that current coverage already proves are read as they are. Only rows the
+                // replica does not hold, or holds stale, take a demand and a sync, kept until
+                // the resolution ends. `resolveReadActionParameters` asks for each object and
+                // subset once, so a form of many defaults over one object makes one read.
+                const loadSubset = Effect.fnUntraced(function* (type: string, query?: Query) {
+                    const subset = { objectType: type, query };
+                    const covered = yield* engine.readCovered(subset);
+                    if (covered) return covered;
+                    return yield* Scope.provide(
                         Effect.gen(function* () {
-                            const subset = { objectType: type, query };
                             yield* engine.demand(subset);
                             yield* engine.syncSubset(subset);
                             return yield* engine.confirmed.loadSubset(type, query);
                         }),
                         scope
                     );
+                });
                 return yield* resolveReadActionParameters({
                     ir: options.ir,
                     name,
