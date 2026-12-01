@@ -68,6 +68,13 @@ export interface DriverTransaction {
         key: string,
         forUpdate?: boolean
     ) => Effect.Effect<StoredRow | undefined, OntologyStorageError>;
+    /** Several rows at once, in the order of `keys` (undefined where absent). Optional: without
+     * it, each key is read with `get`. A driver whose every statement crosses a native bridge
+     * reads a batch in one. */
+    readonly getMany?: (
+        table: string,
+        keys: readonly string[]
+    ) => Effect.Effect<readonly (StoredRow | undefined)[], OntologyStorageError>;
     /** Exact encoded primary keys in ascending order. Optional for custom drivers;
      * the shared boundary falls back to the ordinary unfiltered query path. */
     readonly keys?: (

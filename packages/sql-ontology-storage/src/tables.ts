@@ -346,6 +346,36 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                     })
                                 )
                             ),
+                        // One statement per batch: each statement is a native call on mobile.
+                        // PostgreSQL keeps per-key reads under its coordination locks.
+                        ...(dialect === "sqlite"
+                            ? {
+                                  getMany: (table: string, keys: readonly string[]) =>
+                                      check(
+                                          Effect.gen(function* () {
+                                              const found = new Map<string, string>();
+                                              for (let offset = 0; offset < keys.length; offset += 400) {
+                                                  const batch = [
+                                                      ...new Set(keys.slice(offset, offset + 400)),
+                                                  ];
+                                                  for (const row of yield* run(
+                                                      sql<{
+                                                          row_key: string;
+                                                          data: string;
+                                                      }>`SELECT row_key,data FROM ${sql(rows)} WHERE table_name=${table} AND row_key IN ${sql.in(batch)}`
+                                                  ))
+                                                      found.set(row.row_key, row.data);
+                                              }
+                                              return keys.map((key): StoredRow | undefined => {
+                                                  const data = found.get(key);
+                                                  return data === undefined
+                                                      ? undefined
+                                                      : { table, key, data };
+                                              });
+                                          })
+                                      ),
+                              }
+                            : {}),
                         get: (table, key, forUpdate) =>
                             check(
                                 coordinate(
