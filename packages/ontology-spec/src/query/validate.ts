@@ -27,6 +27,9 @@ export interface QueryValidationOptions {
     untypedContext?: boolean;
     maxNodes?: number;
     maxDepth?: number;
+    /** The analyzed Ontology's object types by name (the first of each name), for a caller that
+     * analyzes many documents against one Ontology. */
+    objectTypes?: ReadonlyMap<string, ObjectTypeDef>;
 }
 /** A field grant names the original property, never a computed alias. */
 export function selectedProperty(expression: Expression): { binding: string; property: string } | undefined {
@@ -69,7 +72,10 @@ export function analyzeQueryDocument(
         const found = types.get(type.value.name);
         return found ? resolve(found, new Set([...seen, type.value.name])) : unknown;
     };
-    const objectType = (name: string, source = ir) => source.objectTypes.find((t) => t.name === name);
+    const objectType = (name: string, source = ir) =>
+        source === ir && options.objectTypes
+            ? options.objectTypes.get(name)
+            : source.objectTypes.find((t) => t.name === name);
     const entities = new WeakMap<object, { object: ObjectTypeDef; ir: OntologyIR }>();
     const objectValue = (object: ObjectTypeDef, source = ir): TypeDef => {
         const expand = (t: TypeDef, seen = new Set<string>()): TypeDef => {
