@@ -1,5 +1,12 @@
 # @party-stack/ontology-devtools
 
+## 0.8.10
+
+### Patch Changes
+
+- Updated dependencies [a487c50]
+    - @party-stack/ontology@0.26.0
+
 ## 0.8.9
 
 ### Patch Changes
