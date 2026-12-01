@@ -379,6 +379,8 @@ test("a retained description without its definition is rejected before any remot
                 const describe = vi.fn(() => Effect.succeed(fixture.description));
                 expect(
                     yield* Effect.result(
+                        // Types require the definition; an untyped caller still meets the runtime check.
+                        // @ts-expect-error A retained description without its definition.
                         makeOntologyProtocolClient(withDescribe(fixture.raw, describe), {
                             description: fixture.description,
                         })
