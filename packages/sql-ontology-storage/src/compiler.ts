@@ -27,10 +27,21 @@ export const literal = (dialect: Dialect, value: string): string =>
     dialect === "pg"
         ? `E'${value.replaceAll("\\", "\\\\").replaceAll("'", "''")}'`
         : `'${value.replaceAll("'", "''")}'`;
-export const indexExpression = (dialect: Dialect, index: string): string =>
+/** The native index expression for a projection key. */
+export const keyExpression = (dialect: Dialect, key: string): string =>
     dialect === "sqlite"
-        ? `(json_extract(projection, '$.${projectionKey(index)}') COLLATE BINARY)`
-        : `((projection ->> '${projectionKey(index)}') COLLATE "C")`;
+        ? `(json_extract(projection, '$.${key}') COLLATE BINARY)`
+        : `((projection ->> '${key}') COLLATE "C")`;
+export const indexExpression = (dialect: Dialect, index: string): string =>
+    keyExpression(dialect, projectionKey(index));
+/**
+ * SQLite shares one native index per projection key across every logical table (see
+ * `tables.ts`), partial on `expr IS NOT NULL`. The planner uses a partial index only for a
+ * query whose WHERE states that term, so a query states it for each index expression it uses.
+ * Every row of a table with a field index carries a value for it (a missing field has a
+ * placeholder), so the term never excludes one of that table's rows.
+ */
+export const presentExpression = (expression: string) => `${expression} IS NOT NULL`;
 export const arrayIndexExpression = (dialect: Dialect, index: string): string =>
     dialect === "pg"
         ? `COALESCE(projection -> '${projectionKey(index)}', '[]'::jsonb)`
@@ -73,6 +84,12 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
         params.push(value);
         return dialect === "pg" ? `$${params.length}` : "?";
     };
+    // Native index expressions this query uses; see `presentExpression`.
+    const used = new Set<string>();
+    const native = (expr: string) => {
+        used.add(expr);
+        return expr;
+    };
     const expression = (field: Field, insensitive = false): string | undefined => {
         const index = indexes.find(
             (i) =>
@@ -81,7 +98,7 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
                 i.field.path.every((part, n) => part === field.path[n])
         );
         return index
-            ? indexExpression(dialect, insensitive ? caseInsensitiveIndex(index.name) : index.name)
+            ? native(indexExpression(dialect, insensitive ? caseInsensitiveIndex(index.name) : index.name))
             : undefined;
     };
     const sameField = (a: Field, b: Field) =>
@@ -92,7 +109,7 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
     const sizeCondition = (field: Field, ranges: readonly Range[] | undefined): Fragment | undefined => {
         const index = sizeIndex(field);
         if (!index || !ranges) return undefined;
-        const expr = indexExpression(dialect, index.name);
+        const expr = native(indexExpression(dialect, index.name));
         const terms = ranges.map((range) => {
             const bounds = [
                 ...(range.lower === undefined
@@ -298,6 +315,8 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
         pagination = "";
         complete = false;
     }
+    if (dialect === "sqlite" && used.size)
+        condition = [`(${condition})`, ...[...used].map(presentExpression)].join(" AND ");
     return { condition, order, pagination, params, complete };
 }
 
@@ -328,5 +347,14 @@ export function compileGroupedQuery(
     };
     const window = `row_rank > ${bind(offset)}${end === undefined ? "" : ` AND row_rank <= ${bind(end)}`}`;
     if (plan.params.length > 500) return;
-    return { ...plan, partition: indexExpression(dialect, index.name), window };
+    const partitionExpression = indexExpression(dialect, index.name);
+    return {
+        ...plan,
+        condition:
+            dialect === "sqlite"
+                ? `${plan.condition} AND ${presentExpression(partitionExpression)}`
+                : plan.condition,
+        partition: partitionExpression,
+        window,
+    };
 }

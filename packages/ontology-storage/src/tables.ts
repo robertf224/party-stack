@@ -600,18 +600,16 @@ function transaction(
         if (insertOnly && !raw.insert && (yield* raw.get(table.name, code))) return false;
         // Validate every entry before mutating, even when the caller catches
         // a uniqueness/codec error and continues the surrounding transaction.
-        const nativeInsert = insertOnly && raw.insert && raw.nativeIndexes;
+        // Native unique indexes reject a conflicting insert themselves; without them, probe first.
+        const nativeUnique = raw.nativeIndexes && raw.nativeUnique !== false;
+        const nativeInsert = insertOnly && raw.insert && nativeUnique;
         const previous =
             !insertOnly &&
             ((!raw.nativeIndexes && indexes.length > 0) || indexes.some((index) => index.unique))
                 ? yield* raw.get(table.name, code)
                 : undefined;
         const nativeNew =
-            !insertOnly &&
-            !previous &&
-            raw.insert &&
-            raw.nativeIndexes &&
-            indexes.some((index) => index.unique);
+            !insertOnly && !previous && raw.insert && nativeUnique && indexes.some((index) => index.unique);
         const preparedEntries = yield* prepareEntries(table, plan, previous, !!nativeInsert, !!nativeNew);
         const { entries } = preparedEntries;
         if (raw.nativeIndexes) {

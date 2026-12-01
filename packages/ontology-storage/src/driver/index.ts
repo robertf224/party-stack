@@ -59,6 +59,9 @@ export interface DriverTransaction {
     ) => Effect.Effect<number, OntologyStorageError>;
     /** Native indexes are maintained from StoredRow.indexValues rather than entry writes. */
     readonly nativeIndexes?: boolean;
+    /** Whether native indexes enforce `unique` themselves (default true). When false, a write
+     * probes each unique index before it inserts, as it does before an update. */
+    readonly nativeUnique?: boolean;
     readonly clear: (table: string) => Effect.Effect<void, OntologyStorageError>;
     readonly get: (
         table: string,

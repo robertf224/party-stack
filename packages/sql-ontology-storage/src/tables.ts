@@ -20,7 +20,9 @@ import {
     compileQuery,
     compileGroupedQuery,
     indexExpression,
+    keyExpression,
     literal,
+    presentExpression,
     projectionKey,
 } from "./compiler.js";
 import * as Postgres from "./postgres.js";
@@ -60,6 +62,25 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
             )
         );
     const nativePrefix = `${prefix.slice(0, 20)}_i_`;
+    // SQLite evaluates every index of a table on each write, and every logical table shares the
+    // rows table, so an index per logical table made each write (and each statement prepare) cost
+    // grow with the number of tables: with a large Ontology's ~1.2k object types, ~15 ms per row.
+    // SQLite instead keeps one index per projection key, shared by every logical table with an
+    // index of that name and partial on the key being present (`presentExpression`). Rows are
+    // keyed by table first, so each table still reads only its own entries. Uniqueness is probed
+    // by the shared write path (`nativeUnique: false`), which SQLite's single writer keeps exact.
+    // PostgreSQL keeps one partial index per logical table.
+    const sharedIndex = (key: string) => `${nativePrefix}${key}`;
+    const createSharedIndex = (key: string) => {
+        const expression = keyExpression(dialect, key);
+        return run(
+            sql.unsafe(
+                `CREATE INDEX IF NOT EXISTS ${q(sharedIndex(key))} ON ${q(rows)} (table_name, ${expression}, row_key) WHERE ${presentExpression(expression)}`
+            )
+        );
+    };
+    const isSharedIndex = (name: string) =>
+        name.startsWith(nativePrefix) && name.slice(nativePrefix.length).startsWith("x");
     // putIndex gives native indexes random names. Find a logical index's native
     // indexes by the projection keys they cover and their partial-index table.
     const nativeIndexes = Effect.fnUntraced(function* (table: string, keys: readonly string[]) {
@@ -74,6 +95,7 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
             );
             return candidates.flatMap(({ name, sql: statement }) =>
                 name.startsWith(nativePrefix) &&
+                !isSharedIndex(name) &&
                 statement?.endsWith(predicate) &&
                 keys.some((key) => statement.includes(`'$.${key}'`))
                     ? [q(name)]
@@ -113,6 +135,38 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
             `CREATE TABLE IF NOT EXISTS ${q(definitions)} (table_name ${text} NOT NULL, index_name ${text} NOT NULL, data TEXT NOT NULL, PRIMARY KEY (table_name,index_name))`
         )
     );
+    if (dialect === "sqlite") {
+        // Storage written by an older version has an index per logical table. Replace them with
+        // the shared ones once; the projections they index are unchanged.
+        const legacy = (yield* run(
+            sql<{
+                name: string;
+                sql: string | null;
+            }>`SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name=${rows}`
+        )).filter(
+            ({ name, sql: statement }) => name.startsWith(nativePrefix) && !isSharedIndex(name) && statement
+        );
+        if (legacy.length)
+            yield* sql
+                .withTransaction(
+                    Effect.gen(function* () {
+                        const keys = new Set(
+                            legacy.flatMap(({ sql: statement }) => {
+                                const key = /'\$\.(x[0-9a-f]*)'/.exec(statement!)?.[1];
+                                return key ? [key] : [];
+                            })
+                        );
+                        for (const key of keys) yield* createSharedIndex(key);
+                        for (const { name } of legacy)
+                            yield* run(sql.unsafe(`DROP INDEX IF EXISTS ${q(name)}`));
+                    })
+                )
+                .pipe(
+                    Effect.mapError((cause) =>
+                        isSqlError(cause) ? storageError("sql", "sql", cause, cause.isRetryable) : cause
+                    )
+                );
+    }
     return makeTables({
         transaction: (mode, body) =>
             Postgres.retryTransactions(dialect === "pg", (noteFailure) =>
@@ -199,6 +253,7 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                     };
                     const raw: DriverTransaction = {
                         nativeIndexes: true,
+                        nativeUnique: dialect !== "sqlite",
                         insert: (row) =>
                             write(
                                 coordinate(
@@ -443,6 +498,10 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                                     : index.size
                                                       ? [index.name]
                                                       : [index.name, caseInsensitiveIndex(index.name)]) {
+                                                    if (dialect === "sqlite") {
+                                                        yield* createSharedIndex(projectionKey(variant));
+                                                        continue;
+                                                    }
                                                     const name = `${nativePrefix}${crypto.randomUUID().replaceAll("-", "")}`;
                                                     const expr = indexExpression(dialect, variant);
                                                     const unique = index.unique && variant === index.name;
@@ -478,6 +537,21 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                         yield* run(
                                             sql`DELETE FROM ${sql(definitions)} WHERE table_name=${table} AND index_name=${name}`
                                         );
+                                        // A shared index goes with the last table that has an index of its name.
+                                        if (dialect === "sqlite") {
+                                            const remaining = yield* run(
+                                                sql<{
+                                                    one: number;
+                                                }>`SELECT 1 AS one FROM ${sql(definitions)} WHERE index_name=${name} LIMIT 1`
+                                            );
+                                            if (!remaining.length)
+                                                for (const key of keys)
+                                                    yield* run(
+                                                        sql.unsafe(
+                                                            `DROP INDEX IF EXISTS ${q(sharedIndex(key))}`
+                                                        )
+                                                    );
+                                        }
                                     })
                                 )
                             ),
