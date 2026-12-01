@@ -8,6 +8,9 @@ export interface OntologyActionRequest {
     parameters: Record<string, unknown>;
     idempotencyKey: string;
     replay?: NonNullable<ActionRequest["replay"]>;
+    /** How long one attempt to send this action may take, in milliseconds, overriding the
+     * replica's `outbox.timeoutMs`. */
+    timeoutMs?: number;
 }
 
 export interface OntologyOutboxEntry {
@@ -22,8 +25,9 @@ export interface OntologyOutboxEntry {
     attemptStage?: "forwarding" | "execution";
     retryable: boolean;
     nextAttemptAt: number;
-    /** Retry may duplicate a previous remote execution unless the caller acknowledges it. */
-    retryRequiresAcknowledgement?: boolean;
+    /** The last send may have committed (for example, it timed out or the app closed during
+     * it). Retrying may run the action twice, and removing it does not undo it. */
+    outcomeUnknown?: boolean;
     lastError?: import("@party-stack/ontology-backend").BackendError;
     /** Whether this action's local prediction is reflected in the data you read.
      * `dropped`: not reflected locally. Either the latest replay failed (for example,
@@ -56,8 +60,12 @@ export interface OntologyOutbox {
     ): Promise<EnqueuedOntologyAction<Result>>;
     /** Resolves when the owner accepts the edit; the collection updates through replication. */
     edit(id: string, update: (request: OntologyActionRequest) => void): Promise<void>;
-    remove(id: string, options?: { allowUnknownOutcome?: boolean }): Promise<void>;
-    retry(id: string, options?: { allowUnknownOutcome?: boolean }): Promise<void>;
+    /** Drops an action unless it is being sent or awaiting confirmation. If its last send may
+     * have committed (`outcomeUnknown`), removal does not undo that; confirm with the user first. */
+    remove(id: string): Promise<void>;
+    /** Resends a blocked action. If its last send may have committed (`outcomeUnknown`), it may
+     * run twice; confirm with the user first. */
+    retry(id: string): Promise<void>;
     /** Cancel/timeout the observation with an AbortSignal; the action remains queued. */
     wait<Result = unknown>(
         id: string,

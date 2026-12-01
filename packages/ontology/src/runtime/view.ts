@@ -30,6 +30,7 @@ const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry 
         parameters: entry.invocation.parameters,
         idempotencyKey: entry.invocation.id,
         replay: entry.invocation.replay,
+        timeoutMs: entry.invocation.timeoutMs,
     },
     visibility: entry.optimistic ? "optimistic" : "confirmed",
     status: entry.state,
@@ -37,7 +38,7 @@ const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry 
     attempts: entry.attempts,
     attemptStage: forwarding ? "forwarding" : "execution",
     retryable: entry.failureRetryable ?? true,
-    retryRequiresAcknowledgement: entry.retryRequiresAcknowledgement,
+    ...(entry.failureOutcome === "unknown" && { outcomeUnknown: true }),
     nextAttemptAt: entry.nextAttemptAt ?? 0,
     lastError: entry.failure
         ? new BackendError({
@@ -213,6 +214,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             name: request.actionTypeName,
             parameters: request.parameters,
             replay: request.replay,
+            timeoutMs: request.timeoutMs,
         };
         const entry = await run(
             replica.outbox.enqueue(invocation, {
@@ -245,8 +247,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             const result = await enqueue(request, settings?.visibility);
             return { ...result, completed: result.completed as Promise<A> };
         },
-        remove: (id, settings) => run(replica.outbox.remove(id, settings)),
-        retry: (id, settings) => run(replica.outbox.retry(id, settings)),
+        remove: (id) => run(replica.outbox.remove(id)),
+        retry: (id) => run(replica.outbox.retry(id)),
         wait: <A>(id: string, settings?: { until?: "accepted" | "confirmed"; signal?: AbortSignal }) =>
             run(wait(id, settings?.until), settings?.signal) as Promise<A | void>,
         edit: async (id, update) => {
@@ -265,6 +267,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                 name: request.actionTypeName,
                 parameters: request.parameters,
                 replay: request.replay,
+                timeoutMs: request.timeoutMs,
             };
             await run(replica.outbox.edit(id, invocation));
         },
@@ -286,6 +289,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                                 name: request.actionTypeName,
                                 parameters: request.parameters,
                                 replay: request.replay,
+                                timeoutMs: request.timeoutMs,
                             },
                             { optimistic: visibility === "optimistic" }
                         )

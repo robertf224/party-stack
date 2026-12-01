@@ -268,7 +268,6 @@ test("a protocol source without keyed idempotency pauses an ambiguous submission
                 expect((yield* child.pending)[0]?.state).toBe("blocked");
                 yield* child.syncParent(source);
                 expect(effects).toBe(1);
-                expect((yield* Effect.result(child.retry("B")))._tag).toBe("Failure");
             })
         )
     );
@@ -381,10 +380,9 @@ test("lost submit reply protects the local invocation and recovers by importing 
                 expect((yield* Effect.result(child.syncParent(lostReply)))._tag).toBe("Failure");
                 expect((yield* child.pending)[0]?.state).toBe("queued");
                 expect((yield* child.actionStatus("B")).parentAcceptance).toBeUndefined();
-                expect((yield* Effect.result(child.remove("B")))._tag).toBe("Failure");
+                // Its reply may have been lost after the parent accepted it, so it can't be edited.
                 expect((yield* Effect.result(child.edit("B", invocation("B", 5))))._tag).toBe("Failure");
                 yield* child.retry("B");
-                expect((yield* Effect.result(child.remove("B")))._tag).toBe("Failure");
                 yield* child.syncParent(lostReply);
                 expect(submissions).toBe(1);
                 expect(yield* child.pending).toEqual([]);

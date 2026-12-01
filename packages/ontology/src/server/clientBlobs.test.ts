@@ -20,6 +20,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeLiveOntology } from "../live/LiveOntology.js";
 import { makeReplicaLiveOntology } from "../runtime/live.js";
+import type { BackendError } from "@party-stack/ontology-backend";
 
 const ir: OntologyIR = {
     types: [],
@@ -284,6 +285,111 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     )
                 ).toBe("headtail");
                 expect(reads).toBe(1);
+            })
+        )
+    );
+});
+
+test("a speculative child sends staged bytes with its first submit instead of after a rejection", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const authorityRuntime = yield* makeTestRuntime({
+                    owner: "authority",
+                    namespace: "first-submit-authority",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const backend = yield* makeStorageOntologyBackend({
+                    namespace: "first-submit-authority",
+                    ir,
+                    tables: authorityRuntime.tables,
+                    blobs: yield* makeBlobStorage({
+                        namespace: "first-submit-authority",
+                        tables: authorityRuntime.tables,
+                        bytes: authorityRuntime.bytes,
+                    }),
+                    mutators,
+                });
+                const parentBytes = new MemoryBlobBytesStore();
+                const parent = yield* makeReplicaLiveOntology({
+                    ir,
+                    context: {},
+                    backend,
+                    writes: { defaultVisibility: "optimistic", mutators },
+                }).pipe(
+                    Effect.provideService(
+                        Runtime,
+                        yield* makeTestRuntime({
+                            owner: "user",
+                            namespace: "first-submit-parent",
+                            blobBytes: parentBytes,
+                        })
+                    )
+                );
+                const rpc = yield* RpcTest.makeClient(OntologyRpcs).pipe(
+                    Effect.provide(
+                        ontologyServerHandlers({
+                            enableRealtime: true,
+                            kind: "replica",
+                            ir,
+                            replica: parent.replica,
+                            backend,
+                            dangerouslyAllowInternalAccess: true,
+                        })
+                    )
+                );
+                const protocol = yield* makeOntologyProtocolClient(rpc);
+                const replication = protocol.replication;
+                if (replication.kind !== "speculative") throw new Error("Expected a speculative parent.");
+                // Record every submission the parent turns away.
+                const rejected: string[] = [];
+                const record = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
+                    effect.pipe(
+                        Effect.tapError((error) => Effect.sync(() => rejected.push(error.operation)))
+                    );
+                const source = replication.source;
+                const client = {
+                    ...protocol,
+                    replication: {
+                        kind: "speculative" as const,
+                        source: {
+                            ...source,
+                            submit: (request: Parameters<typeof source.submit>[0]) =>
+                                record(source.submit(request)),
+                            ...(source.accept && {
+                                accept: (request: Parameters<NonNullable<typeof source.accept>>[0]) =>
+                                    record(source.accept!(request)),
+                            }),
+                        },
+                    },
+                };
+                const childRuntime = yield* makeTestRuntime({
+                    owner: "user",
+                    namespace: "first-submit-child",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const child = yield* makeLiveOntology({
+                    ir,
+                    client: Effect.succeed(client),
+                    writes: { defaultVisibility: "optimistic", mutators },
+                }).pipe(
+                    Effect.provideService(
+                        Runtimes,
+                        Runtimes.of({ acquire: () => Effect.succeed(childRuntime) })
+                    )
+                );
+                const { attachment } = yield* Effect.promise(() =>
+                    child.attachments.create(new Blob(["first submit"], { type: "text/plain" }))
+                );
+                const queued = yield* Effect.promise(() =>
+                    child.outbox.enqueue({
+                        actionTypeName: "save",
+                        parameters: { id: "one", file: attachment },
+                    })
+                );
+                yield* Effect.promise(() => queued.accepted);
+                expect(parentBytes.blobs.size).toBe(1);
+                expect(rejected).toEqual([]);
             })
         )
     );

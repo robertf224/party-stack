@@ -369,15 +369,12 @@ export interface ReplicaService extends OwnedReadTransaction {
     ) => Effect.Effect<PendingAction, BackendError>;
     /** Release handoff bookkeeping only after an owning parent acknowledges removal. */
     readonly acknowledgeParentRemoval: (id: string) => Effect.Effect<void, BackendError>;
-    readonly remove: (
-        id: string,
-        options?: { allowUnknownOutcome?: boolean }
-    ) => Effect.Effect<void, BackendError>;
+    /** Drops an action that is not being sent or awaiting confirmation, even one whose last
+     * send may have committed. Removal does not undo a change the backend already made. */
+    readonly remove: (id: string) => Effect.Effect<void, BackendError>;
     readonly edit: (id: string, invocation: ActionRequest) => Effect.Effect<void, BackendError>;
-    readonly retry: (
-        id: string,
-        options?: { allowUnknownOutcome?: boolean }
-    ) => Effect.Effect<void, BackendError>;
+    /** Resends a blocked action, even one whose last send may have committed. */
+    readonly retry: (id: string) => Effect.Effect<void, BackendError>;
     readonly demand: (subset: CompiledSubset) => Effect.Effect<void, BackendError, Scope.Scope>;
     readonly retainLocal: (
         objectType: string,
@@ -556,26 +553,30 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         retryDelayMs > 60_000
     )
         return yield* fault("InvalidConfiguration", "Invalid outbox retry policy.");
-    const dispatchTimeoutMs = options.outbox?.dispatchTimeoutMs ?? 30_000;
-    if (!(dispatchTimeoutMs > 0))
-        return yield* fault("InvalidConfiguration", "Dispatch timeout must be positive or Infinity.");
+    const timeoutMs = options.outbox?.timeoutMs ?? 30_000;
+    if (!(timeoutMs > 0))
+        return yield* fault("InvalidConfiguration", "The outbox timeout must be positive or Infinity.");
     // A lost reply may follow a commit. Let recordFailure decide whether a resend is safe.
-    const withDispatchTimeout = <A>(dispatch: Effect.Effect<A, BackendError>) =>
-        Number.isFinite(dispatchTimeoutMs)
-            ? Effect.timeoutOrElse(dispatch, {
-                  duration: dispatchTimeoutMs,
-                  orElse: () =>
-                      Effect.fail(
-                          new BackendError({
-                              operation: "applyAction",
-                              kind: "Unavailable",
-                              message: "The action dispatch timed out and may have committed.",
-                              retryable: true,
-                              actionOutcome: "unknown",
-                          })
-                      ),
-              })
-            : dispatch;
+    const withTimeout =
+        (invocation: ActionRequest) =>
+        <A>(send: Effect.Effect<A, BackendError>) => {
+            const limit = invocation.timeoutMs ?? timeoutMs;
+            return Number.isFinite(limit)
+                ? Effect.timeoutOrElse(send, {
+                      duration: limit,
+                      orElse: () =>
+                          Effect.fail(
+                              new BackendError({
+                                  operation: "applyAction",
+                                  kind: "Unavailable",
+                                  message: "Sending the action timed out, and it may have committed.",
+                                  retryable: true,
+                                  actionOutcome: "unknown",
+                              })
+                          ),
+                  })
+                : send;
+        };
     if (
         options.resultRetentionMs !== undefined &&
         (options.resultRetentionMs <= 0 || Number.isNaN(options.resultRetentionMs))
@@ -2622,7 +2623,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 yield* notify;
                 const result = yield* Effect.result(
                     backend.applyAction(head.invocation).pipe(
-                        withDispatchTimeout,
+                        withTimeout(head.invocation),
                         Effect.flatMap((receipt) =>
                             Schema.decodeUnknownEffect(ActionReceiptSchema)(receipt).pipe(
                                 Effect.mapError(
@@ -6215,7 +6216,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             ).pipe(Effect.tap(() => notify)),
-        remove: (id, settings) =>
+        remove: (id) =>
             Effect.suspend(() =>
                 access(
                     tables.transaction((tx) =>
@@ -6225,23 +6226,25 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 entry &&
                                 (entry.includedInBase ||
                                     entry.state === "sending" ||
-                                    entry.state === "acknowledged" ||
-                                    (!settings?.allowUnknownOutcome &&
-                                        entry.attempts > 0 &&
-                                        entry.failureOutcome !== "not-committed"))
+                                    entry.state === "acknowledged")
                             )
                                 return yield* fault(
                                     "Conflict",
-                                    "An action with a possible remote outcome cannot be discarded."
+                                    "An action that is being sent or awaiting confirmation cannot be removed."
                                 );
+                            if (!entry) return false;
                             yield* deletePending(tx, id);
                             yield* rebase(tx);
+                            return entry.failureOutcome === "unknown";
                         })
                     )
                 )
             ).pipe(
+                // The removed action may still have committed, so reread what it could have changed.
+                Effect.tap((unresolved) => (unresolved ? revalidateAfterUnknownOutcome : Effect.void)),
                 Effect.tap(() => notify),
-                Effect.tap(() => wake)
+                Effect.tap(() => wake),
+                Effect.asVoid
             ),
         edit: (id, invocation) =>
             Effect.suspend(() =>
@@ -6296,7 +6299,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 Effect.tap(() => notify),
                 Effect.tap(() => wakeOutbox)
             ),
-        retry: (id, settings) =>
+        retry: (id) =>
             Effect.suspend(() =>
                 access(
                     tables.transaction((tx) =>
@@ -6307,11 +6310,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 return;
                             if (entry.state === "sending")
                                 return yield* fault("Conflict", "An action is currently being dispatched.");
-                            if (entry.retryRequiresAcknowledgement === true && !settings?.allowUnknownOutcome)
-                                return yield* fault(
-                                    "Conflict",
-                                    "This source cannot deduplicate an ambiguous invocation; explicit retry acknowledgement is required."
-                                );
                             yield* tx.put(outbox, id, {
                                 ...entry,
                                 state: "queued",

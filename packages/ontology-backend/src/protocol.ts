@@ -104,14 +104,8 @@ export interface ClientSubmission {
 export interface OntologySource {
     readonly sourceId: string;
     readonly outbox?: {
-        readonly remove: (
-            id: string,
-            options?: { readonly allowUnknownOutcome?: boolean }
-        ) => Effect.Effect<void, BackendError>;
-        readonly retry: (
-            id: string,
-            options?: { readonly allowUnknownOutcome?: boolean }
-        ) => Effect.Effect<void, BackendError>;
+        readonly remove: (id: string) => Effect.Effect<void, BackendError>;
+        readonly retry: (id: string) => Effect.Effect<void, BackendError>;
         readonly edit: (id: string, request: ActionRequest) => Effect.Effect<void, BackendError>;
     };
     readonly supportsIdempotency: boolean;
@@ -178,6 +172,7 @@ export const ActionRequestSchema = Schema.Struct({
     name: Schema.NonEmptyString,
     parameters: ValueSchema,
     replay: Schema.optional(Schema.Struct({ now: Schema.String, seed: Schema.NonEmptyString })),
+    timeoutMs: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
 });
 export const PendingActionSchema = Schema.Struct({
     invocation: ActionRequestSchema,

@@ -12,6 +12,9 @@ export interface LiveOntologyActionOptions {
     /** Portable inputs supplied by a forwarding ontology. */
     replay?: NonNullable<ActionRequest["replay"]>;
     visibility?: LiveOntologyWriteVisibility;
+    /** How long one attempt to send this action may take, in milliseconds, overriding the
+     * replica's `outbox.timeoutMs`. */
+    timeoutMs?: number;
 }
 
 export interface LiveOntologyActionDraftValidationOptions<Parameters extends Record<string, unknown>> {
@@ -63,6 +66,7 @@ export function createLiveOntologyAction(options: {
                 parameters: providedParameters,
                 idempotencyKey,
                 replay: executionOptions?.replay,
+                timeoutMs: executionOptions?.timeoutMs,
             },
             executionOptions
         );

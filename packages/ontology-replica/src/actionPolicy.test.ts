@@ -142,8 +142,6 @@ test("pause preserves unknown-outcome intent until a verified receipt is reconci
                 yield* replica.enqueue(invocation("one"));
                 yield* Effect.result(replica.syncOnce);
                 expect((yield* replica.pending)[0]?.state).toBe("blocked");
-                expect((yield* Effect.result(replica.retry("one")))._tag).toBe("Failure");
-                expect((yield* Effect.result(replica.remove("one")))._tag).toBe("Failure");
                 yield* replica.reconcile("one", { operationId: "one", outcome: "committed", affected: [] });
                 yield* replica.syncOnce;
                 expect((yield* replica.receipt("one"))?.outcome).toBe("committed");
@@ -398,7 +396,7 @@ test("protected pending receipts cannot starve expired journal-hint cleanup", as
     );
 });
 
-test("unknown outcome is separate from pause and explicit retry/discard acknowledgment", async () => {
+test("an unknown outcome blocks a non-deduplicating backend, and can still be retried or removed", async () => {
     for (const idempotent of [true, false])
         await Effect.runPromise(
             Effect.scoped(
@@ -419,12 +417,10 @@ test("unknown outcome is separate from pause and explicit retry/discard acknowle
                         retryRequiresAcknowledgement: !idempotent,
                     });
                     if (!idempotent) {
-                        expect((yield* Effect.result(replica.retry("one")))._tag).toBe("Failure");
-                        yield* replica.retry("one", { allowUnknownOutcome: true });
+                        yield* replica.retry("one");
                         expect((yield* replica.pending)[0]?.state).toBe("queued");
                     }
-                    expect((yield* Effect.result(replica.remove("one")))._tag).toBe("Failure");
-                    yield* replica.remove("one", { allowUnknownOutcome: true });
+                    yield* replica.remove("one");
                     expect(yield* replica.pending).toEqual([]);
                 })
             )
@@ -591,7 +587,7 @@ test("a dispatch that never answers times out as an unknown outcome", async () =
                         ),
                         execute: () => Effect.void,
                         startSync: false,
-                        outbox: { dispatchTimeoutMs: 5_000 },
+                        outbox: { timeoutMs: 5_000 },
                     });
                     yield* replica.enqueue(invocation("one"));
                     const pass = yield* Effect.forkScoped(Effect.result(replica.syncOnce));
@@ -624,7 +620,7 @@ test("a dispatch that never answers times out as an unknown outcome", async () =
 
 it.effect("invalid dispatch deadlines fail when opening the replica", () =>
     Effect.gen(function* () {
-        for (const dispatchTimeoutMs of [0, -1, NaN, -Infinity]) {
+        for (const timeoutMs of [0, -1, NaN, -Infinity]) {
             const error = yield* Effect.flip(
                 makeReplica({
                     namespace: "dispatch-timeout-invalid",
@@ -633,7 +629,7 @@ it.effect("invalid dispatch deadlines fail when opening the replica", () =>
                     backend: backend(() => Effect.never),
                     execute: () => Effect.void,
                     startSync: false,
-                    outbox: { dispatchTimeoutMs },
+                    outbox: { timeoutMs },
                 })
             );
             expect(error.kind).toBe("InvalidConfiguration");
@@ -641,11 +637,39 @@ it.effect("invalid dispatch deadlines fail when opening the replica", () =>
     })
 );
 
+it.effect("an action's own timeout overrides the outbox's", () =>
+    Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const replica = yield* makePublicReplica({
+            namespace: "per-action-timeout",
+            ir,
+            tables: yield* Memory.make(),
+            outbox: { timeoutMs: 1_000, failureStrategy: "discard-all" },
+            backend: backend(
+                () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+                false
+            ),
+        });
+        const slow = yield* Effect.forkScoped(
+            replica.actions.apply({ ...invocation("slow"), timeoutMs: 5_000 })
+        );
+        yield* Deferred.await(started);
+        // Past the outbox's timeout, the action's longer one still holds.
+        yield* TestClock.adjust(1_000);
+        expect(slow.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(4_000);
+        expect(yield* Effect.flip(Fiber.join(slow))).toMatchObject({
+            kind: "Unavailable",
+            actionOutcome: "unknown",
+        });
+    })
+);
+
 it.effect(
     "the public outbox applies its configured timeout and discard policy, including the Infinity opt-out",
     () =>
         Effect.gen(function* () {
-            for (const dispatchTimeoutMs of [1_000, Infinity]) {
+            for (const timeoutMs of [1_000, Infinity]) {
                 const started = yield* Deferred.make<void>();
                 const release = yield* Deferred.make<void>();
                 const sent: string[] = [];
@@ -653,7 +677,7 @@ it.effect(
                     namespace: "public-dispatch-timeout",
                     ir,
                     tables: yield* Memory.make(),
-                    outbox: { dispatchTimeoutMs, failureStrategy: "discard-all" },
+                    outbox: { timeoutMs, failureStrategy: "discard-all" },
                     backend: backend(
                         (request) =>
                             Effect.gen(function* () {
@@ -672,7 +696,7 @@ it.effect(
                 const first = yield* Effect.forkScoped(replica.actions.apply(invocation("one")));
                 yield* Deferred.await(started);
                 yield* replica.outbox.enqueue(invocation("two"));
-                if (dispatchTimeoutMs === Infinity) {
+                if (timeoutMs === Infinity) {
                     yield* TestClock.adjust(60_000);
                     expect(first.pollUnsafe()).toBeUndefined();
                     yield* Deferred.succeed(release, undefined);
@@ -680,7 +704,7 @@ it.effect(
                     expect((yield* replica.outbox.wait("two"))?.outcome).toBe("committed");
                     expect(sent).toEqual(["one", "two"]);
                 } else {
-                    yield* TestClock.adjust(dispatchTimeoutMs);
+                    yield* TestClock.adjust(timeoutMs);
                     expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({
                         kind: "Unavailable",
                         actionOutcome: "unknown",

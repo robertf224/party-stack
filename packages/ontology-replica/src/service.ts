@@ -93,8 +93,10 @@ export interface ReplicaConfiguration {
     readonly demand?: DemandPolicy;
     readonly outbox?: {
         readonly retryPolicy?: { readonly maxRetries?: number; readonly retryDelayMs?: number };
-        /** Backend dispatch deadline in milliseconds. Defaults to 30 seconds. Infinity disables it. */
-        readonly dispatchTimeoutMs?: number;
+        /** How long one attempt to send an action may take, attachment uploads included, in
+         * milliseconds. Defaults to 30 seconds; Infinity disables it. An action's own
+         * `timeoutMs` overrides it. */
+        readonly timeoutMs?: number;
         readonly failureStrategy?: "pause" | "discard-all";
         /** Completed results only. Pending intent never expires. Default seven days. */
         readonly resultRetentionMs?: number;
@@ -177,14 +179,11 @@ export interface ReplicaOutbox {
         options?: { readonly until?: "accepted" | "confirmed" }
     ) => Effect.Effect<ActionReceipt | undefined, BackendError>;
     readonly edit: (id: string, request: ActionRequest) => Effect.Effect<void, BackendError>;
-    readonly retry: (
-        id: string,
-        options?: { readonly allowUnknownOutcome?: boolean }
-    ) => Effect.Effect<void, BackendError>;
-    readonly remove: (
-        id: string,
-        options?: { readonly allowUnknownOutcome?: boolean }
-    ) => Effect.Effect<void, BackendError>;
+    /** Resends a blocked action, even one whose last send may have committed. */
+    readonly retry: (id: string) => Effect.Effect<void, BackendError>;
+    /** Drops an action that is not being sent or awaiting confirmation, even one whose last
+     * send may have committed. Removal does not undo a change the backend already made. */
+    readonly remove: (id: string) => Effect.Effect<void, BackendError>;
 }
 export interface ReplicaService extends ReplicaReads {
     /** The definition the replica is open under now. */
@@ -370,6 +369,9 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 });
         }
     });
+    // Attachments this replica already handed to its parent, so forwarding retries don't resend
+    // the bytes. Only staged uploads are tracked; their IDs never change.
+    const handedOff = new Set<string>();
     const transfer =
         <A>(submit: (request: ClientSubmission) => Effect.Effect<A, BackendError>) =>
         (request: ClientSubmission) =>
@@ -379,6 +381,14 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     ...request,
                     stagedAttachments: prepared.attachmentUploads.map((upload) => upload.attachment.id),
                 };
+                // Send new bytes with the first submit rather than waiting for the parent to ask.
+                const fresh = prepared.attachmentUploads.filter(
+                    (upload) => !handedOff.has(upload.attachment.id)
+                );
+                if (fresh.length && remoteAttachments?.stage) {
+                    yield* handoffAttachments(fresh);
+                    for (const upload of fresh) handedOff.add(upload.attachment.id);
+                }
                 const result = yield* Effect.result(submit(submission));
                 if (result._tag === "Success") return result.success;
                 if (
@@ -387,6 +397,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 )
                     return yield* result.failure;
                 if (!remoteAttachments?.stage) return yield* result.failure;
+                // The parent no longer has bytes it was sent (for example, it evicted them): send all again.
                 yield* handoffAttachments(prepared.attachmentUploads);
                 return yield* submit(submission);
             }).pipe(Effect.scoped);
@@ -428,7 +439,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             ...options.outbox?.retryPolicy,
             failureStrategy: options.outbox?.failureStrategy,
             prediction: options.outbox?.prediction,
-            dispatchTimeoutMs: options.outbox?.dispatchTimeoutMs,
+            timeoutMs: options.outbox?.timeoutMs,
         },
         execute: (tx, request, settings) =>
             executeAction({
@@ -735,12 +746,12 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                         })
                     )
                 ),
-            retry: (id, settings) => control(id).pipe(Effect.flatMap((target) => target.retry(id, settings))),
-            remove: (id, settings) =>
+            retry: (id) => control(id).pipe(Effect.flatMap((target) => target.retry(id))),
+            remove: (id) =>
                 control(id).pipe(
                     Effect.flatMap((target) =>
                         target
-                            .remove(id, settings)
+                            .remove(id)
                             .pipe(
                                 Effect.andThen(
                                     target === engine ? Effect.void : engine.acknowledgeParentRemoval(id)

@@ -23,7 +23,7 @@ the state involved. Each fact below cites where to verify it.
   reads back the affected rows, then in one transaction writes them to base, deletes the
   outbox entry and rebases. A failed dispatch goes back to `queued` (with
   `failureOutcome: "unknown"` when it may have committed) or to `blocked`. A dispatch
-  that outlasts `outbox.dispatchTimeoutMs` fails as an unknown outcome. The queue sends
+  that outlasts its timeout (the action's `timeoutMs`, else `outbox.timeoutMs`) fails as an unknown outcome. The queue sends
   nothing past a `blocked` action. A confirmed wait behind it fails and leaves the action
   queued. The owner supplies the blocker in `pendingForView` because sequence numbers are
   local to each queue. A selected view omitting the blocker carries only a boolean.
