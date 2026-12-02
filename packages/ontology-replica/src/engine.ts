@@ -6818,21 +6818,35 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         tables.transaction((tx) =>
                             Effect.gen(function* () {
                                 let next: number | undefined;
-                                let expired = 0;
+                                const expired: string[] = [];
                                 for (const row of yield* tx.query(coverage)) {
                                     if (!row.value.revalidate || row.value.invalidated) continue;
                                     const expiry = row.value.updatedAt + maxStaleAge;
                                     if (expiry > now) next = Math.min(next ?? expiry, expiry);
                                     else {
                                         yield* tx.put(coverage, row.key, { ...row.value, invalidated: true });
-                                        expired++;
+                                        expired.push(String(row.key));
                                     }
                                 }
                                 return { next, expired };
                             })
                         )
                     );
-                    if (swept.expired) yield* notify;
+                    // A demand served stale through an expired confirmation is no longer proven.
+                    // Its refresh may be unable to install for now (an unsettled action fences
+                    // installs), and until one does it must not go on reporting that proof.
+                    const expiredKeys = new Set(swept.expired);
+                    for (const [key, demand] of demands)
+                        if (
+                            demand.installed === demand.revision &&
+                            demand.coverageProof?.stale === true &&
+                            expiredKeys.has(demand.coveredBy ? subsetKey(demand.coveredBy) : key)
+                        ) {
+                            demand.installed = 0;
+                            demand.coveredBy = undefined;
+                            demand.coverageProof = undefined;
+                        }
+                    if (swept.expired.length) yield* notify;
                     yield* swept.next === undefined
                         ? Queue.take(staleWake)
                         : Effect.raceFirst(Queue.take(staleWake), Effect.sleep(swept.next - now));

@@ -379,11 +379,7 @@ const LookupLivenessScenario = scenario(
 const LookupEditsScenario = scenario(
     Schema.Union([ops.lookup, ops.edit, ops.read, ops.advance, ops.increment, ops.pass]),
     {
-        // Stale serving is left out here: this window's own demand reads, not its covered
-        // reads, can report a stale proof past `maxStaleAgeMs` while edits keep the outbox
-        // busy and a poll is due. That is independent of covered reads (it reproduces without
-        // one) and is tracked separately.
-        stale: Schema.Literal(false),
+        stale: Schema.Boolean,
         poll: Schema.Boolean,
         serial: Schema.Literal(false),
         background: Schema.Literal(true),
@@ -1139,6 +1135,31 @@ it.effect.prop(
     [LookupEditsScenario],
     ([value]) => run(asScenario(value)),
     { arbitrary: { runs: 50, size: 24, seed: "stale-coverage-lookup-edits-v1" }, timeout: 120_000 }
+);
+
+it.effect("a stale proof past its bound is no longer reported while edits keep dispatching", () =>
+    Effect.gen(function* () {
+        // Edits keep an action unsettled, which fences installs: a refresh that is due cannot
+        // land. The proof it would replace must still expire, not be reported past its bound.
+        const agreed = yield* run({
+            stale: true,
+            poll: true,
+            serial: false,
+            background: true,
+            capture: "end",
+            latencyMs: 2_500,
+            actionLatencyMs: 1_000,
+            editEveryMs: 1_000,
+            operations: [
+                { kind: "increment", id: "i0" },
+                { kind: "edit", id: "i0", value: 0, group: "a" },
+                { kind: "pass" },
+                { kind: "advance", ms: 1_200 },
+                { kind: "increment", id: "i0" },
+            ],
+        });
+        expect(agreed).toBe(true);
+    })
 );
 
 it.effect("a read during a held refresh of a stale collection is served within the bound", () =>
