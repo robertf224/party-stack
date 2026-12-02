@@ -1,6 +1,6 @@
 import { classifyBackendFailure, BackendError } from "@party-stack/ontology-backend";
 import { OntologyDescriptionCodec } from "@party-stack/ontology-backend/description";
-import { pull } from "@party-stack/ontology-backend/meta";
+import { pullContext } from "@party-stack/ontology-backend/meta";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
@@ -191,12 +191,13 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
                         ? stored
                         : undefined;
                 // The storage partition depends on the definition's context, so a first open
-                // reads the definition before the replica can open.
-                const ir =
+                // reads that context before the replica can open. Only the context: the replica
+                // reads the definition itself through its metadata replica, which caches it.
+                const ir: Pick<OntologyIR, "context"> | undefined =
                     definition.kind === "static"
                         ? definition.ir
                         : (known?.definition?.ir ??
-                          (known ? undefined : yield* pull(definition.meta, definition.select ?? {})));
+                          (known ? undefined : yield* pullContext(definition.meta)));
                 if (!ir && !known)
                     return yield* new BackendError({
                         operation: "replica.definition",

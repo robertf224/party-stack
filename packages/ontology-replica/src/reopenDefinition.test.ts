@@ -213,3 +213,42 @@ test("a dynamic replica reopens its partition offline, without reading its metad
         )
     );
 });
+
+test("a dynamic replica's first open reads only the descriptor before its metadata replica reads the definition", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* makeOwnedBackend({
+                    ir,
+                    namespace: "source",
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const metadata = makeMetadataBackend(ir);
+                const queried: string[][] = [];
+                const meta: OntologyBackendService = {
+                    ...metadata,
+                    query: (document, settings) =>
+                        Effect.suspend(() => {
+                            queried.push(
+                                document.select.map((item) => ("name" in item.value ? item.value.name : ""))
+                            );
+                            return metadata.query(document, settings);
+                        }),
+                };
+                const catalog = yield* makeReplicaPartitionCatalog();
+                yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
+                const opened = yield* Effect.scoped(
+                    Effect.map(
+                        catalog.open("issues", { definition: { kind: "dynamic", meta }, backend }),
+                        (replica) => replica.replica.ir
+                    )
+                );
+                expect(opened.objectTypes.map((type) => type.name)).toEqual(["Item"]);
+                // One descriptor read picks the partition; the definition itself is read once,
+                // through the metadata replica, which caches it.
+                expect(queried).toEqual([["descriptors"]]);
+            }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
+        )
+    );
+});

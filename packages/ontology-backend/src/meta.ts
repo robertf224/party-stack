@@ -247,6 +247,40 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
 });
 
 /**
+ * The Ontology descriptor's context definition alone, in one request: what a storage partition is
+ * chosen by (`contextPartition`), without reading the rest of the definition.
+ */
+export const pullContext = Effect.fn("Metadata.pullContext")(function* (
+    backend: Pick<OntologyBackendService, "query">
+) {
+    const result = yield* backend.query({
+        select: [
+            q.sub("descriptors", {
+                ...objectSubset("Ontology", {
+                    orderBy: [{ field: field("id"), direction: "asc" }],
+                    limit: 2,
+                }),
+                select: metaOntology.objectTypes
+                    .find((type) => type.name === "Ontology")!
+                    .properties.map((property) =>
+                        q.selectField(property.name, q.field("row", property.name))
+                    ),
+            }),
+        ],
+    });
+    const descriptors = (result.descriptors as OntologyDescriptor[]) ?? [];
+    if (descriptors.length !== 1 || descriptors[0]?.id !== "ontology")
+        return yield* new BackendError({
+            operation: "metadata.pull",
+            kind: "InvalidResponse",
+            retryable: false,
+            message: "Metadata must expose exactly one Ontology descriptor with id ontology.",
+        });
+    const context = descriptors[0].context;
+    return context === undefined || context === null ? {} : { context };
+});
+
+/**
  * Pull selected definitions directly from a metadata backend, without a replica or UI collections.
  *
  * Definitions the IR cannot represent are omitted (see `omitInvalid`) and logged as a warning,

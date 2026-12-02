@@ -1,7 +1,7 @@
 import type { OntologyIR } from "../ir/generated/types.js";
 
 /** Partitioning never selects credentials or grants authority. Defaults preserve existing account ownership. */
-export function contextPartition(ir: OntologyIR, context: Record<string, unknown>): string {
+export function contextPartition(ir: Pick<OntologyIR, "context">, context: Record<string, unknown>): string {
     const paths = ir.context?.partition;
     if (!paths) return typeof context.user === "string" ? context.user : "anonymous";
     if (!paths.length) throw new TypeError("Context partition requires at least one path.");
