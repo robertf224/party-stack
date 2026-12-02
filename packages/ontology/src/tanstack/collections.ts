@@ -10,6 +10,7 @@ import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { Key } from "@party-stack/ontology-storage";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { CollectionConfig, DbClient, LoadSubsetOptions } from "@tanstack/db";
+import type { Tracer } from "effect";
 
 interface Change<A> {
     readonly key: Key;
@@ -217,8 +218,49 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     releasing.add(closing);
                     void closing.finally(() => releasing.delete(closing)).catch(() => undefined);
                 };
-                const writeRows = async (rows: ReadonlyMap<Key, A>, changed?: ReadonlySet<Key>) => {
+                // Publication runs as promises between Effect boundaries. These spans keep its two
+                // costs apart in a trace: choosing what changed, and the collection's own commit
+                // (its indexes and every live query over it), under the publication's span.
+                const traced = <B>(
+                    name: string,
+                    parent: Tracer.AnySpan | undefined,
+                    attributes: Record<string, number>,
+                    work: Effect.Effect<B>
+                ) => work.pipe(Effect.withSpan(name, { attributes, ...(parent ? { parent } : {}) }));
+                const writeRows = async (
+                    rows: ReadonlyMap<Key, A>,
+                    changed?: ReadonlySet<Key>,
+                    parent?: Tracer.AnySpan
+                ) => {
                     if (!active || !alive) return;
+                    const selected = Effect.runSyncWith(context)(
+                        traced(
+                            "Ontology.collection.compare",
+                            parent,
+                            { candidates: changed?.size ?? rows.size },
+                            Effect.sync(() => selectWrites(rows, changed))
+                        )
+                    );
+                    if (!selected) return;
+                    const { updates, stale } = selected;
+                    await Effect.runPromiseWith(context)(
+                        traced(
+                            "Ontology.collection.commit",
+                            parent,
+                            { updates: updates.length, deletes: stale.size },
+                            Effect.promise(async () => {
+                                begin();
+                                for (const [key, value] of updates)
+                                    write({ type: installed.has(key) ? "update" : "insert", value });
+                                for (const key of stale) write({ type: "delete", key: key as K });
+                                await whenSyncAccepted(commit());
+                            })
+                        )
+                    );
+                    for (const key of stale) installed.delete(key);
+                    for (const [key, , next] of updates) installed.set(key, next);
+                };
+                const selectWrites = (rows: ReadonlyMap<Key, A>, changed?: ReadonlySet<Key>) => {
                     const stale = new Set<Key>();
                     for (const key of changed ?? installed.keys())
                         if (installed.has(key) && !rows.has(key)) stale.add(key);
@@ -251,17 +293,10 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         for (const key of installed.keys()) if (!rows.has(key)) stale.add(key);
                         reconcileInstalled = false;
                     }
-                    if (!updates.length && !stale.size) return;
-                    begin();
-                    for (const [key, value] of updates)
-                        write({ type: installed.has(key) ? "update" : "insert", value });
-                    for (const key of stale) write({ type: "delete", key: key as K });
-                    const receipt = commit();
-                    await whenSyncAccepted(receipt);
-                    for (const key of stale) installed.delete(key);
-                    for (const [key, , next] of updates) installed.set(key, next);
+                    if (!updates.length && !stale.size) return undefined;
+                    return { updates, stale };
                 };
-                const load = () => {
+                const load = (parent?: Tracer.AnySpan) => {
                     const work = async () => {
                         if (!active || !alive) return;
                         // Observation batches identify every key whose winning
@@ -285,7 +320,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                                 for (const row of loaded) rows.set(row.key, row.value);
                             }
                         }
-                        await writeRows(rows, changed);
+                        await writeRows(rows, changed, parent);
                     };
                     // Start an idle publisher in this turn. Its first sync commit
                     // can install a native memory snapshot before a query reads it.
@@ -321,7 +356,8 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                 };
                 const publishObservation = async (
                     group: Observation,
-                    batch?: RowsBatch<A> & { readonly revision: number }
+                    batch?: RowsBatch<A> & { readonly revision: number },
+                    parent?: Tracer.AnySpan
                 ) => {
                     if (!alive || !active || observations.get(group.key) !== group) return;
                     let changed = false;
@@ -359,7 +395,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         for (const key of group.rows.keys()) dirtyKeys.add(key);
                     }
                     const published = [...group.members].filter((member) => member.received);
-                    if (changed || admitted || reconcileInstalled) await load();
+                    if (changed || admitted || reconcileInstalled) await load(parent);
                     for (const member of published) {
                         if (!alive || !active || !group.members.has(member)) continue;
                         if (member.keys?.every((key) => group.rows.has(key)))
@@ -393,10 +429,12 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                             current.members.add(demand);
                             if (created) {
                                 yield* Stream.runForEach(native!.observe(demand.subset), (batch) =>
-                                    Effect.tryPromise({
-                                        try: () => publishObservation(current, batch),
-                                        catch: (cause) => cause,
-                                    }).pipe(
+                                    Effect.flatMap(Effect.currentSpan, (span) =>
+                                        Effect.tryPromise({
+                                            try: () => publishObservation(current, batch, span),
+                                            catch: (cause) => cause,
+                                        })
+                                    ).pipe(
                                         Effect.withSpan("Ontology.collection.publish", {
                                             attributes: {
                                                 collection: options.id,
@@ -434,12 +472,12 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     }
                     yield* Deferred.await(demand.observed);
                 });
-                refresh = load;
+                refresh = () => load();
                 const watcher = run(
                     Effect.forkIn(
                         Stream.runForEach(observing ? Stream.empty : options.changes, () =>
                             queried && (demands.size || typeof options.load !== "function")
-                                ? Effect.tryPromise({ try: load, catch: (cause) => cause })
+                                ? Effect.tryPromise({ try: () => load(), catch: (cause) => cause })
                                 : Effect.void
                         ).pipe(
                             Effect.catch((error) =>
