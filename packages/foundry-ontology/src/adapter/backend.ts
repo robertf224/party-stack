@@ -4,10 +4,12 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { fieldValues } from "@party-stack/ontology-storage/tables";
-import { Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
-import { classifyFoundryFailure } from "./foundryErrors.js";
+import { Clock, Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
+import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjects } from "./foundryObjectSearch.js";
-import { analyzeSubsetFilter, arrayProperties, subsetFilter } from "./subsetFilter.js";
+import { loadWindow, planWindow } from "./orderedWindow.js";
+import { analyzeSubsetFilter, arrayProperties, nullFreeProperties, subsetFilter } from "./subsetFilter.js";
+import type { WindowResult, WindowSearch } from "./orderedWindow.js";
 import type { Actions } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { ObjectSetSubscriptionMessage, WatcherError } from "@party-stack/foundry-object-set-watcher";
@@ -208,6 +210,9 @@ const acquireWatch = Effect.fn("Foundry.acquireWatch")(function* (
     return Stream.fromQueue(events);
 });
 
+/** How long an order whose window could not be proven is loaded in full before trying again. */
+export const foundryWindowRetryMs = 10 * 60_000;
+
 /** One scoped watcher multiplexes the live object types used by this binding.
  * Watch messages report row changes or invalidate snapshots; they do not pretend to
  * be durable journal cursors.
@@ -241,6 +246,9 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         options.watch === false
             ? undefined
             : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
+    // Orders Foundry would not sort, or whose windows did not hold up, by `WindowPlan.signature`:
+    // the time until which they are loaded in full without asking again.
+    const declinedWindows = new Map<string, number>();
     return makeOntologyBackend({
         ir: options.ir,
         context: options.context,
@@ -296,23 +304,90 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const keys = candidates?.every(Schema.is(KeySchema))
                 ? (candidates as readonly (string | number)[])
                 : undefined;
-            const plan = analyzeSubsetFilter(predicate, arrayProperties(options.ir, definition));
+            const arrays = arrayProperties(options.ir, definition);
+            const nullFree = nullFreeProperties(options.ir, definition);
+            const plan = analyzeSubsetFilter(predicate, arrays, nullFree);
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
                 : plan.query;
-            const values = yield* Effect.tryPromise({
-                try: (signal) =>
-                    searchFoundryObjects(
-                        options.client,
-                        subset.objectType,
-                        definition.properties.map((property) => property.name),
-                        {
-                            signal,
-                            where: pushed,
+            const properties = definition.properties.map((property) => property.name);
+            const decode = (value: Record<string, unknown>) => options.decodeObject(subset.objectType, value);
+            // An ordered, limited subset is loaded as only its window when Foundry's answer can
+            // be proven to be that window (see `orderedWindow.ts`). A lookup by key is already
+            // bounded by its keys.
+            const window = keys ? "keys" : planWindow(options.ir, definition, subset.query);
+            let windowRows: readonly Record<string, unknown>[] | undefined;
+            let windowOutcome: string = typeof window === "string" ? window : "bounded";
+            let requests = 0;
+            if (typeof window !== "string") {
+                const now = yield* Clock.currentTimeMillis;
+                if ((declinedWindows.get(window.signature) ?? 0) > now) windowOutcome = "declined-before";
+                else {
+                    const result = yield* Effect.tryPromise({
+                        try: async (
+                            signal
+                        ): Promise<WindowResult | { declined: "unsortable"; requests: number }> => {
+                            const search: WindowSearch = (request) =>
+                                searchFoundryObjects(
+                                    options.client,
+                                    subset.objectType,
+                                    request.keysOnly ? [definition.primaryKey] : properties,
+                                    {
+                                        signal,
+                                        where: request.where,
+                                        orderBy: request.orderBy,
+                                        limit: request.limit,
+                                    },
+                                    decode
+                                );
+                            const attempt = () =>
+                                loadWindow(window, definition, predicate, { arrays, nullFree }, search);
+                            try {
+                                const first = await attempt();
+                                if (!("declined" in first) || first.declined !== "mismatch") return first;
+                                // A row may have changed between the window and its proof.
+                                const second = await attempt();
+                                return { ...second, requests: first.requests + second.requests };
+                            } catch (cause) {
+                                if (foundryErrorName(cause) !== "PropertiesNotSortable") throw cause;
+                                return { declined: "unsortable", requests: 1 };
+                            }
                         },
-                        (value) => options.decodeObject(subset.objectType, value)
-                    ),
-                catch: unavailable,
+                        catch: unavailable,
+                    });
+                    requests = result.requests;
+                    if ("rows" in result) windowRows = result.rows;
+                    else {
+                        windowOutcome = result.declined;
+                        // Whether a filter can be sent exactly depends on the query; the other
+                        // two are properties of the order, and would fail the same way again.
+                        if (result.declined === "unsortable") declinedWindows.set(window.signature, Infinity);
+                        if (result.declined === "mismatch")
+                            declinedWindows.set(window.signature, now + foundryWindowRetryMs);
+                    }
+                }
+            }
+            const bounded = typeof window !== "string" && windowRows !== undefined ? window : undefined;
+            const values =
+                windowRows ??
+                (yield* Effect.tryPromise({
+                    try: (signal) =>
+                        searchFoundryObjects(
+                            options.client,
+                            subset.objectType,
+                            properties,
+                            {
+                                signal,
+                                where: pushed,
+                            },
+                            decode
+                        ),
+                    catch: unavailable,
+                }));
+            yield* Effect.annotateCurrentSpan({
+                window: windowOutcome,
+                requests: requests + (windowRows ? 0 : 1),
+                rows: values.length,
             });
             const rows = yield* Effect.forEach(values, (value) =>
                 Schema.decodeUnknownEffect(KeySchema)(value[definition.primaryKey]).pipe(
@@ -321,7 +396,11 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 )
             );
             return {
-                fulfilledSubset: objectSubset(subset.objectType, { where: subset.query?.where }),
+                // The window is the request itself, as a leading prefix: its own filter and
+                // order, so that compiling it again gives the subset that was asked for.
+                fulfilledSubset: bounded
+                    ? { ...request, page: { limit: bounded.limit } }
+                    : objectSubset(subset.objectType, { where: predicate }),
                 fetchedRows: values.length,
                 pushdown: {
                     source: "Foundry",
@@ -330,13 +409,14 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         execution:
                             predicate.execution === "adapter" ? ("engine" as const) : predicate.execution,
                     })),
-                    sorting: subset.query?.orderBy?.length ? "engine" : "none",
-                    pagination:
-                        subset.query?.limit !== undefined ||
-                        subset.query?.offset !== undefined ||
-                        subset.query?.after
-                            ? "engine"
-                            : "none",
+                    sorting: subset.query?.orderBy?.length ? (bounded ? "source" : "engine") : "none",
+                    pagination: bounded
+                        ? "source"
+                        : subset.query?.limit !== undefined ||
+                            subset.query?.offset !== undefined ||
+                            subset.query?.after
+                          ? "engine"
+                          : "none",
                     rechecksFilter: Boolean(predicate),
                     native: {
                         language: "json",
@@ -416,7 +496,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             )!;
                             const filter = subsetFilter(
                                 subset.query?.where,
-                                arrayProperties(options.ir, definition)
+                                arrayProperties(options.ir, definition),
+                                nullFreeProperties(options.ir, definition)
                             );
                             return yield* acquireWatch(
                                 watcher.subscribe(

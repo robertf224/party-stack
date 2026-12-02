@@ -26,7 +26,8 @@ const Failure = Schema.Struct({
     reason: Schema.optional(Schema.Unknown),
 });
 
-const errorName = (cause: unknown) => {
+/** The name of Foundry's error, such as `PropertiesNotSortable`, when the failure carries one. */
+export const foundryErrorName = (cause: unknown) => {
     let candidate = cause;
     for (let depth = 0; depth < 5; depth++) {
         if (candidate instanceof BackendError) return undefined;
@@ -42,7 +43,7 @@ const errorName = (cause: unknown) => {
 /** `classifyBackendFailure` plus Foundry's errors about a changed ontology. */
 export function classifyFoundryFailure(operation: string, cause: unknown): BackendError {
     if (cause instanceof BackendError) return cause;
-    const name = errorName(cause);
+    const name = foundryErrorName(cause);
     if (name !== undefined && definitionErrors.has(name))
         return new BackendError({
             operation,
