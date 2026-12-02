@@ -1,5 +1,37 @@
 # @party-stack/ontology-server
 
+## 0.15.2
+
+### Patch Changes
+
+- a4219bc: A replica's status no longer measures what it stores. Usage is its own request.
+
+    Every status computation measured the object cache by reading, decoding and re-encoding every cached row of every object type, and the status is recomputed on each change while something follows it: the system ontology's `Replica` row, a sync indicator, devtools. With ~3k cached objects of ~110 properties that was about a second of work per change on a phone, repeated all through a load.
+
+    - **Breaking:** `ReplicaStatus` no longer has `cache` or `capacity`. They are a `ReplicaUsage` (cache bytes by object type, the attachment cache, budgets and platform capacity), measured when asked for: `replica.usage` on a replica, and for the replica a view syncs through, a `replicaUsage()` query function on the system ontology (`ontology.system.queryFunctions.replicaUsage()`), served through the same resource as the `Replica` row. The devtools Storage tab measures when it opens a source and on Refresh.
+    - Sizes are measured where the rows are stored, without reading or decoding them: `Tables` gains `storedBytes(tables)` (drivers may implement `dataBytes`; SQLite and PostgreSQL sum in the database), and `tableUsage` uses it unless given a custom `size`. Cache budgets (`cache.objects.maxBytes`) measure the same way.
+    - The `Replica` status row is written from one status computation per change, and skips storage when the row is unchanged.
+
+- Updated dependencies [e39bc5b]
+- Updated dependencies [96eccdb]
+- Updated dependencies [d3ac301]
+- Updated dependencies [70a53a9]
+- Updated dependencies [d08dd62]
+- Updated dependencies [cfbdd2f]
+- Updated dependencies [5e0ee96]
+- Updated dependencies [076e9b5]
+- Updated dependencies [a4219bc]
+- Updated dependencies [b18e5a6]
+- Updated dependencies [96eccdb]
+- Updated dependencies [e307a51]
+- Updated dependencies [5e0ee96]
+- Updated dependencies [146a569]
+- Updated dependencies [f1ca245]
+    - @party-stack/ontology-backend@0.8.2
+    - @party-stack/ontology-replica@0.8.2
+    - @party-stack/ontology-storage@0.4.3
+    - @party-stack/runtime@0.7.2
+
 ## 0.15.1
 
 ### Patch Changes

@@ -1,5 +1,32 @@
 # @party-stack/sql-ontology-storage
 
+## 0.3.5
+
+### Patch Changes
+
+- a4219bc: A replica's status no longer measures what it stores. Usage is its own request.
+
+    Every status computation measured the object cache by reading, decoding and re-encoding every cached row of every object type, and the status is recomputed on each change while something follows it: the system ontology's `Replica` row, a sync indicator, devtools. With ~3k cached objects of ~110 properties that was about a second of work per change on a phone, repeated all through a load.
+
+    - **Breaking:** `ReplicaStatus` no longer has `cache` or `capacity`. They are a `ReplicaUsage` (cache bytes by object type, the attachment cache, budgets and platform capacity), measured when asked for: `replica.usage` on a replica, and for the replica a view syncs through, a `replicaUsage()` query function on the system ontology (`ontology.system.queryFunctions.replicaUsage()`), served through the same resource as the `Replica` row. The devtools Storage tab measures when it opens a source and on Refresh.
+    - Sizes are measured where the rows are stored, without reading or decoding them: `Tables` gains `storedBytes(tables)` (drivers may implement `dataBytes`; SQLite and PostgreSQL sum in the database), and `tableUsage` uses it unless given a custom `size`. Cache budgets (`cache.objects.maxBytes`) measure the same way.
+    - The `Replica` status row is written from one status computation per change, and skips storage when the row is unchanged.
+
+- 96eccdb: SQLite writes a `putMany` batch in a few statements instead of two or more per row.
+
+    Each row of a batch took its own `INSERT`, and each unique index a `SELECT` per row to check its value was free. Installing ~3k loaded objects made ~9.5k statements (the rows, their retention records, and the primary-key probes); on a phone every statement is a native call that is prepared on its own, and they took most of the install.
+
+    Drivers may now implement `putMany` (several rows in one request) and `owners` (which rows hold any of a list of unique values). When a batch has distinct keys, claims each unique value once, and no other stored row owns one of them, the rows go in multi-row inserts and each unique index is checked with one query per batch. Any other batch is written row by row as before, so conflicts are reported exactly as they were. SQLite implements both; PostgreSQL keeps per-row writes under its coordination locks.
+
+    How much one statement carries is set by the new `maxParameters` option of the SQL tables (`make({ maxParameters })`). It defaults to 96 bound parameters (24 rows an insert), which every supported engine accepts. The Expo and Node runtimes set 900, so a replica's 128-row page is one insert: the same install makes about 500 statements, 48 of them inserts.
+
+- Updated dependencies [d3ac301]
+- Updated dependencies [d08dd62]
+- Updated dependencies [a4219bc]
+- Updated dependencies [96eccdb]
+- Updated dependencies [146a569]
+    - @party-stack/ontology-storage@0.4.3
+
 ## 0.3.4
 
 ### Patch Changes
