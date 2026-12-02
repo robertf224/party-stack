@@ -3244,15 +3244,20 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             const settled = Effect.sync(() => {
                 task.settled = true;
             });
-            // A primary-key lookup that nothing serves yet does not wait for them: its row is one
-            // small request, and a list of its type can take long. It takes what has already
-            // landed and fetches its row; fetch stamps keep the installs correct in either
-            // order. A lookup already served (stale) blocks no reader, so it waits and lets a
-            // covering refresh answer it.
-            const blocking =
-                demand.coverageProof === undefined &&
+            // A primary-key lookup first takes what has already landed: a row a maintained subset
+            // of its type holds proves it. One that nothing serves yet then fetches its row
+            // without waiting even for a covering load (its row is one small request, and a list
+            // can take long); fetch stamps keep the installs correct in either order. One already
+            // served (stale) blocks no reader, so it waits for a covering load to answer it.
+            const lookup =
                 primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
-            if (before.length && (yield* blocking ? renewProofs(type, demand) : reuse)) return yield* settled;
+            const blocking = lookup && demand.coverageProof === undefined;
+            if (
+                lookup && (blocking || !before.length)
+                    ? yield* renewProofs(type, demand)
+                    : before.length && (yield* reuse)
+            )
+                return yield* settled;
             const load = Effect.gen(function* () {
                 const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
                     task.phase = "installing";
@@ -3346,10 +3351,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             if (existing?.demand === demand && existing.phase !== "installing") return join(existing);
             // A replaced demand's fetch is cancelled; one already installing finishes first.
             const cancelled = existing && existing.phase !== "installing" ? existing : undefined;
-            // Earlier loads this one may reuse: its own older revision, a containing subset,
-            // or, for a primary-key lookup, any load of its type that may return that row.
-            const lookup =
-                primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
+            // Earlier loads that will answer this one: its own older revision, or a load whose
+            // subset provably contains it (with `storeBroaderSubsets`, whatever a load returns is
+            // stored, so any load of the type). A load that only might return a lookup's row,
+            // such as a list whose filter the lookup does not imply, is not waited for.
             const before = [...loadTasks.entries()]
                 .filter(
                     ([otherKey, other]) =>
@@ -3357,7 +3362,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         other.subset.objectType === type &&
                         // A stored broader fulfilment can cover any later subset of its type.
                         (options.storeBroaderSubsets === true ||
-                            lookup ||
                             otherKey === key ||
                             coversSubset(demand.subset, other.subset))
                 )
