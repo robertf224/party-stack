@@ -4,7 +4,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { fieldValues } from "@party-stack/ontology-storage/tables";
-import { Clock, Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
+import { Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
 import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjects } from "./foundryObjectSearch.js";
 import { loadWindow, planWindow } from "./orderedWindow.js";
@@ -210,9 +210,6 @@ const acquireWatch = Effect.fn("Foundry.acquireWatch")(function* (
     return Stream.fromQueue(events);
 });
 
-/** How long an order whose window could not be proven is loaded in full before trying again. */
-export const foundryWindowRetryMs = 10 * 60_000;
-
 /** One scoped watcher multiplexes the live object types used by this binding.
  * Watch messages report row changes or invalidate snapshots; they do not pretend to
  * be durable journal cursors.
@@ -246,9 +243,6 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         options.watch === false
             ? undefined
             : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
-    // Orders Foundry would not sort, or whose windows did not hold up, by `WindowPlan.signature`:
-    // the time until which they are loaded in full without asking again.
-    const declinedWindows = new Map<string, number>();
     return makeOntologyBackend({
         ir: options.ir,
         context: options.context,
@@ -312,59 +306,55 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 : plan.query;
             const properties = definition.properties.map((property) => property.name);
             const decode = (value: Record<string, unknown>) => options.decodeObject(subset.objectType, value);
-            // An ordered, limited subset is loaded as only its window when Foundry's answer can
-            // be proven to be that window (see `orderedWindow.ts`). A lookup by key is already
-            // bounded by its keys.
+            // An ordered, limited subset is loaded as only its window (see `orderedWindow.ts`).
+            // A lookup by key is already bounded by its keys.
             const window = keys ? "keys" : planWindow(options.ir, definition, subset.query);
             let windowRows: readonly Record<string, unknown>[] | undefined;
             let windowOutcome: string = typeof window === "string" ? window : "bounded";
             let requests = 0;
             if (typeof window !== "string") {
-                const now = yield* Clock.currentTimeMillis;
-                if ((declinedWindows.get(window.signature) ?? 0) > now) windowOutcome = "declined-before";
+                const result = yield* Effect.tryPromise({
+                    try: async (
+                        signal
+                    ): Promise<WindowResult | { declined: "unsortable"; requests: number }> => {
+                        const search: WindowSearch = (request) =>
+                            searchFoundryObjects(
+                                options.client,
+                                subset.objectType,
+                                properties,
+                                {
+                                    signal,
+                                    where: request.where,
+                                    orderBy: request.orderBy,
+                                    limit: request.limit,
+                                },
+                                decode
+                            );
+                        try {
+                            return await loadWindow(
+                                window,
+                                definition,
+                                predicate,
+                                { arrays, nullFree },
+                                search
+                            );
+                        } catch (cause) {
+                            if (foundryErrorName(cause) !== "PropertiesNotSortable") throw cause;
+                            return { declined: "unsortable", requests: 1 };
+                        }
+                    },
+                    catch: unavailable,
+                });
+                requests = result.requests;
+                if ("rows" in result) windowRows = result.rows;
                 else {
-                    const result = yield* Effect.tryPromise({
-                        try: async (
-                            signal
-                        ): Promise<WindowResult | { declined: "unsortable"; requests: number }> => {
-                            const search: WindowSearch = (request) =>
-                                searchFoundryObjects(
-                                    options.client,
-                                    subset.objectType,
-                                    request.keysOnly ? [definition.primaryKey] : properties,
-                                    {
-                                        signal,
-                                        where: request.where,
-                                        orderBy: request.orderBy,
-                                        limit: request.limit,
-                                    },
-                                    decode
-                                );
-                            const attempt = () =>
-                                loadWindow(window, definition, predicate, { arrays, nullFree }, search);
-                            try {
-                                const first = await attempt();
-                                if (!("declined" in first) || first.declined !== "mismatch") return first;
-                                // A row may have changed between the window and its proof.
-                                const second = await attempt();
-                                return { ...second, requests: first.requests + second.requests };
-                            } catch (cause) {
-                                if (foundryErrorName(cause) !== "PropertiesNotSortable") throw cause;
-                                return { declined: "unsortable", requests: 1 };
-                            }
-                        },
-                        catch: unavailable,
-                    });
-                    requests = result.requests;
-                    if ("rows" in result) windowRows = result.rows;
-                    else {
-                        windowOutcome = result.declined;
-                        // Whether a filter can be sent exactly depends on the query; the other
-                        // two are properties of the order, and would fail the same way again.
-                        if (result.declined === "unsortable") declinedWindows.set(window.signature, Infinity);
-                        if (result.declined === "mismatch")
-                            declinedWindows.set(window.signature, now + foundryWindowRetryMs);
-                    }
+                    windowOutcome = result.declined;
+                    // Foundry indexes some properties without sorting: the app should not order
+                    // a limited list by one. It is loaded in full, as any order Foundry cannot serve.
+                    if (result.declined === "unsortable")
+                        yield* Effect.logWarning(
+                            `Foundry cannot sort ${subset.objectType} by the order this list asks for, so every row its filter matches is loaded.`
+                        );
                 }
             }
             const bounded = typeof window !== "string" && windowRows !== undefined ? window : undefined;
@@ -396,10 +386,16 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 )
             );
             return {
-                // The window is the request itself, as a leading prefix: its own filter and
-                // order, so that compiling it again gives the subset that was asked for.
+                // The window is the request itself, as a leading prefix from its cursor: its own
+                // filter, order and cursor, so that compiling it again gives the subset asked for.
                 fulfilledSubset: bounded
-                    ? { ...request, page: { limit: bounded.limit } }
+                    ? {
+                          ...request,
+                          page: {
+                              limit: bounded.limit,
+                              ...(request.page?.after ? { after: request.page.after } : {}),
+                          },
+                      }
                     : objectSubset(subset.objectType, { where: predicate }),
                 fetchedRows: values.length,
                 pushdown: {

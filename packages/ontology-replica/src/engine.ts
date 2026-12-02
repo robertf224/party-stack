@@ -3252,8 +3252,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             const blocking =
                 demand.coverageProof === undefined &&
                 primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
-            if (before.length && (yield* blocking ? renewProofs(type, demand) : reuse))
-                return yield* settled;
+            if (before.length && (yield* blocking ? renewProofs(type, demand) : reuse)) return yield* settled;
             const load = Effect.gen(function* () {
                 const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
                     task.phase = "installing";

@@ -3,12 +3,18 @@
 "@party-stack/ontology-storage": patch
 ---
 
-Load an ordered, limited subset from Foundry as only its window. Since the move to
-Effect-native replicas the adapter sent Foundry the filter alone, so a list of 100 rows
-fetched every object its filter matched. It now asks for the first rows in order and proves
-them with a second, filter-only request for the rows at or before the last one
-(`throughCursor`, new in `@party-stack/ontology-storage`), so the result does not depend on
-how Foundry places missing values or collates strings. A leading order field that may be
-missing is read as two filtered segments. An order whose window cannot be proven, a property
-Foundry cannot sort, a filter Foundry answers with a superset, and a cursor all fall back to
-the full load. A range comparison's guard against `null` no longer makes its filter a superset.
+Load an ordered, limited subset from Foundry as only its window, in one request. Since the
+move to Effect-native replicas the adapter sent Foundry the filter alone, so a list of 100 rows
+fetched every object its filter matched.
+
+Foundry orders as storage does, checked against a live stack: strings by character code, case
+sensitively; a missing value lowest (first ascending, last descending); timestamps as instants.
+Rows that tie on every requested field come back in no particular order, so the adapter always
+ends the order with the primary key, which Foundry honours. A query that places a leading
+field's missing values the other way reads them as a second filtered segment, asked for only
+when the first does not fill the window. A cursor becomes a range filter (`throughCursor`, new
+in `@party-stack/ontology-storage`), so the next page is one request too.
+
+A property Foundry cannot sort, an order by a boolean or a list, and a later order field that
+places missing values where Foundry does not, load in full. A range comparison's guard against
+`null` no longer makes its filter a superset.

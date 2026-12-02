@@ -3,17 +3,18 @@ import { o } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, gte, like } from "@party-stack/ontology-storage";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { afterEach, expect, test, vi } from "vite-plus/test";
-import { foundryWindowRetryMs, makeFoundryBackend } from "./backend.js";
+import { expect, test, vi } from "vite-plus/test";
+import { makeFoundryBackend } from "./backend.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Order, Query } from "@party-stack/ontology-storage";
 
 // A stand-in for Foundry's object search. Its filters behave as `subsetFilter.ts` records
-// that Foundry's do; its ordering is deliberately configurable, because Foundry's is not part
-// of its contract: where it places a missing value, and how it collates strings. Every search
-// request is recorded, so a test can state how many rows a load asked Foundry for.
+// that Foundry's do, and it orders as `orderedWindow.ts` records Foundry does: strings by
+// character code, a missing value lowest, and rows that tie on every requested field in no
+// particular order (scrambled here, so nothing may depend on it). Every search request is
+// recorded, so a test can state how many rows a load asked Foundry for.
 
 const mocks = vi.hoisted(() => ({ search: vi.fn() }));
 vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectsV2: { search: mocks.search } }));
@@ -49,9 +50,6 @@ interface Request {
     readonly returned: number;
 }
 interface Ordering {
-    /** Where Foundry's own ordering puts a missing value, whatever the direction. */
-    readonly nulls: "first" | "last";
-    readonly collation: "binary" | "case-insensitive";
     readonly unsortable?: readonly string[];
 }
 const plain = (a: unknown, b: unknown) => (a === b ? 0 : (a as number) < (b as number) ? -1 : 1);
@@ -101,16 +99,15 @@ const matches = (row: Stored, filter: SearchJsonQueryV2 | undefined): boolean =>
             throw new Error(`The stand-in does not evaluate ${node.type}.`);
     }
 };
-function foundry(rows: readonly Stored[], ordering: Ordering = { nulls: "last", collation: "binary" }) {
+/** Foundry's order for rows that tie on every requested field: none in particular. */
+const scramble = (id: unknown) =>
+    [...String(id)].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) % 9973, 7);
+function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
     const requests: Request[] = [];
     let data = rows.map((row) => ({ ...row }));
-    const compare = (a: unknown, b: unknown) => {
-        if (a === undefined || b === undefined)
-            return a === b ? 0 : (a === undefined ? -1 : 1) * (ordering.nulls === "first" ? 1 : -1);
-        if (typeof a === "string" && typeof b === "string" && ordering.collation === "case-insensitive")
-            return plain(a.toLowerCase(), b.toLowerCase()) || plain(a, b);
-        return plain(a, b);
-    };
+    // A missing value is the lowest value.
+    const compare = (a: unknown, b: unknown) =>
+        a === undefined || b === undefined ? (a === b ? 0 : a === undefined ? -1 : 1) : plain(a, b);
     mocks.search.mockReset().mockImplementation(
         async (
             _client: unknown,
@@ -128,18 +125,13 @@ function foundry(rows: readonly Stored[], ordering: Ordering = { nulls: "last", 
             if (unsortable)
                 throw { errorName: "PropertiesNotSortable", parameters: { properties: [unsortable.field] } };
             const found = data.filter((row) => matches(row, body.where));
-            // A missing value is placed by Foundry's rule alone, not reversed with the direction.
             if (body.orderBy)
                 found.sort((a, b) => {
                     for (const term of body.orderBy!.fields) {
-                        const [x, y] = [a[term.field], b[term.field]];
-                        const result = compare(x, y);
-                        if (!result) continue;
-                        return x === undefined || y === undefined || term.direction !== "desc"
-                            ? result
-                            : -result;
+                        const result = compare(a[term.field], b[term.field]);
+                        if (result) return term.direction === "desc" ? -result : result;
                     }
-                    return 0;
+                    return scramble(a.id) - scramble(b.id);
                 });
             const start = Number(body.pageToken ?? 0);
             const page = found.slice(start, start + body.pageSize);
@@ -189,9 +181,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = { nulls: "last", 
         replace: (next: readonly Stored[]) => {
             data = next.map((row) => ({ ...row }));
         },
-        /** Rows read in full, as opposed to the keys read to prove a window. */
-        fullRows: () =>
-            requests.filter((request) => request.select.length > 1).reduce((sum, r) => sum + r.returned, 0),
+        /** Rows read from Foundry. */
+        fullRows: () => requests.reduce((sum, r) => sum + r.returned, 0),
         expected: (query: Query) => evaluateQuery(decoded(), query).map((row) => row.key),
         load: async (query: Query) => {
             const request = objectSubset("Task", query);
@@ -214,22 +205,13 @@ const recent: Order[] = [
     { field: field("updatedAt"), direction: "desc", nulls: "last" },
     { field: field("id"), direction: "asc" },
 ];
-afterEach(() => {
-    vi.useRealTimers();
-});
 
-test("an ordered, limited subset over a large type asks Foundry for only its window", async () => {
+test("an ordered, limited subset over a large type asks Foundry for only its window, in one request", async () => {
     const f = foundry(tasks(3_000));
     const query = { orderBy: recent, limit: 100 };
     const loaded = await f.load(query);
     expect(loaded.keys).toEqual(f.expected(query));
-    // One page of 100 rows, then the 100 keys that prove no other row belongs before the last.
-    expect(
-        f.requests.map((request) => [request.pageSize, request.select.length > 1, request.returned])
-    ).toEqual([
-        [100, true, 100],
-        [101, false, 100],
-    ]);
+    expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([[100, 100]]);
     expect(f.requests[0]!.orderBy).toEqual({
         fields: [
             { field: "updatedAt", direction: "desc" },
@@ -242,58 +224,60 @@ test("an ordered, limited subset over a large type asks Foundry for only its win
 });
 
 test.each([
-    ["the primary key", [{ field: field("id") }]],
-    ["no order at all", undefined],
-    ["a string, missing values first", [{ field: field("title"), nulls: "first" }, { field: field("id") }]],
+    ["the primary key", [{ field: field("id") }], 1],
+    ["no order at all", undefined, 1],
+    ["a string, missing values first as Foundry places them", [{ field: field("title"), nulls: "first" }], 1],
+    ["a string, missing values last", [{ field: field("title"), nulls: "last" }], 2],
+    ["a string descending, missing values last", [{ field: field("title"), direction: "desc" }], 1],
     [
-        "a string descending, missing values last",
-        [{ field: field("title"), direction: "desc", nulls: "last" }],
+        "an integer with ties, missing values first",
+        [{ field: field("rank"), direction: "desc", nulls: "first" }],
+        2,
     ],
-    [
-        "an integer with ties",
-        [{ field: field("rank"), direction: "desc", nulls: "first" }, { field: field("id") }],
-    ],
-    ["a timestamp, then the key descending", [recent[0]!, { field: field("id"), direction: "desc" }]],
-    [
-        "two fields",
-        [
-            { field: field("rank"), nulls: "last" },
-            { field: field("title"), nulls: "last" },
-        ],
-    ],
-] as const)(
-    "a window ordered by %s is bounded wherever Foundry puts missing values",
-    async (_name, orderBy) => {
-        for (const nulls of ["first", "last"] as const) {
-            // Every twentieth row is missing its title, rank and timestamp.
-            const rows = tasks(400, (index) =>
-                index % 20 === 3 ? { title: undefined, rank: undefined, updatedAt: undefined } : {}
-            );
-            const f = foundry(rows, { nulls, collation: "binary" });
-            const query: Query = { orderBy: orderBy as Order[] | undefined, limit: 30 };
-            const loaded = await f.load(query);
-            expect(loaded.keys).toEqual(f.expected(query));
-            expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
-            expect(f.fullRows()).toBe(30);
-        }
-    }
-);
-
-test("a window made only of rows missing the leading field is still bounded", async () => {
-    const f = foundry(
-        tasks(300, (index) => (index < 120 ? { title: undefined } : {})),
-        { nulls: "last", collation: "binary" }
+    ["a timestamp, then the key descending", [recent[0]!, { field: field("id"), direction: "desc" }], 1],
+    ["two fields placed as Foundry places them", [{ field: field("rank") }, { field: field("title") }], 1],
+] as const)("a window ordered by %s is bounded", async (_name, orderBy, most) => {
+    // Every twentieth row is missing its title, rank and timestamp.
+    const rows = tasks(400, (index) =>
+        index % 20 === 3 ? { title: undefined, rank: undefined, updatedAt: undefined } : {}
     );
-    const query: Query = {
-        orderBy: [{ field: field("title"), nulls: "first" }, { field: field("id") }],
-        limit: 50,
-    };
+    const f = foundry(rows);
+    const query: Query = { orderBy: orderBy as Order[] | undefined, limit: 30 };
     const loaded = await f.load(query);
     expect(loaded.keys).toEqual(f.expected(query));
     expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
-    // The missing segment filled the window: the rows that have a title are never asked for.
-    expect(f.requests.filter((request) => request.select.length > 1)).toHaveLength(1);
+    expect(f.fullRows()).toBe(30);
+    // A leading field the query places missing values for where Foundry does not is read as
+    // two segments, the second only when the first does not fill the window.
+    expect(f.requests.length).toBeLessThanOrEqual(most);
+});
+
+test("a window made only of rows missing the leading field asks for those rows alone", async () => {
+    const f = foundry(tasks(300, (index) => (index < 120 ? { title: undefined } : {})));
+    const query: Query = { orderBy: [{ field: field("title"), nulls: "last" }], limit: 50 };
+    // Foundry would put the 120 rows missing a title first; the query puts them last.
+    const descending: Query = {
+        orderBy: [{ field: field("title"), direction: "desc", nulls: "first" }],
+        limit: 50,
+    };
+    for (const q of [query, descending]) {
+        f.requests.length = 0;
+        const loaded = await f.load(q);
+        expect(loaded.keys).toEqual(f.expected(q));
+        expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
+    }
+    // Descending with missing values first: the missing segment fills the window.
+    expect(f.requests).toHaveLength(1);
     expect(f.fullRows()).toBe(50);
+});
+
+test("strings order by character code, capitals first, as storage's lexical order does", async () => {
+    const f = foundry(tasks(200, (index) => ({ title: `${index % 2 ? "a" : "B"}${index}` })));
+    const query: Query = { orderBy: [{ field: field("title") }], limit: 20 };
+    const loaded = await f.load(query);
+    expect(loaded.keys).toEqual(f.expected(query));
+    expect(f.requests).toHaveLength(1);
+    expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
 });
 
 test("an exact filter is sent with the window, and an offset widens it", async () => {
@@ -307,66 +291,59 @@ test("an exact filter is sent with the window, and an offset widens it", async (
     );
 });
 
-test("a window with fewer rows than its limit is complete without a proof", async () => {
+test("a window with fewer rows than its limit is the whole filtered result", async () => {
     const f = foundry(tasks(40));
     const query: Query = { where: gte(field("rank"), 5), orderBy: recent, limit: 100 };
     const loaded = await f.load(query);
     expect(loaded.keys).toEqual(f.expected(query));
     expect(loaded.keys.length).toBeLessThan(100);
-    expect(f.requests.every((request) => request.select.length > 1)).toBe(true);
+    expect(f.requests).toHaveLength(1);
     expect(loaded.raw.fulfilledSubset).toEqual(objectSubset("Task", { ...query }));
-    expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
 });
 
-test("an order Foundry collates differently is loaded in full, and not asked for again for a while", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const rows = tasks(200, (index) => ({ title: `${index % 2 ? "a" : "B"}${index}` }));
-    const f = foundry(rows, { nulls: "last", collation: "case-insensitive" });
-    const query: Query = {
-        orderBy: [{ field: field("title"), nulls: "last" }, { field: field("id") }],
-        limit: 20,
-    };
-    const loaded = await f.load(query);
-    // Foundry's first twenty mix both cases; storage's are all upper case. The proof fails
-    // twice (a change between the two requests could explain one failure), then every row
-    // is loaded and ordered locally.
-    expect(loaded.keys).toEqual(f.expected(query));
-    expect(loaded.raw.pushdown).toMatchObject({ sorting: "engine", pagination: "engine" });
-    expect(loaded.raw.fulfilledSubset).toEqual(objectSubset("Task", {}));
-    expect(f.requests.map((request) => request.orderBy !== undefined)).toEqual([
-        true,
-        false,
-        true,
-        false,
-        false,
-    ]);
-    f.requests.length = 0;
-    expect((await f.load(query)).keys).toEqual(f.expected(query));
-    expect(f.requests).toHaveLength(1);
-    // Another order of the same type is unaffected.
-    f.requests.length = 0;
-    expect((await f.load({ orderBy: recent, limit: 20 })).raw.pushdown).toMatchObject({
-        pagination: "source",
-    });
-    vi.setSystemTime(Date.now() + foundryWindowRetryMs + 1);
-    f.requests.length = 0;
-    await f.load(query);
-    expect(f.requests.some((request) => request.orderBy !== undefined)).toBe(true);
+test("a window after a cursor is one request, from the row after it", async () => {
+    const f = foundry(tasks(300, (index) => (index % 9 === 0 ? { title: undefined } : {})));
+    for (const orderBy of [
+        [{ field: field("title") }, { field: field("id") }],
+        [{ field: field("rank"), direction: "desc" }, { field: field("id") }],
+        recent,
+    ] as Order[][]) {
+        const first = f.expected({ orderBy, limit: 40 });
+        const last = f.expected({ orderBy }).indexOf(first.at(-1)!);
+        const row = tasks(300, (index) => (index % 9 === 0 ? { title: undefined } : {})).find(
+            (candidate) => candidate.id === first.at(-1)
+        )!;
+        const decodedValue = (name: string) =>
+            name === "updatedAt" && typeof row.updatedAt === "string"
+                ? Temporal.Instant.from(row.updatedAt)
+                : row[name];
+        const query: Query = {
+            orderBy,
+            limit: 25,
+            after: {
+                values: orderBy.map((term) => decodedValue(term.field.path[0]!)),
+                key: row.id as string,
+            },
+        };
+        f.requests.length = 0;
+        const loaded = await f.load(query);
+        expect(loaded.keys).toEqual(f.expected({ orderBy }).slice(last + 1, last + 26));
+        expect(f.requests).toHaveLength(1);
+        expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
+    }
 });
 
-test("a property Foundry cannot sort is loaded in full, and never asked for in order again", async () => {
-    const f = foundry(tasks(120), { nulls: "last", collation: "binary", unsortable: ["title"] });
-    const query: Query = {
-        orderBy: [{ field: field("title"), nulls: "last" }, { field: field("id") }],
-        limit: 10,
-    };
-    const loaded = await f.load(query);
-    expect(loaded.keys).toEqual(f.expected(query));
-    expect(loaded.raw.pushdown).toMatchObject({ sorting: "engine", pagination: "engine" });
-    f.requests.length = 0;
-    expect((await f.load(query)).keys).toEqual(f.expected(query));
-    expect(f.requests).toHaveLength(1);
-    expect(f.requests[0]!.orderBy).toBeUndefined();
+test("a property Foundry cannot sort is loaded in full each time, with nothing remembered", async () => {
+    const f = foundry(tasks(120), { unsortable: ["title"] });
+    const query: Query = { orderBy: [{ field: field("title") }], limit: 10 };
+    for (let attempt = 0; attempt < 2; attempt++) {
+        f.requests.length = 0;
+        const loaded = await f.load(query);
+        expect(loaded.keys).toEqual(f.expected(query));
+        expect(loaded.raw.pushdown).toMatchObject({ sorting: "engine", pagination: "engine" });
+        // The ordered request fails, then every row is read.
+        expect(f.requests.map((request) => request.orderBy !== undefined)).toEqual([false]);
+    }
 });
 
 test.each([
@@ -375,40 +352,21 @@ test.each([
         { where: like(field("title"), "Title 00%"), orderBy: recent, limit: 5 },
     ],
     ["an order by a boolean", { orderBy: [{ field: field("done") }, { field: field("id") }], limit: 5 }],
-    ["a cursor", { orderBy: [{ field: field("id") }], limit: 5, after: { values: ["t0010"], key: "t0010" } }],
+    [
+        "a later field placed where Foundry does not place missing values",
+        { orderBy: [{ field: field("rank") }, { field: field("title"), nulls: "last" }], limit: 5 },
+    ],
     ["no limit", { orderBy: recent }],
 ] as const)("%s keeps the full load", async (_name, query) => {
-    const f = foundry(tasks(150));
+    const f = foundry(tasks(150, (index) => (index % 4 ? {} : { title: undefined })));
     const loaded = await f.load(query as Query);
     expect(loaded.keys).toEqual(f.expected(query as Query));
     expect(f.requests.every((request) => request.orderBy === undefined)).toBe(true);
     expect(loaded.raw.pushdown?.pagination).not.toBe("source");
 });
 
-test("a row that changes between the window and its proof costs one more attempt, not a full load", async () => {
-    const rows = tasks(300);
-    const f = foundry(rows);
-    const query: Query = {
-        orderBy: [{ field: field("rank"), nulls: "last" }, { field: field("id") }],
-        limit: 20,
-    };
-    // After the first ordered page, a row outside it moves to the front of the order.
-    const search = mocks.search.getMockImplementation()!;
-    let calls = 0;
-    mocks.search.mockImplementation(async (...args: unknown[]) => {
-        const result = await search(...args);
-        if (++calls === 1) f.replace(rows.map((row) => (row.id === "t0299" ? { ...row, rank: -1 } : row)));
-        return result;
-    });
-    const loaded = await f.load(query);
-    expect(loaded.keys).toEqual(f.expected(query));
-    expect(loaded.keys[0]).toBe("t0299");
-    expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
-    expect(f.fullRows()).toBe(40);
-});
-
-// Whatever Foundry's ordering rules are, the rows a load returns are the rows the query
-// selects from the whole source; and when its rules agree with storage's, the load is bounded.
+// Under Foundry's rules, the rows a load returns are the rows the query selects from the
+// whole source, and every order the adapter accepts is bounded.
 const Id = Schema.Literals(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
 const Scenario = Schema.Struct({
     rows: Schema.Array(
@@ -427,42 +385,54 @@ const Scenario = Schema.Struct({
     ).check(Schema.isMaxLength(3)),
     limit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 9 })),
     offset: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
+    /** Start after the row at this position of the full order, instead of an offset. */
+    cursor: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 13 }))),
     filtered: Schema.Boolean,
-    nulls: Schema.Literals(["first", "last"]),
-    collation: Schema.Literals(["binary", "case-insensitive"]),
 });
 const check = async (scenario: typeof Scenario.Type) => {
     const rows = [...new Map(scenario.rows.map((row) => [row.id, row])).values()];
-    const f = foundry(rows, { nulls: scenario.nulls, collation: scenario.collation });
+    const f = foundry(rows);
     const orderBy = scenario.terms.map((term): Order => ({
         field: field(term.name),
         ...(term.direction ? { direction: term.direction } : {}),
         ...(term.nulls ? { nulls: term.nulls } : {}),
     }));
+    // Storage's order, made total by the key, as the cursor's position is defined.
+    const total: Order[] = [...orderBy, { field: field("id") }];
+    const base: Query = { ...(scenario.filtered ? { where: gte(field("rank"), 1) } : {}), orderBy: total };
+    const all = f.expected(base);
+    const at = scenario.cursor !== undefined && scenario.cursor < all.length ? scenario.cursor : undefined;
+    const row = at === undefined ? undefined : rows.find((candidate) => candidate.id === all[at]);
     const query: Query = {
-        ...(scenario.filtered ? { where: gte(field("rank"), 1) } : {}),
-        orderBy,
+        ...base,
         limit: scenario.limit,
-        ...(scenario.offset ? { offset: scenario.offset } : {}),
+        ...(row
+            ? {
+                  after: {
+                      values: total.map((term) => row[term.field.path[0] as keyof typeof row]),
+                      key: row.id,
+                  },
+              }
+            : scenario.offset
+              ? { offset: scenario.offset }
+              : {}),
     };
     const loaded = await f.load(query);
     if (JSON.stringify(loaded.keys) !== JSON.stringify(f.expected(query))) return false;
     const bounded = loaded.raw.pushdown?.pagination === "source";
-    if (bounded && f.fullRows() > scenario.limit + scenario.offset) return false;
-    // Foundry orders as storage does when it collates the same way and is never left to place
-    // a missing value: the leading field's are read apart, so only later fields matter.
-    const keyAt = scenario.terms.findIndex((term) => term.name === "id");
-    const later = scenario.terms.slice(1, keyAt < 0 ? undefined : keyAt);
-    const agrees =
-        scenario.collation === "binary" &&
-        later.every(
+    if (bounded && f.fullRows() > scenario.limit + (row ? 0 : scenario.offset)) return false;
+    // Unbounded only for a later field placed where Foundry would not put missing values.
+    const keyAt = total.findIndex((term) => term.field.path[0] === "id");
+    const placedOtherwise = total
+        .slice(1, keyAt)
+        .some(
             (term) =>
-                rows.every((row) => row[term.name] !== undefined) ||
-                (term.nulls ?? (term.direction === "desc" ? "last" : "first")) === scenario.nulls
+                (term.nulls ?? (term.direction === "desc" ? "last" : "first")) !==
+                (term.direction === "desc" ? "last" : "first")
         );
-    return bounded || !agrees;
+    return bounded || placedOtherwise;
 };
-test("a load returns the query's rows under any Foundry ordering, and is bounded when the orderings agree", async () => {
+test("a load returns the query's rows under Foundry's ordering, and is bounded", async () => {
     const result = await Effect.runPromise(
         Arbitrary.checkEffect(
             Arbitrary.schema(Scenario),

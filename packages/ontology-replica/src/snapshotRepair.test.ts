@@ -139,7 +139,8 @@ test("a window reads back only the cached rows it displaces, keeps the other row
                     tables,
                     startSync: false,
                     execute: () => Effect.void,
-                    demand: { refresh: { maxCoverageAgeMs: 0 } }, windowHeadroom: 0,
+                    demand: { refresh: { maxCoverageAgeMs: 0 } },
+                    windowHeadroom: 0,
                     backend: makeOntologyBackend({
                         ir,
                         name: "snapshot",

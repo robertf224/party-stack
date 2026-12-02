@@ -360,7 +360,8 @@ for (const storeBroaderSubsets of [undefined, false, true])
                         startSync: false,
                         storeBroaderSubsets,
                         // Exactly the window, so the counts below are the window's own.
-                        demand: { idleRetentionMs: 0 }, windowHeadroom: 0,
+                        demand: { idleRetentionMs: 0 },
+                        windowHeadroom: 0,
                     });
                     yield* replica.demand(selected);
                     yield* replica.syncSubset(selected);
