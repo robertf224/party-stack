@@ -111,7 +111,8 @@ function likeFilter(field: Field, pattern: string, insensitive: boolean): Transl
  * terms broaden membership; sort, limit and cursors stay local so watches include future
  * window entrants. Behaviour was checked against Foundry's search API:
  * - `eq`, `in`, `contains` and ranges compare like storage. Strings compare case-sensitively,
- *   and ranges exclude null.
+ *   and ranges exclude null. A string range compares by code point, so a bound holding a
+ *   character at U+D800 or later stays local.
  * - `not` is a plain complement that includes null, as storage's is. It is sent only over an
  *   exact filter, since negating a superset would drop rows.
  * - `isNull` is exact for scalars. On arrays it is also true for an empty array, so it
@@ -201,6 +202,10 @@ function translate(
         left?.kind === "field" ? [left, right, filter.kind] : [right, left, flipped[filter.kind]];
     const name = field?.kind === "field" ? property(field.field) : undefined;
     if (!name || arrays.has(name) || !sendable(value)) return;
+    // Foundry's string ranges compare by code point, storage's by UTF-16 code unit (as Foundry's
+    // ordering also does). They disagree only against a character at U+D800 or later, so such a
+    // bound is checked locally instead.
+    if (op !== "eq" && typeof value.value === "string" && /[\uD800-\uFFFF]/.test(value.value)) return;
     const query: SearchJsonQueryV2 = { type: op, field: name, value: scalar(value.value) };
     // Storage orders a missing value before every other value; Foundry's ranges exclude null.
     return {

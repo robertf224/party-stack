@@ -31,10 +31,10 @@ import type { Cursor, Filter, Order, Query } from "@party-stack/ontology-storage
  * order; the second is asked for only if the first does not fill the window. A later field
  * placed the other way cannot be split like that, and is loaded in full.
  *
- * Storage compares strings by UTF-16 code unit and Foundry by code point. They disagree only
- * between a character in U+E000 to U+FFFF and one above U+FFFF (an emoji, say) at the same
- * position: rare enough to accept for ordering. A cursor holding such a character, whose
- * range filter could select different rows, is loaded in full.
+ * Foundry's ordering compares strings by UTF-16 code unit, as storage does, including an emoji
+ * against a character in U+E000 to U+FFFF (measured with crafted values). Its string range
+ * filters compare by code point instead, so a cursor bound holding a character at U+D800 or
+ * later is not sent (`subsetFilter.ts`); the window is then read as for a superset filter.
  */
 
 /** Property types whose decoded values storage orders the way Foundry does. */
@@ -105,14 +105,10 @@ export type WindowSearch = (options: {
     readonly limit: number;
 }) => Promise<readonly Record<string, unknown>[]>;
 
-export type WindowResult =
-    | { readonly rows: readonly Record<string, unknown>[]; readonly requests: number }
-    /** A cursor holding a string whose range Foundry would compare differently. */
-    | { readonly declined: "filter"; readonly requests: number };
-
-// UTF-16 order (storage) and code point order (Foundry's ranges) agree against a string that
-// has no surrogate or later code unit.
-const comparable = (value: unknown) => typeof value !== "string" || !/[\uD800-￿]/.test(value);
+export interface WindowResult {
+    readonly rows: readonly Record<string, unknown>[];
+    readonly requests: number;
+}
 
 /** Asks Foundry for a window. Search failures are the caller's to classify. */
 export async function loadWindow(
@@ -129,21 +125,18 @@ export async function loadWindow(
         return present.length > 1 ? and(...present) : present[0];
     };
     const key = definition.primaryKey;
-    const after = (order: readonly Order[], row: Record<string, unknown>): Filter | undefined => {
-        const cursor: Cursor = {
-            values: order.map((term) => row[term.field.path[0]!]) as Cursor["values"],
-            key: row[key] as Cursor["key"],
-        };
-        return [...cursor.values, cursor.key].every(comparable)
-            ? not(throughCursor(order, cursor, field(key)))
-            : undefined;
-    };
-    let start: Filter | undefined;
-    if (plan.after) {
-        if (![...plan.after.values, plan.after.key].every(comparable))
-            return { declined: "filter", requests };
-        start = not(throughCursor(plan.order, plan.after, field(key)));
-    }
+    const after = (order: readonly Order[], row: Record<string, unknown>): Filter =>
+        not(
+            throughCursor(
+                order,
+                {
+                    values: order.map((term) => row[term.field.path[0]!]) as Cursor["values"],
+                    key: row[key] as Cursor["key"],
+                },
+                field(key)
+            )
+        );
+    const start = plan.after ? not(throughCursor(plan.order, plan.after, field(key))) : undefined;
     const segments: { readonly where: Filter | undefined; readonly fields: SearchOrderByV2["fields"] }[] = [];
     if (plan.split) {
         const missing = isUndefined(field(plan.split.name));
@@ -181,14 +174,12 @@ export async function loadWindow(
                 ? batch
                 : batch.filter(
                       (value) =>
-                          evaluateQuery([{ key: value[key] as Cursor["key"], value }], {
-                              where: segment.where,
-                          }).length
+                          evaluateQuery([{ key: value[key] as Cursor["key"], value }], { where: filter })
+                              .length
                   );
             rows.push(...kept.slice(0, wanted));
             if (exact || batch.length < size) break;
             from = after(order, batch.at(-1)!);
-            if (!from) return { declined: "filter", requests };
             size *= 2;
         }
     }

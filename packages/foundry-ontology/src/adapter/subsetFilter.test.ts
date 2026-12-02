@@ -86,6 +86,21 @@ test("ranges are exact, counting a missing value as lower than every value like 
     expect(analyzeSubsetFilter(lt(field("rank"), 5)).predicates).toEqual([{ path: [], execution: "source" }]);
 });
 
+test("a string range bound holding a character at U+D800 or later stays local", () => {
+    // Foundry's string ranges compare by code point, storage's by UTF-16 code unit: they
+    // disagree between an emoji and a character in U+E000 to U+FFFF.
+    for (const bound of ["a\u{1F600}", "\uE000", "\uFF21"])
+        expect(analyzeSubsetFilter(lt(field("title"), bound)).predicates).toEqual([
+            { path: [], execution: "adapter" },
+        ]);
+    expect(subsetFilter(gt(field("title"), "Zed"))).toEqual({ type: "gt", field: "title", value: "Zed" });
+    expect(subsetFilter(eq(field("title"), "\u{1F600}"))).toEqual({
+        type: "eq",
+        field: "title",
+        value: "\u{1F600}",
+    });
+});
+
 test("LIKE sends the leading word as a token prefix, since Foundry wildcards match single tokens", () => {
     const title = { type: "property", apiName: "title" };
     expect(subsetFilter(ilike(field("title"), "Urgent fix%"))).toEqual({
