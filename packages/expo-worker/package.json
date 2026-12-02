@@ -15,6 +15,10 @@
             "types": "./lib/index.d.cts",
             "default": "./lib/index.cjs"
         },
+        "./session": {
+            "types": "./lib/session.d.cts",
+            "default": "./lib/session.cjs"
+        },
         "./runner": {
             "types": "./lib/runner.d.cts",
             "default": "./lib/runner.cjs"

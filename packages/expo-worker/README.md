@@ -23,6 +23,8 @@ module.exports = withExpoWorker(config, {
 
 Development clients fetch the worker from the current Metro origin. Release exports embed it in the platform's launch bundle, so EAS Update selects or rolls back the parent and worker together.
 
+Applications that supply their own native host can use `openWorker({ configuration, create })` from `@party-stack/expo-worker/session` with the same child runner. The factory returns a worker with message and error handlers, `postMessage` and `terminate`. The session owns readiness, buffering and shutdown deadlines.
+
 ## Native responsibilities
 
 On both platforms, `@ammarahmed/react-native-workers` creates the Hermes runtime and its JS thread, evaluates the bundle, transports messages and terminates the worker. On iOS, Party Stack’s TurboModule binds a separate Expo `AppContext` and selected module classes to the calling worker runtime. Its scheduler dispatches Expo callbacks through the worker’s call invoker. On Android the worker library creates the Expo registry and context itself. Party Stack’s plugin enables that integration and configures headless module exclusions.
