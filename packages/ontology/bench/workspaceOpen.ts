@@ -216,13 +216,22 @@ const summarize = (taken: Map<string, Totals>, names: readonly string[]) =>
 const tracked = [
     "Replica.engineStatus",
     "Replica.status",
+    "Replica.usage",
+    "Replica.cacheUsage",
     "Replica.resolveParameters",
-    "Delivery.install",
-    "Delivery.install.active",
+    "Replica.readCovered",
     "Replica.installSnapshot",
     "Replica.snapshot.write",
+    "Delivery.prepare",
+    "Delivery.capture",
+    "Delivery.install",
+    "Replica.delivery.applyRecords",
+    "Replica.observe.read",
+    "Ontology.collection.publish",
+    "Ontology.collection.commit",
     "Replica.stateSyncWork",
     "Replica.demand",
+    "sqlite",
 ];
 /** Run one phase: time it, then let background work stop, and report both. */
 const phase = async <A>(label: string, run: () => Promise<A>) => {
