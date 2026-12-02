@@ -1,6 +1,6 @@
 # Expo runtime
 
-This runtime targets Expo SDK 57. Install `@party-stack/expo-runtime` and its Expo peer dependencies using SDK 57-compatible versions. Use Expo's installed native fetch; no separate `expo-fetch` package or fetch installer is needed. Persistent storage uses the Effect React Native SQLite adapter and OP-SQLite. Install both native-driver peers with compatible versions of Effect and rebuild the app. Replicas reopen in the existing document directory under `SQLite/` with the same partition filenames. The runtime includes `expo-blob`.
+This runtime targets Expo SDK 57. Install `@party-stack/expo-runtime` and its Expo peer dependencies using SDK 57-compatible versions. Use Expo's installed native fetch; no separate `expo-fetch` package or fetch installer is needed. Persistent storage uses the Effect React Native SQLite adapter and OP-SQLite. The tested worker configuration uses Effect 4.1.4, `@effect/sql-sqlite-react-native@4.1.4`, and `@op-engineering/op-sqlite@18.2.5`. Install compatible peers and rebuild the app. Replicas reopen in the existing document directory under `SQLite/` with the same partition filenames. The runtime includes `expo-blob`.
 
 Import the required polyfill first in your application entry point, before importing application code or creating clients:
 
