@@ -112,7 +112,7 @@ const fixture = Effect.fnUntraced(function* () {
     return { tables, network: connectivity, data, loads, backend };
 });
 
-test("capacity estimates are live diagnostics and a failed sensor does not stop replica status", async () => {
+test("capacity estimates are measured on request and a failed sensor does not fail the usage", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -133,7 +133,7 @@ test("capacity estimates are live diagnostics and a failed sensor does not stop 
                         storage: Effect.sync(() => ({ scope: "filesystem", availableBytes })),
                     },
                 });
-                const status = yield* replica.status.get;
+                const status = yield* replica.usage;
                 expect(status.capacity).toEqual({
                     memory: undefined,
                     memoryError: "Memory estimate unavailable.",
@@ -142,7 +142,7 @@ test("capacity estimates are live diagnostics and a failed sensor does not stop 
                 });
                 expect(JSON.stringify(status)).not.toContain("private sensor details");
                 availableBytes = 1024;
-                expect((yield* replica.status.get).capacity?.storage?.availableBytes).toBe(1024);
+                expect((yield* replica.usage).capacity?.storage?.availableBytes).toBe(1024);
             })
         )
     );
@@ -965,10 +965,10 @@ test("object cache budgets override age but never evict the pinned graph", async
                 yield* replica.collectGarbage();
                 expect(yield* replica.get("Project", "a")).toBeDefined();
                 expect(yield* replica.get("Project", "b")).toBeUndefined();
-                expect((yield* replica.status.get).cache?.objects.bytes).toBeGreaterThan(1);
+                expect((yield* replica.usage).cache.objects.bytes).toBeGreaterThan(1);
                 yield* replica.demand.pins.clear("project");
                 yield* replica.collectGarbage();
-                expect((yield* replica.status.get).cache?.objects.bytes).toBe(0);
+                expect((yield* replica.usage).cache.objects.bytes).toBe(0);
             })
         )
     );
@@ -993,7 +993,7 @@ test("cache pressure releases idle demand before reclaiming its rows", async () 
                 expect((yield* replica.status.get).demands).toHaveLength(1);
                 yield* replica.collectGarbage();
                 expect((yield* replica.status.get).demands).toEqual([]);
-                expect((yield* replica.status.get).cache?.objects.bytes).toBe(0);
+                expect((yield* replica.usage).cache.objects.bytes).toBe(0);
             })
         )
     );

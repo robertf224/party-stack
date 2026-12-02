@@ -492,6 +492,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         syncOnce: read((service) => service.syncOnce),
         revalidate: read((service) => service.revalidate),
         collectGarbage: (settings) => read((service) => service.collectGarbage(settings)),
+        usage: read((service) => service.usage),
     };
     // Server composition reads the engine of the current generation.
     Object.defineProperty(handle, kernel, {

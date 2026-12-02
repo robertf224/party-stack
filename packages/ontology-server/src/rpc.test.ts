@@ -975,6 +975,11 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                 );
                 // Inspecting the owner does not acquire demand or call the backend.
                 expect((yield* replica.status.get).loadCount).toBe(0);
+                // The followed status carries no usage; it is measured by its own request.
+                expect(client.operations.replicaMonitor.getSnapshot().status).not.toHaveProperty("cache");
+                expect(yield* Effect.promise(() => client.operations.replicaMonitor.usage())).toEqual(
+                    yield* replica.usage
+                );
                 const unsubscribe = client.operations.traces.subscribe(() => undefined);
                 yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
                 yield* Deferred.await(subscribed);

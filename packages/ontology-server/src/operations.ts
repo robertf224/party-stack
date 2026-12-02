@@ -14,7 +14,7 @@ import {
     ObjectSubsetCodec,
     protocolValueCodec,
 } from "@party-stack/ontology-backend/protocol";
-import { ReplicaStatusSchema, makeReplicaMonitor } from "@party-stack/ontology-replica";
+import { ReplicaStatusSchema, ReplicaUsageSchema, makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { getTargetValueType } from "@party-stack/ontology-spec/utils";
 import { withObjectSources } from "@party-stack/ontology-storage";
@@ -161,6 +161,8 @@ const HelperRpcs = RpcGroup.make(
         error: BackendError,
         stream: true,
     }),
+    // On request only: measuring reads sizes from storage and asks the platform.
+    Rpc.make("ReplicaUsage", { success: protocolValueCodec(ReplicaUsageSchema), error: BackendError }),
     Rpc.make("Traces", { success: Schema.Array(Trace), error: BackendError, stream: true }),
     Rpc.make("DeleteLocalData", { error: BackendError }),
     Rpc.make("ReleaseOwner", { error: BackendError })
@@ -502,6 +504,14 @@ export const ontologyOperationHandlers = <R>(
                     return options.replica.status.changes;
                 })
             ),
+        ReplicaUsage: (_, context) =>
+            Effect.gen(function* () {
+                // The same internal diagnostics as the status this was once part of.
+                yield* authorize({ operation: "ReplicaStatus" }, context.headers);
+                yield* options.ready ?? Effect.void;
+                if (!options.replica) return yield* missing("ReplicaUsage");
+                return yield* options.replica.usage;
+            }),
         Traces: (_, context) =>
             Stream.unwrap(
                 Effect.gen(function* () {
@@ -607,7 +617,10 @@ export interface OntologyOperationsClient {
 export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
     client: OperationsRpcClient
 ): Effect.fn.Return<OntologyOperationsClient, never, Scope.Scope> {
-    const replicaMonitor = yield* makeReplicaMonitor(client.ReplicaStatus().pipe(Stream.mapError(failure)));
+    const replicaMonitor = yield* makeReplicaMonitor(
+        client.ReplicaStatus().pipe(Stream.mapError(failure)),
+        client.ReplicaUsage().pipe(Effect.mapError(failure))
+    );
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const listeners = new Set<() => void>();

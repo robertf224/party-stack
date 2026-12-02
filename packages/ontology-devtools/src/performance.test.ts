@@ -550,7 +550,11 @@ test("readable query predicates preserve boolean groups, field references and sp
 });
 
 test("execution contexts describe host role separately from worker placement and local-only topology", () => {
-    const replica = { getSnapshot: () => ({}), subscribe: () => () => undefined };
+    const replica = {
+        getSnapshot: () => ({}),
+        subscribe: () => () => undefined,
+        usage: () => Promise.reject(new Error("Not measured in this test.")),
+    };
     const host = { role: "host" as const, location: "In process", replica };
     expect(diagnosticTargets(host).map((target) => target.label)).toEqual(["This tab"]);
     const worker = { ...host, location: "Shared worker" };

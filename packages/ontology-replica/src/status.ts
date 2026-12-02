@@ -36,7 +36,13 @@ const CapacityEstimate = Schema.Struct({
     limitBytes: Schema.optional(Schema.Number),
     availableBytes: Schema.optional(Schema.Number),
 });
-export const ReplicaStatusSchema = Schema.Struct({
+/**
+ * What a replica stores and has room for: the bytes its object and attachment caches hold, their
+ * configured budgets, and the platform's capacity estimates. Measured when asked for
+ * (`ReplicaService.usage`), never as part of the status: measuring reads sizes from storage and
+ * asks the platform, and nothing needs it on every change.
+ */
+export const ReplicaUsageSchema = Schema.Struct({
     capacity: Schema.optional(
         Schema.Struct({
             memory: Schema.optional(CapacityEstimate),
@@ -45,25 +51,26 @@ export const ReplicaStatusSchema = Schema.Struct({
             storageError: Schema.optional(Schema.String),
         })
     ),
-    cache: Schema.optional(
-        Schema.Struct({
-            attachments: Schema.optional(
-                Schema.Struct({
-                    bytes: Schema.Number,
-                    maxBytes: Schema.optional(Schema.Number),
-                    targetBytes: Schema.optional(Schema.Number),
-                })
-            ),
-            objects: Schema.Struct({
-                byObjectType: Schema.optional(
-                    Schema.Array(Schema.Struct({ objectType: Schema.String, bytes: Schema.Number }))
-                ),
+    cache: Schema.Struct({
+        attachments: Schema.optional(
+            Schema.Struct({
                 bytes: Schema.Number,
                 maxBytes: Schema.optional(Schema.Number),
                 targetBytes: Schema.optional(Schema.Number),
-            }),
-        })
-    ),
+            })
+        ),
+        objects: Schema.Struct({
+            byObjectType: Schema.optional(
+                Schema.Array(Schema.Struct({ objectType: Schema.String, bytes: Schema.Number }))
+            ),
+            bytes: Schema.Number,
+            maxBytes: Schema.optional(Schema.Number),
+            targetBytes: Schema.optional(Schema.Number),
+        }),
+    }),
+});
+export type ReplicaUsage = Schema.Schema.Type<typeof ReplicaUsageSchema>;
+export const ReplicaStatusSchema = Schema.Struct({
     sourceId: Schema.String,
     upstreamId: Schema.String,
     mode: Schema.Literals(["adapter", "protocol"]),
@@ -140,11 +147,14 @@ export interface ReplicaMonitor {
         readonly error?: string;
     };
     readonly subscribe: (listener: () => void) => () => void;
+    /** Measure what the replica stores and has room for, now. Each call measures. */
+    readonly usage: () => Promise<ReplicaUsage>;
 }
 
 /** Lazy UI boundary. The Scope owns the subscription, including across worker RPC. */
 export const makeReplicaMonitor = Effect.fnUntraced(function* (
-    statuses: Stream.Stream<ReplicaStatus, BackendError>
+    statuses: Stream.Stream<ReplicaStatus, BackendError>,
+    usage: Effect.Effect<ReplicaUsage, BackendError>
 ): Effect.fn.Return<ReplicaMonitor, never, Scope.Scope> {
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -176,6 +186,10 @@ export const makeReplicaMonitor = Effect.fnUntraced(function* (
     );
     return {
         getSnapshot: () => snapshot,
+        usage: () =>
+            closed
+                ? Promise.reject(new Error("Replica monitoring closed."))
+                : Effect.runPromiseWith(context)(usage),
         subscribe: (listener) => {
             if (closed) return () => undefined;
             listeners.add(listener);
@@ -194,66 +208,11 @@ export const makeReplicaMonitor = Effect.fnUntraced(function* (
     };
 });
 
-/**
- * A measurement too costly to repeat on every status change (stored sizes, platform capacity),
- * sampled for a status stream instead. The returned effect reuses the last measurement while
- * nothing has changed since (`revision`), and otherwise measures at most once per interval:
- * `minIntervalMs`, or twenty times what the last measurement took if that is longer, so sampling
- * stays a small share of the thread however much is stored. A change that arrives inside the
- * interval gets the previous sample now, and `refresh` runs when the interval ends so the stream
- * emits again with a current one.
- */
-export const makeSampler = Effect.fnUntraced(function* <A, E>(options: {
-    readonly measure: Effect.Effect<A, E>;
-    readonly revision: () => number;
-    readonly minIntervalMs: number;
-    readonly refresh: Effect.Effect<void>;
-}): Effect.fn.Return<Effect.Effect<A, E>, never, Scope.Scope> {
-    const scope = yield* Effect.scope;
-    let sample:
-        | { readonly value: A; readonly revision: number; readonly at: number; readonly costMs: number }
-        | undefined;
-    let refreshing = false;
-    return Effect.gen(function* () {
-        const started = yield* Clock.currentTimeMillis;
-        const revision = options.revision();
-        if (sample) {
-            if (sample.revision === revision) return sample.value;
-            const age = started - sample.at;
-            const interval = Math.max(options.minIntervalMs, sample.costMs * 20);
-            // A negative age is a clock corrected backwards: measure rather than wait it out.
-            if (age >= 0 && age < interval) {
-                if (!refreshing) {
-                    refreshing = true;
-                    yield* Effect.sleep(interval - age).pipe(
-                        Effect.andThen(
-                            Effect.suspend(() => {
-                                refreshing = false;
-                                return options.refresh;
-                            })
-                        ),
-                        Effect.forkIn(scope)
-                    );
-                }
-                return sample.value;
-            }
-        }
-        const value = yield* options.measure;
-        const finished = yield* Clock.currentTimeMillis;
-        sample = { value, revision, at: finished, costMs: finished - started };
-        return value;
-    });
-});
-
 /** Bounded metadata only: no returned object rows, action parameters, or blob bytes. */
 export const makeReplicaDiagnostics = Effect.fnUntraced(function* () {
     const events = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(events));
-    let revision = 0;
-    const changed = Effect.suspend(() => {
-        revision++;
-        return PubSub.publish(events, undefined);
-    }).pipe(Effect.asVoid);
+    const changed = PubSub.publish(events, undefined).pipe(Effect.asVoid);
     let loads: readonly ReplicaLoad[] = [];
     let count = 0;
     let active = 0;
@@ -344,7 +303,6 @@ export const makeReplicaDiagnostics = Effect.fnUntraced(function* () {
     });
     return {
         changed,
-        revision: () => revision,
         subscribe: PubSub.subscribe(events).pipe(Effect.map(Stream.fromSubscription)),
         load,
         sync,

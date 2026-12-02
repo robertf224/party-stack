@@ -82,7 +82,7 @@ import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } fro
 import { cachedCopy, withCachedCopy, encryptedCacheCodec, preserveCachedCopies } from "./encryptedCache.js";
 import { guardBackend } from "./guardBackend.js";
 import { makeReplicaDiagnostics } from "./status.js";
-import type { ReplicaLoad, ReplicaStatus } from "./status.js";
+import type { ReplicaLoad, ReplicaStatus, ReplicaUsage } from "./status.js";
 
 // Local selection fencing is execution context, never part of the provider's
 // immutable batch bytes or persisted replay fingerprint.
@@ -93,8 +93,8 @@ const deliveryGeneration = Context.Reference<number | undefined>(
     { defaultValue: () => undefined }
 );
 import type { Encrypted } from "@party-stack/ontology-spec/values";
-export { ReplicaStatusSchema, makeReplicaMonitor } from "./status.js";
-export type { ReplicaStatus, ReplicaLoad, ReplicaMonitor } from "./status.js";
+export { ReplicaStatusSchema, ReplicaUsageSchema, makeReplicaMonitor } from "./status.js";
+export type { ReplicaStatus, ReplicaUsage, ReplicaLoad, ReplicaMonitor } from "./status.js";
 import { objectTypesWithAttachments } from "./attachmentCapability.js";
 import { makeDemandCache, type DemandPolicy } from "./demandCache.js";
 import { putIncomingRow, putIncomingBaseRows } from "./incoming.js";
@@ -232,19 +232,15 @@ export interface ReplicaService extends OwnedReadTransaction {
         dirtyTypes: readonly string[] | undefined;
     };
     /** Read-only diagnostics; inspecting never acquires remote demand. The engine's status never
-     * measures stored data, so it has no `cache`: it is recomputed on every change (`statuses`) and
-     * must stay cheap however much is cached. `cacheUsage` measures, for callers that show it. */
+     * measures stored data: it is recomputed on every change (`statuses`) and must stay cheap
+     * however much is cached. `cacheUsage` measures, for callers that show it. */
     readonly status: Effect.Effect<ReplicaStatus, BackendError>;
     readonly statuses: Stream.Stream<ReplicaStatus, BackendError>;
     /** Emits once on subscription and after every change to the status; several changes while the
      * consumer is busy arrive as one. */
     readonly statusChanges: Stream.Stream<void, BackendError>;
-    /** Counts status changes, so a consumer can tell whether anything changed since it last looked. */
-    readonly statusRevision: () => number;
-    /** Make `statusChanges` emit again, for a consumer whose own part of the status changed. */
-    readonly statusChanged: Effect.Effect<void>;
     /** How much the object cache stores, by object type, measured now. */
-    readonly cacheUsage: Effect.Effect<NonNullable<ReplicaStatus["cache"]>["objects"], BackendError>;
+    readonly cacheUsage: Effect.Effect<ReplicaUsage["cache"]["objects"], BackendError>;
     /** Stable identity of the state this Replica can expose to its own consumers. */
     readonly sourceId: string;
     /** Reads the confirmed baseline without optimistic overrides. Neither read path acquires remote demand. */
@@ -5509,8 +5505,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             })),
             Effect.withSpan("Replica.cacheUsage")
         ),
-        statusChanged: Effect.suspend(() => diagnostics.changed),
-        statusRevision: () => diagnostics.revision(),
         statusChanges: Stream.unwrap(
             Effect.map(diagnostics.subscribe, (changes) => Stream.concat(Stream.succeed(undefined), changes))
         ),
