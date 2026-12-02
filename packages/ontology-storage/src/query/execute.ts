@@ -668,11 +668,52 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             if (eligible) batched.set(item.value.query, candidates);
         }
     });
+    type SubSelection = Extract<QuerySelection, { kind: "sub" }>;
+    const selectSub = Effect.fnUntraced(function* (
+        item: SubSelection,
+        scope: Scope
+    ): Effect.fn.Return<unknown, E> {
+        const { rows } = yield* queryRows(item.value.query, scope);
+        if (item.value.cardinality === "one" && rows.length > 1)
+            return yield* fail("A singular subquery returned multiple rows.");
+        const values = [];
+        yield* prepareChildren(
+            item.value.query.select,
+            rows.map((row) => row.scope)
+        );
+        for (const row of rows) {
+            if (options.mode === "entity") {
+                const entity = rowEntities.get(row.row.value)!;
+                const reader = source({ objectType: entity.objectType, ontology: entity.source });
+                const id = JSON.stringify([entity.source ?? "", entity.objectType, entity.key]);
+                const grant = grants.get(id) ?? {
+                    ...entity,
+                    properties: new Set([
+                        reader.ir.objectTypes.find((t) => t.name === entity.objectType)!.primaryKey,
+                    ]),
+                };
+                grants.set(id, grant);
+            }
+            values.push(yield* select(item.value.query.select, row.scope));
+        }
+        return item.value.cardinality === "one" ? values[0] : values;
+    });
     const select = Effect.fnUntraced(function* (
         items: readonly QuerySelection[],
         scope: Scope
     ): Effect.fn.Return<Record<string, unknown>, E> {
         const output: Record<string, unknown> = Object.create(null);
+        // Sibling subqueries read independent sources, so they run at once: a selection of
+        // several sources waits for the slowest read, not for all of them in turn. The output is
+        // still assembled in selection order.
+        const subs = items.filter((item): item is SubSelection => item.kind === "sub");
+        const subValues = new Map<SubSelection, unknown>();
+        if (subs.length > 1) {
+            const values = yield* Effect.forEach(subs, (item) => selectSub(item, scope), {
+                concurrency: "unbounded",
+            });
+            subs.forEach((item, index) => subValues.set(item, values[index]));
+        }
         for (const item of items) {
             if (item.kind === "selectCase") {
                 let selected = item.value.else ?? [];
@@ -686,30 +727,9 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 }
                 Object.assign(output, yield* select(selected, scope));
             } else if (item.kind === "sub") {
-                const { rows } = yield* queryRows(item.value.query, scope);
-                if (item.value.cardinality === "one" && rows.length > 1)
-                    return yield* fail("A singular subquery returned multiple rows.");
-                const values = [];
-                yield* prepareChildren(
-                    item.value.query.select,
-                    rows.map((row) => row.scope)
-                );
-                for (const row of rows) {
-                    if (options.mode === "entity") {
-                        const entity = rowEntities.get(row.row.value)!;
-                        const reader = source({ objectType: entity.objectType, ontology: entity.source });
-                        const id = JSON.stringify([entity.source ?? "", entity.objectType, entity.key]);
-                        const grant = grants.get(id) ?? {
-                            ...entity,
-                            properties: new Set([
-                                reader.ir.objectTypes.find((t) => t.name === entity.objectType)!.primaryKey,
-                            ]),
-                        };
-                        grants.set(id, grant);
-                    }
-                    values.push(yield* select(item.value.query.select, row.scope));
-                }
-                output[item.value.name] = item.value.cardinality === "one" ? values[0] : values;
+                output[item.value.name] = subValues.has(item)
+                    ? subValues.get(item)
+                    : yield* selectSub(item, scope);
             } else {
                 const value = yield* evaluate(item.value.expression, scope);
                 if (value.certain) output[item.value.name] = value.value;
