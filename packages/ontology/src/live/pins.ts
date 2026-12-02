@@ -8,6 +8,9 @@ import {
     type PinRecord,
     type PinWrite,
     type ReplicaStatusRecord,
+    type ReplicaUsage,
+    REPLICA_USAGE_QUERY,
+    ReplicaUsageSchema,
 } from "@party-stack/ontology-replica";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { Runtime } from "@party-stack/runtime";
@@ -78,6 +81,12 @@ export interface OntologySystem {
                 readonly clearName?: string;
             };
         }) => Promise<void>;
+    };
+    readonly queryFunctions: {
+        /** What that replica stores and has room for: cache bytes by object type, the attachment
+         * cache, budgets and platform capacity. Measured each time it is called, so call it when
+         * a screen that shows it opens, not on every render. */
+        readonly replicaUsage: () => Promise<ReplicaUsage>;
     };
 }
 
@@ -234,8 +243,18 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
     const system: OntologySystem = {
         objects: { Pin: collection, Replica: replicaCollection },
         actions: { updatePins: ({ change }) => update(change) },
+        queryFunctions: {
+            replicaUsage: () =>
+                Effect.runPromiseWith(captured)(
+                    control.pipe(
+                        Effect.flatMap((replica) => replica.queryFunction(REPLICA_USAGE_QUERY, {})),
+                        Effect.flatMap(Schema.decodeUnknownEffect(ReplicaUsageSchema)),
+                        Effect.scoped
+                    )
+                ),
+        },
     };
     return { pins, system };
 });
 
-export type { PinRecord, ReplicaStatusRecord } from "@party-stack/ontology-replica";
+export type { PinRecord, ReplicaStatusRecord, ReplicaUsage } from "@party-stack/ontology-replica";

@@ -39,7 +39,8 @@ const CapacityEstimate = Schema.Struct({
 /**
  * What a replica stores and has room for: the bytes its object and attachment caches hold, their
  * configured budgets, and the platform's capacity estimates. Measured when asked for
- * (`ReplicaService.usage`), never as part of the status: measuring reads sizes from storage and
+ * (`ReplicaService.usage`, or the system ontology's `replicaUsage` query function for the
+ * replica a view syncs through), never as part of the status: measuring reads sizes from storage and
  * asks the platform, and nothing needs it on every change.
  */
 export const ReplicaUsageSchema = Schema.Struct({
@@ -147,14 +148,11 @@ export interface ReplicaMonitor {
         readonly error?: string;
     };
     readonly subscribe: (listener: () => void) => () => void;
-    /** Measure what the replica stores and has room for, now. Each call measures. */
-    readonly usage: () => Promise<ReplicaUsage>;
 }
 
 /** Lazy UI boundary. The Scope owns the subscription, including across worker RPC. */
 export const makeReplicaMonitor = Effect.fnUntraced(function* (
-    statuses: Stream.Stream<ReplicaStatus, BackendError>,
-    usage: Effect.Effect<ReplicaUsage, BackendError>
+    statuses: Stream.Stream<ReplicaStatus, BackendError>
 ): Effect.fn.Return<ReplicaMonitor, never, Scope.Scope> {
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -186,10 +184,6 @@ export const makeReplicaMonitor = Effect.fnUntraced(function* (
     );
     return {
         getSnapshot: () => snapshot,
-        usage: () =>
-            closed
-                ? Promise.reject(new Error("Replica monitoring closed."))
-                : Effect.runPromiseWith(context)(usage),
         subscribe: (listener) => {
             if (closed) return () => undefined;
             listeners.add(listener);

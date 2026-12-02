@@ -92,7 +92,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     const schemas = compileEffectSchemas(ir);
     const actionReturns = schemas.actionReturnSchemas;
     const visiblePending = replica.outbox.entries;
-    const replicaMonitor = yield* makeReplicaMonitor(replica.status.changes, replica.usage);
+    const replicaMonitor = yield* makeReplicaMonitor(replica.status.changes);
     const outboxEntries = Effect.map(visiblePending, (entries) =>
         entries.map((entry) => toEntry(entry, entry.forwarding))
     );

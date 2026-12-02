@@ -503,6 +503,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 engine,
                 live: options.live !== false,
                 attachments: remoteAttachments,
+                usage: Effect.suspend(() => usage),
             }),
             pinOwner
         ).pipe(

@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { diagnosticTargets, useReplicaUsage } from "./diagnostics.js";
@@ -29,8 +30,13 @@ export function Storage({ ontology }: { ontology: LiveOntology }) {
     const targets = diagnosticTargets(ontology.diagnostics);
     const [index, setIndex] = useState(() => (ontology.diagnostics?.parent ? 1 : 0));
     const target = targets[index] ?? targets[0];
-    // Measured when this tab shows a source and on Refresh, not while it sits open.
-    const snapshot = useReplicaUsage(target?.value);
+    // Measured when this tab shows a source and on Refresh, not while it sits open. This view's
+    // own replica answers directly; the replica it syncs through, by the system ontology.
+    const snapshot = useReplicaUsage(target?.value, () =>
+        target === targets[0]
+            ? Effect.runPromise(ontology.replica.usage)
+            : ontology.system.queryFunctions.replicaUsage()
+    );
     const [view, setView] = useState<StorageView>("total");
     const choices = views(snapshot.usage);
     const selected = choices.some((choice) => choice.value === view) ? view : "total";

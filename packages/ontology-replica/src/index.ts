@@ -32,6 +32,7 @@ export {
     REPLICA_STATUS_ID,
     replicaStatusObjectType,
     systemOntology,
+    REPLICA_USAGE_QUERY,
 } from "./pinModel.js";
 export type { PinWrite, PinRecord, PinUpdate, ReplicaStatusRecord } from "./pinModel.js";
 export type { ReplicaPins } from "./pinManager.js";

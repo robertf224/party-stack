@@ -679,10 +679,7 @@ test("monitor subscribes lazily, detaches its upstream stream and reports transp
                             })
                     )
                 );
-                // Usage is measured only when asked for, however many listeners follow the status.
-                let measured = 0;
-                const usage = Effect.sync(() => ({ cache: { objects: { bytes: ++measured } } }));
-                const monitor = yield* makeReplicaMonitor(stream, usage);
+                const monitor = yield* makeReplicaMonitor(stream);
                 expect(subscriptions).toBe(0);
                 const first = monitor.subscribe(() => undefined);
                 const second = monitor.subscribe(() => undefined);
@@ -691,13 +688,6 @@ test("monitor subscribes lazily, detaches its upstream stream and reports transp
                 expect(subscriptions).toBe(1);
                 second();
                 yield* Effect.promise(() => vi.waitFor(() => expect(subscriptions).toBe(0)));
-                expect(measured).toBe(0);
-                expect(yield* Effect.promise(() => monitor.usage())).toEqual({
-                    cache: { objects: { bytes: 1 } },
-                });
-                expect(yield* Effect.promise(() => monitor.usage())).toEqual({
-                    cache: { objects: { bytes: 2 } },
-                });
                 const broken = yield* makeReplicaMonitor(
                     Stream.fail(
                         new BackendError({
@@ -706,8 +696,7 @@ test("monitor subscribes lazily, detaches its upstream stream and reports transp
                             message: "Transport closed",
                             retryable: true,
                         })
-                    ),
-                    usage
+                    )
                 );
                 const unsubscribe = broken.subscribe(() => undefined);
                 yield* Effect.promise(() =>

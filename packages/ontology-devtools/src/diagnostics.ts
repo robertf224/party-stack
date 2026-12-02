@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PerformanceSpan } from "./traceWaterfall.js";
 import type { LiveOntology } from "@party-stack/ontology";
 
@@ -19,22 +19,22 @@ export function useReplicaStatus(diagnostics?: Diagnostics) {
         noSnapshot
     ) as ReturnType<Diagnostics["replica"]["getSnapshot"]>;
 }
-export type Usage = Awaited<ReturnType<Diagnostics["replica"]["usage"]>>;
+export type Usage = Awaited<ReturnType<LiveOntology["system"]["queryFunctions"]["replicaUsage"]>>;
 /**
- * What a replica stores and has room for. Measured when the target is first shown and again on
+ * What a replica stores and has room for. `measure` runs when `source` changes and again on
  * `refresh`, never continuously: measuring reads sizes from storage.
  */
-export function useReplicaUsage(diagnostics?: Diagnostics) {
-    const store = diagnostics?.replica;
+export function useReplicaUsage(source: unknown, measure: () => Promise<Usage>) {
     const [state, setState] = useState<{ usage?: Usage; error?: string; measuring: boolean }>({
-        measuring: store !== undefined,
+        measuring: true,
     });
     const [request, setRequest] = useState(0);
+    const latest = useRef(measure);
+    latest.current = measure;
     useEffect(() => {
-        if (!store) return;
         let current = true;
         setState((previous) => ({ ...previous, measuring: true }));
-        store.usage().then(
+        latest.current().then(
             (usage) => current && setState({ usage, measuring: false }),
             (error: unknown) =>
                 current &&
@@ -46,7 +46,7 @@ export function useReplicaUsage(diagnostics?: Diagnostics) {
         return () => {
             current = false;
         };
-    }, [store, request]);
+    }, [source, request]);
     return { ...state, refresh: () => setRequest((value) => value + 1) };
 }
 export function useTraceSpans(store?: LiveOntology["traces"]) {
