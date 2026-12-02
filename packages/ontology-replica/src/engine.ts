@@ -1054,6 +1054,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             coverageProof?: ReplicaStatus["demands"][number]["coverageProof"];
         }
     >();
+    // A delivered child: subsets whose parent reported a load that failed for good, by key.
+    const deliveredFailures = new Map<string, BackendError>();
+    // Wakes client deliveries when a load fails for good, so they report it (captureSelection).
+    const refusedLoads = yield* PubSub.sliding<void>(1);
     const actionInterests = new Map<string, readonly string[] | undefined>();
     // Transient IO fences, bounded by the definition's object types. Durable
     // completeness lives in coverage; these only identify overlapping fetches.
@@ -3438,7 +3442,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     demand.loadFailure = undefined;
                                     if (demand.revision === task.revision) demand.revision++;
                                     yield* wakeState;
-                                } else demand.loadFailure = { revision: task.revision, error };
+                                } else {
+                                    demand.loadFailure = { revision: task.revision, error };
+                                    if (!error.retryable) yield* PubSub.publish(refusedLoads, undefined);
+                                }
                                 yield* diagnostics.changed;
                             }
                             yield* Deferred.fail(task.done, error);
@@ -4419,10 +4426,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         for (const subset of selected.selection.subsets) {
             const proof = yield* coverageFor(tx, subset);
             const cached = proof?.complete ? proof : yield* cachedCoverageFor(tx, subset);
+            // A load that failed for good (the source refused it, say) is reported with the
+            // subset, so the child's readers fail with it rather than wait for rows.
+            const demand = demands.get(subsetKey(subset));
+            const failed =
+                demand?.loadFailure?.revision === demand?.revision &&
+                demand?.loadFailure?.error.retryable === false
+                    ? demand.loadFailure.error
+                    : undefined;
             coverageEntries.push({
                 subset,
                 complete: proof?.complete === true && !proof.invalidated,
                 ...(cached ? { cached: true } : {}),
+                ...(failed ? { failure: { kind: failed.kind, message: failed.message } } : {}),
             });
         }
         return {
@@ -4810,6 +4826,24 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         }
                     }).pipe(Effect.withSpan("Replica.delivery.retainAttachments"));
                     for (const entry of batch.metadata.coverage) {
+                        const failure =
+                            entry.failure &&
+                            new BackendError({
+                                operation: "replica.parent",
+                                kind: entry.failure.kind,
+                                message: entry.failure.message,
+                                retryable: false,
+                            });
+                        const keys = [entry.subset, ...[...demands.values()].map((demand) => demand.subset)]
+                            .filter(
+                                (subset) =>
+                                    subsetKey({ ...subset, query: retentionQuery(subset.query) }) ===
+                                        subsetKey(entry.subset) || subset === entry.subset
+                            )
+                            .map(subsetKey);
+                        for (const key of keys)
+                            if (failure) deliveredFailures.set(key, failure);
+                            else deliveredFailures.delete(key);
                         yield* tx.put(coverage, subsetKey(entry.subset), {
                             subset: entry.subset,
                             complete: entry.complete || entry.cached === true,
@@ -5198,6 +5232,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     else if (!(yield* canSync)) return;
                     if (replicationError?.recovery === "stop")
                         return yield* fault(replicationError.kind, replicationError.message);
+                    const refused = subset && deliveredFailures.get(subsetKey(subset));
+                    if (refused) return yield* refused;
                     const installed = yield* receiver.installed;
                     const proof =
                         subset && installed?.metadata
@@ -5478,6 +5514,21 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     for (const subset of selected.selection.subsets) yield* hold(subset);
                     let current = selected;
                     const viewChanged = yield* Queue.sliding<void>(1);
+                    // A subset whose load failed for good goes to the client with its coverage
+                    // (see captureSelection): deliver again rather than end the stream, so the
+                    // client's other subsets keep syncing.
+                    const reportRefused =
+                        (subsets: readonly CompiledSubset[]) =>
+                        (error: BackendError): Effect.Effect<void, BackendError> =>
+                            subsets.some((subset) => {
+                                const demand = demands.get(subsetKey(subset));
+                                return (
+                                    demand?.loadFailure?.revision === demand?.revision &&
+                                    demand?.loadFailure?.error.retryable === false
+                                );
+                            })
+                                ? Queue.offer(viewChanged, undefined).pipe(Effect.asVoid)
+                                : Effect.fail(error);
                     // Serialize updates: each one acquires before it releases.
                     const updating = yield* Semaphore.make(1);
                     update = (view: ClientView) =>
@@ -5500,6 +5551,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     }
                                 yield* Queue.offer(viewChanged, undefined);
                                 yield* syncSelection(added).pipe(
+                                    Effect.catch(reportRefused(added)),
                                     Effect.catch(() => Effect.void),
                                     Effect.forkIn(subscription)
                                 );
@@ -5519,7 +5571,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             [...new Set(selected.selection.subsets.map(subsetKey))].sort()
                         ),
                         changes: Effect.map(service.subscribeChanges, (changes) =>
-                            Stream.merge(changes, Stream.fromQueue(viewChanged))
+                            Stream.merge(
+                                Stream.merge(changes, Stream.fromQueue(viewChanged)),
+                                Stream.fromPubSub(refusedLoads)
+                            )
                         ),
                         renew: (tx) => boundary(clients.select(tx, session, current)).pipe(Effect.asVoid),
                         capture: (tx, emit) =>
@@ -5538,7 +5593,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     return {
                         ...delivery,
                         frames: delivery.frames.pipe(
-                            Stream.mergeEffect(syncSelection(selected.selection.subsets))
+                            Stream.mergeEffect(
+                                syncSelection(selected.selection.subsets).pipe(
+                                    Effect.catch(reportRefused(selected.selection.subsets))
+                                )
+                            )
                         ),
                     };
                 })
