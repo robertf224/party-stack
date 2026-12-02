@@ -6,10 +6,18 @@ import { equalValues } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
-import { pinMutators, pinOntology, PinRecordSchema, REPLICA_STATUS_ID, systemOntology } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
-import type { PinRecord, PinUpdate, PinWrite, ReplicaStatusRecord } from "./pinModel.js";
+import {
+    pinMutators,
+    pinOntology,
+    PinRecordSchema,
+    REPLICA_STATUS_ID,
+    REPLICA_USAGE_QUERY,
+    systemOntology,
+} from "./systemOntology.js";
 import type { PinState } from "./pins.js";
+import type { ReplicaUsage } from "./status.js";
+import type { PinRecord, PinUpdate, PinWrite, ReplicaStatusRecord } from "./systemOntology.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
 export interface ReplicaPins {
@@ -25,8 +33,11 @@ export interface ReplicaPins {
 /** An ordinary owned ontology for durable intent/status: the replica's system ontology (its
  * downloads, and its own status row). The reconciler alone acquires graph demand; writes use the
  * normal action/receipt/journal path. */
-export const makePinManager = Effect.fn("Replica.pins")(function* (
-    options: Parameters<typeof makeQueryPin>[0]
+export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
+    options: Parameters<typeof makeQueryPin>[0] & {
+        /** The replica's usage, measured when the system ontology's query function is called. */
+        readonly usage: Effect.Effect<ReplicaUsage, BackendError>;
+    }
 ) {
     const { tables } = options;
     const state = Table.make<PinState>({ name: JSON.stringify(["replica", options.namespace, "query-pin"]) });
@@ -202,8 +213,18 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
                 )
             )
         );
+    // The system ontology as served. Usage measures the replica's own storage, so it answers
+    // outside this backend's read transaction rather than nested in it. Unset values are left
+    // out, as the function's return type describes them.
+    const served: typeof backend = {
+        ...backend,
+        queryFunction: (name, parameters) =>
+            name === REPLICA_USAGE_QUERY
+                ? Effect.map(options.usage, (usage) => JSON.parse(JSON.stringify(usage)) as unknown)
+                : backend.queryFunction(name, parameters),
+    };
     const pins: ReplicaPins = {
-        backend: Effect.succeed(backend),
+        backend: Effect.succeed(served),
         list,
         changes: Stream.unwrap(
             Effect.map(backend.changes!.watch!, (events) =>
@@ -215,14 +236,29 @@ export const makePinManager = Effect.fn("Replica.pins")(function* (
         remove: (id) => update({ remove: [id] }),
         clear: (name) => update({ clearName: name }),
     };
+    // The row as last saved or found. Only this function writes it, and the status is recomputed
+    // on every change of the replica, so an unchanged record skips storage altogether.
+    let saved: ReplicaStatusRecord | undefined;
     /** Save the replica's status row when it changed. */
     const writeStatus = (record: ReplicaStatusRecord) =>
-        backend.storage.transaction((tx) =>
-            Effect.gen(function* () {
-                const current = yield* tx.get("Replica", REPLICA_STATUS_ID);
-                if (current && equalValues(current, record)) return;
-                yield* tx.put("Replica", record as never);
-            })
+        Effect.suspend(() =>
+            saved && equalValues(saved, record)
+                ? Effect.void
+                : backend.storage
+                      .transaction((tx) =>
+                          Effect.gen(function* () {
+                              const current = yield* tx.get("Replica", REPLICA_STATUS_ID);
+                              if (current && equalValues(current, record)) return;
+                              yield* tx.put("Replica", record as never);
+                          })
+                      )
+                      .pipe(
+                          Effect.tap(() =>
+                              Effect.sync(() => {
+                                  saved = record;
+                              })
+                          )
+                      )
         );
     return {
         ...pins,

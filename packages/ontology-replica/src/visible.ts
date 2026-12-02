@@ -163,7 +163,16 @@ export function observeRows(options: {
     return Stream.unwrap(
         Effect.gen(function* () {
             const changes = yield* options.changes;
-            const initial = yield* options.read(options.snapshot);
+            // A full read of the subset, each row decoded: the first batch, and a repair after a
+            // missed commit or any change under a window.
+            const read = (reason: "initial" | "reset" | "gap" | "window") =>
+                options.read(options.snapshot).pipe(
+                    Effect.tap((result) => Effect.annotateCurrentSpan({ rows: result.rows.length })),
+                    Effect.withSpan("Replica.observe.read", {
+                        attributes: { objectType: options.objectType, reason },
+                    })
+                );
+            const initial = yield* read("initial");
             let revision = initial.revision;
             const query = options.query ?? {};
             const window =
@@ -177,7 +186,9 @@ export function observeRows(options: {
                                 return { revision, reset: false, rows: [], removed: [] };
                             const own = commit.changes.filter((row) => row.objectType === options.objectType);
                             if (commit.reset || commit.previous !== revision || (window && own.length)) {
-                                const next = yield* options.read(options.snapshot);
+                                const next = yield* read(
+                                    commit.reset ? "reset" : commit.previous !== revision ? "gap" : "window"
+                                );
                                 revision = next.revision;
                                 return { revision, reset: true, rows: next.rows, removed: [] };
                             }

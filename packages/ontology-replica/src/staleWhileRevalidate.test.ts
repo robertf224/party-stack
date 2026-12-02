@@ -340,11 +340,13 @@ it.effect("a poll tick marks coverage due without hiding it, until the stale bou
             yield* TestClock.adjust(0);
             expect(read.pollUnsafe()).toBeUndefined();
 
-            // Later ticks did not fence the in-flight refresh: it still installs.
+            // Later ticks did not fence the in-flight refresh: it still installs. The point,
+            // no longer served once its coverage passed the stale bound, fetched its own row
+            // rather than wait for the refresh.
             yield* held.release;
             yield* Fiber.join(read);
             expect(yield* hasCoverage(f, whole)).toBe(true);
-            expect(f.loads()).toBe(2);
+            expect(f.loads()).toBe(3);
         })
     )
 );

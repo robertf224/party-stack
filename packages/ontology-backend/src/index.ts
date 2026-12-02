@@ -3,7 +3,7 @@ import { ObjectSubsetSchema } from "./subsetSchema.js";
 import type { AttachmentTypeDef, QueryDocument } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
-import type { Key, Row } from "@party-stack/ontology-storage";
+import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";
 import type { Scope, Effect, Stream } from "effect";
 
@@ -59,6 +59,15 @@ export interface BackendSnapshot {
     readonly pushdown?: SourceQueryPlan;
     /** Position coordinated with this snapshot, when the backend exposes a durable change stream. */
     readonly cursor?: string;
+    /**
+     * Set when a windowed request was answered from a looser filter than its own, which the
+     * source applies while the exact one cannot: the rows are that looser filter's first rows in
+     * the request's order, read only as far as this row (by the request's order, then key). Every
+     * row the request matches up to it is among them; none after it was read. Rows that do not
+     * match are discarded by the consumer. `makeOntologyBackend` keeps asking from here, with
+     * larger windows, until the request's window is full, so its callers never see it.
+     */
+    readonly scannedThrough?: Cursor;
 }
 export const SourceQueryPlanSchema = Schema.Struct({
     source: Schema.String,
@@ -176,6 +185,15 @@ export const BackendSnapshotSchema = Schema.Struct({
     ),
     complete: Schema.Boolean,
     cursor: Schema.optional(Schema.String),
+    scannedThrough: Schema.optional(
+        Schema.declare<Cursor>(
+            (input): input is Cursor =>
+                typeof input === "object" &&
+                input !== null &&
+                Array.isArray((input as Cursor).values) &&
+                (typeof (input as Cursor).key === "string" || typeof (input as Cursor).key === "number")
+        )
+    ),
 });
 export const BackendChangePageSchema = Schema.Struct({
     commits: Schema.Array(BackendCommitSchema),

@@ -45,6 +45,16 @@ const ir: OntologyIR = {
 };
 type Item = { id: string; value: number; group: string };
 const watched: Query = { where: eq(field("group"), "a") };
+// The lowest value in the group. Its source holds up to two rows, so whenever the loaded row
+// leaves the window, the one that takes its place was never fetched.
+const lowest: Query = {
+    ...watched,
+    orderBy: [
+        { field: field("value"), direction: "asc", nulls: "last" },
+        { field: field("id"), direction: "asc", nulls: "last" },
+    ],
+    limit: 1,
+};
 const Id = Schema.Literals(["i0", "i1"]);
 const Operation = Schema.Union([
     Schema.Struct({
@@ -85,10 +95,20 @@ const execute = (
         yield* tx.put("Item", { ...row, value: Number(row.value) + 1 });
     });
 
-const run = (operations: (typeof Scenario.Type)["operations"]) =>
+// A window is demanded over a source that already fills it; one loaded over fewer rows than
+// its limit proves its whole filter instead, like the unwindowed demand.
+const full: readonly Item[] = [
+    { id: "i0", value: 1, group: "a" },
+    { id: "i1", value: 5, group: "a" },
+];
+const run = (
+    operations: (typeof Scenario.Type)["operations"],
+    demanded: Query = watched,
+    seed: readonly Item[] = []
+) =>
     Effect.scoped(
         Effect.gen(function* () {
-            const server = new Map<string, Item>();
+            const server = new Map<string, Item>(seed.map((row) => [row.id, { ...row }]));
             const watchers = new Set<{
                 query: Query | undefined;
                 events: Queue.Queue<SubsetWatchEvent, BackendError>;
@@ -230,9 +250,11 @@ const run = (operations: (typeof Scenario.Type)["operations"]) =>
                 startSync: false,
                 objectCacheGc: false,
                 outbox: { failureStrategy: "discard-all", retryDelayMs: 0 },
+                // No headroom: with two rows in the source, any would hold them both.
+                windowHeadroom: 0,
                 connection,
             });
-            const subset = { objectType: "Item", query: watched };
+            const subset = { objectType: "Item", query: demanded };
             yield* replica.demand(subset);
             yield* replica.syncSubset(subset);
             const rows = (values: readonly { value: unknown }[]) =>
@@ -240,11 +262,16 @@ const run = (operations: (typeof Scenario.Type)["operations"]) =>
                     values.map((row) => row.value as Item).sort((a, b) => a.id.localeCompare(b.id))
                 );
             const expected = () =>
-                rows([...server.values()].filter((row) => row.group === "a").map((value) => ({ value })));
+                rows(
+                    evaluateQuery(
+                        [...server.values()].map((value) => ({ key: value.id, value })),
+                        demanded
+                    )
+                );
             const converged = Effect.gen(function* () {
                 // Hints only invalidate; a state-only sync reloads them.
                 yield* Effect.result(replica.syncSubset(subset));
-                return rows(yield* replica.confirmed.loadSubset("Item", watched)) === expected();
+                return rows(yield* replica.confirmed.loadSubset("Item", demanded)) === expected();
             });
             // Watch events already reported are applied before the next step: a real watch
             // reports every later change too, so a step must not overtake its events.
@@ -410,7 +437,7 @@ const run = (operations: (typeof Scenario.Type)["operations"]) =>
             yield* Effect.result(replica.syncOnce);
             yield* Effect.result(replica.syncOnce);
             if (!(yield* settle)) return false;
-            return rows(yield* replica.loadSubset("Item", watched)) === expected();
+            return rows(yield* replica.loadSubset("Item", demanded)) === expected();
         })
     );
 
@@ -419,6 +446,29 @@ it.live.prop(
     [Scenario],
     ([{ operations }]) => run(operations),
     { arbitrary: { runs: 80 }, timeout: 60_000 }
+);
+
+it.live.prop(
+    "a loaded window agrees with the source oracle under the same interference",
+    [Scenario],
+    ([{ operations }]) => run(operations, lowest, full),
+    { arbitrary: { runs: 80 }, timeout: 60_000 }
+);
+
+it.live("a window whose row a watched change moved out shows the row that took its place", () =>
+    Effect.gen(function* () {
+        const agreed = yield* run(
+            [
+                { kind: "write", id: "i0", value: 9, group: "a", report: "changes" },
+                { kind: "delete", id: "i1", report: "changes" },
+                { kind: "write", id: "i1", value: 2, group: "a", report: "changes" },
+                { kind: "write", id: "i1", value: 2, group: "b", report: "changes" },
+            ],
+            lowest,
+            full
+        );
+        expect(agreed).toBe(true);
+    })
 );
 
 it.live("a commit the watch reports before its read-back is not applied on top of its prediction", () =>

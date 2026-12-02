@@ -45,6 +45,8 @@ export function preserveCachedCopies(
     next: Record<string, unknown>,
     properties: readonly string[]
 ): Record<string, unknown> {
+    // Most object types have no encrypted property: nothing to carry over, and no copy to make.
+    if (properties.length === 0) return next;
     const result = { ...next };
     for (const name of properties) {
         const before = previous?.[name] as Encrypted | undefined;

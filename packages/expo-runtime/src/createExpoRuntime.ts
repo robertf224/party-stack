@@ -100,7 +100,11 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
             Effect.provide(Reactivity.layer),
             Effect.mapError((cause) => storageError("sql", "open", cause))
         );
-        return yield* SqlTables.make().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        // Each statement is a native call, prepared on its own: let a batch fill one statement.
+        // 900 parameters fits any SQLite expo-sqlite ships (999 before SQLite 3.32, 32,766 since).
+        return yield* SqlTables.make({ maxParameters: 900 }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql)
+        );
     });
     const secrets = makeKeyMaterialStore(`${name}:secrets`);
     const ownedTables = yield* tables;

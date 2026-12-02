@@ -190,9 +190,80 @@ export const replicaStatusObjectType: OntologyIR["objectTypes"][number] = {
  * replica serving it (`Replica`, one row). Served as the `system` resource and synced by clients
  * like any other ontology; access is the endpoint's internal access for now.
  */
+const optional = (name: string, type: TypeDef) => property(name, o.optional({ type }));
+const bytes = o.double({});
+const capacityEstimate = o.struct({
+    fields: [
+        property("scope", o.string({})),
+        optional("usedBytes", bytes),
+        optional("limitBytes", bytes),
+        optional("availableBytes", bytes),
+    ],
+});
+const cacheBudget = [optional("maxBytes", bytes), optional("targetBytes", bytes)];
+/** The name of the system ontology's usage query function. */
+export const REPLICA_USAGE_QUERY = "replicaUsage";
+/**
+ * `replicaUsage()`: what the replica stores and has room for (`ReplicaUsage`), measured when it
+ * is called. A query function rather than properties of the `Replica` row, because measuring
+ * reads sizes from storage and nothing needs it kept current.
+ */
+const replicaUsageQuery: OntologyIR["queryFunctionTypes"][number] = {
+    name: REPLICA_USAGE_QUERY,
+    displayName: "Replica usage",
+    description: "What the replica stores and has room for, measured now.",
+    parameters: [],
+    returnType: o.struct({
+        fields: [
+            optional(
+                "capacity",
+                o.struct({
+                    fields: [
+                        optional("memory", capacityEstimate),
+                        optional("storage", capacityEstimate),
+                        optional("memoryError", o.string({})),
+                        optional("storageError", o.string({})),
+                    ],
+                })
+            ),
+            property(
+                "cache",
+                o.struct({
+                    fields: [
+                        optional(
+                            "attachments",
+                            o.struct({ fields: [property("bytes", bytes), ...cacheBudget] })
+                        ),
+                        property(
+                            "objects",
+                            o.struct({
+                                fields: [
+                                    property("bytes", bytes),
+                                    optional(
+                                        "byObjectType",
+                                        o.list({
+                                            elementType: o.struct({
+                                                fields: [
+                                                    property("objectType", o.string({})),
+                                                    property("bytes", bytes),
+                                                ],
+                                            }),
+                                        })
+                                    ),
+                                    ...cacheBudget,
+                                ],
+                            })
+                        ),
+                    ],
+                })
+            ),
+        ],
+    }),
+};
 export const systemOntology: OntologyIR = {
     ...pinOntology,
     objectTypes: [...pinOntology.objectTypes, replicaStatusObjectType],
+    queryFunctionTypes: [replicaUsageQuery],
 };
 
 export interface ReplicaStatusRecord {

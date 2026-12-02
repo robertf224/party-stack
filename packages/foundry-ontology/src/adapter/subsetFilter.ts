@@ -15,10 +15,28 @@ interface Translation {
     readonly query: SearchJsonQueryV2;
     readonly exact: boolean;
 }
+/** A term every decoded row satisfies: answered exactly, with nothing to send. */
+const always = Symbol("always");
+type Translated = Translation | typeof always | undefined;
 
 /** Array properties by name, `true` when the property is required. Foundry's `isNull` is
  * true for an empty array as well as a missing one, so arrays need their own rules. */
 export type ArrayProperties = ReadonlyMap<string, boolean>;
+
+/** Properties whose decoded value is never `null`: the primary key, and every optional
+ * property, whose missing value decoding leaves `undefined`. A comparison's guard against
+ * `null` is then true of every row. */
+export function nullFreeProperties(ir: OntologyIR, definition: ObjectTypeDef): ReadonlySet<string> {
+    return new Set(
+        definition.properties
+            .filter(
+                (property) =>
+                    property.name === definition.primaryKey ||
+                    resolveType(ir, property.type).kind === "optional"
+            )
+            .map((property) => property.name)
+    );
+}
 
 export function arrayProperties(ir: OntologyIR, definition: ObjectTypeDef): ArrayProperties {
     const list = (type: TypeDef, required = true): boolean | undefined => {
@@ -50,6 +68,16 @@ const propertyIdentifier = (field: Field): PropertyIdentifier | undefined =>
           : undefined;
 const isNull = (name: string, value: boolean): SearchJsonQueryV2 => ({ type: "isNull", field: name, value });
 
+/** `field == null` with the field on either side. */
+const nullCheck = (filter: Filter): Field | undefined => {
+    if (filter.kind !== "eq") return;
+    const left = filterOperand(filter.value.left);
+    const right = filterOperand(filter.value.right);
+    const [field, other] = left?.kind === "field" ? [left, right] : [right, left];
+    return field?.kind === "field" && other?.kind === "literal" && other.value === null
+        ? field.field
+        : undefined;
+};
 /** `field == undefined` with the field on either side. */
 const missing = (filter: Filter): Field | undefined => {
     if (filter.kind !== "eq") return;
@@ -83,31 +111,43 @@ function likeFilter(field: Field, pattern: string, insensitive: boolean): Transl
  * terms broaden membership; sort, limit and cursors stay local so watches include future
  * window entrants. Behaviour was checked against Foundry's search API:
  * - `eq`, `in`, `contains` and ranges compare like storage. Strings compare case-sensitively,
- *   and ranges exclude null.
+ *   and ranges exclude null. A string range compares by code point, so a bound holding a
+ *   character at U+D800 or later stays local.
  * - `not` is a plain complement that includes null, as storage's is. It is sent only over an
  *   exact filter, since negating a superset would drop rows.
  * - `isNull` is exact for scalars. On arrays it is also true for an empty array, so it
  *   answers `length(array) == 0` (missing or empty) exactly, and a missing check alone as a
  *   superset. Other array lengths and every string length stay local.
+ * - `field != null` on a property that is never `null` once decoded (`nullFree`) is true of
+ *   every row: it is not sent, and does not make its filter a superset.
  */
 function translate(
     filter: Filter,
     arrays: ArrayProperties,
-    recurse: (filter: Filter) => Translation | undefined
-): Translation | undefined {
+    nullFree: ReadonlySet<string>,
+    recurse: (filter: Filter) => Translated
+): Translated {
     if (filter.kind === "and" || filter.kind === "or") {
         const children = filter.value.expressions.map(recurse);
         if (filter.kind === "or" && children.some((child) => !child)) return;
-        const sent = children.filter((child): child is Translation => child !== undefined);
-        if (!sent.length) return;
+        // One branch that every row satisfies makes the whole OR true of every row.
+        if (filter.kind === "or" && children.includes(always)) return always;
+        const known = children.filter((child) => child !== undefined);
+        const sent = known.filter((child): child is Translation => child !== always);
+        if (!sent.length) return known.length === children.length && known.length ? always : undefined;
         return {
             query: { type: filter.kind, value: sent.map((child) => child.query) },
-            exact: sent.length === children.length && sent.every((child) => child.exact),
+            exact: known.length === children.length && sent.every((child) => child.exact),
         };
     }
     if (filter.kind === "not" || filter.kind === "ne") {
-        const inner = recurse(filter.kind === "not" ? filter.value.expression : { ...filter, kind: "eq" });
-        return inner?.exact ? { query: { type: "not", value: inner.query }, exact: true } : undefined;
+        const negated = filter.kind === "not" ? filter.value.expression : { ...filter, kind: "eq" as const };
+        const never = nullCheck(negated);
+        if (never && never.path.length === 1 && nullFree.has(never.path[0]!)) return always;
+        const inner = recurse(negated);
+        return inner !== always && inner?.exact
+            ? { query: { type: "not", value: inner.query }, exact: true }
+            : undefined;
     }
     // `length(array)` against a bound that only distinguishes empty from nonempty. Foundry's
     // `isNull` is true for a missing or empty array, which is exactly a length of 0.
@@ -162,6 +202,10 @@ function translate(
         left?.kind === "field" ? [left, right, filter.kind] : [right, left, flipped[filter.kind]];
     const name = field?.kind === "field" ? property(field.field) : undefined;
     if (!name || arrays.has(name) || !sendable(value)) return;
+    // Foundry's string ranges compare by code point, storage's by UTF-16 code unit (as Foundry's
+    // ordering also does). They disagree only against a character at U+D800 or later, so such a
+    // bound is checked locally instead.
+    if (op !== "eq" && typeof value.value === "string" && /[\uD800-\uFFFF]/.test(value.value)) return;
     const query: SearchJsonQueryV2 = { type: op, field: name, value: scalar(value.value) };
     // Storage orders a missing value before every other value; Foundry's ranges exclude null.
     return {
@@ -170,29 +214,37 @@ function translate(
     };
 }
 
+const queryOf = (translated: Translated): SearchJsonQueryV2 | undefined =>
+    translated === always ? undefined : translated?.query;
+
 export const subsetFilter = (
     filter: Filter | undefined,
-    arrays: ArrayProperties = new Map()
+    arrays: ArrayProperties = new Map(),
+    nullFree: ReadonlySet<string> = new Set()
 ): SearchJsonQueryV2 | undefined => {
-    const recurse = (child: Filter): Translation | undefined => translate(child, arrays, recurse);
-    return filter ? recurse(filter)?.query : undefined;
+    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, recurse);
+    return filter ? queryOf(recurse(filter)) : undefined;
 };
 
 /** Report effective placement, including supported OR branches that could not safely be sent. */
-export function analyzeSubsetFilter(predicate: Filter | undefined, arrays: ArrayProperties = new Map()) {
-    const translated = new Map<Filter, Translation | undefined>();
-    const visit = (predicate: Filter): Translation | undefined => {
-        const result = translate(predicate, arrays, visit);
+export function analyzeSubsetFilter(
+    predicate: Filter | undefined,
+    arrays: ArrayProperties = new Map(),
+    nullFree: ReadonlySet<string> = new Set()
+) {
+    const translated = new Map<Filter, Translated>();
+    const visit = (predicate: Filter): Translated => {
+        const result = translate(predicate, arrays, nullFree, visit);
         translated.set(predicate, result);
         return result;
     };
-    const query = predicate ? visit(predicate)?.query : undefined;
+    const query = predicate ? queryOf(visit(predicate)) : undefined;
     const predicates: SourceQueryPlan["predicates"][number][] = [];
     const report = (predicate: Filter, path: readonly number[], allowed: boolean, exact = false): void => {
         const result = allowed ? translated.get(predicate) : undefined;
         // Everything under an exact filter is answered by Foundry, including terms
         // translated together rather than one by one.
-        const whole = exact || result?.exact === true;
+        const whole = exact || result === always || (result !== undefined && result.exact);
         if (predicate.kind === "and" || predicate.kind === "or")
             predicate.value.expressions.forEach((child, index) =>
                 report(child, [...path, index], result !== undefined, whole)

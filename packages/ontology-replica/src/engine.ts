@@ -41,6 +41,7 @@ import {
     inValues,
     not,
     indexesForQuery,
+    cursorOf,
     lte,
     OntologyStorageError,
     ConfigurationError,
@@ -82,7 +83,7 @@ import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } fro
 import { cachedCopy, withCachedCopy, encryptedCacheCodec, preserveCachedCopies } from "./encryptedCache.js";
 import { guardBackend } from "./guardBackend.js";
 import { makeReplicaDiagnostics } from "./status.js";
-import type { ReplicaLoad, ReplicaStatus } from "./status.js";
+import type { ReplicaLoad, ReplicaStatus, ReplicaUsage } from "./status.js";
 
 // Local selection fencing is execution context, never part of the provider's
 // immutable batch bytes or persisted replay fingerprint.
@@ -93,8 +94,8 @@ const deliveryGeneration = Context.Reference<number | undefined>(
     { defaultValue: () => undefined }
 );
 import type { Encrypted } from "@party-stack/ontology-spec/values";
-export { ReplicaStatusSchema, makeReplicaMonitor } from "./status.js";
-export type { ReplicaStatus, ReplicaLoad, ReplicaMonitor } from "./status.js";
+export { ReplicaStatusSchema, ReplicaUsageSchema, makeReplicaMonitor } from "./status.js";
+export type { ReplicaStatus, ReplicaUsage, ReplicaLoad, ReplicaMonitor } from "./status.js";
 import { objectTypesWithAttachments } from "./attachmentCapability.js";
 import { makeDemandCache, type DemandPolicy } from "./demandCache.js";
 import { putIncomingRow, putIncomingBaseRows } from "./incoming.js";
@@ -177,6 +178,13 @@ interface Coverage {
     snapshotCursor?: string;
     barrierCursor?: string;
     rowKeys?: readonly Key[];
+    /** Where a full window ended when it loaded: its last row's order values and key. Every
+     * row its filter matches that sorted at or before this was in the cache then, so the
+     * window stays proven for as long as the cache holds that many rows at or before it
+     * (`settleWindows`). Absent for a window that came back short, which proves its whole
+     * filter instead, and for a source with a change journal, whose windows are tied to a
+     * cursor. */
+    windowEnd?: Cursor;
     updatedAt: number;
     invalidated?: boolean;
     /** Due for revalidation, but not known to have changed. Still servable within
@@ -231,9 +239,16 @@ export interface ReplicaService extends OwnedReadTransaction {
         invalidatedGeneration: number;
         dirtyTypes: readonly string[] | undefined;
     };
-    /** Read-only diagnostics; inspecting never acquires remote demand. */
+    /** Read-only diagnostics; inspecting never acquires remote demand. The engine's status never
+     * measures stored data: it is recomputed on every change (`statuses`) and must stay cheap
+     * however much is cached. `cacheUsage` measures, for callers that show it. */
     readonly status: Effect.Effect<ReplicaStatus, BackendError>;
     readonly statuses: Stream.Stream<ReplicaStatus, BackendError>;
+    /** Emits once on subscription and after every change to the status; several changes while the
+     * consumer is busy arrive as one. */
+    readonly statusChanges: Stream.Stream<void, BackendError>;
+    /** How much the object cache stores, by object type, measured now. */
+    readonly cacheUsage: Effect.Effect<ReplicaUsage["cache"]["objects"], BackendError>;
     /** Stable identity of the state this Replica can expose to its own consumers. */
     readonly sourceId: string;
     /** Reads the confirmed baseline without optimistic overrides. Neither read path acquires remote demand. */
@@ -385,6 +400,23 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly pin: (objectType: string, key: Key, pinned: boolean) => Effect.Effect<void, BackendError>;
     /** Explicit full checkpoint: refresh state and process pending actions. Not a read-readiness API. */
     readonly syncOnce: Effect.Effect<void, BackendError>;
+    /**
+     * A subset's confirmed rows when current coverage already proves them, without acquiring
+     * demand; `undefined` when they need a load, which `demand` and `syncSubset` then provide.
+     * For one-shot reads such as an action's parameter defaults: reading an object a workspace
+     * already holds then costs one read transaction, not a demand, a subscription at the source
+     * and a sync pass.
+     *
+     * The proof is the one gate-free admission accepts, fresh proofs only (a stale proof needs a
+     * demand to revalidate it), and it is checked in the transaction that reads the rows, so the
+     * rows are exactly what that proof covers.
+     */
+    readonly readCovered: (
+        subset: CompiledSubset
+    ) => Effect.Effect<
+        readonly { readonly key: Key; readonly value: Record<string, unknown> }[] | undefined,
+        BackendError
+    >;
     /** Refresh state only, or accept a retained previous confirmation. Never submits actions. */
     readonly syncSubset: (
         subset: CompiledSubset,
@@ -426,6 +458,9 @@ interface ReplicaCommonOptions {
     /** Private reference scheduling for differential tests: every load and install
      * runs under the sync gate, as before gate-free loading. */
     readonly scheduling?: "serial";
+    /** Private: rows loaded after an ordered, limited subset's window. Default: an eighth of
+     * its limit, at least 4 and at most 32. Tests set 0 to load exactly the window. */
+    readonly windowHeadroom?: number;
     readonly live?: boolean;
     readonly clients?: ClientPolicy;
     readonly resultRetentionMs?: number;
@@ -752,32 +787,35 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const schemas = yield* Effect.try({
         try: () => compileEffectSchemas(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    });
+    }).pipe(Effect.withSpan("Replica.make.compileSchemas"));
     const definitions = new Map(options.ir.objectTypes.map((type) => [type.name, type]));
     const encryptedProperties = new Map<string, readonly string[]>();
-    for (const type of options.ir.objectTypes) {
-        const properties = type.properties
-            .filter((property) => {
-                let resolved = resolveType(options.ir, property.type);
-                while (resolved.kind === "optional") resolved = resolveType(options.ir, resolved.value.type);
-                return resolved.kind === "encrypted";
-            })
-            .map((property) => property.name);
-        encryptedProperties.set(type.name, properties);
-        const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
-        const base = Table.make<ObjectValue>({
-            name: name(`${options.source ? "parent-base" : "base"}:${type.name}`),
-            codec: encryptedCacheCodec(
-                { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
-                properties
-            ),
-        });
-        primaryKeys.set(base, type.primaryKey);
-        const inherited = options.source
-            ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
-            : undefined;
-        views.set(type.name, overlay(base, { name: name(`overlay:${type.name}`), inherited }));
-    }
+    yield* Effect.sync(() => {
+        for (const type of options.ir.objectTypes) {
+            const properties = type.properties
+                .filter((property) => {
+                    let resolved = resolveType(options.ir, property.type);
+                    while (resolved.kind === "optional")
+                        resolved = resolveType(options.ir, resolved.value.type);
+                    return resolved.kind === "encrypted";
+                })
+                .map((property) => property.name);
+            encryptedProperties.set(type.name, properties);
+            const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
+            const base = Table.make<ObjectValue>({
+                name: name(`${options.source ? "parent-base" : "base"}:${type.name}`),
+                codec: encryptedCacheCodec(
+                    { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
+                    properties
+                ),
+            });
+            primaryKeys.set(base, type.primaryKey);
+            const inherited = options.source
+                ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
+                : undefined;
+            views.set(type.name, overlay(base, { name: name(`overlay:${type.name}`), inherited }));
+        }
+    }).pipe(Effect.withSpan("Replica.make.setupTypes"));
     // Object types whose overlay may hold predictions, so a rebase clears only those instead of
     // every type's (three statements each, after every base write). A prediction adds its type
     // before it is written; a rebase removes a type only once its transaction has committed the
@@ -840,6 +878,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         name: name("journal-receipts"),
     });
     const metadata = Table.make<Position>({ name: name("position") });
+    // Object types whose base table has its primary-key index, by type, with the key it indexes.
+    // Indexes persist, so an open ensures only the types this does not list (new ones, or a
+    // changed key), instead of reading every type's index catalog. A storage migration that
+    // drops indexes must clear it.
+    const typeIndexes = Table.make<{ readonly primaryKey: string }>({ name: name("type-indexes") });
     const coverage = Table.make<Coverage>({ name: name("coverage") });
     // The newest wall-clock time this replica has seen, starting from the newest stored
     // confirmation; see `currentTime`.
@@ -872,11 +915,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const signature = yield* Effect.try({
         try: () => ontologyDefinitionSignature(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    });
+    }).pipe(Effect.withSpan("Replica.make.definitionSignature"));
     const contractSignature = yield* Effect.try({
         try: () => ontologyDefinitionContractSignature(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    });
+    }).pipe(Effect.withSpan("Replica.make.contractSignature"));
     const sameDefinitionContract = (stored: string) => {
         if (stored === signature) return true;
         try {
@@ -915,7 +958,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
     };
     let resetFrom: { readonly plan: DefinitionResetPlan } | undefined;
-    const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir));
+    const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir)).pipe(
+        Effect.withSpan("Replica.make.contractHash")
+    );
     const deliveryActive =
         options.startSync !== false && Boolean(options.source?.subscribe || adapter?.subscribeSelection);
     const events = yield* PubSub.sliding<void>(1);
@@ -935,6 +980,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Plans passes one at a time; never held while a load runs.
     const passGate = yield* Semaphore.make(1);
     const replicaScope = yield* Effect.scope;
+    // A source that answers an ordered, limited subset with only its window leaves the rows
+    // after it out of the cache. With headroom, a row that leaves the window (removed, or
+    // changed so that it sorts later) is replaced at once by a row the source returned, and the
+    // window is loaded again only after that many rows have left.
+    const configuredHeadroom = options.windowHeadroom;
+    if (
+        configuredHeadroom !== undefined &&
+        (!Number.isSafeInteger(configuredHeadroom) || configuredHeadroom < 0)
+    )
+        return yield* fault("InvalidConfiguration", "windowHeadroom must be a nonnegative integer.");
+    const windowHeadroom = (limit: number) =>
+        configuredHeadroom ?? Math.min(32, Math.max(4, Math.ceil(limit / 8)));
     const maxConcurrentLoads = options.demand?.maxConcurrentLoads ?? 6;
     if (!Number.isSafeInteger(maxConcurrentLoads) || maxConcurrentLoads < 1)
         return yield* fault("InvalidConfiguration", "Concurrent loads must be a positive integer.");
@@ -1686,7 +1743,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 // In the startup transaction, so a startup failure (for example an index that a
                 // changed primary key cannot reuse) rolls the reset back with it.
-                resetFrom = yield* resetChangedDefinition(tx);
+                resetFrom = yield* resetChangedDefinition(tx).pipe(
+                    Effect.withSpan("Replica.make.checkDefinitionChange")
+                );
                 yield* tx.put(metadata, "head", yield* position(tx));
                 // One designated owner opens this namespace. Query/read leases from
                 // a previous incarnation are volatile; pins and outbox roots are separate.
@@ -1724,14 +1783,29 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 }
                 for (const row of yield* tx.query(actionQueries))
                     if (!readable(row.value.subset)) yield* tx.delete(actionQueries, row.key);
-                for (const [type, v] of views) {
-                    yield* tx.ensureIndex(v.base, {
-                        name: "primaryKey",
-                        field: field(definitions.get(type)!.primaryKey),
-                        unique: true,
-                    });
-                }
-                yield* rebase(tx);
+                const indexed = new Map(
+                    (yield* tx.query(typeIndexes)).map((row) => [String(row.key), row.value.primaryKey])
+                );
+                yield* Effect.forEach(
+                    views,
+                    ([type, v]) => {
+                        const primaryKey = definitions.get(type)!.primaryKey;
+                        if (indexed.get(type) === primaryKey) return Effect.void;
+                        return tx
+                            .ensureIndex(v.base, {
+                                name: "primaryKey",
+                                field: field(primaryKey),
+                                unique: true,
+                            })
+                            .pipe(Effect.andThen(tx.put(typeIndexes, type, { primaryKey })));
+                    },
+                    { discard: true }
+                ).pipe(Effect.withSpan("Replica.make.ensureTypeIndexes"));
+                // Overlays hold only the predictions of pending actions, and every rebase commits
+                // with the write that caused it. With nothing pending, every overlay is empty, so
+                // none needs clearing now or by the next rebase.
+                if ((yield* pendingIn(tx)).length) yield* rebase(tx);
+                else overlaysInUse.clear();
             })
         )
     );
@@ -1812,6 +1886,77 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             );
+    // The last row of a window that came back full, as a cursor in the window's order. A
+    // lookup by primary key has no rows after it, so it is not treated as a window.
+    const windowEnd = (
+        objectType: string,
+        query: Query | undefined,
+        rows: readonly Row<ObjectValue>[]
+    ): Cursor | undefined => {
+        const prefix = retentionQuery(query);
+        return prefix.limit !== undefined &&
+            prefix.limit > 0 &&
+            rows.length >= prefix.limit &&
+            primaryKeyLookup(query, definitions.get(objectType)!.primaryKey) === undefined
+            ? cursorOf(rows[prefix.limit - 1]!, prefix)
+            : undefined;
+    };
+    const pastEnd = (row: Row<ObjectValue>, window: Query, end: Cursor) =>
+        evaluateQuery([row], { orderBy: window.orderBy, after: end }).length > 0;
+    // Cached rows a window's order places at or before `end`, read in that order.
+    const rowsThrough = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        base: ReadTable<ObjectValue>,
+        window: Query,
+        end: Cursor
+    ) {
+        const found: Row<ObjectValue>[] = [];
+        const size = Math.max(128, (window.limit ?? 0) + 1);
+        for (let after = window.after; ;) {
+            const page = yield* tx.query(base, {
+                where: window.where,
+                orderBy: window.orderBy,
+                after,
+                limit: size,
+            });
+            for (const row of page) {
+                if (pastEnd(row, window, end)) return found;
+                found.push(row);
+            }
+            if (page.length < size) return found;
+            after = cursorOf(page.at(-1)!, window);
+        }
+    });
+    // A full window stays proven while the cache holds as many rows at or before where it
+    // ended as its limit: rows entering the window arrive through a watch or another load,
+    // but when one leaves (changed, removed, or kept out of an install by a newer write) the
+    // row that takes its place was never fetched. Called in every transaction that changes
+    // or removes base rows of a source without a change journal. A window that no longer
+    // holds is marked invalid, and its demand loads it again.
+    const settleWindows = Effect.fnUntraced(function* (tx: Transaction, objectType: string) {
+        if (adapter?.changes) return;
+        const v = yield* view(objectType);
+        const lost: string[] = [];
+        for (const { key, value: record } of yield* tx.query(coverage, {
+            where: eq(field("subset", "objectType"), objectType),
+        })) {
+            if (!record.complete || record.invalidated || !record.windowEnd) continue;
+            const window = retentionQuery(record.subset.query);
+            const [last] = yield* tx.query(v.base, { ...window, offset: window.limit! - 1, limit: 1 });
+            if (last && !pastEnd(last, window, record.windowEnd)) continue;
+            yield* tx.put(coverage, key, { ...record, invalidated: true });
+            lost.push(String(key));
+        }
+        if (!lost.length) return;
+        yield* Effect.annotateCurrentSpan("windowsLost", lost.length);
+        afterCommit(tx, () => {
+            for (const key of lost) {
+                const demand = demands.get(key);
+                if (demand && (!demand.loadFailure || demand.loadFailure.error.retryable)) demand.revision++;
+            }
+            if (!closed) Queue.offerUnsafe(queue, undefined);
+        });
+    });
     const prepareSnapshot = (
         subset: CompiledSubset,
         keys?: readonly Key[],
@@ -1851,7 +1996,22 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             capturedDemand?.revision !== demandRevision;
         // Local reads apply their own offset. Install the complete leading prefix
         // so a pushed-down offset is not applied twice against a cold cache.
-        const request = subset.query ? { ...subset, query: retentionQuery(subset.query) } : subset;
+        const prefix = subset.query ? retentionQuery(subset.query) : undefined;
+        // A window is asked for with a few rows of headroom after it. They are the rows that
+        // take a place in the window when one of its rows leaves, so that change (and a
+        // pending action's prediction of it) is answered from rows the source returned,
+        // not from whatever else the cache holds, and without loading the window again.
+        const headroom =
+            !backend.changes &&
+            !keys &&
+            prefix?.limit !== undefined &&
+            prefix.limit > 0 &&
+            primaryKeyLookup(prefix, definitions.get(subset.objectType)!.primaryKey) === undefined
+                ? windowHeadroom(prefix.limit)
+                : 0;
+        const request = prefix
+            ? { ...subset, query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix }
+            : subset;
         const resolved = yield* loadSubset(request, reason);
         const snapshot = resolved.snapshot;
         const expanded = options.storeBroaderSubsets === true;
@@ -1872,6 +2032,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                   : undefined;
         const storedSubset = broader ?? subset;
         const storedRows = broader ? resolved.fulfilledRows : snapshot.rows;
+        const windowed = !backend.changes && snapshot.complete && !keys;
+        const requestEnd = windowed ? windowEnd(subset.objectType, request.query, snapshot.rows) : undefined;
+        const storedWindow = retentionQuery(storedSubset.query);
+        const storedEnd = !windowed
+            ? undefined
+            : broader
+              ? windowEnd(subset.objectType, storedWindow, storedRows)
+              : requestEnd;
         yield* Effect.annotateCurrentSpan({
             rows: snapshot.rows.length,
             storedRows: storedRows.length,
@@ -1898,7 +2066,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }
         } else if (!backend.changes && snapshot.complete && !isWholeCollection(storedSubset.query)) {
             const returned = new Set(storedRows.map((row) => row.key));
-            const candidates = yield* boundary(tables.query(v.base, { where: storedSubset.query?.where }));
+            // A full window says nothing about the rows after it, so only cached rows its own
+            // order places inside it contradict the source: they changed or were removed
+            // there, and would sort into the local window. Reading back every cached row the
+            // filter matches would fetch the whole cached type again each time a window loads.
+            const candidates = storedEnd
+                ? yield* boundary(tables.read((tx) => rowsThrough(tx, v.base, storedWindow, storedEnd)))
+                : yield* boundary(tables.query(v.base, { where: storedSubset.query?.where }));
             const missing = candidates.filter((row) => !returned.has(row.key)).map((row) => row.key);
             repairCandidates = missing.length;
             for (let offset = 0; offset < missing.length; offset += 128) {
@@ -2061,6 +2235,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         barrierCursor:
                             snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
                         rowKeys: storedRows.map((row) => row.key),
+                        ...(storedEnd ? { windowEnd: storedEnd } : {}),
                         updatedAt: now,
                         ...(due ? { revalidate: true } : {}),
                     });
@@ -2072,9 +2247,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     barrierCursor:
                         snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
                     rowKeys: snapshot.rows.map((row) => row.key),
+                    ...(requestEnd ? { windowEnd: requestEnd } : {}),
                     updatedAt: now,
                     ...(due ? { revalidate: true } : {}),
                 });
+                // This install's own window, when a newer write kept one of its rows out, and
+                // any other window of the type a changed or removed row may have left.
+                if (requestEnd || storedEnd || updated + removed + superseded > 0)
+                    yield* settleWindows(tx, subset.objectType);
                 yield* Effect.annotateCurrentSpan({
                     rows: incoming.length,
                     retentionRows,
@@ -2452,6 +2632,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 yield* tx.delete(v.base, change.key);
                                 yield* tx.delete(retention, identity(objectType, change.key));
                             }
+                            // A change can move a row out of a loaded window, whose next row
+                            // was never fetched.
+                            yield* settleWindows(tx, objectType);
                             yield* rebase(tx);
                         })
                     )
@@ -3077,80 +3260,105 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     ): Effect.Effect<void, BackendError> =>
         Effect.gen(function* () {
             const type = demand.subset.objectType;
-            if (before.length) {
+            // Earlier loads that may prove this one: wait for them, then ask.
+            const reuse = Effect.gen(function* () {
                 yield* Effect.annotateCurrentSpan("stage", "waiting-for-covering-load");
                 yield* Effect.forEach(before, (other) => Effect.exit(Deferred.await(other.done)), {
                     discard: true,
                 });
-                if (yield* renewProofs(type, demand)) {
-                    task.settled = true;
-                    return;
+                return yield* renewProofs(type, demand);
+            });
+            const settled = Effect.sync(() => {
+                task.settled = true;
+            });
+            // A primary-key lookup first takes what has already landed: a row a maintained subset
+            // of its type holds proves it. One that nothing serves yet then fetches its row
+            // without waiting even for a covering load (its row is one small request, and a list
+            // can take long); fetch stamps keep the installs correct in either order. One already
+            // served (stale) blocks no reader, so it waits for a covering load to answer it.
+            const lookup =
+                primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
+            const blocking = lookup && demand.coverageProof === undefined;
+            if (
+                lookup && (blocking || !before.length)
+                    ? yield* renewProofs(type, demand)
+                    : before.length && (yield* reuse)
+            )
+                return yield* settled;
+            const load = Effect.gen(function* () {
+                const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
+                    task.phase = "installing";
+                    return installUnlessUnsettled(write).pipe(
+                        Effect.onExit((exit) =>
+                            Effect.sync(() => {
+                                write.settle(Exit.isSuccess(exit) && exit.value);
+                                if (Exit.isSuccess(exit)) task.settled = true;
+                            })
+                        )
+                    );
+                };
+                let write: Effect.Success<ReturnType<typeof prepareSnapshot>>;
+                for (let refetches = 0; ; refetches++) {
+                    task.phase = "fetching";
+                    task.revision = demand.revision;
+                    task.revalidation = revalidateGenerations.get(type);
+                    const fetch = loadPermits.withPermit(
+                        prepareSnapshot(
+                            demand.subset,
+                            undefined,
+                            false,
+                            demand.installed === 0 ? "demand" : "refresh"
+                        )
+                    );
+                    write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
+                    if (
+                        demands.get(key) !== demand ||
+                        (demand.revision === task.revision &&
+                            revalidateGenerations.get(type) === task.revalidation) ||
+                        refetches === maxLoadRefetches
+                    )
+                        break;
+                    // Invalidated while fetching. Its rows are still at least as new as the
+                    // cache's, and row stamps keep newer writes: show them, leave coverage
+                    // unproven, and fetch again. Bounded, so constant invalidation cannot
+                    // starve the install.
+                    yield* Effect.annotateCurrentSpan("refetches", refetches + 1);
+                    if (yield* install(write)) yield* notify;
+                    // A pass replaced this load while it installed.
+                    if (loadTasks.get(key) !== task) return;
                 }
-            }
-            const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
-                task.phase = "installing";
-                return installUnlessUnsettled(write).pipe(
-                    Effect.onExit((exit) =>
-                        Effect.sync(() => {
-                            write.settle(Exit.isSuccess(exit) && exit.value);
-                            if (Exit.isSuccess(exit)) task.settled = true;
+                const installed = yield* install(write);
+                if (!installed) return yield* Effect.annotateCurrentSpan("dropped", "unsettled-action");
+                yield* notify;
+                if (demands.get(key) === demand && demand.revision === task.revision) {
+                    demand.installed = task.revision;
+                    demand.loadFailure = undefined;
+                }
+                yield* renewProofs(type);
+                // Demands served stale through this subset that its refresh no longer proves
+                // (a row left the subset) revalidate themselves.
+                const orphans = [...demands].filter(
+                    ([otherKey, other]) =>
+                        otherKey !== key &&
+                        other.coverageProof?.stale === true &&
+                        other.coveredBy !== undefined &&
+                        subsetKey(other.coveredBy) === key
+                );
+                if (orphans.length)
+                    yield* passGate.withPermit(
+                        Effect.forEach(orphans, ([otherKey, other]) => startLoad(otherKey, other), {
+                            discard: true,
                         })
+                    );
+            });
+            // A lookup whose own fetch fails can still be answered by the loads it did not wait for.
+            if (blocking && before.length)
+                return yield* load.pipe(
+                    Effect.catch((error) =>
+                        Effect.flatMap(reuse, (proven) => (proven ? settled : Effect.fail(error)))
                     )
                 );
-            };
-            let write: Effect.Success<ReturnType<typeof prepareSnapshot>>;
-            for (let refetches = 0; ; refetches++) {
-                task.phase = "fetching";
-                task.revision = demand.revision;
-                task.revalidation = revalidateGenerations.get(type);
-                const fetch = loadPermits.withPermit(
-                    prepareSnapshot(
-                        demand.subset,
-                        undefined,
-                        false,
-                        demand.installed === 0 ? "demand" : "refresh"
-                    )
-                );
-                write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
-                if (
-                    demands.get(key) !== demand ||
-                    (demand.revision === task.revision &&
-                        revalidateGenerations.get(type) === task.revalidation) ||
-                    refetches === maxLoadRefetches
-                )
-                    break;
-                // Invalidated while fetching. Its rows are still at least as new as the
-                // cache's, and row stamps keep newer writes: show them, leave coverage
-                // unproven, and fetch again. Bounded, so constant invalidation cannot
-                // starve the install.
-                yield* Effect.annotateCurrentSpan("refetches", refetches + 1);
-                if (yield* install(write)) yield* notify;
-                // A pass replaced this load while it installed.
-                if (loadTasks.get(key) !== task) return;
-            }
-            const installed = yield* install(write);
-            if (!installed) return yield* Effect.annotateCurrentSpan("dropped", "unsettled-action");
-            yield* notify;
-            if (demands.get(key) === demand && demand.revision === task.revision) {
-                demand.installed = task.revision;
-                demand.loadFailure = undefined;
-            }
-            yield* renewProofs(type);
-            // Demands served stale through this subset that its refresh no longer proves
-            // (a row left the subset) revalidate themselves.
-            const orphans = [...demands].filter(
-                ([otherKey, other]) =>
-                    otherKey !== key &&
-                    other.coverageProof?.stale === true &&
-                    other.coveredBy !== undefined &&
-                    subsetKey(other.coveredBy) === key
-            );
-            if (orphans.length)
-                yield* passGate.withPermit(
-                    Effect.forEach(orphans, ([otherKey, other]) => startLoad(otherKey, other), {
-                        discard: true,
-                    })
-                );
+            return yield* load;
         });
     const startLoad = (key: string, demand: DemandEntry, foreground = false): Effect.Effect<LoadTask> =>
         Effect.gen(function* () {
@@ -3170,10 +3378,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             if (existing?.demand === demand && existing.phase !== "installing") return join(existing);
             // A replaced demand's fetch is cancelled; one already installing finishes first.
             const cancelled = existing && existing.phase !== "installing" ? existing : undefined;
-            // Earlier loads this one may reuse: its own older revision, a containing subset,
-            // or, for a primary-key lookup, any load of its type that may return that row.
-            const lookup =
-                primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
+            // Earlier loads that will answer this one: its own older revision, or a load whose
+            // subset provably contains it (with `storeBroaderSubsets`, whatever a load returns is
+            // stored, so any load of the type). A load that only might return a lookup's row,
+            // such as a list whose filter the lookup does not imply, is not waited for.
             const before = [...loadTasks.entries()]
                 .filter(
                     ([otherKey, other]) =>
@@ -3181,7 +3389,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         other.subset.objectType === type &&
                         // A stored broader fulfilment can cover any later subset of its type.
                         (options.storeBroaderSubsets === true ||
-                            lookup ||
                             otherKey === key ||
                             coversSubset(demand.subset, other.subset))
                 )
@@ -3457,14 +3664,23 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         if (detachedLoads) {
             yield* Effect.annotateCurrentSpan("stage", "starting-loads");
-            // Whole collections first, so the subsets they contain wait and reuse them.
-            const planned = [...pendingLoads.values()]
-                .flat()
-                .sort(
-                    (a, b) =>
-                        Number(isWholeCollection(b.demand.subset.query)) -
-                        Number(isWholeCollection(a.demand.subset.query))
-                );
+            // Loads that contain other due loads start first, so those wait and reuse them
+            // (`startLoad` waits on an earlier containing load): whole collections, then for
+            // windows of one filter and order, the widest. A narrower window started first
+            // could not wait for a wider one, and both would fetch.
+            const due = [...pendingLoads.values()].flat();
+            const contains = new Map(
+                due.map((entry) => [
+                    entry,
+                    isWholeCollection(entry.demand.subset.query)
+                        ? Number.MAX_SAFE_INTEGER
+                        : due.filter(
+                              (other) =>
+                                  other !== entry && coversSubset(other.demand.subset, entry.demand.subset)
+                          ).length,
+                ])
+            );
+            const planned = due.sort((a, b) => contains.get(b)! - contains.get(a)!);
             const awaited: typeof planned = [];
             for (const entry of planned) {
                 const key = subsetKey(entry.demand.subset);
@@ -5428,7 +5644,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         connection,
         status: Effect.gen(function* () {
             const pending = yield* access(tables.read(pendingIn));
-            const measured = yield* access(options.tables.read(usage.measure));
             const outbox: Record<string, number> = {};
             for (const entry of pending) outbox[entry.state] = (outbox[entry.state] ?? 0) + 1;
             return {
@@ -5444,21 +5659,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     kind: changeWatchFailure.kind,
                     message: changeWatchFailure.message,
                     retryable: changeWatchFailure.retryable,
-                },
-                cache: {
-                    objects: {
-                        bytes: measured.bytes,
-                        byObjectType: [...views].map(([objectType, view]) => ({
-                            objectType,
-                            bytes: [
-                                view.base,
-                                ...(view.inherited ? [view.inherited] : []),
-                                view.overrides,
-                            ].reduce((total, table) => total + (measured.byTable[table.name] ?? 0), 0),
-                        })),
-                        maxBytes: objectCacheGc?.maxBytes,
-                        targetBytes: objectCacheGc?.targetBytes,
-                    },
                 },
                 outbox,
                 demands: [...demands.values()].map((demand) => ({
@@ -5482,14 +5682,25 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 })),
             };
         }).pipe(Effect.withSpan("Replica.engineStatus")),
-        statuses: Stream.unwrap(
-            Effect.gen(function* () {
-                const changes = yield* diagnostics.subscribe;
-                return Stream.concat(Stream.succeed(undefined), changes).pipe(
-                    Stream.mapEffect(() => service.status)
-                );
-            })
+        cacheUsage: access(options.tables.read(usage.measure)).pipe(
+            Effect.map((measured) => ({
+                bytes: measured.bytes,
+                byObjectType: [...views].map(([objectType, view]) => ({
+                    objectType,
+                    bytes: [view.base, ...(view.inherited ? [view.inherited] : []), view.overrides].reduce(
+                        (total, table) => total + (measured.byTable[table.name] ?? 0),
+                        0
+                    ),
+                })),
+                maxBytes: objectCacheGc?.maxBytes,
+                targetBytes: objectCacheGc?.targetBytes,
+            })),
+            Effect.withSpan("Replica.cacheUsage")
         ),
+        statusChanges: Stream.unwrap(
+            Effect.map(diagnostics.subscribe, (changes) => Stream.concat(Stream.succeed(undefined), changes))
+        ),
+        statuses: Stream.suspend(() => service.statusChanges).pipe(Stream.mapEffect(() => service.status)),
         sourceId: ownSourceId,
         ...readOutside(false),
         encryptedCache: {
@@ -6227,6 +6438,38 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 Effect.tap(() => wakeOutbox)
             ),
         wake,
+        readCovered: Effect.fn("Replica.readCovered")(function* (subset: CompiledSubset) {
+            // As for gate-free admission: journal-backed sources pull before they serve, and
+            // delivery and protocol children have their own readiness.
+            if (!adapter || adapter.changes || options.source || deliveryActive) return undefined;
+            if (replicationError?.recovery === "stop") return undefined;
+            yield* view(subset.objectType);
+            yield* Effect.try({
+                try: () => evaluateQuery([], subset.query ?? {}),
+                catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
+            });
+            const now = yield* currentTime;
+            return yield* access(
+                tables.read((tx) =>
+                    Effect.gen(function* () {
+                        const proof = yield* coverageProofIn(
+                            tx,
+                            adapter,
+                            now,
+                            subset,
+                            yield* tx.query(coverage, {
+                                where: eq(field("subset", "objectType"), subset.objectType),
+                            })
+                        );
+                        if (!proof || proof.stale) return undefined;
+                        return publicRows(
+                            subset.objectType,
+                            yield* reader(tx, true).loadSubset(subset.objectType, subset.query)
+                        );
+                    })
+                )
+            );
+        }),
         syncSubset: (subset, settings) =>
             settings?.resultType === "cached"
                 ? access(tables.read((tx) => cachedCoverageFor(tx, subset))).pipe(
@@ -6735,21 +6978,35 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         tables.transaction((tx) =>
                             Effect.gen(function* () {
                                 let next: number | undefined;
-                                let expired = 0;
+                                const expired: string[] = [];
                                 for (const row of yield* tx.query(coverage)) {
                                     if (!row.value.revalidate || row.value.invalidated) continue;
                                     const expiry = row.value.updatedAt + maxStaleAge;
                                     if (expiry > now) next = Math.min(next ?? expiry, expiry);
                                     else {
                                         yield* tx.put(coverage, row.key, { ...row.value, invalidated: true });
-                                        expired++;
+                                        expired.push(String(row.key));
                                     }
                                 }
                                 return { next, expired };
                             })
                         )
                     );
-                    if (swept.expired) yield* notify;
+                    // A demand served stale through an expired confirmation is no longer proven.
+                    // Its refresh may be unable to install for now (an unsettled action fences
+                    // installs), and until one does it must not go on reporting that proof.
+                    const expiredKeys = new Set(swept.expired);
+                    for (const [key, demand] of demands)
+                        if (
+                            demand.installed === demand.revision &&
+                            demand.coverageProof?.stale === true &&
+                            expiredKeys.has(demand.coveredBy ? subsetKey(demand.coveredBy) : key)
+                        ) {
+                            demand.installed = 0;
+                            demand.coveredBy = undefined;
+                            demand.coverageProof = undefined;
+                        }
+                    if (swept.expired.length) yield* notify;
                     yield* swept.next === undefined
                         ? Queue.take(staleWake)
                         : Effect.raceFirst(Queue.take(staleWake), Effect.sleep(swept.next - now));

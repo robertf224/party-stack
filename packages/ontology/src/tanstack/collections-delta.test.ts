@@ -1,3 +1,4 @@
+import { Table } from "@party-stack/ontology-storage/tables";
 import { IR, whenSyncAccepted, type LoadSubsetOptions } from "@tanstack/db";
 import { Effect, Queue, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
@@ -138,13 +139,14 @@ test("point demand churn fingerprints only changed keys in a large retained coll
         Effect.scoped(
             Effect.gen(function* () {
                 const reads = new Set<string>();
-                const rows = Array.from({ length: 1000 }, (_, index) => ({
+                const row = (index: number) => ({
                     id: String(index),
                     get value() {
                         reads.add(String(index));
                         return `Value ${index}`;
                     },
-                }));
+                });
+                const rows = Array.from({ length: 1000 }, (_, index) => row(index));
                 const broad = {};
                 const bySubset = new Map<LoadSubsetOptions, Batch>([[broad, snapshot(...rows)]]);
                 const current = yield* fixture((subset) => bySubset.get(subset) ?? snapshot());
@@ -156,7 +158,8 @@ test("point demand churn fingerprints only changed keys in a large retained coll
                 for (const index of [10, 20, 30, 40]) {
                     const subset = point(String(index));
                     selected.add(String(index));
-                    bySubset.set(subset, snapshot(rows[index]!));
+                    // An equal row in a new object, as a second read of the replica returns.
+                    bySubset.set(subset, snapshot(row(index)));
                     yield* Effect.promise(() => current.load(subset));
                     yield* Effect.promise(() => current.ready(subset));
                     current.unload(subset);
@@ -167,6 +170,83 @@ test("point demand churn fingerprints only changed keys in a large retained coll
                 expect(reads.size).toBeGreaterThan(0);
                 expect([...reads].every((key) => selected.has(key))).toBe(true);
                 expect(current.source.size).toBe(1000);
+            })
+        )
+    );
+});
+
+test("a first load fingerprints no row, and a row offered again as the same object is not read", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let reads = 0;
+                const rows = Array.from({ length: 600 }, (_, index) => ({
+                    id: String(index),
+                    get value() {
+                        reads++;
+                        return `Value ${index}`;
+                    },
+                }));
+                const broad = {};
+                // The collection fingerprints a row by encoding it with its value codec.
+                let encodes = 0;
+                const make = Table.make.bind(Table);
+                const spy = vi.spyOn(Table, "make").mockImplementation((options) => {
+                    const table = make(options);
+                    return options.name !== "collection-value"
+                        ? table
+                        : {
+                              ...table,
+                              encode: (value) => {
+                                  encodes++;
+                                  return table.encode(value);
+                              },
+                          };
+                });
+                yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+                const fingerprints = () => encodes;
+                const current = yield* fixture(() => snapshot(...rows));
+                yield* Effect.promise(() => current.load(broad));
+                yield* Effect.promise(() => current.ready(broad));
+                expect(current.source.size).toBe(600);
+                // Nothing was installed to compare with, so no row was encoded to compare it.
+                expect(fingerprints()).toBe(0);
+                const loaded = reads;
+                const before = current.commits();
+                // A second demand over the same rows offers the same objects: nothing to compare.
+                const again = {};
+                yield* Effect.promise(() => current.load(again));
+                yield* Effect.promise(() => current.ready(again));
+                expect(reads).toBe(loaded);
+                expect(fingerprints()).toBe(0);
+                expect(current.commits()).toBe(before);
+                // An equal row in a new object is compared, each side encoded once, and not
+                // rewritten; a different row is rewritten. The later demand's rows win.
+                current.publish(again, {
+                    reset: false,
+                    rows: [
+                        { key: "1", value: { id: "1", value: "Value 1" } },
+                        { key: "2", value: { id: "2", value: "Changed" } },
+                    ],
+                    removed: [],
+                });
+                yield* Effect.promise(() =>
+                    vi.waitFor(() => expect(current.source.get("2")?.value).toBe("Changed"))
+                );
+                expect(current.commits()).toBe(before + 1);
+                expect(current.source.get("1")?.value).toBe("Value 1");
+                expect(fingerprints()).toBe(4);
+                // The rewritten row kept the fingerprint its comparison took: changing it again
+                // encodes only the new value.
+                current.publish(again, {
+                    reset: false,
+                    rows: [{ key: "2", value: { id: "2", value: "Changed again" } }],
+                    removed: [],
+                });
+                yield* Effect.promise(() =>
+                    vi.waitFor(() => expect(current.source.get("2")?.value).toBe("Changed again"))
+                );
+                expect(fingerprints()).toBe(5);
             })
         )
     );

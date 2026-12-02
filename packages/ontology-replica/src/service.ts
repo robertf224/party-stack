@@ -11,15 +11,15 @@ import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
-import { makePinManager } from "./pinManager.js";
-import { replicaStatusRecord } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
+import { makeSystemControl } from "./systemControl.js";
+import { replicaStatusRecord } from "./systemOntology.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
-import type { ReplicaPins } from "./pinManager.js";
 import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
-import type { ReplicaStatus } from "./status.js";
+import type { ReplicaStatus, ReplicaUsage } from "./status.js";
+import type { ReplicaPins } from "./systemControl.js";
 import type { ReplicaRowsBatch } from "./visible.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type {
@@ -232,6 +232,10 @@ export interface ReplicaService extends ReplicaReads {
         readonly get: Effect.Effect<ReplicaStatus, BackendError>;
         readonly changes: Stream.Stream<ReplicaStatus, BackendError>;
     };
+    /** What the replica stores and has room for, measured now: cache bytes by object type, the
+     * attachment cache, budgets and platform capacity. For a storage inspector or a settings
+     * screen; it is not part of `status`, which changes often and stays cheap. */
+    readonly usage: Effect.Effect<ReplicaUsage, BackendError>;
     /** Explicit bounded checkpoint, including existing pending actions in one-shot mode. */
     readonly syncOnce: Effect.Effect<void, BackendError>;
     /** syncOnce that first marks demanded data stale, so it is reloaded even when a
@@ -491,20 +495,21 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             )
         );
     const pinOwner = yield* Effect.scope;
-    let pinManagerOpened = false;
-    const pinManager = yield* Effect.cached(
+    let systemControlOpened = false;
+    const systemControl = yield* Effect.cached(
         Scope.provide(
-            makePinManager({
+            makeSystemControl({
                 ...options,
                 engine,
                 live: options.live !== false,
                 attachments: remoteAttachments,
+                usage: Effect.suspend(() => usage),
             }),
             pinOwner
         ).pipe(
             Effect.tap(() =>
                 Effect.sync(() => {
-                    pinManagerOpened = true;
+                    systemControlOpened = true;
                 })
             )
         )
@@ -512,8 +517,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     // Keep the system ontology's `Replica` row current once something reads the system ontology:
     // reconciling downloads alone does not need it, and each write wakes the reconciler.
     const statusWriter = yield* Effect.cached(
-        Effect.flatMap(pinManager, (manager) =>
-            Stream.runForEach(Stream.concat(Stream.make(undefined), engine.statuses), () =>
+        Effect.flatMap(systemControl, (manager) =>
+            Stream.runForEach(engine.statusChanges, () =>
                 engine.status.pipe(
                     Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
                     Effect.catchCause((cause) => Effect.logWarning("Could not save replica status", cause))
@@ -522,13 +527,13 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         )
     );
     const pins: ReplicaPins = {
-        backend: Effect.flatMap(pinManager, (pins) => Effect.andThen(statusWriter, pins.backend)),
-        list: Effect.flatMap(pinManager, (pins) => pins.list),
-        changes: Stream.unwrap(Effect.map(pinManager, (pins) => pins.changes)),
-        set: (pin) => Effect.flatMap(pinManager, (pins) => pins.set(pin)),
-        remove: (id) => Effect.flatMap(pinManager, (pins) => pins.remove(id)),
-        update: (change) => Effect.flatMap(pinManager, (pins) => pins.update(change)),
-        clear: (name) => Effect.flatMap(pinManager, (pins) => pins.clear(name)),
+        backend: Effect.flatMap(systemControl, (pins) => Effect.andThen(statusWriter, pins.backend)),
+        list: Effect.flatMap(systemControl, (pins) => pins.list),
+        changes: Stream.unwrap(Effect.map(systemControl, (pins) => pins.changes)),
+        set: (pin) => Effect.flatMap(systemControl, (pins) => pins.set(pin)),
+        remove: (id) => Effect.flatMap(systemControl, (pins) => pins.remove(id)),
+        update: (change) => Effect.flatMap(systemControl, (pins) => pins.update(change)),
+        clear: (name) => Effect.flatMap(systemControl, (pins) => pins.clear(name)),
     };
     // Resume durable acquisition/cancellation even with no tab observing controls.
     if (
@@ -538,21 +543,21 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             (key) => key !== "head"
         )
     )
-        yield* pinManager;
-    const status = Effect.gen(function* () {
-        const current = yield* engine.status;
+        yield* systemControl;
+    // What the replica stores and has room for. Measuring reads sizes from storage and asks the
+    // platform, so it is its own request and no part of the status.
+    const usage = Effect.gen(function* () {
         const memory = options.capacity && (yield* Effect.result(options.capacity.memory));
         const storage = options.capacity && (yield* Effect.result(options.capacity.storage));
         return {
-            ...current,
             capacity: options.capacity && {
                 memory: memory?._tag === "Success" ? memory.success : undefined,
                 storage: storage?._tag === "Success" ? storage.success : undefined,
                 memoryError: memory?._tag === "Failure" ? "Memory estimate unavailable." : undefined,
                 storageError: storage?._tag === "Failure" ? "Storage estimate unavailable." : undefined,
             },
-            cache: current.cache && {
-                ...current.cache,
+            cache: {
+                objects: yield* engine.cacheUsage,
                 attachments: options.blobs && {
                     bytes: yield* options.blobs.usage.pipe(
                         Effect.mapError((cause) => classifyBackendFailure("replica.cache", cause))
@@ -571,7 +576,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 },
             },
         };
-    }).pipe(Effect.withSpan("Replica.status"));
+    }).pipe(Effect.withSpan("Replica.usage"));
     const compile = (subset: ObjectSubset) => compileObjectSubset(options.ir, subset, options.context);
     const reads = (confirmed: boolean): ReplicaReads => ({
         get: (type, key) => (confirmed ? engine.confirmed : engine).get(type, key),
@@ -595,16 +600,23 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         return yield* Effect.scoped(
             Effect.gen(function* () {
                 const scope = yield* Effect.scope;
-                const loadSubset = (type: string, query?: Query) =>
-                    Scope.provide(
+                // Rows that current coverage already proves are read as they are. Only rows the
+                // replica does not hold, or holds stale, take a demand and a sync, kept until
+                // the resolution ends. `resolveReadActionParameters` asks for each object and
+                // subset once, so a form of many defaults over one object makes one read.
+                const loadSubset = Effect.fnUntraced(function* (type: string, query?: Query) {
+                    const subset = { objectType: type, query };
+                    const covered = yield* engine.readCovered(subset);
+                    if (covered) return covered;
+                    return yield* Scope.provide(
                         Effect.gen(function* () {
-                            const subset = { objectType: type, query };
                             yield* engine.demand(subset);
                             yield* engine.syncSubset(subset);
                             return yield* engine.confirmed.loadSubset(type, query);
                         }),
                         scope
                     );
+                });
                 return yield* resolveReadActionParameters({
                     ir: options.ir,
                     name,
@@ -632,7 +644,9 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     const checkpoint = engine.syncOnce.pipe(
         Effect.andThen(
             Effect.suspend(() =>
-                pinManagerOpened ? Effect.flatMap(pinManager, (manager) => manager.refresh) : Effect.void
+                systemControlOpened
+                    ? Effect.flatMap(systemControl, (manager) => manager.refresh)
+                    : Effect.void
             )
         )
     );
@@ -767,10 +781,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     )
                 ),
         },
-        status: {
-            get: status,
-            changes: engine.statuses.pipe(Stream.mapEffect(() => status)),
-        },
+        status: { get: engine.status, changes: engine.statuses },
+        usage,
         syncOnce: checkpoint,
         revalidate: Effect.andThen(engine.markDemandedStale, checkpoint),
         collectGarbage: engine.collectGarbage,
