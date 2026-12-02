@@ -33,9 +33,9 @@ export {
     replicaStatusObjectType,
     systemOntology,
     REPLICA_USAGE_QUERY,
-} from "./pinModel.js";
-export type { PinWrite, PinRecord, PinUpdate, ReplicaStatusRecord } from "./pinModel.js";
-export type { ReplicaPins } from "./pinManager.js";
+} from "./systemOntology.js";
+export type { PinWrite, PinRecord, PinUpdate, ReplicaStatusRecord } from "./systemOntology.js";
+export type { ReplicaPins } from "./systemControl.js";
 export type { DemandPolicy, DemandRefreshPolicy } from "./demandCache.js";
 export { ReplicaUpstream } from "./upstream.js";
 export type { ReplicaUpstreamService } from "./upstream.js";

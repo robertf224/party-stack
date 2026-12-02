@@ -16,7 +16,7 @@ same model.
 
 ## Done
 
-- **One `system` resource.** `systemOntology` (`packages/ontology-replica/src/pinModel.ts`) holds
+- **One `system` resource.** `systemOntology` (`packages/ontology-replica/src/systemOntology.ts`) holds
   an endpoint's offline downloads (`Pin`, changed with `updatePins`) and the replica serving it
   (`Replica`, one row under the key `"replica"`: whether it reaches its source, its sign-in, its
   last sync and definition). It is one owned ontology the replica

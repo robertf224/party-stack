@@ -3664,14 +3664,23 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         if (detachedLoads) {
             yield* Effect.annotateCurrentSpan("stage", "starting-loads");
-            // Whole collections first, so the subsets they contain wait and reuse them.
-            const planned = [...pendingLoads.values()]
-                .flat()
-                .sort(
-                    (a, b) =>
-                        Number(isWholeCollection(b.demand.subset.query)) -
-                        Number(isWholeCollection(a.demand.subset.query))
-                );
+            // Loads that contain other due loads start first, so those wait and reuse them
+            // (`startLoad` waits on an earlier containing load): whole collections, then for
+            // windows of one filter and order, the widest. A narrower window started first
+            // could not wait for a wider one, and both would fetch.
+            const due = [...pendingLoads.values()].flat();
+            const contains = new Map(
+                due.map((entry) => [
+                    entry,
+                    isWholeCollection(entry.demand.subset.query)
+                        ? Number.MAX_SAFE_INTEGER
+                        : due.filter(
+                              (other) =>
+                                  other !== entry && coversSubset(other.demand.subset, entry.demand.subset)
+                          ).length,
+                ])
+            );
+            const planned = due.sort((a, b) => contains.get(b)! - contains.get(a)!);
             const awaited: typeof planned = [];
             for (const entry of planned) {
                 const key = subsetKey(entry.demand.subset);

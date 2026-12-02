@@ -11,15 +11,15 @@ import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
-import { makePinManager } from "./pinManager.js";
-import { replicaStatusRecord } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
+import { makeSystemControl } from "./systemControl.js";
+import { replicaStatusRecord } from "./systemOntology.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
-import type { ReplicaPins } from "./pinManager.js";
 import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
+import type { ReplicaPins } from "./systemControl.js";
 import type { ReplicaRowsBatch } from "./visible.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type {
@@ -495,10 +495,10 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             )
         );
     const pinOwner = yield* Effect.scope;
-    let pinManagerOpened = false;
-    const pinManager = yield* Effect.cached(
+    let systemControlOpened = false;
+    const systemControl = yield* Effect.cached(
         Scope.provide(
-            makePinManager({
+            makeSystemControl({
                 ...options,
                 engine,
                 live: options.live !== false,
@@ -509,7 +509,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         ).pipe(
             Effect.tap(() =>
                 Effect.sync(() => {
-                    pinManagerOpened = true;
+                    systemControlOpened = true;
                 })
             )
         )
@@ -517,7 +517,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     // Keep the system ontology's `Replica` row current once something reads the system ontology:
     // reconciling downloads alone does not need it, and each write wakes the reconciler.
     const statusWriter = yield* Effect.cached(
-        Effect.flatMap(pinManager, (manager) =>
+        Effect.flatMap(systemControl, (manager) =>
             Stream.runForEach(engine.statusChanges, () =>
                 engine.status.pipe(
                     Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
@@ -527,13 +527,13 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         )
     );
     const pins: ReplicaPins = {
-        backend: Effect.flatMap(pinManager, (pins) => Effect.andThen(statusWriter, pins.backend)),
-        list: Effect.flatMap(pinManager, (pins) => pins.list),
-        changes: Stream.unwrap(Effect.map(pinManager, (pins) => pins.changes)),
-        set: (pin) => Effect.flatMap(pinManager, (pins) => pins.set(pin)),
-        remove: (id) => Effect.flatMap(pinManager, (pins) => pins.remove(id)),
-        update: (change) => Effect.flatMap(pinManager, (pins) => pins.update(change)),
-        clear: (name) => Effect.flatMap(pinManager, (pins) => pins.clear(name)),
+        backend: Effect.flatMap(systemControl, (pins) => Effect.andThen(statusWriter, pins.backend)),
+        list: Effect.flatMap(systemControl, (pins) => pins.list),
+        changes: Stream.unwrap(Effect.map(systemControl, (pins) => pins.changes)),
+        set: (pin) => Effect.flatMap(systemControl, (pins) => pins.set(pin)),
+        remove: (id) => Effect.flatMap(systemControl, (pins) => pins.remove(id)),
+        update: (change) => Effect.flatMap(systemControl, (pins) => pins.update(change)),
+        clear: (name) => Effect.flatMap(systemControl, (pins) => pins.clear(name)),
     };
     // Resume durable acquisition/cancellation even with no tab observing controls.
     if (
@@ -543,7 +543,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             (key) => key !== "head"
         )
     )
-        yield* pinManager;
+        yield* systemControl;
     // What the replica stores and has room for. Measuring reads sizes from storage and asks the
     // platform, so it is its own request and no part of the status.
     const usage = Effect.gen(function* () {
@@ -644,7 +644,9 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     const checkpoint = engine.syncOnce.pipe(
         Effect.andThen(
             Effect.suspend(() =>
-                pinManagerOpened ? Effect.flatMap(pinManager, (manager) => manager.refresh) : Effect.void
+                systemControlOpened
+                    ? Effect.flatMap(systemControl, (manager) => manager.refresh)
+                    : Effect.void
             )
         )
     );

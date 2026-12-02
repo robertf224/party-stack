@@ -6,6 +6,7 @@ import { equalValues } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
+import { makeQueryPin } from "./pins.js";
 import {
     pinMutators,
     pinOntology,
@@ -13,11 +14,10 @@ import {
     REPLICA_STATUS_ID,
     REPLICA_USAGE_QUERY,
     systemOntology,
-} from "./pinModel.js";
-import { makeQueryPin } from "./pins.js";
-import type { PinRecord, PinUpdate, PinWrite, ReplicaStatusRecord } from "./pinModel.js";
+} from "./systemOntology.js";
 import type { PinState } from "./pins.js";
 import type { ReplicaUsage } from "./status.js";
+import type { PinRecord, PinUpdate, PinWrite, ReplicaStatusRecord } from "./systemOntology.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
 export interface ReplicaPins {
@@ -33,7 +33,7 @@ export interface ReplicaPins {
 /** An ordinary owned ontology for durable intent/status: the replica's system ontology (its
  * downloads, and its own status row). The reconciler alone acquires graph demand; writes use the
  * normal action/receipt/journal path. */
-export const makePinManager = Effect.fn("Replica.pins")(function* (
+export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     options: Parameters<typeof makeQueryPin>[0] & {
         /** The replica's usage, measured when the system ontology's query function is called. */
         readonly usage: Effect.Effect<ReplicaUsage, BackendError>;
