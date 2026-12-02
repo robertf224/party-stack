@@ -141,7 +141,11 @@ test("retained frame strings isolate input, receipt callbacks, repeated traversa
 
 test("metadata copies do not reconstruct row values while each traversal still gets fresh records", async () => {
     const instant = Temporal.Instant.from("2026-11-09T12:00:00Z");
-    const from = vi.spyOn(Temporal.Instant, "from");
+    // Decoding a row builds its instant: from its text, or from its epoch value when the value
+    // codec can read the text without Temporal's parser. Either way, one instant per decoded row.
+    const parsed = vi.spyOn(Temporal.Instant, "from");
+    const built = vi.spyOn(Temporal.Instant, "fromEpochMilliseconds");
+    const decoded = () => parsed.mock.calls.length + built.mock.calls.length;
     try {
         await run(
             Effect.gen(function* () {
@@ -152,13 +156,13 @@ test("metadata copies do not reconstruct row values while each traversal still g
                     namespace: "metadata-work-bound",
                     beforeApply: (_tx, batch) =>
                         Effect.sync(() => {
-                            expect(from).not.toHaveBeenCalled();
+                            expect(decoded()).toBe(0);
                             (batch.metadata as { revision: number }).revision = 100;
                         }),
                     apply: (_tx, batch) =>
                         Effect.gen(function* () {
                             expect(batch.metadata.revision).toBe(1);
-                            expect(from).not.toHaveBeenCalled();
+                            expect(decoded()).toBe(0);
                             for (const traversal of visits)
                                 yield* batch.forEach((change) =>
                                     Effect.sync(() => {
@@ -186,15 +190,16 @@ test("metadata copies do not reconstruct row values while each traversal still g
                 const result = yield* receiver.receive(frame);
                 expect(visits.map((rows) => rows.length)).toEqual([17, 17]);
                 expect(visits[0]![0]).not.toBe(visits[1]![0]);
-                expect(from).toHaveBeenCalledTimes(34);
+                expect(decoded()).toBe(34);
                 expect(result?.metadata.revision).toBe(1);
                 expect((yield* receiver.installed)?.metadata?.revision).toBe(1);
                 yield* receiver.receive(frame);
-                expect(from).toHaveBeenCalledTimes(34);
+                expect(decoded()).toBe(34);
             })
         );
     } finally {
-        from.mockRestore();
+        parsed.mockRestore();
+        built.mockRestore();
     }
 });
 
