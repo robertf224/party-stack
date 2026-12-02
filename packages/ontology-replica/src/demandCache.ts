@@ -40,6 +40,16 @@ export interface DemandPolicy {
      * replicas of a SharedWorker owner, do not fetch from the network and ignore it.
      */
     readonly maxConcurrentLoads?: number;
+    /**
+     * How long a demand for one object (a primary-key lookup) waits for an earlier load of its
+     * type that may return that object, before fetching its own row alongside it. Default 300 ms.
+     *
+     * Loads of one type run in order so that a list which lands covers the objects asked for
+     * with it, without a request each. But a long list should not hold up one object: past
+     * this wait its row is fetched as well, and whichever answers first settles the demand.
+     * Zero fetches at once; `Infinity` always waits for the earlier load.
+     */
+    readonly lookupWaitMs?: number;
 }
 
 /** One lease owner for all replica consumers, including cached-proxy requests. */

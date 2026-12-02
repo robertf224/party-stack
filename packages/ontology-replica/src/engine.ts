@@ -959,6 +959,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Plans passes one at a time; never held while a load runs.
     const passGate = yield* Semaphore.make(1);
     const replicaScope = yield* Effect.scope;
+    const lookupWaitMs = options.demand?.lookupWaitMs ?? 300;
+    if (Number.isNaN(lookupWaitMs) || lookupWaitMs < 0)
+        return yield* fault("InvalidConfiguration", "demand.lookupWaitMs must not be negative.");
     const maxConcurrentLoads = options.demand?.maxConcurrentLoads ?? 6;
     if (!Number.isSafeInteger(maxConcurrentLoads) || maxConcurrentLoads < 1)
         return yield* fault("InvalidConfiguration", "Concurrent loads must be a positive integer.");
@@ -3101,80 +3104,109 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     ): Effect.Effect<void, BackendError> =>
         Effect.gen(function* () {
             const type = demand.subset.objectType;
-            if (before.length) {
+            // Earlier loads that may prove this one: wait for them, then ask.
+            const reuse = Effect.gen(function* () {
                 yield* Effect.annotateCurrentSpan("stage", "waiting-for-covering-load");
                 yield* Effect.forEach(before, (other) => Effect.exit(Deferred.await(other.done)), {
                     discard: true,
                 });
-                if (yield* renewProofs(type, demand)) {
-                    task.settled = true;
-                    return;
+                return yield* renewProofs(type, demand);
+            });
+            const settled = Effect.sync(() => {
+                task.settled = true;
+            });
+            // A single object waits for them only briefly (`lookupWaitMs`): its row is one small
+            // request, and a list of its type can take long. Past that wait the row is fetched
+            // as well, and whichever proves it first settles it. Fetch stamps keep the two
+            // installs correct in either order.
+            const lookup =
+                primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
+            let waited = false;
+            if (before.length) {
+                const proven = yield* lookup && Number.isFinite(lookupWaitMs)
+                    ? Effect.raceFirst(reuse, Effect.as(Effect.sleep(lookupWaitMs), undefined))
+                    : reuse;
+                if (proven) return yield* settled;
+                waited = proven === false;
+            }
+            const load = Effect.gen(function* () {
+                const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
+                    task.phase = "installing";
+                    return installUnlessUnsettled(write).pipe(
+                        Effect.onExit((exit) =>
+                            Effect.sync(() => {
+                                write.settle(Exit.isSuccess(exit) && exit.value);
+                                if (Exit.isSuccess(exit)) task.settled = true;
+                            })
+                        )
+                    );
+                };
+                let write: Effect.Success<ReturnType<typeof prepareSnapshot>>;
+                for (let refetches = 0; ; refetches++) {
+                    task.phase = "fetching";
+                    task.revision = demand.revision;
+                    task.revalidation = revalidateGenerations.get(type);
+                    const fetch = loadPermits.withPermit(
+                        prepareSnapshot(
+                            demand.subset,
+                            undefined,
+                            false,
+                            demand.installed === 0 ? "demand" : "refresh"
+                        )
+                    );
+                    write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
+                    if (
+                        demands.get(key) !== demand ||
+                        (demand.revision === task.revision &&
+                            revalidateGenerations.get(type) === task.revalidation) ||
+                        refetches === maxLoadRefetches
+                    )
+                        break;
+                    // Invalidated while fetching. Its rows are still at least as new as the
+                    // cache's, and row stamps keep newer writes: show them, leave coverage
+                    // unproven, and fetch again. Bounded, so constant invalidation cannot
+                    // starve the install.
+                    yield* Effect.annotateCurrentSpan("refetches", refetches + 1);
+                    if (yield* install(write)) yield* notify;
+                    // A pass replaced this load while it installed.
+                    if (loadTasks.get(key) !== task) return;
                 }
-            }
-            const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
-                task.phase = "installing";
-                return installUnlessUnsettled(write).pipe(
-                    Effect.onExit((exit) =>
-                        Effect.sync(() => {
-                            write.settle(Exit.isSuccess(exit) && exit.value);
-                            if (Exit.isSuccess(exit)) task.settled = true;
+                const installed = yield* install(write);
+                if (!installed) return yield* Effect.annotateCurrentSpan("dropped", "unsettled-action");
+                yield* notify;
+                if (demands.get(key) === demand && demand.revision === task.revision) {
+                    demand.installed = task.revision;
+                    demand.loadFailure = undefined;
+                }
+                yield* renewProofs(type);
+                // Demands served stale through this subset that its refresh no longer proves
+                // (a row left the subset) revalidate themselves.
+                const orphans = [...demands].filter(
+                    ([otherKey, other]) =>
+                        otherKey !== key &&
+                        other.coverageProof?.stale === true &&
+                        other.coveredBy !== undefined &&
+                        subsetKey(other.coveredBy) === key
+                );
+                if (orphans.length)
+                    yield* passGate.withPermit(
+                        Effect.forEach(orphans, ([otherKey, other]) => startLoad(otherKey, other), {
+                            discard: true,
                         })
+                    );
+            });
+            // The earlier loads are over (or there were none): only its own fetch can prove it.
+            if (!before.length || waited) return yield* load;
+            yield* Effect.annotateCurrentSpan("stage", "fetching-alongside-covering-load");
+            return yield* Effect.raceFirst(
+                // A fetch that fails still has the earlier loads to be proven by.
+                load.pipe(
+                    Effect.catch((error) =>
+                        Effect.flatMap(reuse, (proven) => (proven ? settled : Effect.fail(error)))
                     )
-                );
-            };
-            let write: Effect.Success<ReturnType<typeof prepareSnapshot>>;
-            for (let refetches = 0; ; refetches++) {
-                task.phase = "fetching";
-                task.revision = demand.revision;
-                task.revalidation = revalidateGenerations.get(type);
-                const fetch = loadPermits.withPermit(
-                    prepareSnapshot(
-                        demand.subset,
-                        undefined,
-                        false,
-                        demand.installed === 0 ? "demand" : "refresh"
-                    )
-                );
-                write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
-                if (
-                    demands.get(key) !== demand ||
-                    (demand.revision === task.revision &&
-                        revalidateGenerations.get(type) === task.revalidation) ||
-                    refetches === maxLoadRefetches
-                )
-                    break;
-                // Invalidated while fetching. Its rows are still at least as new as the
-                // cache's, and row stamps keep newer writes: show them, leave coverage
-                // unproven, and fetch again. Bounded, so constant invalidation cannot
-                // starve the install.
-                yield* Effect.annotateCurrentSpan("refetches", refetches + 1);
-                if (yield* install(write)) yield* notify;
-                // A pass replaced this load while it installed.
-                if (loadTasks.get(key) !== task) return;
-            }
-            const installed = yield* install(write);
-            if (!installed) return yield* Effect.annotateCurrentSpan("dropped", "unsettled-action");
-            yield* notify;
-            if (demands.get(key) === demand && demand.revision === task.revision) {
-                demand.installed = task.revision;
-                demand.loadFailure = undefined;
-            }
-            yield* renewProofs(type);
-            // Demands served stale through this subset that its refresh no longer proves
-            // (a row left the subset) revalidate themselves.
-            const orphans = [...demands].filter(
-                ([otherKey, other]) =>
-                    otherKey !== key &&
-                    other.coverageProof?.stale === true &&
-                    other.coveredBy !== undefined &&
-                    subsetKey(other.coveredBy) === key
+                ),
+                Effect.flatMap(reuse, (proven) => (proven ? settled : Effect.never))
             );
-            if (orphans.length)
-                yield* passGate.withPermit(
-                    Effect.forEach(orphans, ([otherKey, other]) => startLoad(otherKey, other), {
-                        discard: true,
-                    })
-                );
         });
     const startLoad = (key: string, demand: DemandEntry, foreground = false): Effect.Effect<LoadTask> =>
         Effect.gen(function* () {
