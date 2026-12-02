@@ -29,6 +29,17 @@ test("errors about a changed ontology are schema mismatches", () => {
     ).toMatchObject({ kind: "SchemaMismatch" });
 });
 
+test("not found says it may be missing access, not only a change", () => {
+    for (const name of ["ActionTypeNotFound", "ObjectTypeNotFound", "ParametersNotFound"])
+        expect(classifyFoundryFailure("foundry.sync", foundry(name, "NOT_FOUND", 404)).message).toBe(
+            "Foundry couldn't find this. It may have changed, or you may not have access."
+        );
+    expect(
+        classifyFoundryFailure("foundry.sync", foundry("PropertiesNotSortable", "INVALID_ARGUMENT", 400))
+            .message
+    ).toBe("Foundry doesn't allow this use of a property, such as searching or sorting on it.");
+});
+
 test("other errors keep their usual classification", () => {
     expect(classifyFoundryFailure("foundry.sync", foundry("ObjectNotFound", "NOT_FOUND", 404))).toMatchObject(
         {
