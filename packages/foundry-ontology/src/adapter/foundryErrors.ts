@@ -2,19 +2,22 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { Redacted, Schema } from "effect";
 
 /**
- * Foundry errors meaning a request referenced part of the ontology Foundry no longer has, or
- * used a property in a way it no longer allows: the definition this backend was built from is
- * probably stale. A type that is "not found" can also mean the caller lost access to it; a
- * replica that follows its definition checks the metadata again and keeps the error if the
- * definition did not change.
+ * Foundry errors meaning a request referenced part of the ontology Foundry couldn't find: it may
+ * have been changed or removed, or the caller may not have access to it (Foundry hides what a
+ * user can't see rather than refusing it). A replica that follows its definition checks the
+ * metadata again and keeps the error if the definition did not change.
  */
-const definitionErrors: ReadonlySet<string> = new Set([
+const notFoundErrors: ReadonlySet<string> = new Set([
     "ObjectTypeNotFound",
     "LinkTypeNotFound",
     "ActionTypeNotFound",
     "PropertiesNotFound",
     "ParametersNotFound",
     "ActionEditedPropertiesNotFound",
+]);
+
+/** Foundry errors meaning a request used a property in a way Foundry no longer allows. */
+const changedUseErrors: ReadonlySet<string> = new Set([
     "InvalidPropertyType",
     "PropertiesNotSearchable",
     "PropertiesNotSortable",
@@ -44,12 +47,20 @@ export const foundryErrorName = (cause: unknown) => {
 export function classifyFoundryFailure(operation: string, cause: unknown): BackendError {
     if (cause instanceof BackendError) return cause;
     const name = foundryErrorName(cause);
-    if (name !== undefined && definitionErrors.has(name))
+    if (name !== undefined && notFoundErrors.has(name))
         return new BackendError({
             operation,
             kind: "SchemaMismatch",
             retryable: false,
-            message: "Foundry no longer recognizes part of this ontology definition.",
+            message: "Foundry couldn't find this. It may have changed, or you may not have access.",
+            cause: Redacted.make(cause),
+        });
+    if (name !== undefined && changedUseErrors.has(name))
+        return new BackendError({
+            operation,
+            kind: "SchemaMismatch",
+            retryable: false,
+            message: "Foundry no longer allows this use of a property. The ontology may have changed.",
             cause: Redacted.make(cause),
         });
     // Ontology changes are being applied; Foundry asks callers to retry in a few seconds.
