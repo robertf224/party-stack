@@ -1,5 +1,15 @@
 # @party-stack/ontology-backend
 
+## 0.8.3
+
+### Patch Changes
+
+- 23654df: A child replica fed by deliveries now hears when its parent's load of a subset fails for good, such as a source refusing the user access to the data. The parent reports the failure with that subset's coverage, and the child's readers of the subset fail with it instead of waiting for rows that will not come. The parent no longer ends the delivery stream over one refused subset, so the child's other subsets keep syncing.
+- 87b9e57: Open a dynamic replica faster. Its first open reads only the Ontology descriptor's context to choose a storage partition (`pullContext`), instead of the whole selected definition, which the replica then read again through its metadata replica. Queries now read sibling subqueries at once instead of one after another, so a selection of several sources (such as a definition pull's object, link, action and value types) waits for the slowest read rather than for all of them in turn. `contextPartition` accepts anything with a `context`.
+- Updated dependencies [87b9e57]
+    - @party-stack/ontology-storage@0.4.4
+    - @party-stack/ontology-spec@0.5.3
+
 ## 0.8.2
 
 ### Patch Changes

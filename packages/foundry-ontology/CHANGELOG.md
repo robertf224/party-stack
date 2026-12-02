@@ -1,5 +1,19 @@
 # @party-stack/foundry-ontology
 
+## 0.21.13
+
+### Patch Changes
+
+- 4db15a8: Report Foundry's "not found" for object, link and action types, properties and parameters as "Foundry couldn't find this. It may have changed, or you may not have access.", since Foundry hides what a user can't see rather than refusing it. A property used in a way Foundry doesn't allow now says so.
+- Updated dependencies [23654df]
+- Updated dependencies [87b9e57]
+    - @party-stack/ontology-backend@0.8.3
+    - @party-stack/ontology-storage@0.4.4
+    - @party-stack/ontology-spec@0.5.3
+    - @party-stack/connect@0.4.7
+    - @party-stack/ontology@0.26.3
+    - @party-stack/runtime@0.7.3
+
 ## 0.21.12
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @party-stack/sql-ontology-storage
 
+## 0.3.6
+
+### Patch Changes
+
+- Updated dependencies [87b9e57]
+    - @party-stack/ontology-storage@0.4.4
+
 ## 0.3.5
 
 ### Patch Changes

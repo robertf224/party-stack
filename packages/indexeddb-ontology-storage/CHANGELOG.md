@@ -1,5 +1,12 @@
 # @party-stack/indexeddb-ontology-storage
 
+## 0.2.9
+
+### Patch Changes
+
+- Updated dependencies [87b9e57]
+    - @party-stack/ontology-storage@0.4.4
+
 ## 0.2.8
 
 ### Patch Changes

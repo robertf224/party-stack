@@ -1,5 +1,12 @@
 # @party-stack/ontology-devtools
 
+## 0.8.13
+
+### Patch Changes
+
+- @party-stack/ontology@0.26.3
+- @party-stack/runtime@0.7.3
+
 ## 0.8.12
 
 ### Patch Changes
