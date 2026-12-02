@@ -9,8 +9,12 @@ import type { Cursor, Filter, Order, Query } from "@party-stack/ontology-storage
 /**
  * Loading an ordered, limited subset as only its window, in one request.
  *
- * Foundry's search orders as storage does. Checked against a live stack, and asserted against
- * real Foundry by `foundryOrdering.conformance.test.ts`:
+ * Foundry's search orders as storage does. Foundry does not document its ordering, so it was
+ * measured (December 2026) against two production stacks: full ordered scans of object types
+ * with about 3,000, 7,900 and 700 objects, by string, integer and timestamp properties, several
+ * of them often missing, in both directions; with and without the primary key as a second
+ * field; and limited requests of 1, 37 and 250 rows compared with the full scan's first rows.
+ * Every scan agreed with storage's order, every limited request with the scan's prefix:
  *
  * - Strings compare case-sensitively by character code, as storage's lexical order does.
  * - A missing value is the lowest value: first ascending, last descending. Foundry has no
@@ -18,6 +22,8 @@ import type { Cursor, Filter, Order, Query } from "@party-stack/ontology-storage
  * - Timestamps compare as instants, numbers and dates by value.
  * - Rows that tie on every requested field come back in no particular order, so the primary
  *   key always ends the requested order, and Foundry honours it.
+ * - There is no substring match: a `wildcard` or `regex` that starts with a wildcard fails, so
+ *   a `like` is sent only as a word prefix, a superset checked locally.
  *
  * So Foundry's first rows are the query's first rows whenever the query places missing values
  * as Foundry does. When the leading field may be missing and the query places those rows the
