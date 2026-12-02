@@ -787,32 +787,35 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const schemas = yield* Effect.try({
         try: () => compileEffectSchemas(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    });
+    }).pipe(Effect.withSpan("Replica.make.compileSchemas"));
     const definitions = new Map(options.ir.objectTypes.map((type) => [type.name, type]));
     const encryptedProperties = new Map<string, readonly string[]>();
-    for (const type of options.ir.objectTypes) {
-        const properties = type.properties
-            .filter((property) => {
-                let resolved = resolveType(options.ir, property.type);
-                while (resolved.kind === "optional") resolved = resolveType(options.ir, resolved.value.type);
-                return resolved.kind === "encrypted";
-            })
-            .map((property) => property.name);
-        encryptedProperties.set(type.name, properties);
-        const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
-        const base = Table.make<ObjectValue>({
-            name: name(`${options.source ? "parent-base" : "base"}:${type.name}`),
-            codec: encryptedCacheCodec(
-                { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
-                properties
-            ),
-        });
-        primaryKeys.set(base, type.primaryKey);
-        const inherited = options.source
-            ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
-            : undefined;
-        views.set(type.name, overlay(base, { name: name(`overlay:${type.name}`), inherited }));
-    }
+    yield* Effect.sync(() => {
+        for (const type of options.ir.objectTypes) {
+            const properties = type.properties
+                .filter((property) => {
+                    let resolved = resolveType(options.ir, property.type);
+                    while (resolved.kind === "optional")
+                        resolved = resolveType(options.ir, resolved.value.type);
+                    return resolved.kind === "encrypted";
+                })
+                .map((property) => property.name);
+            encryptedProperties.set(type.name, properties);
+            const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
+            const base = Table.make<ObjectValue>({
+                name: name(`${options.source ? "parent-base" : "base"}:${type.name}`),
+                codec: encryptedCacheCodec(
+                    { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
+                    properties
+                ),
+            });
+            primaryKeys.set(base, type.primaryKey);
+            const inherited = options.source
+                ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
+                : undefined;
+            views.set(type.name, overlay(base, { name: name(`overlay:${type.name}`), inherited }));
+        }
+    }).pipe(Effect.withSpan("Replica.make.setupTypes"));
     // Object types whose overlay may hold predictions, so a rebase clears only those instead of
     // every type's (three statements each, after every base write). A prediction adds its type
     // before it is written; a rebase removes a type only once its transaction has committed the
@@ -875,6 +878,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         name: name("journal-receipts"),
     });
     const metadata = Table.make<Position>({ name: name("position") });
+    // Object types whose base table has its primary-key index, by type, with the key it indexes.
+    // Indexes persist, so an open ensures only the types this does not list (new ones, or a
+    // changed key), instead of reading every type's index catalog. A storage migration that
+    // drops indexes must clear it.
+    const typeIndexes = Table.make<{ readonly primaryKey: string }>({ name: name("type-indexes") });
     const coverage = Table.make<Coverage>({ name: name("coverage") });
     // The newest wall-clock time this replica has seen, starting from the newest stored
     // confirmation; see `currentTime`.
@@ -907,11 +915,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const signature = yield* Effect.try({
         try: () => ontologyDefinitionSignature(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    });
+    }).pipe(Effect.withSpan("Replica.make.definitionSignature"));
     const contractSignature = yield* Effect.try({
         try: () => ontologyDefinitionContractSignature(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    });
+    }).pipe(Effect.withSpan("Replica.make.contractSignature"));
     const sameDefinitionContract = (stored: string) => {
         if (stored === signature) return true;
         try {
@@ -950,7 +958,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
     };
     let resetFrom: { readonly plan: DefinitionResetPlan } | undefined;
-    const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir));
+    const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir)).pipe(
+        Effect.withSpan("Replica.make.contractHash")
+    );
     const deliveryActive =
         options.startSync !== false && Boolean(options.source?.subscribe || adapter?.subscribeSelection);
     const events = yield* PubSub.sliding<void>(1);
@@ -1733,7 +1743,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 // In the startup transaction, so a startup failure (for example an index that a
                 // changed primary key cannot reuse) rolls the reset back with it.
-                resetFrom = yield* resetChangedDefinition(tx);
+                resetFrom = yield* resetChangedDefinition(tx).pipe(
+                    Effect.withSpan("Replica.make.checkDefinitionChange")
+                );
                 yield* tx.put(metadata, "head", yield* position(tx));
                 // One designated owner opens this namespace. Query/read leases from
                 // a previous incarnation are volatile; pins and outbox roots are separate.
@@ -1771,14 +1783,29 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 }
                 for (const row of yield* tx.query(actionQueries))
                     if (!readable(row.value.subset)) yield* tx.delete(actionQueries, row.key);
-                for (const [type, v] of views) {
-                    yield* tx.ensureIndex(v.base, {
-                        name: "primaryKey",
-                        field: field(definitions.get(type)!.primaryKey),
-                        unique: true,
-                    });
-                }
-                yield* rebase(tx);
+                const indexed = new Map(
+                    (yield* tx.query(typeIndexes)).map((row) => [String(row.key), row.value.primaryKey])
+                );
+                yield* Effect.forEach(
+                    views,
+                    ([type, v]) => {
+                        const primaryKey = definitions.get(type)!.primaryKey;
+                        if (indexed.get(type) === primaryKey) return Effect.void;
+                        return tx
+                            .ensureIndex(v.base, {
+                                name: "primaryKey",
+                                field: field(primaryKey),
+                                unique: true,
+                            })
+                            .pipe(Effect.andThen(tx.put(typeIndexes, type, { primaryKey })));
+                    },
+                    { discard: true }
+                ).pipe(Effect.withSpan("Replica.make.ensureTypeIndexes"));
+                // Overlays hold only the predictions of pending actions, and every rebase commits
+                // with the write that caused it. With nothing pending, every overlay is empty, so
+                // none needs clearing now or by the next rebase.
+                if ((yield* pendingIn(tx)).length) yield* rebase(tx);
+                else overlaysInUse.clear();
             })
         )
     );
