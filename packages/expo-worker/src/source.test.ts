@@ -16,7 +16,7 @@ it("loads the workspace-relative worker from the current dev origin", async () =
     const embedded = vi.fn(() => "release");
     const source = await expoWorkerSource("/apps/mobile/task.worker.bundle", embedded)();
     const url =
-        "http://localhost:8103/apps/mobile/task.worker.bundle?platform=ios&dev=true&hot=false&minify=false&resolver.rnworkers=1";
+        "http://localhost:8103/apps/mobile/task.worker.bundle?platform=ios&dev=true&hot=false&minify=false&resolver.partyStackWorker=1";
     expect(fetch).toHaveBeenCalledWith(url);
     expect(source).toEqual({ inline: "worker code", sourceUrl: url });
     expect(embedded).not.toHaveBeenCalled();

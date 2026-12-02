@@ -1,4 +1,5 @@
 import { makeChannel, type Frame, type WorkerPort } from "./channel.js";
+import { installChildPort } from "./child.js";
 
 interface ChildGlobal {
     postMessage(value: Frame): void;
@@ -13,6 +14,9 @@ export function runExpoWorker<Config, Send = unknown, Receive = unknown>(
     ) => Promise<void>,
     scope = globalThis as unknown as ChildGlobal
 ) {
+    if (scope === (globalThis as unknown as ChildGlobal) && typeof scope.postMessage !== "function") {
+        installChildPort();
+    }
     const channel = makeChannel<Send, Receive>((frame) => scope.postMessage(frame));
     const controller = new AbortController();
     let started = false;

@@ -19,6 +19,20 @@ function pair() {
 }
 
 describe("worker session", () => {
+    it("uses an existing global message port supplied by a custom host", async () => {
+        const send = vi.fn();
+        vi.stubGlobal("postMessage", send);
+        vi.stubGlobal("onmessage", null);
+        try {
+            runExpoWorker(async (_config, _port, _signal, ready) => ready());
+            const scope = globalThis as unknown as NonNullable<Parameters<typeof runExpoWorker>[1]>;
+            scope.onmessage?.({ data: { kind: "start", configuration: {} } });
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ kind: "closed" }));
+            expect(send).toHaveBeenCalledWith({ kind: "ready" });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
     it("delivers early binary messages and closes once after child cleanup", async () => {
         const { host, child } = pair();
         const released = vi.fn();

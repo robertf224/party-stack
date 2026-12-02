@@ -85,7 +85,7 @@ callback to Connect directly. This native flow needs no web callback-relay page.
 
 `expoRuntime()` uses the JS runtime that builds its layer. To keep a durable replica off the UI thread, start a dedicated Hermes worker and give the UI a memory runtime. This example connects to a Party Stack HTTP server that serves an ontology with an empty context. Replace the endpoint with the absolute URL of your server.
 
-Install `@party-stack/expo-worker` and `@ammarahmed/react-native-workers@1.1.0-alpha.0` alongside the Expo packages above. Apply both [Expo worker fixes](/docs/installation#expo-worker-fixes), add the following entry to the app’s plugins and rebuild the native client.
+Install `@party-stack/expo-worker` alongside the Expo packages above. Apply the [OP-SQLite fix](/docs/installation#expo-worker-fixes), add the following entry to the app’s plugins and rebuild the native client.
 
 ```json
 ["@party-stack/expo-worker/plugin", { "excludeAndroidModules": ["expo.modules.location.LocationModule"] }]

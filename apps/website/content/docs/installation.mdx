@@ -29,12 +29,10 @@ update the managed patch paths. Custom patches for the same version require manu
 
 ## Expo worker fixes
 
-For Expo workers on `@ammarahmed/react-native-workers@1.1.0-alpha.0`, register the worker fix.
-When a worker opens databases with `@op-engineering/op-sqlite@18.2.5`, also register the
-OP-SQLite fix. The tested worker combination uses Effect and its React Native SQLite adapter at 4.1.4. Each command checks the selected package independently.
+When a worker opens databases with `@op-engineering/op-sqlite@18.2.5`, register the
+OP-SQLite fix. The tested worker combination uses Effect and its React Native SQLite adapter at 4.1.4.
 
 ```sh
-pnpm dlx @party-stack/dependency-patches setup --group expo-worker
 pnpm dlx @party-stack/dependency-patches setup --group op-sqlite
 ```
 

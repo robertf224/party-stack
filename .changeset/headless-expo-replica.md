@@ -8,4 +8,4 @@ Open existing Expo replicas using the Effect React Native SQLite adapter and OP-
 
 Serve ontology RPCs from a dedicated Expo replica worker and connect memory views through a scoped worker client. The integration acquires the durable owner before opening the server.
 
-Generalize the TanStack patch CLI as `@party-stack/dependency-patches`. The default group configures TanStack DB. The `expo-worker` and `op-sqlite` groups configure the two native fixes independently.
+Generalize the TanStack patch CLI as `@party-stack/dependency-patches`. The default group configures TanStack DB. The `op-sqlite` group configures runtime-scoped SQLite bindings. The Expo worker package provides its own iOS and Android hosts and Metro integration.

@@ -13,7 +13,10 @@ const config = (): ExportedConfig => ({
 
 test("filters only the configured Android worker modules before native startup", async () => {
     const location = "expo.modules.location.LocationModule";
-    const result: ExportedConfig = withWorker(config(), { excludeAndroidModules: [location, location] });
+    const result: ExportedConfig = withWorker(config(), {
+        excludeAndroidModules: [location, location],
+        androidReactPackages: ["example.SyncPackage"],
+    });
     const mod = await result.mods!.android!.manifest!({
         ...result,
         modResults: {
@@ -34,8 +37,11 @@ test("filters only the configured Android worker modules before native startup",
         modRawConfig: result,
     });
     expect(mod.modResults.manifest.application?.[0]?.["meta-data"]).toContainEqual({
-        $: { "android:name": "reactNativeWorkers.excludedExpoModules", "android:value": location },
+        $: { "android:name": "partyStackWorker.excludedExpoModules", "android:value": location },
     });
-    expect(result.mods?.android?.mainApplication).toBeTypeOf("function");
+    expect(mod.modResults.manifest.application?.[0]?.["meta-data"]).toContainEqual({
+        $: { "android:name": "partyStackWorker.reactPackages", "android:value": "example.SyncPackage" },
+    });
+    expect(result.mods?.android?.mainApplication).toBeUndefined();
     expect(() => withWorker(config(), { excludeAndroidModules: ["bad,class"] })).toThrow("fully qualified");
 });

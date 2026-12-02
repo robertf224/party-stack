@@ -391,29 +391,25 @@ try {
     await run("pnpm", ["install", "--frozen-lockfile"], migrated);
     await verifyConsumer(migrated, true, { unrelatedPatch: true });
     results.push({ mode: "migration", coreOnly: true, frozenReinstall: true });
-    // Install both native packages with the packed helper from the loopback registry.
+    // Install the native database package with the packed helper from the loopback registry.
     const native = await consumer("native-consumer", true);
     const nativeManifest = JSON.parse(await readFile(path.join(native, "package.json"), "utf8"));
     nativeManifest.dependencies = {
         "@fixture/untouched": "1.0.0",
-        "@ammarahmed/react-native-workers": "1.1.0-alpha.0",
         "@op-engineering/op-sqlite": "18.2.5",
     };
     await writeFile(path.join(native, "package.json"), JSON.stringify(nativeManifest));
     // Patch verification reads upstream native sources and needs no React renderer.
     await run("pnpm", ["config", "set", "--location=project", "autoInstallPeers", "false"], native);
     const cli = ["dlx", `${name}@${version}`];
-    await run("pnpm", [...cli, "setup", "--group", "expo-worker", "--no-install"], native);
     await run("pnpm", [...cli, "setup", "--group", "op-sqlite"], native);
     const nativePatches = await config(native, "patchedDependencies");
     assert.ok(nativePatches["@fixture/untouched@1.0.0"]);
     assert.equal(nativePatches["@tanstack/db@1.0.0-rc.1.4"], undefined);
     await rm(path.join(native, "node_modules"), { recursive: true });
     await run("pnpm", ["install", "--frozen-lockfile"], native);
-    for (const group of ["expo-worker", "op-sqlite"]) {
-        await run("pnpm", [...cli, "check", "--group", group], native);
-    }
-    results.push({ mode: "native", groups: ["expo-worker", "op-sqlite"], frozenReinstall: true });
+    await run("pnpm", [...cli, "check", "--group", "op-sqlite"], native);
+    results.push({ mode: "native", groups: ["op-sqlite"], frozenReinstall: true });
     const outside = await consumer("outside-package-consumer", true);
     const unchanged = await readFile(path.join(outside, "pnpm-workspace.yaml"), "utf8");
     const refused = await run(

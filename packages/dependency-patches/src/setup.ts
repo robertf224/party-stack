@@ -28,21 +28,6 @@ const groups = {
             ],
         },
     ],
-    "expo-worker": [
-        {
-            name: "@ammarahmed/react-native-workers",
-            version: "1.1.0-alpha.0",
-            file: "@ammarahmed__react-native-workers@1.1.0-alpha.0.patch",
-            checks: [
-                ["cpp/bindings/WorkerExpoModules.h", /WorkerRuntimeDeleter/],
-                [
-                    "android/src/expo/java/com/ammarahmed/reactnativeworkers/WorkerExpoModules.kt",
-                    /reactNativeWorkers\.excludedExpoModules/,
-                ],
-                ["android/consumer-rules.pro", /-keepnames class/],
-            ],
-        },
-    ],
     "op-sqlite": [
         {
             name: "@op-engineering/op-sqlite",

@@ -4,6 +4,7 @@ installExpoWorkerModules([
     "AesCryptoModule",
     "AssetModule",
     "ExpoBlob",
+    "BlobModule",
     "ConstantsModule",
     "CryptoModule",
     "ExpoFetchModule",

@@ -1,20 +1,35 @@
-import { NativeModules, Platform, TurboModuleRegistry } from "react-native";
-import { openWorker } from "./session.js";
+import {
+    NativeEventEmitter,
+    NativeModules,
+    Platform,
+    TurboModuleRegistry,
+    type TurboModule,
+} from "react-native";
+import { openWorker, type WorkerStartup } from "./session.js";
+import { decodeFrame, encodeFrame } from "./wire.js";
 export type { WorkerPort } from "./channel.js";
-
-export type WorkerSource =
-    | string
-    | { readonly inline: string; readonly sourceUrl?: string }
-    | { readonly __rnworker: true; readonly id: string };
-
-export function supportsExpoWorker() {
-    return (
-        (Platform.OS === "ios" || Platform.OS === "android") &&
-        !!TurboModuleRegistry.get("ReactNativeWorkers")
-    );
+export interface WorkerSource {
+    readonly inline: string;
+    readonly sourceUrl?: string;
 }
 
-/** The source may be resolved asynchronously from an embedded or downloaded Expo asset. */
+interface NativeHost extends TurboModule {
+    start(id: string, code: string): void;
+    post(id: string, payload: string): void;
+    stop(id: string): void;
+    addListener(eventName: string): void;
+    removeListeners(count: number): void;
+}
+type Child = Awaited<ReturnType<WorkerStartup<unknown>["create"]>>;
+type Frame = Parameters<Child["postMessage"]>[0];
+
+let nextWorker = 0;
+function moduleForHost() {
+    return TurboModuleRegistry.get<NativeHost>("PartyStackWorkerHost");
+}
+export const supportsExpoWorker = () =>
+    (Platform.OS === "ios" || Platform.OS === "android") && !!moduleForHost();
+
 export function startExpoWorker<Send = unknown, Receive = unknown, C = unknown>(
     configuration: C,
     source: () => WorkerSource | Promise<WorkerSource>,
@@ -24,9 +39,40 @@ export function startExpoWorker<Send = unknown, Receive = unknown, C = unknown>(
         ...options,
         configuration,
         async create() {
-            const { Worker } =
-                require("@ammarahmed/react-native-workers") as typeof import("@ammarahmed/react-native-workers");
-            return new Worker(await source(), { nativeModules: true, name: options?.name });
+            const native = moduleForHost();
+            if (!native) throw new Error("The native Expo worker host is missing");
+            const bundle = await source();
+            if (typeof bundle !== "object" || !("inline" in bundle))
+                throw new Error("Expected bundled worker source");
+            const id = String(++nextWorker);
+            const events = new NativeEventEmitter(native);
+            const listener = events.addListener("partyStackWorkerEvent", (event) => {
+                if (event.id !== id) return;
+                if (event.kind === "error") return child.onerror?.({ message: event.payload });
+                try {
+                    child.onmessage?.({ data: decodeFrame(event.payload) as Frame });
+                } catch (error) {
+                    child.onmessageerror?.({ message: String(error) });
+                }
+            });
+            const child: Child = {
+                onmessage: null,
+                onerror: null,
+                onmessageerror: null,
+                postMessage: (frame) => native.post(id, encodeFrame(frame)),
+                terminate() {
+                    listener.remove();
+                    native.stop(id);
+                },
+            };
+            // Leave native startup under the session's timeout even if the bundle never attaches.
+            try {
+                native.start(id, bundle.inline);
+            } catch (error) {
+                listener.remove();
+                throw error;
+            }
+            return child;
         },
     });
 }
@@ -39,7 +85,7 @@ export function expoWorkerSource(entry: string, embedded: () => string): () => P
             const scriptURL = source?.getConstants?.().scriptURL ?? source?.scriptURL;
             if (scriptURL && /^https?:/.test(scriptURL)) {
                 const url = new URL(entry, scriptURL);
-                url.search = `platform=${Platform.OS}&dev=true&hot=false&minify=false&resolver.rnworkers=1`;
+                url.search = `platform=${Platform.OS}&dev=true&hot=false&minify=false&resolver.partyStackWorker=1`;
                 const response = await fetch(url.href);
                 if (!response.ok)
                     throw new Error(`Worker bundle failed with HTTP ${response.status}: ${url.pathname}`);

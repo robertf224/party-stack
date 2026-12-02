@@ -7,7 +7,10 @@
         "empty.cjs",
         "plugin",
         "expo-module.config.json",
-        "ios"
+        "ios",
+        "android",
+        "native-worker.cjs",
+        "react-native.config.js"
     ],
     "type": "module",
     "exports": {
@@ -33,6 +36,9 @@
             "default": "./plugin/index.cjs"
         }
     },
+    "dependencies": {
+        "js-base64": "^3.7.7"
+    },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
         "@types/react": "^19.3.0",
@@ -41,7 +47,6 @@
         "vite-plus": "catalog:"
     },
     "peerDependencies": {
-        "@ammarahmed/react-native-workers": "1.1.0-alpha.0",
         "expo": "^57.0.29",
         "react-native": "0.86.x"
     }

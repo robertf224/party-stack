@@ -104,16 +104,11 @@ it.effect("reports a directory without a project instead of configuring an arbit
 
 it("installs only the requested native fixes and preserves the TanStack configuration", () => {
     const db = mergePatches(root, {}, directory, false);
-    const worker = mergePatches(root, db, directory, false, "expo-worker");
-    expect(Object.keys(worker)).toHaveLength(3);
-    const result = mergePatches(root, worker, directory, false, "op-sqlite");
-    expect(Object.keys(result)).toHaveLength(4);
+    const result = mergePatches(root, db, directory, false, "op-sqlite");
+    expect(Object.keys(result)).toHaveLength(3);
     expect(result["@op-engineering/op-sqlite@18.2.5"]).toContain("/@party-stack/dependency-patches/patches/");
-    expect(result["@ammarahmed/react-native-workers@1.1.0-alpha.0"]).toContain(
-        "/@party-stack/dependency-patches/patches/"
-    );
-    expect(mergePatches(root, result, directory, false, "expo-worker")).toEqual(result);
-    expect(() => mergePatches(root, db, directory, true, "expo-worker")).toThrow("--core-only");
+    expect(mergePatches(root, result, directory, false, "op-sqlite")).toEqual(result);
+    expect(() => mergePatches(root, db, directory, true, "op-sqlite")).toThrow("--core-only");
 });
 
 it("migrates canonical paths from the old TanStack config dependency", () => {
@@ -122,7 +117,7 @@ it("migrates canonical paths from the old TanStack config dependency", () => {
     expect(mergePatches(root, previous, directory, false)).toEqual(mergePatches(root, {}, directory, false));
 });
 
-it("migrates the preview worker mapping without changing core or custom React selections", () => {
+it("migrates the preview SQLite mapping without changing core or custom React selections", () => {
     const preview = path.join(root, "node_modules/.pnpm-config/@party-stack/patches");
     const db = mergePatches(
         root,
@@ -130,8 +125,8 @@ it("migrates the preview worker mapping without changing core or custom React se
         preview,
         true
     );
-    const previous = mergePatches(root, db, preview, false, "expo-worker");
-    expect(mergePatches(root, previous, directory, false, "expo-worker")).toEqual(
-        mergePatches(root, db, directory, false, "expo-worker")
+    const previous = mergePatches(root, db, preview, false, "op-sqlite");
+    expect(mergePatches(root, previous, directory, false, "op-sqlite")).toEqual(
+        mergePatches(root, db, directory, false, "op-sqlite")
     );
 });

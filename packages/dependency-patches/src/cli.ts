@@ -11,9 +11,7 @@ const options = {
         Flag.withDefault(process.cwd()),
         Flag.withDescription("Project or workspace directory")
     ),
-    group: Flag.Literals("group", ["tanstack-db", "expo-worker", "op-sqlite"]).pipe(
-        Flag.withDefault("tanstack-db")
-    ),
+    group: Flag.Literals("group", ["tanstack-db", "op-sqlite"]).pipe(Flag.withDefault("tanstack-db")),
     coreOnly: Flag.Boolean("core-only").pipe(
         Flag.optional,
         Flag.map(Option.getOrUndefined),

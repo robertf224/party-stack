@@ -1280,12 +1280,12 @@ importers:
 
   packages/expo-worker:
     dependencies:
-      '@ammarahmed/react-native-workers':
-        specifier: 1.1.0-alpha.0
-        version: 1.1.0-alpha.0(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
       expo:
         specifier: ^57.0.29
         version: 57.0.29(@babel/core@7.29.7)(@expo/dom-webview@55.0.6)(react-dom@19.3.0(react@19.3.0))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2)
+      js-base64:
+        specifier: ^3.7.7
+        version: 3.7.8
       react-native:
         specifier: 0.86.x
         version: 0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0)
@@ -2457,13 +2457,6 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
-
-  '@ammarahmed/react-native-workers@1.1.0-alpha.0':
-    resolution: {integrity: sha512-JW6gy4WSqT2DLHNTHlxLc2cgg9gTnUOQbdDk57ysdQjJZ44kMh2MH01fyQWmQef9CgSv1+LwqVv+480qPb0YlQ==}
-    hasBin: true
-    peerDependencies:
-      react: '>=19.1.0'
-      react-native: '>=0.81.4'
 
   '@asamuzakjp/css-color@4.1.2':
     resolution: {integrity: sha512-NfBUvBaYgKIuq6E/RBLY1m0IohzNHAYyaJGuTK79Z23uNwmz2jl1mPsC5ZxCCxylinKhT1Amn5oNTlx1wN8cQg==}
@@ -13502,11 +13495,6 @@ snapshots:
       react-devtools-core: 6.1.5
 
   '@alloc/quick-lru@5.3.0': {}
-
-  '@ammarahmed/react-native-workers@1.1.0-alpha.0(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)':
-    dependencies:
-      react: 19.3.0
-      react-native: 0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0)
 
   '@asamuzakjp/css-color@4.1.2':
     dependencies:
