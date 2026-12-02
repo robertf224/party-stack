@@ -7,8 +7,7 @@
         "empty.cjs",
         "plugin",
         "expo-module.config.json",
-        "ios",
-        "patches"
+        "ios"
     ],
     "type": "module",
     "exports": {

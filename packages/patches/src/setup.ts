@@ -6,27 +6,63 @@ export class SetupError extends Schema.TaggedError<SetupError>()("SetupError", {
     message: Schema.String,
 }) {}
 
-export const targets = [
-    {
-        name: "@tanstack/db",
-        version: "1.0.0-rc.1.4",
-        file: "@tanstack__db@1.0.0-rc.1.4.patch",
-        checks: [
-            ["dist/esm/query/compiler/order-by.js", /supportsOrderedWindow/],
-            ["dist/cjs/query/compiler/order-by.cjs", /supportsOrderedWindow/],
-        ],
-    },
-    {
-        name: "@tanstack/react-db",
-        version: "1.0.0-rc.1.4",
-        file: "@tanstack__react-db@1.0.0-rc.1.4.patch",
-        checks: [
-            ["dist/esm/useLiveQuery.js", /startSync:\s*!forSuspense\s*[,}]/],
-            ["dist/cjs/useLiveQuery.cjs", /startSync:\s*!forSuspense\s*[,}]/],
-            ["dist/esm/useLiveSuspenseQuery.js", /status === `cleaned-up`/],
-        ],
-    },
-] as const;
+const groups = {
+    "tanstack-db": [
+        {
+            name: "@tanstack/db",
+            version: "1.0.0-rc.1.4",
+            file: "@tanstack__db@1.0.0-rc.1.4.patch",
+            checks: [
+                ["dist/esm/query/compiler/order-by.js", /supportsOrderedWindow/],
+                ["dist/cjs/query/compiler/order-by.cjs", /supportsOrderedWindow/],
+            ],
+        },
+        {
+            name: "@tanstack/react-db",
+            version: "1.0.0-rc.1.4",
+            file: "@tanstack__react-db@1.0.0-rc.1.4.patch",
+            checks: [
+                ["dist/esm/useLiveQuery.js", /startSync:\s*!forSuspense\s*[,}]/],
+                ["dist/cjs/useLiveQuery.cjs", /startSync:\s*!forSuspense\s*[,}]/],
+                ["dist/esm/useLiveSuspenseQuery.js", /status === `cleaned-up`/],
+            ],
+        },
+    ],
+    "expo-worker": [
+        {
+            name: "@ammarahmed/react-native-workers",
+            version: "1.1.0-alpha.0",
+            file: "@ammarahmed__react-native-workers@1.1.0-alpha.0.patch",
+            checks: [
+                ["cpp/bindings/WorkerExpoModules.h", /WorkerRuntimeDeleter/],
+                [
+                    "android/src/expo/java/com/ammarahmed/reactnativeworkers/WorkerExpoModules.kt",
+                    /reactNativeWorkers\.excludedExpoModules/,
+                ],
+                ["android/consumer-rules.pro", /-keepnames class/],
+            ],
+        },
+    ],
+    "op-sqlite": [
+        {
+            name: "@op-engineering/op-sqlite",
+            version: "18.2.5",
+            file: "@op-engineering__op-sqlite@18.2.5.patch",
+            checks: [
+                ["ios/OPSQLite.mm", /installJSIBindingsWithRuntime:/],
+                ["cpp/OPDatabase.cpp", /runtimeState\(rt\)/],
+            ],
+        },
+    ],
+} as const;
+
+type PatchGroup = keyof typeof groups;
+function selected(coreOnly: boolean, group: PatchGroup) {
+    if (!coreOnly) return groups[group];
+    if (group !== "tanstack-db")
+        throw new SetupError({ message: "--core-only applies to the tanstack-db group." });
+    return groups[group].filter((target) => target.name === "@tanstack/db");
+}
 const Package = Schema.Struct({ name: Schema.NonEmptyString, version: Schema.NonEmptyString });
 const Mapping = Schema.Record(Schema.String, Schema.String);
 const ConfigDependencies = Schema.Record(
@@ -71,16 +107,26 @@ export function mergePatches(
     root: string,
     existing: Record<string, string>,
     directory: string,
-    coreOnly: boolean
+    coreOnly: boolean,
+    group: PatchGroup = "tanstack-db"
 ) {
     const merged = Object.fromEntries(
         Object.entries(existing).map(([key, value]) => [key, portable(root, value)])
     );
-    for (const target of coreOnly ? targets.slice(0, 1) : targets) {
+    for (const target of selected(coreOnly, group)) {
         const key = `${target.name}@${target.version}`;
         const absolute = path.join(directory, "patches", target.file);
         const previous = existing[key];
-        if (previous !== undefined && path.resolve(root, previous) !== absolute)
+        const oldPath = path.join(
+            root,
+            "node_modules/.pnpm-config/@party-stack/tanstack-db-patches/patches",
+            target.file
+        );
+        if (
+            previous !== undefined &&
+            path.resolve(root, previous) !== absolute &&
+            !(group === "tanstack-db" && path.resolve(root, previous) === oldPath)
+        )
             throw new SetupError({
                 message: `${key} already has another patch. Resolve that patchedDependencies entry before running setup; it will not be overwritten.`,
             });
@@ -132,18 +178,18 @@ const configuration = Effect.fnUntraced(function* <A>(root: string, key: string,
 const ensurePnpm = Effect.fnUntraced(function* (root: string) {
     const version = yield* pnpm(root, ["--version"], true);
     const [major = 0, minor = 0, patch = 0] = version.split(".").map(Number);
-    if (major !== 10 || minor < 34 || (minor === 34 && patch < 6))
+    if (!(major === 10 && (minor > 34 || (minor === 34 && patch >= 6))) && major !== 11)
         return yield* new SetupError({
-            message: `This CLI is tested with pnpm 10.34.6 and supports pnpm 10.34.6 or newer 10.x; found ${version}.`,
+            message: `This CLI requires pnpm 10.34.6 or newer 10.x, or pnpm 11.x; found ${version}.`,
         });
 });
 export interface Options {
     readonly cwd: string;
     readonly packageDir: string;
     readonly coreOnly: boolean;
+    readonly group: PatchGroup;
     readonly local: boolean;
 }
-const selected = (coreOnly: boolean) => (coreOnly ? targets.slice(0, 1) : targets);
 const patchDirectory = (root: string, options: Options) => {
     if (options.local) {
         if (!within(root, path.resolve(options.packageDir)))
@@ -153,18 +199,20 @@ const patchDirectory = (root: string, options: Options) => {
             });
         return options.packageDir;
     }
-    return path.join(root, "node_modules", ".pnpm-config", "@party-stack", "tanstack-db-patches");
+    return path.join(root, "node_modules", ".pnpm-config", "@party-stack", "patches");
 };
 
-export const check = Effect.fn("TanstackPatches.check")(function* (options: Options) {
+export const check = Effect.fn("PartyStackPatches.check")(function* (options: Options) {
     const root = yield* findProjectRoot(options.cwd);
     yield* ensurePnpm(root);
     const fs = yield* FileSystem.FileSystem;
     const packageDir = yield* fs.realPath(options.packageDir);
     const directory = yield* attempt(() => patchDirectory(root, { ...options, packageDir }));
     const configured = (yield* configuration(root, "patchedDependencies", Mapping)) ?? {};
-    const desired = yield* attempt(() => mergePatches(root, configured, directory, options.coreOnly));
-    for (const target of selected(options.coreOnly)) {
+    const desired = yield* attempt(() =>
+        mergePatches(root, configured, directory, options.coreOnly, options.group)
+    );
+    for (const target of selected(options.coreOnly, options.group)) {
         const key = `${target.name}@${target.version}`;
         if (!configured[key] || path.resolve(root, configured[key]) !== path.resolve(root, desired[key]!))
             return yield* new SetupError({
@@ -179,7 +227,7 @@ export const check = Effect.fn("TanstackPatches.check")(function* (options: Opti
         root,
         [
             "list",
-            ...selected(options.coreOnly).map((target) => target.name),
+            ...selected(options.coreOnly, options.group).map((target) => target.name),
             "--json",
             "--depth",
             "Infinity",
@@ -200,7 +248,7 @@ export const check = Effect.fn("TanstackPatches.check")(function* (options: Opti
     > {
         for (const group of [node.dependencies, node.devDependencies, node.optionalDependencies])
             for (const [name, child] of Object.entries(group ?? {})) {
-                const target = selected(options.coreOnly).find((item) => item.name === name);
+                const target = selected(options.coreOnly, options.group).find((item) => item.name === name);
                 if (target && child.path) {
                     const previous = found.get(name) ?? new Set<string>();
                     if (!previous.has(child.path)) {
@@ -233,15 +281,15 @@ export const check = Effect.fn("TanstackPatches.check")(function* (options: Opti
             }
     });
     for (const project of projects) yield* visit(project);
-    for (const target of selected(options.coreOnly))
+    for (const target of selected(options.coreOnly, options.group))
         if (!found.has(target.name))
             return yield* new SetupError({
                 message: `${target.name}@${target.version} is not installed in this workspace.`,
             });
-    yield* Console.log("TanStack DB patches are configured and installed.");
+    yield* Console.log(`${options.group} patches are configured and installed.`);
 });
 
-export const setup = Effect.fn("TanstackPatches.setup")(function* (
+export const setup = Effect.fn("PartyStackPatches.setup")(function* (
     options: Options & { readonly install: boolean }
 ) {
     const root = yield* findProjectRoot(options.cwd);
@@ -250,7 +298,9 @@ export const setup = Effect.fn("TanstackPatches.setup")(function* (
     const packageDir = yield* fs.realPath(options.packageDir);
     const directory = yield* attempt(() => patchDirectory(root, { ...options, packageDir }));
     const previous = (yield* configuration(root, "patchedDependencies", Mapping)) ?? {};
-    const merged = yield* attempt(() => mergePatches(root, previous, directory, options.coreOnly));
+    const merged = yield* attempt(() =>
+        mergePatches(root, previous, directory, options.coreOnly, options.group)
+    );
     // Force object settings into project YAML even when the project previously
     // had only .npmrc. Credentials and unrelated INI settings remain untouched.
     const manifest = path.join(root, "pnpm-workspace.yaml");
@@ -265,7 +315,7 @@ export const setup = Effect.fn("TanstackPatches.setup")(function* (
         if (!integrity?.startsWith(`${own.version}+`))
             yield* pnpm(root, ["add", "--config", `${own.name}@${own.version}`]);
     }
-    for (const target of selected(options.coreOnly))
+    for (const target of selected(options.coreOnly, options.group))
         if (!(yield* fs.exists(path.join(directory, "patches", target.file))))
             return yield* new SetupError({ message: `Package patch file ${target.file} is unavailable.` });
     yield* pnpm(root, [

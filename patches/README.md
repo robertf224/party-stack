@@ -1,7 +1,7 @@
 # Dependency patches
 
 Flag every new dependency patch to the user, including its package, behavior and
-reason. The publishable [tanstack-db-patches package](../packages/tanstack-db-patches/README.md)
+reason. The publishable [patches package](../packages/patches/README.md)
 owns both patch files and provides a bundled Effect setup CLI. This workspace
 registers those same files through native pnpm `patchedDependencies`, with no
 custom `.pnpmfile.cjs`.
@@ -60,7 +60,7 @@ Regressions live in `packages/ontology/src/tanstack/ordered-window.test.ts` and
 `orderedWindow.contract.test.ts`: typed admission, timestamp and boolean orders,
 window growth, mixed-domain fallback, optimistic rollback and confirmation,
 invalidation, late receipts, retry and scoped release. The upstream proposal is
-in [ordered-window.md](../packages/tanstack-db-patches/ordered-window.md).
+in [ordered-window.md](../packages/patches/ordered-window.md).
 
 Remove this patch after an upstream release supports
 the same exact ordered-prefix contract and passes those regressions unmodified.
@@ -92,3 +92,5 @@ the global runtime or installed dependency files, but it is coupled to the pinne
 DB RC's internals. Unlike workspace pnpm patches, this adapter ships in
 `@party-stack/db-fragments`; it should be replaced when native child pagination
 provides the same behavior.
+
+Expo apps can use the [patch CLI](../packages/patches/README.md) to register `expo-worker` and `op-sqlite` independently. The patches cover Android Expo module startup and teardown, and runtime-local OP-SQLite binding installation and callbacks.

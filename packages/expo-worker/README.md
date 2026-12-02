@@ -25,7 +25,14 @@ Development clients fetch the worker from the current Metro origin. Release expo
 
 ## Native fixes
 
-Register the included patches in the consuming package manager before prebuild. pnpm patches are applied by the app workspace. Use the patch for the exact installed native version.
+Register the matching fixes in the application workspace before prebuild. Install the OP-SQLite fix when the worker opens SQLite.
+
+```sh
+pnpm dlx @party-stack/patches setup --group expo-worker
+pnpm dlx @party-stack/patches setup --group op-sqlite
+```
+
+The [patch CLI](../patches/README.md) also supports local tarballs and frozen installs.
 
 - `@ammarahmed/react-native-workers@1.1.0-alpha.0`: on Android, release worker-owned JNI values while Hermes is alive and retain the Expo JSI context until Hermes finishes destroying its host objects. The patch also filters the Android worker's Expo modules using the plugin setting.
 - `@op-engineering/op-sqlite@18.2.5` (for workers using OP-SQLite): install bindings against the calling Hermes runtime and its call invoker, keep runtime-specific JSI state separate, and release worker-owned resources at teardown.

@@ -11,6 +11,9 @@ const options = {
         Flag.withDefault(process.cwd()),
         Flag.withDescription("Project or workspace directory")
     ),
+    group: Flag.Literals("group", ["tanstack-db", "expo-worker", "op-sqlite"]).pipe(
+        Flag.withDefault("tanstack-db")
+    ),
     coreOnly: Flag.Boolean("core-only").pipe(
         Flag.withDefault(false),
         Flag.withDescription("Configure core DB only, without React DB")
@@ -41,10 +44,8 @@ Effect.gen(function* () {
     const pkg = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
     )(yield* fs.readFileString(fileURLToPath(new URL("../package.json", import.meta.url))));
-    yield* Command.make("tanstack-db-patches").pipe(
-        Command.withDescription(
-            "Install Party Stack's tested TanStack DB patches without a custom pnpm hook"
-        ),
+    yield* Command.make("patches").pipe(
+        Command.withDescription("Configure and verify Party Stack patches for a pnpm workspace"),
         Command.withSubcommands([install, verify]),
         Command.run({ version: pkg.version })
     );

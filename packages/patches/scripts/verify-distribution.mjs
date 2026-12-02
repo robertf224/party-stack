@@ -22,7 +22,7 @@ const version = manifest.version;
 const targets = { "@tanstack/db": "1.0.0-rc.1.4", "@tanstack/react-db": "1.0.0-rc.1.4" };
 const artifacts = process.env.PARTY_PATCHES_DISTRIBUTION_DIR
     ? path.resolve(process.env.PARTY_PATCHES_DISTRIBUTION_DIR)
-    : await mkdtemp(path.join(tmpdir(), "party-tanstack-patches-distribution-"));
+    : await mkdtemp(path.join(tmpdir(), "party-patches-distribution-"));
 await mkdir(artifacts, { recursive: true });
 const scratch = await mkdtemp(path.join(artifacts, "consumers-"));
 for (let ancestor = scratch; ; ancestor = path.dirname(ancestor)) {
@@ -191,8 +191,8 @@ const helper = await packed(packageDir);
 const unpacked = path.join(scratch, "unpacked-helper");
 await mkdir(unpacked);
 await run("tar", ["-xzf", helper.filenamePath, "-C", unpacked, "--strip-components=1"], scratch);
-const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.["tanstack-db-patches"];
-assert.ok(bin, "The packed helper must expose the tanstack-db-patches CLI");
+const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.["patches"];
+assert.ok(bin, "The packed helper must expose the patches CLI");
 const executable = path.join(unpacked, bin);
 await stat(executable);
 const registryPackages = new Map([
@@ -304,7 +304,7 @@ try {
         let command = "pnpm";
         let prefix = ["dlx", `${name}@${version}`];
         if (mode === "local") {
-            const vendor = path.join(cwd, "vendor/tanstack-db-patches");
+            const vendor = path.join(cwd, "vendor/patches");
             await cp(unpacked, vendor, { recursive: true });
             const alias = path.join(scratch, "local-project-alias");
             await symlink(cwd, alias, "dir");
@@ -364,6 +364,29 @@ try {
             npmrcPreserved: true,
         });
     }
+    // Install both native packages with the packed helper from the loopback registry.
+    const native = await consumer("native-consumer", true);
+    const nativeManifest = JSON.parse(await readFile(path.join(native, "package.json"), "utf8"));
+    nativeManifest.dependencies = {
+        "@fixture/untouched": "1.0.0",
+        "@ammarahmed/react-native-workers": "1.1.0-alpha.0",
+        "@op-engineering/op-sqlite": "18.2.5",
+    };
+    await writeFile(path.join(native, "package.json"), JSON.stringify(nativeManifest));
+    // Patch verification reads upstream native sources and needs no React renderer.
+    await run("pnpm", ["config", "set", "--location=project", "autoInstallPeers", "false"], native);
+    const cli = ["dlx", `${name}@${version}`];
+    await run("pnpm", [...cli, "setup", "--group", "expo-worker", "--no-install"], native);
+    await run("pnpm", [...cli, "setup", "--group", "op-sqlite"], native);
+    const nativePatches = await config(native, "patchedDependencies");
+    assert.ok(nativePatches["@fixture/untouched@1.0.0"]);
+    assert.equal(nativePatches["@tanstack/db@1.0.0-rc.1.4"], undefined);
+    await rm(path.join(native, "node_modules"), { recursive: true });
+    await run("pnpm", ["install", "--frozen-lockfile"], native);
+    for (const group of ["expo-worker", "op-sqlite"]) {
+        await run("pnpm", [...cli, "check", "--group", group], native);
+    }
+    results.push({ mode: "native", groups: ["expo-worker", "op-sqlite"], frozenReinstall: true });
     const outside = await consumer("outside-package-consumer", true);
     const unchanged = await readFile(path.join(outside, "pnpm-workspace.yaml"), "utf8");
     const refused = await run(
@@ -397,7 +420,7 @@ try {
         ],
         conflict
     );
-    const vendor = path.join(conflict, "vendor/tanstack-db-patches");
+    const vendor = path.join(conflict, "vendor/patches");
     await cp(unpacked, vendor, { recursive: true });
     const rejected = await run(
         process.execPath,

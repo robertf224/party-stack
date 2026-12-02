@@ -20,15 +20,27 @@ The examples use two optional patches for ordered-query pagination and avoiding
 unnecessary Suspense loading states. Apply them explicitly at your pnpm workspace root:
 
 ```sh
-pnpm dlx @party-stack/tanstack-db-patches setup
+pnpm dlx @party-stack/patches setup
 ```
 
-The patch package is not published yet; until publication, use the
-[local setup instructions](https://github.com/robertf224/party-stack/tree/codex/effect-ontology-migration/packages/tanstack-db-patches).
-Setup records a versioned pnpm config dependency and patch paths. Commit the
-configuration and lockfile. No application import or postinstall script is needed.
-Use `--core-only` without React DB, and `check` instead of `setup` to verify an install.
-Review patches when upgrading TanStack; they are specific to the versions above.
+The default group configures TanStack DB and React DB. Use `--core-only` for TanStack DB alone.
+Existing users of `@party-stack/tanstack-db-patches` can rerun setup with the new package to
+update the managed patch paths. Custom patches for the same version require manual reconciliation.
+
+## Expo worker fixes
+
+For Expo workers on `@ammarahmed/react-native-workers@1.1.0-alpha.0`, register the worker fix.
+When a worker opens databases with `@op-engineering/op-sqlite@18.2.5`, also register the
+OP-SQLite fix. Each command checks the selected package independently.
+
+```sh
+pnpm dlx @party-stack/patches setup --group expo-worker
+pnpm dlx @party-stack/patches setup --group op-sqlite
+```
+
+Commit the workspace configuration and lockfile, then rebuild the native app. Use `check`
+with the same group to verify the installed code. Before the new package is published,
+use the [local setup instructions](https://github.com/robertf224/party-stack/tree/main/packages/patches).
 
 ## Choose your environment
 
