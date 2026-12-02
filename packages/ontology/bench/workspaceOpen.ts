@@ -25,7 +25,7 @@
  */
 import { parseArgs } from "node:util";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -55,6 +55,14 @@ const { values: args } = parseArgs({
         monitor: { type: "boolean", default: false },
         // Skip the status subscriber, to measure what it costs.
         "no-status": { type: "boolean", default: false },
+        // What the source returns for an ordered, limited subset: only that `window`, or every
+        // row its filter matches (`filter`), leaving the order and limit to the replica.
+        source: { type: "string", default: "window" },
+        // The workspace list: by `title`, or most `recent` first with the key as tie-break,
+        // an order the collection can ask for as an exact prefix.
+        list: { type: "string", default: "title" },
+        // Skip the count of the whole type, which needs every row whatever the list loads.
+        "no-count": { type: "boolean", default: false },
         settle: { type: "string", default: "1000" },
         spans: { type: "string", default: "30" },
         json: { type: "string" },
@@ -172,7 +180,19 @@ const rows = Array.from({ length: rowCount }, (_, row) => {
     return { key: id, value };
 });
 
-const counters = { loads: 0, loadedRows: 0 };
+// What the source returned: loads, rows, and their size as JSON. The source here is in memory,
+// so the transfer and decoding a real source's rows cost are not part of any time reported.
+const counters = { loads: 0, loadedRows: 0, loadedBytes: 0 };
+const rowBytes = new Map(
+    rows.map((row) => [
+        row.key,
+        JSON.stringify(row.value, (_, value: unknown) =>
+            value instanceof Temporal.Instant || value instanceof Temporal.PlainDate
+                ? value.toString()
+                : value
+        ).length,
+    ])
+);
 const latencyMs = Number(args.latency);
 const backend = makeOntologyBackend({
     ir,
@@ -184,10 +204,22 @@ const backend = makeOntologyBackend({
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
             yield* Effect.sleep(latencyMs);
-            const selected = evaluateQuery(rows, subset.query ?? {});
+            // `filter`: as an adapter that sends its source only the filter.
+            const whole = args.source === "filter";
+            const selected = evaluateQuery(
+                rows,
+                whole ? { where: subset.query?.where } : (subset.query ?? {})
+            );
             counters.loads++;
             counters.loadedRows += selected.length;
-            return { complete: true, rows: selected };
+            for (const row of selected) counters.loadedBytes += rowBytes.get(String(row.key))!;
+            return {
+                complete: true,
+                rows: selected,
+                ...(whole
+                    ? { fulfilledSubset: objectSubset(subset.objectType, { where: subset.query?.where }) }
+                    : {}),
+            };
         }).pipe(Effect.withSpan("Bench.backend.loadSubset")),
     // A healthy watch with nothing to report keeps coverage current, as a websocket feed does.
     watchSubset: () => Effect.succeed(Stream.never),
@@ -195,7 +227,15 @@ const backend = makeOntologyBackend({
 });
 
 // ---- Phases ------------------------------------------------------------------------------------
-const report: Record<string, unknown> = { rows: rowCount, properties: propertyCount, storage, latencyMs };
+const report: Record<string, unknown> = {
+    rows: rowCount,
+    properties: propertyCount,
+    storage,
+    latencyMs,
+    source: args.source,
+    list: args.list,
+    count: !args["no-count"],
+};
 const summarize = (taken: Map<string, Totals>, names: readonly string[]) =>
     Object.fromEntries(
         names.map((name) => {
@@ -236,7 +276,7 @@ const tracked = [
 /** Run one phase: time it, then let background work stop, and report both. */
 const phase = async <A>(label: string, run: () => Promise<A>) => {
     probe.reset();
-    Object.assign(counters, { loads: 0, loadedRows: 0 });
+    Object.assign(counters, { loads: 0, loadedRows: 0, loadedBytes: 0 });
     recorder.mark(`${label}.start`);
     const startedAt = performance.now();
     const { value, ms } = await time(run);
@@ -339,25 +379,40 @@ if (!args["no-status"])
         }
     });
 
-// Phase 3: the workspace: the first hundred by title, and how many there are.
+// Phase 3: the workspace: the first hundred, and (unless skipped) how many there are.
+// The first optional timestamp stands in for a last-updated time.
+const stamp = properties.find(
+    (property) => property.type.kind === "optional" && property.type.value.type.kind === "timestamp"
+)!.name;
 const results = await phase("open workspace", async () => {
     const page = createLiveQueryCollection((q) =>
-        q
-            .from({ task: tasks })
-            .orderBy(({ task }) => task.title, "asc")
-            .limit(100)
+        args.list === "recent"
+            ? q
+                  .from({ task: tasks })
+                  .orderBy(({ task }) => (task as unknown as Record<string, typeof task.id>)[stamp]!, {
+                      direction: "desc",
+                      nulls: "last",
+                  })
+                  .orderBy(({ task }) => task.id, "asc")
+                  .limit(100)
+            : q
+                  .from({ task: tasks })
+                  .orderBy(({ task }) => task.title, "asc")
+                  .limit(100)
     );
-    const total = createLiveQueryCollection((q) =>
-        q.from({ task: tasks }).select(({ task }) => ({ total: count(task.id) }))
-    );
+    const total = args["no-count"]
+        ? undefined
+        : createLiveQueryCollection((q) =>
+              q.from({ task: tasks }).select(({ task }) => ({ total: count(task.id) }))
+          );
     page.subscribeChanges(() => undefined);
-    total.subscribeChanges(() => undefined);
+    total?.subscribeChanges(() => undefined);
     const started = performance.now();
     const pageReady = page.preload().then(() => {
         recorder.mark("workspace.page.ready");
         return Math.round(performance.now() - started);
     });
-    const totalReady = total.preload().then(() => {
+    const totalReady = total?.preload().then(() => {
         recorder.mark("workspace.count.ready");
         return Math.round(performance.now() - started);
     });
@@ -366,7 +421,7 @@ const results = await phase("open workspace", async () => {
         pageMs,
         totalMs,
         page: page.toArray.length,
-        total: (total.toArray[0] as { total?: number } | undefined)?.total,
+        total: (total?.toArray[0] as { total?: number } | undefined)?.total,
         first: (page.toArray[0] as { id?: string } | undefined)?.id,
     };
 });
