@@ -16,7 +16,7 @@ const notFoundErrors: ReadonlySet<string> = new Set([
     "ActionEditedPropertiesNotFound",
 ]);
 
-/** Foundry errors meaning a request used a property in a way Foundry no longer allows. */
+/** Foundry errors meaning a request used a property in a way Foundry doesn't allow. */
 const changedUseErrors: ReadonlySet<string> = new Set([
     "InvalidPropertyType",
     "PropertiesNotSearchable",
@@ -60,7 +60,7 @@ export function classifyFoundryFailure(operation: string, cause: unknown): Backe
             operation,
             kind: "SchemaMismatch",
             retryable: false,
-            message: "Foundry no longer allows this use of a property. The ontology may have changed.",
+            message: "Foundry doesn't allow this use of a property, such as searching or sorting on it.",
             cause: Redacted.make(cause),
         });
     // Ontology changes are being applied; Foundry asks callers to retry in a few seconds.

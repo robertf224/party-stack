@@ -37,7 +37,7 @@ test("not found says it may be missing access, not only a change", () => {
     expect(
         classifyFoundryFailure("foundry.sync", foundry("PropertiesNotSortable", "INVALID_ARGUMENT", 400))
             .message
-    ).toBe("Foundry no longer allows this use of a property. The ontology may have changed.");
+    ).toBe("Foundry doesn't allow this use of a property, such as searching or sorting on it.");
 });
 
 test("other errors keep their usual classification", () => {
