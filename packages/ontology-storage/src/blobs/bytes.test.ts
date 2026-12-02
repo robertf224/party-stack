@@ -105,7 +105,7 @@ describe("native SHA-256", () => {
     });
 
     it("keeps streaming portable hashing above the bound", async () => {
-        const bytes = new Uint8Array(9 * 1024 * 1024).fill(3);
+        const bytes = new Uint8Array(65 * 1024 * 1024).fill(3);
         const expected = await portable(bytes);
         const native = vi.fn((input: Uint8Array<ArrayBuffer>) => crypto.subtle.digest("SHA-256", input));
         configureNativeSha256(native);
