@@ -73,7 +73,7 @@ const fixture = Effect.fnUntraced(function* (settings?: {
         ir,
         tables: yield* Memory.make(),
         execute: () => Effect.void,
-        demand: { windowHeadroom: settings?.headroom ?? headroom },
+        windowHeadroom: settings?.headroom ?? headroom,
         backend: makeOntologyBackend({
             ir,
             name: "fixture",

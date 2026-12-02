@@ -918,7 +918,6 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                         namespace: "pin-offset",
                         ir,
                         live: false,
-                        demand: { windowHeadroom: 0 },
                     }),
                     owner
                 );
@@ -929,7 +928,8 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 };
                 yield* Effect.scoped(replica.demand.acquire(subset));
                 expect((yield* replica.readSubset(subset)).map((row) => row.key)).toEqual(["b"]);
-                expect(f.loads[0]?.query).toMatchObject({ offset: 0, limit: 2 });
+                // The page's offset and limit, plus the replica's headroom (4 rows at least).
+                expect(f.loads[0]?.query).toMatchObject({ offset: 0, limit: 6 });
                 yield* replica.demand.pins.set({
                     name: "page",
                     query: {
@@ -945,7 +945,6 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                     namespace: "pin-offset",
                     ir,
                     live: false,
-                    demand: { windowHeadroom: 0 },
                 });
                 yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
                 expect((yield* replica.readSubset(subset)).map((row) => row.key)).toEqual(["b"]);

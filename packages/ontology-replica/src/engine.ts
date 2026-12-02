@@ -458,6 +458,9 @@ interface ReplicaCommonOptions {
     /** Private reference scheduling for differential tests: every load and install
      * runs under the sync gate, as before gate-free loading. */
     readonly scheduling?: "serial";
+    /** Private: rows loaded after an ordered, limited subset's window. Default: an eighth of
+     * its limit, at least 4 and at most 32. Tests set 0 to load exactly the window. */
+    readonly windowHeadroom?: number;
     readonly live?: boolean;
     readonly clients?: ClientPolicy;
     readonly resultRetentionMs?: number;
@@ -967,17 +970,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Plans passes one at a time; never held while a load runs.
     const passGate = yield* Semaphore.make(1);
     const replicaScope = yield* Effect.scope;
-    const configuredHeadroom = options.demand?.windowHeadroom;
+    // A source that answers an ordered, limited subset with only its window leaves the rows
+    // after it out of the cache. With headroom, a row that leaves the window (removed, or
+    // changed so that it sorts later) is replaced at once by a row the source returned, and the
+    // window is loaded again only after that many rows have left.
+    const configuredHeadroom = options.windowHeadroom;
     if (
         configuredHeadroom !== undefined &&
         (!Number.isSafeInteger(configuredHeadroom) || configuredHeadroom < 0)
     )
-        return yield* fault("InvalidConfiguration", "demand.windowHeadroom must be a nonnegative integer.");
+        return yield* fault("InvalidConfiguration", "windowHeadroom must be a nonnegative integer.");
     const windowHeadroom = (limit: number) =>
         configuredHeadroom ?? Math.min(32, Math.max(4, Math.ceil(limit / 8)));
-    const lookupWaitMs = options.demand?.lookupWaitMs ?? 300;
-    if (Number.isNaN(lookupWaitMs) || lookupWaitMs < 0)
-        return yield* fault("InvalidConfiguration", "demand.lookupWaitMs must not be negative.");
     const maxConcurrentLoads = options.demand?.maxConcurrentLoads ?? 6;
     if (!Number.isSafeInteger(maxConcurrentLoads) || maxConcurrentLoads < 1)
         return yield* fault("InvalidConfiguration", "Concurrent loads must be a positive integer.");
@@ -3240,20 +3244,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             const settled = Effect.sync(() => {
                 task.settled = true;
             });
-            // A single object waits for them only briefly (`lookupWaitMs`): its row is one small
-            // request, and a list of its type can take long. Past that wait the row is fetched
-            // as well, and whichever proves it first settles it. Fetch stamps keep the two
-            // installs correct in either order.
-            const lookup =
+            // A primary-key lookup that nothing serves yet does not wait for them: its row is one
+            // small request, and a list of its type can take long. It takes what has already
+            // landed and fetches its row; fetch stamps keep the installs correct in either
+            // order. A lookup already served (stale) blocks no reader, so it waits and lets a
+            // covering refresh answer it.
+            const blocking =
+                demand.coverageProof === undefined &&
                 primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
-            let waited = false;
-            if (before.length) {
-                const proven = yield* lookup && Number.isFinite(lookupWaitMs)
-                    ? Effect.raceFirst(reuse, Effect.as(Effect.sleep(lookupWaitMs), undefined))
-                    : reuse;
-                if (proven) return yield* settled;
-                waited = proven === false;
-            }
+            if (before.length && (yield* blocking ? renewProofs(type, demand) : reuse))
+                return yield* settled;
             const load = Effect.gen(function* () {
                 const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
                     task.phase = "installing";
@@ -3320,18 +3320,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         })
                     );
             });
-            // The earlier loads are over (or there were none): only its own fetch can prove it.
-            if (!before.length || waited) return yield* load;
-            yield* Effect.annotateCurrentSpan("stage", "fetching-alongside-covering-load");
-            return yield* Effect.raceFirst(
-                // A fetch that fails still has the earlier loads to be proven by.
-                load.pipe(
+            // A lookup whose own fetch fails can still be answered by the loads it did not wait for.
+            if (blocking && before.length)
+                return yield* load.pipe(
                     Effect.catch((error) =>
                         Effect.flatMap(reuse, (proven) => (proven ? settled : Effect.fail(error)))
                     )
-                ),
-                Effect.flatMap(reuse, (proven) => (proven ? settled : Effect.never))
-            );
+                );
+            return yield* load;
         });
     const startLoad = (key: string, demand: DemandEntry, foreground = false): Effect.Effect<LoadTask> =>
         Effect.gen(function* () {

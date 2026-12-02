@@ -125,15 +125,9 @@ for (const watch of [false, true])
             const list = yield* f.read(whole);
             yield* f.settle;
             expect(list.done()).toBe(false);
-            // An object opened while the list loads waits for it briefly, in case it lands...
+            // An object opened while the list loads fetches its one row at once, without
+            // waiting for the list or for time to pass.
             const object = yield* f.read(point("t3"));
-            yield* f.settle;
-            expect([object.done(), f.pointLoads()]).toEqual([false, 0]);
-            yield* TestClock.adjust("299 millis");
-            yield* f.settle;
-            expect([object.done(), f.pointLoads()]).toEqual([false, 0]);
-            // ...then fetches its one row alongside, and answers while the list is still loading.
-            yield* TestClock.adjust("1 millis");
             yield* f.settle;
             expect(list.done()).toBe(false);
             expect(object.done()).toBe(true);
@@ -150,41 +144,29 @@ for (const watch of [false, true])
         })
     );
 
-it.effect("a point demand uses a list that lands within its wait, without fetching its row", () =>
+it.effect("a point demand is answered by a list that has landed, without fetching its row", () =>
     Effect.gen(function* () {
         const f = yield* fixture({ watch: true });
-        yield* f.holdList;
         const list = yield* f.read(whole);
-        const object = yield* f.read(point("t1"));
-        yield* TestClock.adjust("200 millis");
         yield* f.settle;
-        expect([list.done(), object.done()]).toEqual([false, false]);
-        yield* f.releaseList;
+        expect(list.done()).toBe(true);
+        const object = yield* f.read(point("t2"));
         yield* f.settle;
-        expect([list.done(), object.done()]).toEqual([true, true]);
-        // Long after, its row was still never fetched on its own.
-        yield* TestClock.adjust("10 seconds");
-        yield* f.settle;
-        expect(f.pointLoads()).toBe(0);
-        // Nor is an object asked for once the list is in.
-        const later = yield* f.read(point("t2"));
-        yield* f.settle;
-        expect(later.done()).toBe(true);
+        expect(object.done()).toBe(true);
         expect(f.pointLoads()).toBe(0);
     })
 );
 
-it.effect("a point fetch that fails is still answered by the list it ran alongside", () =>
+it.effect("a point fetch that fails is still answered by a list of its type that lands", () =>
     Effect.gen(function* () {
         const f = yield* fixture({ watch: true });
         yield* f.holdList;
         f.failPointLoads(true);
         const list = yield* f.read(whole);
         const object = yield* f.read(point("t1"));
-        yield* TestClock.adjust("300 millis");
         yield* f.settle;
-        // Its own fetch failed; the list can still prove it.
-        expect(f.pointLoads()).toBe(1);
+        // Its own fetch failed (and was retried); the list can still prove it.
+        expect(f.pointLoads()).toBeGreaterThanOrEqual(1);
         expect(object.done()).toBe(false);
         yield* f.releaseList;
         yield* f.settle;

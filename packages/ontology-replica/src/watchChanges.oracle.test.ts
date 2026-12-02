@@ -251,7 +251,7 @@ const run = (
                 objectCacheGc: false,
                 outbox: { failureStrategy: "discard-all", retryDelayMs: 0 },
                 // No headroom: with two rows in the source, any would hold them both.
-                demand: { windowHeadroom: 0 },
+                windowHeadroom: 0,
                 connection,
             });
             const subset = { objectType: "Item", query: demanded };
