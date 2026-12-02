@@ -229,7 +229,9 @@ const phase = async <A>(label: string, run: () => Promise<A>) => {
     probe.reset();
     Object.assign(counters, { loads: 0, loadedRows: 0 });
     recorder.mark(`${label}.start`);
+    const startedAt = performance.now();
     const { value, ms } = await time(run);
+    const finishedAt = performance.now();
     recorder.mark(`${label}.end`);
     const readySpans = recorder.snapshot();
     const readyStalls = probe.summary();
@@ -260,6 +262,8 @@ const phase = async <A>(label: string, run: () => Promise<A>) => {
     platform.printStatements(label);
     report[label] = {
         ms,
+        // In `performance.now()` ms, with `endedAt` below, to cut a `--cpu-prof` profile to a phase.
+        window: [startedAt, finishedAt],
         idleMs: ms + settledAfter,
         stalls: readyStalls,
         stallsUntilIdle: probe.summary(),
@@ -385,11 +389,12 @@ await phase("resolve parameters (second object)", () =>
 console.log(`\nstatus row changes seen: ${statusChanges}`);
 if (storage === "sqlite") console.log(`SQLite files: ${JSON.stringify(platform.summary())}`);
 report.statusChanges = statusChanges;
+await Effect.runPromise(Scope.close(scope, Exit.void));
+probe.stop();
+platform.cleanup();
+report.endedAt = performance.now();
 if (args.json) {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(args.json, JSON.stringify(report, null, 2));
 }
 if (args.trace) recorder.writeTrace(args.trace);
-await Effect.runPromise(Scope.close(scope, Exit.void));
-probe.stop();
-platform.cleanup();

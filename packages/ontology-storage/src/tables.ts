@@ -599,6 +599,21 @@ function transaction(
         yield* raw.put({ table: table.name, key: code, data });
         return true;
     });
+    /** A row as a driver with native indexes stores it: its data and each index's values. */
+    const nativeRow = <A>(table: Table<A>, plan: PreparedWrite<A>, entries: readonly Entry[]): StoredRow => ({
+        table: table.name,
+        key: plan.code,
+        data: plan.data,
+        indexValues: Object.fromEntries([
+            ...entries.filter((entry) => !entry.multiEntry).map((entry) => [entry.index, entry.value]),
+            ...plan.indexes
+                .filter((index) => index.multiEntry)
+                .map((index) => [
+                    index.name,
+                    entries.filter((entry) => entry.index === index.name).map((entry) => entry.value),
+                ]),
+        ]),
+    });
     const writeRow = Effect.fnUntraced(function* <A>(
         table: Table<A>,
         key: Key,
@@ -628,22 +643,7 @@ function transaction(
         const preparedEntries = yield* prepareEntries(table, plan, previous, !!nativeInsert, !!nativeNew);
         const { entries } = preparedEntries;
         if (raw.nativeIndexes) {
-            const row: StoredRow = {
-                table: table.name,
-                key: code,
-                data,
-                indexValues: Object.fromEntries([
-                    ...entries
-                        .filter((entry) => !entry.multiEntry)
-                        .map((entry) => [entry.index, entry.value]),
-                    ...indexes
-                        .filter((index) => index.multiEntry)
-                        .map((index) => [
-                            index.name,
-                            entries.filter((entry) => entry.index === index.name).map((entry) => entry.value),
-                        ]),
-                ]),
-            };
+            const row = nativeRow(table, plan, entries);
             if (insertOnly && raw.insert) return yield* raw.insert(row);
             if (nativeNew && raw.insert) {
                 if (yield* raw.insert(row)) return true;
@@ -655,6 +655,50 @@ function transaction(
             return true;
         }
         return yield* writePortable(table, plan, !!previous, preparedEntries);
+    });
+    // A batch a driver can write in one native request (`putMany`, with `owners` for its unique
+    // probes): distinct keys whose unique values are each claimed once in the batch and owned in
+    // storage by nobody but the row claiming them. Native indexes hold no separate entries, so
+    // the rows being replaced need not be read. Returns undefined for anything else (a duplicate
+    // claim, a value another row owns, a row that fails preparation); the sequential path then
+    // writes row by row and reports the exact failure.
+    const nativeBatch = Effect.fnUntraced(function* <A>(table: Table<A>, plans: readonly PreparedWrite<A>[]) {
+        const claims = new Map<string, Map<string, string>>();
+        for (const plan of plans)
+            for (const [i, index] of plan.indexes.entries()) {
+                if (!index.unique) continue;
+                let claimed = claims.get(index.name);
+                if (!claimed) claims.set(index.name, (claimed = new Map()));
+                for (const code of plan.codes[i]!) {
+                    const owner = claimed.get(code);
+                    if (owner !== undefined && owner !== plan.code) return undefined;
+                    claimed.set(code, plan.code);
+                }
+            }
+        for (const [index, claimed] of claims) {
+            const owners = yield* raw.owners!(table.name, index, [...claimed.keys()]);
+            if (owners.some((entry) => claimed.get(entry.value) !== entry.key)) return undefined;
+        }
+        const rows: StoredRow[] = [];
+        for (let offset = 0; offset < plans.length; offset += 128) {
+            const end = Math.min(offset + 128, plans.length);
+            const page = yield* Effect.exit(
+                preparation(() => {
+                    for (let i = offset; i < end; i++) {
+                        const plan = plans[i]!;
+                        rows.push(
+                            nativeRow(table, plan, prepareValidatedEntries(table, plan, undefined).entries)
+                        );
+                    }
+                })
+            );
+            if (Exit.isFailure(page)) {
+                if (Cause.hasInterrupts(page.cause)) return yield* Effect.failCause(page.cause);
+                return undefined;
+            }
+            if (end < plans.length) yield* Effect.yieldNow;
+        }
+        return rows;
     });
     const independentUniqueBatch = Effect.fnUntraced(function* <A>(
         table: Table<A>,
@@ -801,8 +845,24 @@ function transaction(
                         "Tables.putMany.prepare",
                         prepareBatch(table, rows)
                     );
-                    const independentKeys =
-                        !raw.nativeIndexes && new Set(plans.map((plan) => plan.code)).size === plans.length;
+                    const distinctKeys = new Set(plans.map((plan) => plan.code)).size === plans.length;
+                    // One native request for the whole batch, where the driver offers it.
+                    const batch =
+                        distinctKeys &&
+                        raw.nativeIndexes &&
+                        raw.nativeUnique === false &&
+                        raw.putMany &&
+                        raw.owners
+                            ? yield* bulkSpan(diagnostic, "Tables.putMany.proof", nativeBatch(table, plans))
+                            : undefined;
+                    if (batch) {
+                        yield* bulkAttributes(diagnostic, {
+                            indexes: plans[0]?.indexes.length ?? 0,
+                            state: "native-batch",
+                        });
+                        return yield* bulkSpan(diagnostic, "Tables.putMany.write", raw.putMany!(batch));
+                    }
+                    const independentKeys = !raw.nativeIndexes && distinctKeys;
                     const unique = plans[0]?.indexes.some((index) => index.unique);
                     const prepared =
                         independentKeys && unique

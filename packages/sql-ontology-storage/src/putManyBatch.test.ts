@@ -1,0 +1,136 @@
+import { DatabaseSync } from "node:sqlite";
+import { Table, eq, field, contains } from "@party-stack/ontology-storage/tables";
+import { Effect, Exit } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqlClient from "effect/sql/SqlClient";
+import { expect, test } from "vitest";
+import * as SQLite from "./sqlite.js";
+import { make } from "./tables.js";
+
+interface Task {
+    id: string;
+    email: string;
+    title: string;
+    tags: string[];
+}
+/** SQLite tables over a client that records each statement, as a native bridge would see them. */
+const fixture = Effect.gen(function* () {
+    const database = new DatabaseSync(":memory:");
+    const statements: string[] = [];
+    const sql = yield* SQLite.makeClient({
+        exec: (query) => database.exec(query),
+        prepare: (query) => {
+            statements.push(query);
+            const statement = database.prepare(query);
+            return {
+                all: (...values) => statement.all(...(values as never[])),
+                run: (...values) => statement.run(...(values as never[])),
+            };
+        },
+        transactionAsync: async (body) => {
+            database.exec("BEGIN IMMEDIATE");
+            try {
+                const value = await body();
+                database.exec("COMMIT");
+                return value;
+            } catch (error) {
+                database.exec("ROLLBACK");
+                throw error;
+            }
+        },
+    }).pipe(Effect.provide(Reactivity.layer));
+    const tables = yield* make().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    const tasks = Table.make<Task>({ name: "Task" });
+    yield* tables.ensureIndex(tasks, { name: "primaryKey", field: field("id"), unique: true });
+    yield* tables.ensureIndex(tasks, { name: "email", field: field("email"), unique: true });
+    yield* tables.ensureIndex(tasks, { name: "title", field: field("title") });
+    yield* tables.ensureIndex(tasks, { name: "tags", field: field("tags"), multiEntry: true });
+    const task = (n: number, overrides: Partial<Task> = {}): { key: string; value: Task } => ({
+        key: `t${n}`,
+        value: {
+            id: `t${n}`,
+            email: `t${n}@example.test`,
+            title: `Title ${n % 7}`,
+            tags: [`tag${n % 3}`, "all"],
+            ...overrides,
+        },
+    });
+    const count = (pattern: RegExp) => statements.filter((statement) => pattern.test(statement)).length;
+    return { tables, tasks, task, statements, count };
+});
+
+test("SQLite writes a batch in a few statements and keeps every index queryable", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const { tables, tasks, task, statements, count } = yield* fixture;
+            const rows = Array.from({ length: 450 }, (_, n) => task(n));
+            statements.length = 0;
+            yield* tables.putMany(tasks, rows);
+            // 450 rows, 24 to an insert, and each unique index's owners 96 values to a query:
+            // 29 statements where writing row by row takes more than a thousand.
+            expect(count(/^INSERT INTO/)).toBe(19);
+            expect(count(/ IN \(/)).toBe(10);
+            expect(statements.length).toBeLessThan(40);
+            expect(yield* tables.getMany(tasks, ["t0", "t449"])).toEqual([rows[0], rows[449]]);
+            expect(yield* tables.query(tasks, { where: eq(field("email"), "t17@example.test") })).toEqual([
+                rows[17],
+            ]);
+            expect((yield* tables.query(tasks, { where: eq(field("title"), "Title 3") })).length).toBe(64);
+            expect((yield* tables.query(tasks, { where: contains(field("tags"), "tag1") })).length).toBe(150);
+            // Rewriting the same rows, each keeping its own unique values, is still one batch,
+            // and changed index values replace the old ones.
+            statements.length = 0;
+            yield* tables.putMany(
+                tasks,
+                rows.map((row) => ({
+                    key: row.key,
+                    value: { ...row.value, title: "Renamed", tags: ["all"] },
+                }))
+            );
+            expect(count(/^INSERT INTO/)).toBe(19);
+            expect((yield* tables.query(tasks, { where: eq(field("title"), "Renamed") })).length).toBe(450);
+            expect((yield* tables.query(tasks, { where: contains(field("tags"), "tag1") })).length).toBe(0);
+            expect((yield* tables.storedBytes([tasks]))[tasks.name]).toBeGreaterThan(450 * 50);
+        })
+    );
+});
+
+test("a batch that would break a unique index fails as writing its rows one by one does", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const { tables, tasks, task } = yield* fixture;
+            yield* tables.putMany(tasks, [task(1), task(2), task(3)]);
+            const stored = yield* tables.query(tasks);
+            const conflict = (rows: readonly { key: string; value: Task }[]) =>
+                Effect.gen(function* () {
+                    const exit = yield* Effect.exit(tables.putMany(tasks, rows));
+                    expect(Exit.isFailure(exit)).toBe(true);
+                    const failure = yield* Effect.flip(tables.putMany(tasks, rows));
+                    expect(failure.reason).toMatchObject({ _tag: "UniqueConstraint", index: "email" });
+                    // The failed batch wrote nothing in its own transaction.
+                    expect(yield* tables.query(tasks)).toEqual(stored);
+                });
+            // A value another stored row owns.
+            yield* conflict([task(4), task(5, { email: "t2@example.test" })]);
+            // The same value claimed twice within the batch.
+            yield* conflict([
+                task(4, { email: "same@example.test" }),
+                task(5, { email: "same@example.test" }),
+            ]);
+            // A stored row may take a new value while another row in the batch takes its old one
+            // only in the order sequential writes allow: here t9 is written before t1 frees it.
+            yield* conflict([
+                task(9, { email: "t1@example.test" }),
+                task(1, { email: "moved@example.test" }),
+            ]);
+            // In the other order it succeeds, as it does row by row.
+            yield* tables.putMany(tasks, [
+                task(1, { email: "moved@example.test" }),
+                task(9, { email: "t1@example.test" }),
+            ]);
+            expect(yield* tables.query(tasks, { where: eq(field("email"), "t1@example.test") })).toEqual([
+                task(9, { email: "t1@example.test" }),
+            ]);
+        })
+    );
+});

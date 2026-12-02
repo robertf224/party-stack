@@ -178,10 +178,33 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         return undefined;
                     }
                 };
+                // What the collection holds for each key. A row is fingerprinted only when a
+                // later batch offers a different object for its key, so a first load, which
+                // has nothing to compare with, encodes no row and keeps no encoded copy.
+                interface Installed {
+                    readonly value: A;
+                    fingerprint?: string | undefined;
+                    fingerprinted?: boolean;
+                }
+                const sameAsInstalled = (
+                    previous: Installed,
+                    value: A,
+                    encoded: () => string | undefined
+                ) => {
+                    // The same object is the same row; nothing mutates a published row.
+                    if (previous.value === value) return true;
+                    const next = encoded();
+                    if (next === undefined) return false;
+                    if (!previous.fingerprinted) {
+                        previous.fingerprint = fingerprint(previous.value);
+                        previous.fingerprinted = true;
+                    }
+                    return previous.fingerprint === next;
+                };
                 // Reload keeps the previous rows. Reconcile against those keys
                 // rather than inserting them a second time in the new sync run.
-                const installed = new Map<Key, string | undefined>(
-                    [...collection.entries()].map(([key, value]) => [key, fingerprint(value)])
+                const installed = new Map<Key, Installed>(
+                    [...collection.entries()].map(([key, value]) => [key, { value }])
                 );
                 const dirtyKeys = new Set<Key>();
                 let reconcileInstalled = installed.size > 0;
@@ -204,10 +227,21 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                               rows.has(key) ? [[key, rows.get(key)!] as const] : []
                           )
                         : [...rows];
-                    const updates = candidates.filter(([key, value]) => {
-                        const encoded = fingerprint(value);
-                        return encoded === undefined || installed.get(key) !== encoded;
-                    });
+                    // Each update with the fingerprint its comparison took, if it took one.
+                    const updates: Array<readonly [Key, A, Installed]> = [];
+                    for (const [key, value] of candidates) {
+                        const previous = installed.get(key);
+                        const next: Installed = { value };
+                        if (
+                            previous &&
+                            sameAsInstalled(previous, value, () => {
+                                next.fingerprinted = true;
+                                return (next.fingerprint = fingerprint(value));
+                            })
+                        )
+                            continue;
+                        updates.push([key, value, next]);
+                    }
                     // A reload can receive its demanded subsets independently.
                     // Keep the old rows until every active subset has a first batch.
                     if (observing && [...demands.values()].some((demand) => !demand.received)) {
@@ -225,7 +259,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     const receipt = commit();
                     await whenSyncAccepted(receipt);
                     for (const key of stale) installed.delete(key);
-                    for (const [key, value] of updates) installed.set(key, fingerprint(value));
+                    for (const [key, , next] of updates) installed.set(key, next);
                 };
                 const load = () => {
                     const work = async () => {

@@ -27,6 +27,9 @@ import {
 } from "./compiler.js";
 import * as Postgres from "./postgres.js";
 
+/** Bound parameters in one batched statement. Some hosted SQLite engines allow a hundred. */
+const BATCH_PARAMETERS = 96;
+
 /** SQLite and PostgreSQL, through any Effect SqlClient driver for those dialects.
  * PostgreSQL transaction callbacks must be replay-safe: serialization/deadlock
  * aborts retry the entire callback, with external IO staged before the boundary. */
@@ -251,6 +254,16 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                             );
                         return sql.and(parts);
                     };
+                    // A row's index values, as the `projection` column stores them.
+                    const projection = (row: StoredRow) =>
+                        JSON.stringify(
+                            Object.fromEntries(
+                                Object.entries(row.indexValues ?? {}).map(([name, value]) => [
+                                    projectionKey(name),
+                                    value,
+                                ])
+                            )
+                        );
                     const raw: DriverTransaction = {
                         nativeIndexes: true,
                         nativeUnique: dialect !== "sqlite",
@@ -259,7 +272,7 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                 coordinate(
                                     coordination?.point(row.table, row.key, true),
                                     run(
-                                        sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${JSON.stringify(Object.fromEntries(Object.entries(row.indexValues ?? {}).map(([name, value]) => [projectionKey(name), value])))}) ON CONFLICT DO NOTHING RETURNING row_key`
+                                        sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${projection(row)}) ON CONFLICT DO NOTHING RETURNING row_key`
                                     ).pipe(Effect.map((result) => result.length > 0))
                                 )
                             ),
@@ -413,12 +426,12 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                             ? "sum(octet_length(data))"
                                             : "sum(length(CAST(data AS BLOB)))"
                                     );
-                                    for (let offset = 0; offset < tables.length; offset += 400)
+                                    for (let offset = 0; offset < tables.length; offset += BATCH_PARAMETERS)
                                         for (const row of yield* run(
                                             sql<{
                                                 table_name: string;
                                                 bytes: number | string | null;
-                                            }>`SELECT table_name, ${bytes} AS bytes FROM ${sql(rows)} WHERE table_name IN ${sql.in(tables.slice(offset, offset + 400))} GROUP BY table_name`
+                                            }>`SELECT table_name, ${bytes} AS bytes FROM ${sql(rows)} WHERE table_name IN ${sql.in(tables.slice(offset, offset + BATCH_PARAMETERS))} GROUP BY table_name`
                                         ))
                                             result[row.table_name] = Number(row.bytes ?? 0);
                                     return result;
@@ -472,12 +485,63 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                     )
                                 );
                             }),
+                        // SQLite writes a batch in a few statements and reads its unique owners in
+                        // one: each statement is a native call on mobile, and is prepared on its
+                        // own. PostgreSQL keeps per-row writes under its coordination locks, and
+                        // its native indexes enforce uniqueness themselves.
+                        ...(dialect === "sqlite"
+                            ? {
+                                  putMany: (batch: readonly StoredRow[]) =>
+                                      write(
+                                          Effect.gen(function* () {
+                                              // Four parameters a row.
+                                              const size = Math.floor(BATCH_PARAMETERS / 4);
+                                              for (let offset = 0; offset < batch.length; offset += size)
+                                                  yield* run(
+                                                      sql`INSERT INTO ${sql(rows)} ${sql.insert(
+                                                          batch.slice(offset, offset + size).map((row) => ({
+                                                              table_name: row.table,
+                                                              row_key: row.key,
+                                                              data: row.data,
+                                                              projection: projection(row),
+                                                          }))
+                                                      )} ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
+                                                  );
+                                          })
+                                      ),
+                                  owners: (table: string, index: string, values: readonly string[]) =>
+                                      check(
+                                          Effect.gen(function* () {
+                                              const expr = sql.literal(indexExpression(dialect, index));
+                                              const found: Entry[] = [];
+                                              for (
+                                                  let offset = 0;
+                                                  offset < values.length;
+                                                  offset += BATCH_PARAMETERS
+                                              )
+                                                  for (const entry of yield* run(
+                                                      sql<{
+                                                          value_key: string;
+                                                          row_key: string;
+                                                      }>`SELECT ${expr} AS value_key,row_key FROM ${sql(rows)} WHERE ${sql.literal(`table_name=${literal(dialect, table)}`)} AND ${expr} IS NOT NULL AND ${expr} IN ${sql.in(values.slice(offset, offset + BATCH_PARAMETERS))}`
+                                                  ))
+                                                      found.push({
+                                                          table,
+                                                          index,
+                                                          value: entry.value_key,
+                                                          key: entry.row_key,
+                                                      });
+                                              return found;
+                                          })
+                                      ),
+                              }
+                            : {}),
                         put: (row) =>
                             write(
                                 coordinate(
                                     coordination?.point(row.table, row.key, true),
                                     run(
-                                        sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${JSON.stringify(Object.fromEntries(Object.entries(row.indexValues ?? {}).map(([name, value]) => [projectionKey(name), value])))}) ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
+                                        sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${projection(row)}) ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
                                     ).pipe(Effect.asVoid)
                                 )
                             ),
