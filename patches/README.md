@@ -36,7 +36,9 @@ Explicitly approved on November 9, 2026. Adds the optional adapter declaration
 `sync.supportsOrderedWindow(options)` for exact finite prefixes under the full
 ordering. Party Stack derives its declaration from typed ontology metadata:
 filters and ordering must push down exactly, comparisons must match, and the
-ordering must end in the non-null primary key.
+collection's non-null primary key ends the ordering. An admitted window's
+comparator breaks ties by key (`compareKeys`), as DB's own top-k results do, so
+the ordering need not state the key (added December 1, 2026).
 
 Admitted direct queries use the existing bounded-prefix acquisition and repair
 paths, compare the complete ordering, and skip the leading-field tie request.

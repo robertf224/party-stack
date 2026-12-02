@@ -291,13 +291,23 @@ export function analyzeOntologySubset(subset: LoadSubsetOptions, ir?: OntologyIR
             nulls: compare.nulls,
         });
     }
+    // The primary key ends every order, ascending, as TanStack breaks ties by key in its
+    // results and in an exact window's comparator. An app need not state it.
+    const primaryKey = objects.get(objectType ?? "")?.primaryKey;
+    const keyType = objects.get(objectType ?? "")?.properties.find((prop) => prop.name === primaryKey)?.type;
+    const keyValue = primaryKey ? resolve(keyType, []) : undefined;
+    const keyed = (subset.orderBy ?? []).some(
+        (order) =>
+            order.expression.type === "ref" &&
+            IR.getPropRefPropertyPath(order.expression).length === 1 &&
+            IR.getPropRefPropertyPath(order.expression)[0] === primaryKey
+    );
+    if (ordered && orderBy.length && primaryKey && keyValue && !keyed)
+        orderBy.push({ expression: field(primaryKey), direction: "asc", nulls: "first" });
     const bounded = filter.exact && ordered && !cursor;
     const limit = bounded && subset.limit !== undefined ? subset.limit + (subset.offset ?? 0) : undefined;
-    const finalOrder = subset.orderBy?.at(-1)?.expression;
-    const finalPath = finalOrder?.type === "ref" ? IR.getPropRefPropertyPath(finalOrder) : [];
-    const finalValue = finalOrder && value(finalOrder);
     // A finite prefix is independently complete only when the full comparison
-    // has known domains and a unique final key. This is schema evidence, never
+    // has known domains and ends in the unique key. This is schema evidence, never
     // an inference from whichever rows happen to be cached.
     const orderedWindowExact =
         bounded &&
@@ -310,11 +320,9 @@ export function analyzeOntologySubset(subset: LoadSubsetOptions, ir?: OntologyIR
         limit >= 0 &&
         Number.isSafeInteger(subset.offset ?? 0) &&
         (subset.offset ?? 0) >= 0 &&
-        finalPath.length === 1 &&
-        finalPath[0] === objects.get(objectType ?? "")?.primaryKey &&
-        !!finalValue &&
-        !finalValue.optional &&
-        (finalValue.family === "string" || finalValue.family === "number");
+        !!keyValue &&
+        !keyValue.optional &&
+        (keyValue.family === "string" || keyValue.family === "number");
     const subsetIR: Subset = {
         where: predicate(combine("and", [filter.yes, cursor?.yes ?? true])),
         ...(ordered && orderBy.length ? { orderBy } : {}),

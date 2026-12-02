@@ -808,8 +808,12 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
             getKey: options.getKey,
             primaryKey: options.replica.ir.objectTypes.find((type) => type.name === options.objectType)
                 ?.primaryKey,
-            supportsOrderedWindow: (subset) =>
-                analyzeOntologySubset(subset, options.replica.ir, options.objectType).orderedWindowExact,
+            supportsOrderedWindow: (subset) => {
+                const analysis = analyzeOntologySubset(subset, options.replica.ir, options.objectType);
+                if (!analysis.orderedWindowExact && subset.limit !== undefined)
+                    warnUnboundedList(options.objectType, analysis);
+                return analysis.orderedWindowExact;
+            },
             covers: (requested, held) =>
                 coversSubset(
                     {
@@ -889,3 +893,26 @@ export const makeReplicatedCollection = Effect.fn("Ontology.replicatedCollection
 >(options: Parameters<typeof replicatedCollectionOptions<A>>[0], client?: DbClient) {
     return yield* scopedCollection(yield* replicatedCollectionOptions(options), client);
 });
+
+const warnedUnboundedLists = new Set<string>();
+/** In development, says once per object type and reason why a limited list loads every row its
+ * filter matches instead of only its window. */
+function warnUnboundedList(
+    objectType: string,
+    analysis: { readonly filterExact: boolean; readonly orderExact: boolean }
+) {
+    if (
+        (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV ===
+        "production"
+    )
+        return;
+    const reason = !analysis.filterExact
+        ? "its filter has a condition storage cannot evaluate exactly"
+        : !analysis.orderExact
+          ? "its order compares strings by locale or a custom comparator, or sorts by a value that is not a stored scalar (use lexical string sorting)"
+          : "its order or window cannot be compared exactly";
+    const key = `${objectType}: ${reason}`;
+    if (warnedUnboundedLists.has(key)) return;
+    warnedUnboundedLists.add(key);
+    console.warn(`A limited list of ${objectType} loads every matching row, because ${reason}.`);
+}
