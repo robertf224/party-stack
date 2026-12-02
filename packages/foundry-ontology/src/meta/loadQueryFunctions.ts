@@ -17,11 +17,22 @@ export async function listQueryFunctionTypes(opts: { client: OntologyClient }): 
     );
 }
 
+/** The named query function types that exist: a name Foundry does not know (`QueryNotFound`) finds
+ * nothing, as a lookup of a missing object or action type does. */
 export async function getQueryFunctionTypes(
     opts: { client: OntologyClient },
     names: string[]
 ): Promise<QueryTypeV2[]> {
     const uniqueNames = Array.from(new Set(names));
     if (uniqueNames.length === 0) return [];
-    return Promise.all(uniqueNames.map((name) => QueryTypes.get(opts.client, opts.client.ontologyRid, name)));
+    const found = await Promise.all(
+        uniqueNames.map((name) =>
+            QueryTypes.get(opts.client, opts.client.ontologyRid, name).catch((cause: unknown) => {
+                if ((cause as { errorName?: unknown } | undefined)?.errorName === "QueryNotFound")
+                    return undefined;
+                throw cause;
+            })
+        )
+    );
+    return found.filter((type): type is QueryTypeV2 => type !== undefined);
 }

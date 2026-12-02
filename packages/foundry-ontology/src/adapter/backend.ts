@@ -5,9 +5,11 @@ import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { fieldValues } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
-import { classifyFoundryFailure } from "./foundryErrors.js";
+import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjects } from "./foundryObjectSearch.js";
-import { analyzeSubsetFilter, arrayProperties, subsetFilter } from "./subsetFilter.js";
+import { loadWindow, planWindow } from "./orderedWindow.js";
+import { analyzeSubsetFilter, arrayProperties, nullFreeProperties, subsetFilter } from "./subsetFilter.js";
+import type { WindowResult, WindowSearch } from "./orderedWindow.js";
 import type { Actions } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { ObjectSetSubscriptionMessage, WatcherError } from "@party-stack/foundry-object-set-watcher";
@@ -296,23 +298,90 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const keys = candidates?.every(Schema.is(KeySchema))
                 ? (candidates as readonly (string | number)[])
                 : undefined;
-            const plan = analyzeSubsetFilter(predicate, arrayProperties(options.ir, definition));
+            const arrays = arrayProperties(options.ir, definition);
+            const nullFree = nullFreeProperties(options.ir, definition);
+            const plan = analyzeSubsetFilter(predicate, arrays, nullFree);
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
                 : plan.query;
-            const values = yield* Effect.tryPromise({
-                try: (signal) =>
-                    searchFoundryObjects(
-                        options.client,
-                        subset.objectType,
-                        definition.properties.map((property) => property.name),
-                        {
-                            signal,
-                            where: pushed,
-                        },
-                        (value) => options.decodeObject(subset.objectType, value)
-                    ),
-                catch: unavailable,
+            const properties = definition.properties.map((property) => property.name);
+            const decode = (value: Record<string, unknown>) => options.decodeObject(subset.objectType, value);
+            // An ordered, limited subset is loaded as only its window (see `orderedWindow.ts`).
+            // A lookup by key is already bounded by its keys.
+            const window = keys ? "keys" : planWindow(options.ir, definition, subset.query);
+            let windowRows: readonly Record<string, unknown>[] | undefined;
+            let scannedThrough: WindowResult["scannedThrough"];
+            let windowOutcome: string = typeof window === "string" ? window : "bounded";
+            let requests = 0;
+            if (typeof window !== "string") {
+                const result = yield* Effect.tryPromise({
+                    try: async (
+                        signal
+                    ): Promise<WindowResult | { declined: "unsortable"; requests: number }> => {
+                        const search: WindowSearch = (request) =>
+                            searchFoundryObjects(
+                                options.client,
+                                subset.objectType,
+                                properties,
+                                {
+                                    signal,
+                                    where: request.where,
+                                    orderBy: request.orderBy,
+                                    limit: request.limit,
+                                },
+                                decode
+                            );
+                        try {
+                            return await loadWindow(
+                                window,
+                                definition,
+                                predicate,
+                                { arrays, nullFree },
+                                search
+                            );
+                        } catch (cause) {
+                            if (foundryErrorName(cause) !== "PropertiesNotSortable") throw cause;
+                            return { declined: "unsortable", requests: 1 };
+                        }
+                    },
+                    catch: unavailable,
+                });
+                requests = result.requests;
+                if ("rows" in result) {
+                    windowRows = result.rows;
+                    scannedThrough = result.scannedThrough;
+                    if (scannedThrough) windowOutcome = "looser";
+                } else {
+                    windowOutcome = result.declined;
+                    // Foundry indexes some properties without sorting: the app should not order
+                    // a limited list by one. It is loaded in full, as any order Foundry cannot serve.
+                    if (result.declined === "unsortable")
+                        yield* Effect.logWarning(
+                            `Foundry cannot sort ${subset.objectType} by the order this list asks for, so every row its filter matches is loaded.`
+                        );
+                }
+            }
+            const bounded = typeof window !== "string" && windowRows !== undefined ? window : undefined;
+            const values =
+                windowRows ??
+                (yield* Effect.tryPromise({
+                    try: (signal) =>
+                        searchFoundryObjects(
+                            options.client,
+                            subset.objectType,
+                            properties,
+                            {
+                                signal,
+                                where: pushed,
+                            },
+                            decode
+                        ),
+                    catch: unavailable,
+                }));
+            yield* Effect.annotateCurrentSpan({
+                window: windowOutcome,
+                requests: requests + (windowRows ? 0 : 1),
+                rows: values.length,
             });
             const rows = yield* Effect.forEach(values, (value) =>
                 Schema.decodeUnknownEffect(KeySchema)(value[definition.primaryKey]).pipe(
@@ -321,7 +390,17 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 )
             );
             return {
-                fulfilledSubset: objectSubset(subset.objectType, { where: subset.query?.where }),
+                // The window is the request itself, as a leading prefix from its cursor: its own
+                // filter, order and cursor, so that compiling it again gives the subset asked for.
+                fulfilledSubset: bounded
+                    ? {
+                          ...request,
+                          page: {
+                              limit: bounded.limit,
+                              ...(request.page?.after ? { after: request.page.after } : {}),
+                          },
+                      }
+                    : objectSubset(subset.objectType, { where: predicate }),
                 fetchedRows: values.length,
                 pushdown: {
                     source: "Foundry",
@@ -330,13 +409,14 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         execution:
                             predicate.execution === "adapter" ? ("engine" as const) : predicate.execution,
                     })),
-                    sorting: subset.query?.orderBy?.length ? "engine" : "none",
-                    pagination:
-                        subset.query?.limit !== undefined ||
-                        subset.query?.offset !== undefined ||
-                        subset.query?.after
-                            ? "engine"
-                            : "none",
+                    sorting: subset.query?.orderBy?.length ? (bounded ? "source" : "engine") : "none",
+                    pagination: bounded
+                        ? "source"
+                        : subset.query?.limit !== undefined ||
+                            subset.query?.offset !== undefined ||
+                            subset.query?.after
+                          ? "engine"
+                          : "none",
                     rechecksFilter: Boolean(predicate),
                     native: {
                         language: "json",
@@ -345,6 +425,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 } satisfies SourceQueryPlan,
                 rows,
                 complete: true,
+                ...(scannedThrough ? { scannedThrough } : {}),
             };
         }),
         applyAction: Effect.fn("Foundry.applyAction")(function* (invocation: ActionRequest) {
@@ -416,7 +497,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             )!;
                             const filter = subsetFilter(
                                 subset.query?.where,
-                                arrayProperties(options.ir, definition)
+                                arrayProperties(options.ir, definition),
+                                nullFreeProperties(options.ir, definition)
                             );
                             return yield* acquireWatch(
                                 watcher.subscribe(

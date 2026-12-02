@@ -1,9 +1,9 @@
 {
-    "name": "@party-stack/patches",
-    "version": "0.2.0",
+    "name": "@party-stack/dependency-patches",
+    "version": "0.2.1",
     "description": "Party Stack's portable pnpm fixes for TanStack DB and Expo workers",
     "bin": {
-        "patches": "./lib/cli.js"
+        "dependency-patches": "./lib/cli.js"
     },
     "files": [
         "lib",

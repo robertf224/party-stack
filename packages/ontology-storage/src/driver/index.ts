@@ -81,10 +81,30 @@ export interface DriverTransaction {
         table: string,
         options: { readonly after?: string; readonly limit?: number }
     ) => Effect.Effect<readonly string[], OntologyStorageError>;
+    /** Total UTF-8 bytes of the stored `data` of each named table's rows, keyed by table name; a
+     * table without rows may be omitted. A statistic, not a transactional read: it needs no
+     * coordination. Optional: without it, the shared boundary reads each table's stored rows and
+     * sizes them, still without decoding. A driver computes it where the data lives. */
+    readonly dataBytes?: (
+        tables: readonly string[]
+    ) => Effect.Effect<Readonly<Record<string, number>>, OntologyStorageError>;
     readonly rows: (table: string) => Effect.Effect<readonly StoredRow[], OntologyStorageError>;
     /** Bounded batches/iteration within the active transaction; do not buffer the whole table. */
     readonly scanRows: (table: string) => Stream.Stream<StoredRow, OntologyStorageError>;
     readonly put: (row: StoredRow) => Effect.Effect<void, OntologyStorageError>;
+    /** Write several rows with distinct keys in as few native requests as the driver can, each
+     * replacing any row with its key as `put` does. Optional, and used only together with
+     * `owners` by drivers whose native indexes do not enforce `unique` themselves
+     * (`nativeIndexes` with `nativeUnique: false`): the shared boundary proves the batch's unique
+     * values free first. A driver whose every statement crosses a native bridge implements both. */
+    readonly putMany?: (rows: readonly StoredRow[]) => Effect.Effect<void, OntologyStorageError>;
+    /** Every entry of `index` holding one of `values`: which rows own those values now. One
+     * request for a whole batch's unique probes, where `entries` takes one per value. */
+    readonly owners?: (
+        table: string,
+        index: string,
+        values: readonly string[]
+    ) => Effect.Effect<readonly Entry[], OntologyStorageError>;
     /** Portable index mutation after shared validation. All requests belong to
      * the current transaction; resolve only after row and index writes finish.
      */

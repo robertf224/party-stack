@@ -103,6 +103,29 @@ const attempt = <A>(work: () => A) =>
         catch: (cause) => (cause instanceof SetupError ? cause : new SetupError({ message: String(cause) })),
     });
 
+const configDirectory = (root: string, name: string) => path.join(root, "node_modules/.pnpm-config", name);
+const previousPackages = ["@party-stack/tanstack-db-patches", "@party-stack/patches"];
+
+function coreSelection(
+    options: Options,
+    root: string,
+    configured: Record<string, string>,
+    directory: string
+) {
+    if (options.coreOnly !== undefined || options.group !== "tanstack-db") return options.coreOnly ?? false;
+    // Preserve a workspace that opted into only the core patch, including one with its own React patch.
+    const managed = (target: (typeof groups)["tanstack-db"][number]) => {
+        const previous = configured[`${target.name}@${target.version}`];
+        return (
+            previous !== undefined &&
+            [directory, ...previousPackages.map((name) => configDirectory(root, name))].some(
+                (dir) => path.resolve(root, previous) === path.join(dir, "patches", target.file)
+            )
+        );
+    };
+    return managed(groups["tanstack-db"][0]) && !managed(groups["tanstack-db"][1]);
+}
+
 export function mergePatches(
     root: string,
     existing: Record<string, string>,
@@ -117,15 +140,14 @@ export function mergePatches(
         const key = `${target.name}@${target.version}`;
         const absolute = path.join(directory, "patches", target.file);
         const previous = existing[key];
-        const oldPath = path.join(
-            root,
-            "node_modules/.pnpm-config/@party-stack/tanstack-db-patches/patches",
-            target.file
-        );
         if (
             previous !== undefined &&
             path.resolve(root, previous) !== absolute &&
-            !(group === "tanstack-db" && path.resolve(root, previous) === oldPath)
+            !previousPackages.some(
+                (name) =>
+                    path.resolve(root, previous) ===
+                    path.join(configDirectory(root, name), "patches", target.file)
+            )
         )
             throw new SetupError({
                 message: `${key} already has another patch. Resolve that patchedDependencies entry before running setup; it will not be overwritten.`,
@@ -186,7 +208,7 @@ const ensurePnpm = Effect.fnUntraced(function* (root: string) {
 export interface Options {
     readonly cwd: string;
     readonly packageDir: string;
-    readonly coreOnly: boolean;
+    readonly coreOnly: boolean | undefined;
     readonly group: PatchGroup;
     readonly local: boolean;
 }
@@ -199,7 +221,7 @@ const patchDirectory = (root: string, options: Options) => {
             });
         return options.packageDir;
     }
-    return path.join(root, "node_modules", ".pnpm-config", "@party-stack", "patches");
+    return configDirectory(root, "@party-stack/dependency-patches");
 };
 
 export const check = Effect.fn("PartyStackPatches.check")(function* (options: Options) {
@@ -209,10 +231,9 @@ export const check = Effect.fn("PartyStackPatches.check")(function* (options: Op
     const packageDir = yield* fs.realPath(options.packageDir);
     const directory = yield* attempt(() => patchDirectory(root, { ...options, packageDir }));
     const configured = (yield* configuration(root, "patchedDependencies", Mapping)) ?? {};
-    const desired = yield* attempt(() =>
-        mergePatches(root, configured, directory, options.coreOnly, options.group)
-    );
-    for (const target of selected(options.coreOnly, options.group)) {
+    const coreOnly = coreSelection(options, root, configured, directory);
+    const desired = yield* attempt(() => mergePatches(root, configured, directory, coreOnly, options.group));
+    for (const target of selected(coreOnly, options.group)) {
         const key = `${target.name}@${target.version}`;
         if (!configured[key] || path.resolve(root, configured[key]) !== path.resolve(root, desired[key]!))
             return yield* new SetupError({
@@ -227,7 +248,7 @@ export const check = Effect.fn("PartyStackPatches.check")(function* (options: Op
         root,
         [
             "list",
-            ...selected(options.coreOnly, options.group).map((target) => target.name),
+            ...selected(coreOnly, options.group).map((target) => target.name),
             "--json",
             "--depth",
             "Infinity",
@@ -248,7 +269,7 @@ export const check = Effect.fn("PartyStackPatches.check")(function* (options: Op
     > {
         for (const group of [node.dependencies, node.devDependencies, node.optionalDependencies])
             for (const [name, child] of Object.entries(group ?? {})) {
-                const target = selected(options.coreOnly, options.group).find((item) => item.name === name);
+                const target = selected(coreOnly, options.group).find((item) => item.name === name);
                 if (target && child.path) {
                     const previous = found.get(name) ?? new Set<string>();
                     if (!previous.has(child.path)) {
@@ -281,7 +302,7 @@ export const check = Effect.fn("PartyStackPatches.check")(function* (options: Op
             }
     });
     for (const project of projects) yield* visit(project);
-    for (const target of selected(options.coreOnly, options.group))
+    for (const target of selected(coreOnly, options.group))
         if (!found.has(target.name))
             return yield* new SetupError({
                 message: `${target.name}@${target.version} is not installed in this workspace.`,
@@ -298,9 +319,8 @@ export const setup = Effect.fn("PartyStackPatches.setup")(function* (
     const packageDir = yield* fs.realPath(options.packageDir);
     const directory = yield* attempt(() => patchDirectory(root, { ...options, packageDir }));
     const previous = (yield* configuration(root, "patchedDependencies", Mapping)) ?? {};
-    const merged = yield* attempt(() =>
-        mergePatches(root, previous, directory, options.coreOnly, options.group)
-    );
+    const coreOnly = coreSelection(options, root, previous, directory);
+    const merged = yield* attempt(() => mergePatches(root, previous, directory, coreOnly, options.group));
     // Force object settings into project YAML even when the project previously
     // had only .npmrc. Credentials and unrelated INI settings remain untouched.
     const manifest = path.join(root, "pnpm-workspace.yaml");
@@ -315,7 +335,7 @@ export const setup = Effect.fn("PartyStackPatches.setup")(function* (
         if (!integrity?.startsWith(`${own.version}+`))
             yield* pnpm(root, ["add", "--config", `${own.name}@${own.version}`]);
     }
-    for (const target of selected(options.coreOnly, options.group))
+    for (const target of selected(coreOnly, options.group))
         if (!(yield* fs.exists(path.join(directory, "patches", target.file))))
             return yield* new SetupError({ message: `Package patch file ${target.file} is unavailable.` });
     yield* pnpm(root, [
@@ -326,6 +346,30 @@ export const setup = Effect.fn("PartyStackPatches.setup")(function* (
         "patchedDependencies",
         JSON.stringify(merged),
     ]);
+    // A different group or a custom mapping may still use the old config dependency.
+    const obsolete = previousPackages.filter((name) => {
+        const dir = configDirectory(root, name);
+        return (
+            Object.values(previous).some((value) => within(dir, path.resolve(root, value))) &&
+            !Object.values(merged).some((value) => within(dir, path.resolve(root, value)))
+        );
+    });
+    if (obsolete.length) {
+        const deps = (yield* configuration(root, "configDependencies", ConfigDependencies)) ?? {};
+        if (obsolete.some((name) => name in deps)) {
+            const retained = Object.fromEntries(
+                Object.entries(deps).filter(([name]) => !obsolete.includes(name))
+            );
+            yield* pnpm(root, [
+                "config",
+                "set",
+                "--location=project",
+                "--json",
+                "configDependencies",
+                JSON.stringify(retained),
+            ]);
+        }
+    }
     if (options.install) {
         yield* pnpm(root, ["install", "--no-frozen-lockfile"]);
         yield* check(options);

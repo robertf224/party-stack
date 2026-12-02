@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect } from "vitest";
-import { decodeValue, encodeValue } from "./values.js";
+import { decodeValue, encodeValue, instantText, parseInstant, parsePlainDate } from "./values.js";
 
 // Frozen version-2 reference: retain the pre-optimization Schema encoder
 // independently of production encodeValue so format changes cannot agree by accident.
@@ -315,4 +315,165 @@ describe("version-2 storage encoder equivalence", () => {
             expect(decodeValue(actual)).toEqual(expectedDecoded);
         })
     );
+});
+
+// The value codec parses and formats timestamps and dates without Temporal where it can prove
+// the same answer. These hold it to Temporal's own behaviour for every input.
+describe("Temporal fast paths agree with Temporal", () => {
+    // Temporal's whole instant range, in nanoseconds: ±10^8 days around the epoch.
+    const limit = 8_640_000_000_000_000_000_000n;
+    const instants = Schema.Struct({
+        // Positions across the range, and offsets that choose the precision of the text.
+        millis: Schema.Int.check(Schema.isBetween({ minimum: -8.64e15, maximum: 8.64e15 })),
+        nanos: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 999_999 })),
+        precision: Schema.Literals(["second", "tenth", "millisecond", "nanosecond"]),
+        // Near the years where `Date` and Temporal change how they write a year.
+        near: Schema.Literals(["any", "year 0", "year 100", "year 10000", "epoch"]),
+        offset: Schema.Int.check(Schema.isBetween({ minimum: -90_000_000, maximum: 90_000_000 })),
+    });
+    const anchors = {
+        "year 0": Date.UTC(0, 0, 1) - 1900 * 365.2425 * 86_400_000,
+        "year 100": -59_011_459_200_000,
+        "year 10000": 253_402_300_800_000,
+        epoch: 0,
+    };
+    const instantOf = (input: typeof instants.Type) => {
+        let millis = input.near === "any" ? input.millis : Math.round(anchors[input.near]) + input.offset;
+        if (input.precision === "second") millis -= ((millis % 1000) + 1000) % 1000;
+        if (input.precision === "tenth") millis -= ((millis % 100) + 100) % 100;
+        const nanos =
+            BigInt(millis) * 1_000_000n + (input.precision === "nanosecond" ? BigInt(input.nanos) : 0n);
+        return Temporal.Instant.fromEpochNanoseconds(nanos > limit ? limit : nanos < -limit ? -limit : nanos);
+    };
+    const outcome = <A>(compute: () => A, show: (value: A) => string) => {
+        try {
+            return show(compute());
+        } catch (error) {
+            return `throws ${(error as Error).name}`;
+        }
+    };
+    const instantOutcome = (parse: (text: string) => Temporal.Instant, text: string) =>
+        outcome(
+            () => parse(text),
+            (instant) => String(instant.epochNanoseconds)
+        );
+    const dateOutcome = (parse: (text: string) => Temporal.PlainDate, text: string) =>
+        outcome(
+            () => parse(text),
+            (date) => `${date.year}/${date.month}/${date.day}/${date.calendarId}`
+        );
+
+    it.effect.prop(
+        "an instant is written exactly as Temporal writes it, and read back to the same instant",
+        [instants],
+        ([input]) =>
+            Effect.sync(() => {
+                const instant = instantOf(input);
+                const text = String(instant);
+                expect(instantText(instant)).toBe(text);
+                expect(parseInstant(text).epochNanoseconds).toBe(instant.epochNanoseconds);
+                expect(encodeValue({ at: instant })).toBe(encodeReference({ at: instant }));
+            }),
+        { arbitrary: { runs: 5000, size: 20, seed: "storage-temporal-instant-v1" }, timeout: 30_000 }
+    );
+
+    // Valid text with one character replaced, removed or added: mostly invalid, sometimes another
+    // valid instant or date. Either way the fast path must do what Temporal does.
+    const edits = Schema.Struct({
+        at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 40 })),
+        edit: Schema.Literals(["replace", "remove", "insert"]),
+        character: Schema.Literals([..."0123456789-+:.TZtz, []u=/ \u0000١"]),
+    });
+    const edited = (text: string, input: typeof edits.Type) => {
+        const at = input.at % (text.length + 1);
+        return input.edit === "insert"
+            ? text.slice(0, at) + input.character + text.slice(at)
+            : text.slice(0, at) + (input.edit === "replace" ? input.character : "") + text.slice(at + 1);
+    };
+    it.effect.prop(
+        "text one edit away from an instant or a date parses, or fails, as Temporal decides",
+        [instants, edits, edits],
+        ([input, first, second]) =>
+            Effect.sync(() => {
+                const instant = instantOf(input);
+                for (const text of [
+                    edited(String(instant), first),
+                    edited(edited(String(instant), first), second),
+                ])
+                    expect(instantOutcome(parseInstant, text)).toBe(
+                        instantOutcome((value) => Temporal.Instant.from(value), text)
+                    );
+                const date = instant.toZonedDateTimeISO("UTC").toPlainDate();
+                for (const text of [
+                    String(date),
+                    edited(String(date), first),
+                    edited(edited(String(date), first), second),
+                ])
+                    expect(dateOutcome(parsePlainDate, text)).toBe(
+                        dateOutcome((value) => Temporal.PlainDate.from(value), text)
+                    );
+            }),
+        { arbitrary: { runs: 5000, size: 20, seed: "storage-temporal-edits-v1" }, timeout: 30_000 }
+    );
+
+    it.effect.prop(
+        "arbitrary text parses, or fails, as Temporal decides",
+        [Schema.String],
+        ([text]) =>
+            Effect.sync(() => {
+                expect(instantOutcome(parseInstant, text)).toBe(
+                    instantOutcome((value) => Temporal.Instant.from(value), text)
+                );
+                expect(dateOutcome(parsePlainDate, text)).toBe(
+                    dateOutcome((value) => Temporal.PlainDate.from(value), text)
+                );
+            }),
+        { arbitrary: { runs: 2000, size: 30, seed: "storage-temporal-text-v1" }, timeout: 30_000 }
+    );
+
+    it("handles the shapes the fast paths single out, and the ones they must leave to Temporal", () => {
+        for (const text of [
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00.123Z",
+            "2026-01-01T00:00:00.5Z",
+            "2026-01-01T00:00:00.120Z",
+            "2026-01-01T00:00:00.123456789Z",
+            "1969-12-31T23:59:59.999Z",
+            "0000-01-01T00:00:00Z",
+            "0099-12-31T23:59:59Z",
+            "9999-12-31T23:59:59.999Z",
+            "+010000-01-01T00:00:00Z",
+            "-000001-12-31T23:59:59Z",
+            "2026-02-30T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T23:59:60Z",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01t00:00:00z",
+            "2026-01-01 00:00:00Z",
+            "20260101T000000Z",
+        ])
+            expect(instantOutcome(parseInstant, text)).toBe(
+                instantOutcome((value) => Temporal.Instant.from(value), text)
+            );
+        for (const text of [
+            "2026-01-01",
+            "2024-02-29",
+            "2026-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "0000-01-01",
+            "9999-12-31",
+            "+010000-01-01",
+            "20260101",
+            "2026-01-01[u-ca=iso8601]",
+            "2026-01-01T00:00:00Z",
+        ])
+            expect(dateOutcome(parsePlainDate, text)).toBe(
+                dateOutcome((value) => Temporal.PlainDate.from(value), text)
+            );
+        for (const nanos of [0n, 1n, -1n, 999_999n, 1_000_000n, -1_000_000n, 500_000_000n, limit, -limit]) {
+            const instant = Temporal.Instant.fromEpochNanoseconds(nanos);
+            expect(instantText(instant)).toBe(String(instant));
+        }
+    });
 });

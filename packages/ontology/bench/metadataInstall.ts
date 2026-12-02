@@ -20,30 +20,17 @@
  *
  * Packages are imported from their built `lib/`: rebuild a package after editing it.
  */
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import {
-    MemoryBlobBytesStore,
-    MemoryRuntime,
-    makeMemoryEncryptionKeyring,
-    Runtime,
-    RuntimePartition,
-    Runtimes,
-} from "@party-stack/runtime";
-import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
-import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
-import { Effect, Exit, Layer, Option, Scope, Tracer } from "effect";
-import * as Reactivity from "effect/reactivity/Reactivity";
-import * as SqlClient from "effect/sql/SqlClient";
+import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { Effect, Exit, Layer, Scope } from "effect";
+import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
 import { describeOntology, syntheticOntology } from "./syntheticOntology.ts";
+import type { StatementStats, Totals } from "./harness.ts";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -68,147 +55,19 @@ const { values: args } = parseArgs({
         parents: { type: "string" },
     },
 });
-const statementStats = args["sql-stats"]
-    ? new Map<string, { count: number; prepareMs: number; runMs: number }>()
-    : undefined;
+const statementStats: StatementStats | undefined = args["sql-stats"] ? new Map() : undefined;
 const scale = Number(args.scale);
 const storage = args.storage as "sqlite" | "memory";
 
-// ---- Span aggregation -------------------------------------------------------------------------
-interface Totals {
-    count: number;
-    totalMs: number;
-    maxMs: number;
-}
-const spans = new Map<string, Totals>();
-let lastSpanEnd = performance.now();
-class TimedSpan extends Tracer.NativeSpan {
-    override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>) {
-        super.end(endTime, exit);
-        const ms = Number(endTime - this.startTime) / 1e6;
-        if (args.parents === this.name) {
-            const chain: string[] = [];
-            for (let parent = this.parent; parent._tag === "Some";) {
-                const span = parent.value;
-                chain.push("name" in span ? span.name : "(external)");
-                parent = "parent" in span ? span.parent : Option.none();
-            }
-            console.log(`  ${this.name} ${Math.round(ms)} ms <- ${chain.join(" <- ")}`);
-        }
-        const totals = spans.get(this.name) ?? { count: 0, totalMs: 0, maxMs: 0 };
-        totals.count++;
-        totals.totalMs += ms;
-        totals.maxMs = Math.max(totals.maxMs, ms);
-        spans.set(this.name, totals);
-        lastSpanEnd = performance.now();
-    }
-}
-const tracer = Tracer.make({ span: (options) => new TimedSpan(options) });
-
-// ---- Thread stalls (as the app's timer drift probe measures them) ----------------------------
-const stalls: number[] = [];
-let probe: ReturnType<typeof setInterval> | undefined;
-const startProbe = () => {
-    let last = performance.now();
-    probe = setInterval(() => {
-        const now = performance.now();
-        const late = now - last - 50;
-        if (late > 100) stalls.push(late);
-        last = now;
-    }, 50);
-};
-const stallSummary = () => ({
-    over100ms: stalls.length,
-    totalMs: Math.round(stalls.reduce((a, b) => a + b, 0)),
-    maxMs: Math.round(Math.max(0, ...stalls)),
-});
-
-// ---- Storage -----------------------------------------------------------------------------------
-const directory = mkdtempSync(join(tmpdir(), "party-stack-bench-"));
-const databases = new Set<DatabaseSync>();
-const storageSummary = () =>
-    [...databases].map((db) => {
-        const count = (query: string) => (db.prepare(query).get() as { n: number }).n;
-        return {
-            indexes: count("SELECT count(*) AS n FROM sqlite_master WHERE type='index'"),
-            rows: count("SELECT count(*) AS n FROM party_tables_rows"),
-            tables: count("SELECT count(DISTINCT table_name) AS n FROM party_tables_rows"),
-        };
-    });
-/** One SQLite file per partition, exposed through an Effect SQL client. */
-const sqliteRuntime = Layer.effect(
-    Runtime,
-    Effect.gen(function* () {
-        const partition = yield* RuntimePartition;
-        const file = join(
-            directory,
-            `${Buffer.from(JSON.stringify(partition)).toString("hex").slice(0, 120)}.db`
-        );
-        const database = yield* Effect.acquireRelease(
-            Effect.sync(() => new DatabaseSync(file)),
-            (db) =>
-                Effect.sync(() => {
-                    databases.delete(db);
-                    db.close();
-                })
-        );
-        databases.add(database);
-        database.exec("PRAGMA journal_mode = WAL");
-        const sql = yield* SQLite.makeClient({
-            exec: (query) => database.exec(query),
-            prepare: (query) => {
-                const started = performance.now();
-                const statement = database.prepare(query);
-                const prepared = performance.now() - started;
-                const record = (ran: number) => {
-                    if (!statementStats) return;
-                    const shape = query.replace(/'[^']*'/g, "'…'").slice(0, 110);
-                    const stats = statementStats.get(shape) ?? { count: 0, prepareMs: 0, runMs: 0 };
-                    stats.count++;
-                    stats.prepareMs += prepared;
-                    stats.runMs += ran;
-                    statementStats.set(shape, stats);
-                };
-                return {
-                    all: (...values) => {
-                        const started = performance.now();
-                        const result = statement.all(...(values as never[]));
-                        record(performance.now() - started);
-                        return result;
-                    },
-                    run: (...values) => {
-                        const started = performance.now();
-                        const result = statement.run(...(values as never[]));
-                        record(performance.now() - started);
-                        return result;
-                    },
-                };
-            },
-            transactionAsync: async (body) => {
-                database.exec("BEGIN IMMEDIATE");
-                try {
-                    const value = await body();
-                    database.exec("COMMIT");
-                    return value;
-                } catch (error) {
-                    database.exec("ROLLBACK");
-                    throw error;
-                }
-            },
-        }).pipe(Effect.provide(Reactivity.layer), Effect.orDie);
-        const tables = yield* SqlTables.make().pipe(
-            Effect.provideService(SqlClient.SqlClient, sql),
-            Effect.orDie
-        );
-        return yield* Runtime.make({
-            tables,
-            blobBytes: new MemoryBlobBytesStore(),
-            encryptionKeyring: yield* makeMemoryEncryptionKeyring(),
-        });
-    })
-);
-// Memory partitions are discarded with their owner, so a memory reopen is not meaningful.
-const platform = storage === "sqlite" ? Runtimes.layer(sqliteRuntime) : Runtimes.layer(MemoryRuntime.layer);
+const recorder = makeSpanRecorder({ parents: args.parents });
+const tracer = recorder.tracer;
+const snapshotSpans = recorder.snapshot;
+const printSpans = (label: string, taken: Map<string, Totals>) =>
+    recorder.print(label, taken, Number(args.spans));
+const probe = makeStallProbe();
+const stallSummary = probe.summary;
+const storageRuntime = makePlatform(storage, statementStats);
+const platform = storageRuntime.layer;
 
 // ---- Backends ----------------------------------------------------------------------------------
 const counters = { metaLoads: 0, metaQueries: 0, metaRows: 0 };
@@ -248,37 +107,10 @@ const emptyData = (ir: OntologyIR) =>
     });
 
 // ---- Phases ------------------------------------------------------------------------------------
-const time = async <A>(run: () => Promise<A>) => {
-    const started = performance.now();
-    const value = await run();
-    return { value, ms: Math.round(performance.now() - started) };
-};
-/** Wait until no span has ended for `quietMs`: background installs and deliveries are done. */
-const settle = async (quietMs: number) => {
-    const started = performance.now();
-    while (performance.now() - lastSpanEnd < quietMs)
-        await new Promise((resolve) => setTimeout(resolve, 100));
-    return Math.max(0, Math.round(lastSpanEnd - started));
-};
-const snapshotSpans = () => {
-    const result = new Map(spans);
-    spans.clear();
-    return result;
-};
-const printSpans = (label: string, taken: Map<string, Totals>) => {
-    const rows = [...taken].sort((a, b) => b[1].totalMs - a[1].totalMs).slice(0, Number(args.spans));
-    console.log(`\n  spans (${label}), by total ms:`);
-    for (const [name, totals] of rows)
-        console.log(
-            `    ${name.padEnd(48)} ${String(totals.count).padStart(6)}x  total ${String(Math.round(totals.totalMs)).padStart(8)}  max ${String(Math.round(totals.maxMs)).padStart(8)}`
-        );
-};
-
 const ir = syntheticOntology(scale);
 console.log(`scale ${scale}, storage ${storage}:`, JSON.stringify(describeOntology(ir)));
 const metadata = countedMetadata(ir);
 const report: Record<string, unknown> = { scale, storage, shape: describeOntology(ir) };
-startProbe();
 
 // Phase 1: compile a definition from meta rows, straight from the backend.
 {
@@ -290,7 +122,7 @@ startProbe();
 
 /** Open the route and a UI view of it; resolve when the view is ready, and again once idle. */
 const openRoute = async (label: string) => {
-    stalls.length = 0;
+    probe.reset();
     Object.assign(counters, { metaLoads: 0, metaQueries: 0, metaRows: 0 });
     const scope = Effect.runSync(Scope.make());
     const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
@@ -326,7 +158,7 @@ const openRoute = async (label: string) => {
     const readySpans = snapshotSpans();
     const readyStalls = stallSummary();
     const quiet = Number(args.settle);
-    const settledAfter = await settle(quiet);
+    const settledAfter = await recorder.settle(quiet);
     const settledMs = readyMs + settledAfter;
     const afterSpans = snapshotSpans();
     console.log(
@@ -336,19 +168,10 @@ const openRoute = async (label: string) => {
         `  stalls >100ms: ${JSON.stringify(stallSummary())}; until ready ${JSON.stringify(readyStalls)}`
     );
     console.log(`  metadata backend: ${JSON.stringify(counters)}`);
-    if (storage === "sqlite") console.log(`  SQLite files: ${JSON.stringify(storageSummary())}`);
+    if (storage === "sqlite") console.log(`  SQLite files: ${JSON.stringify(storageRuntime.summary())}`);
     printSpans(`${label}, until ready`, readySpans);
     printSpans(`${label}, after ready until idle`, afterSpans);
-    if (statementStats) {
-        console.log(`\n  SQLite statements (${label}), by prepare + run ms:`);
-        for (const [shape, stats] of [...statementStats]
-            .sort((a, b) => b[1].prepareMs + b[1].runMs - (a[1].prepareMs + a[1].runMs))
-            .slice(0, 25))
-            console.log(
-                `    ${String(stats.count).padStart(6)}x  prepare ${String(Math.round(stats.prepareMs)).padStart(6)}  run ${String(Math.round(stats.runMs)).padStart(6)}  ${shape}`
-            );
-        statementStats.clear();
-    }
+    storageRuntime.printStatements(label);
     report[label] = {
         readyMs,
         settledMs,
@@ -379,6 +202,5 @@ if (args.json) {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(args.json, JSON.stringify(report, null, 2));
 }
-clearInterval(probe);
-rmSync(directory, { recursive: true, force: true });
-void Option;
+probe.stop();
+storageRuntime.cleanup();

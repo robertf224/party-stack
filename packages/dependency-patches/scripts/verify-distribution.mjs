@@ -191,11 +191,18 @@ const helper = await packed(packageDir);
 const unpacked = path.join(scratch, "unpacked-helper");
 await mkdir(unpacked);
 await run("tar", ["-xzf", helper.filenamePath, "-C", unpacked, "--strip-components=1"], scratch);
-const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.["patches"];
+const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.["dependency-patches"];
 assert.ok(bin, "The packed helper must expose the patches CLI");
 const executable = path.join(unpacked, bin);
 await stat(executable);
+// Model the previous config dependency with its published layout and a core-only selection.
+const legacyName = "@party-stack/tanstack-db-patches";
+const legacyDir = path.join(scratch, "legacy");
+await cp(path.join(unpacked, "patches"), path.join(legacyDir, "patches"), { recursive: true });
+await writeFile(path.join(legacyDir, "package.json"), JSON.stringify({ name: legacyName, version: "0.2.1" }));
+const legacy = await packed(legacyDir);
 const registryPackages = new Map([
+    [legacyName, legacy],
     [name, helper],
     [fixture.manifest.name, fixture],
 ]);
@@ -364,6 +371,26 @@ try {
             npmrcPreserved: true,
         });
     }
+    const migrated = await consumer("migrated-core-consumer", true);
+    await run("pnpm", ["add", "--config", `${legacyName}@0.2.1`], migrated);
+    const oldMapping = await config(migrated, "patchedDependencies");
+    oldMapping["@tanstack/db@1.0.0-rc.1.4"] =
+        `node_modules/.pnpm-config/${legacyName}/patches/@tanstack__db@1.0.0-rc.1.4.patch`;
+    await run(
+        "pnpm",
+        ["config", "set", "--location=project", "--json", "patchedDependencies", JSON.stringify(oldMapping)],
+        migrated
+    );
+    const migrate = ["dlx", `${name}@${version}`, "setup"];
+    await run("pnpm", migrate, migrated);
+    await run("pnpm", migrate, migrated);
+    const migratedConfig = await config(migrated, "configDependencies");
+    assert.equal(migratedConfig[legacyName], undefined);
+    assert.ok(migratedConfig[name]);
+    await rm(path.join(migrated, "node_modules"), { recursive: true });
+    await run("pnpm", ["install", "--frozen-lockfile"], migrated);
+    await verifyConsumer(migrated, true, { unrelatedPatch: true });
+    results.push({ mode: "migration", coreOnly: true, frozenReinstall: true });
     // Install both native packages with the packed helper from the loopback registry.
     const native = await consumer("native-consumer", true);
     const nativeManifest = JSON.parse(await readFile(path.join(native, "package.json"), "utf8"));

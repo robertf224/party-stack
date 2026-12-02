@@ -153,13 +153,45 @@ export function changedIdTypes(previous: OntologyIR, next: OntologyIR): Readonly
  * rows a reader may see), so a change to them invalidates everything, as does a stored
  * definition that can no longer be read.
  */
+/** Names of the named value types a definition fragment refers to directly (`ref` types). */
+function referencedTypes(node: unknown, found: string[] = []): string[] {
+    if (Array.isArray(node)) for (const child of node) referencedTypes(child, found);
+    else if (node && typeof node === "object") {
+        const value = node as { kind?: unknown; value?: { name?: unknown } };
+        if (value.kind === "ref" && typeof value.value?.name === "string") found.push(value.value.name);
+        for (const child of Object.values(node)) referencedTypes(child, found);
+    }
+    return found;
+}
+/** The named value types reachable from `roots`, in definition order: what rows of a type, or
+ * the shared context, depend on. Types nothing reaches are not part of anyone's contract. */
+function reachableTypes(ir: OntologyIR, roots: readonly string[]) {
+    const named = new Map((ir.types ?? []).map((type) => [type.name, type]));
+    const reached = new Set<string>();
+    for (let pending = [...roots]; pending.length;) {
+        const next: string[] = [];
+        for (const name of pending) {
+            const type = named.get(name);
+            if (!type || reached.has(name)) continue;
+            reached.add(name);
+            next.push(...referencedTypes(type.type));
+        }
+        pending = next;
+    }
+    return (ir.types ?? []).filter((type) => reached.has(type.name));
+}
+
 export function planDefinitionReset(previous: unknown, next: OntologyIR): DefinitionResetPlan {
     if (!isDefinition(previous)) return { kind: "all" };
     try {
+        // A type's rows depend on its own properties and the named value types they reach;
+        // every row depends on the context, its value types, and the policy. A named value type
+        // that nothing reaches (one only a type outside this definition used, say) changes no
+        // row, so a definition can gain or lose object types and keep the rows of the others.
         const shared = (ir: OntologyIR) =>
             ontologyDefinitionContractSignature({
                 ...emptyDefinition,
-                types: ir.types ?? [],
+                types: reachableTypes(ir, ir.context ? referencedTypes(ir.context) : []),
                 ...(ir.context ? { context: ir.context } : {}),
                 ...(ir.policy ? { policy: ir.policy } : {}),
             });
@@ -170,7 +202,7 @@ export function planDefinitionReset(previous: unknown, next: OntologyIR): Defini
                 type &&
                 ontologyDefinitionContractSignature({
                     ...emptyDefinition,
-                    types: ir.types ?? [],
+                    types: reachableTypes(ir, referencedTypes(type.properties)),
                     objectTypes: [type],
                 })
             );

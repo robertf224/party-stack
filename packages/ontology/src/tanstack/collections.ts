@@ -10,6 +10,7 @@ import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { Key } from "@party-stack/ontology-storage";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { CollectionConfig, DbClient, LoadSubsetOptions } from "@tanstack/db";
+import type { Tracer } from "effect";
 
 interface Change<A> {
     readonly key: Key;
@@ -178,10 +179,33 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         return undefined;
                     }
                 };
+                // What the collection holds for each key. A row is fingerprinted only when a
+                // later batch offers a different object for its key, so a first load, which
+                // has nothing to compare with, encodes no row and keeps no encoded copy.
+                interface Installed {
+                    readonly value: A;
+                    fingerprint?: string | undefined;
+                    fingerprinted?: boolean;
+                }
+                const sameAsInstalled = (
+                    previous: Installed,
+                    value: A,
+                    encoded: () => string | undefined
+                ) => {
+                    // The same object is the same row; nothing mutates a published row.
+                    if (previous.value === value) return true;
+                    const next = encoded();
+                    if (next === undefined) return false;
+                    if (!previous.fingerprinted) {
+                        previous.fingerprint = fingerprint(previous.value);
+                        previous.fingerprinted = true;
+                    }
+                    return previous.fingerprint === next;
+                };
                 // Reload keeps the previous rows. Reconcile against those keys
                 // rather than inserting them a second time in the new sync run.
-                const installed = new Map<Key, string | undefined>(
-                    [...collection.entries()].map(([key, value]) => [key, fingerprint(value)])
+                const installed = new Map<Key, Installed>(
+                    [...collection.entries()].map(([key, value]) => [key, { value }])
                 );
                 const dirtyKeys = new Set<Key>();
                 let reconcileInstalled = installed.size > 0;
@@ -194,8 +218,49 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     releasing.add(closing);
                     void closing.finally(() => releasing.delete(closing)).catch(() => undefined);
                 };
-                const writeRows = async (rows: ReadonlyMap<Key, A>, changed?: ReadonlySet<Key>) => {
+                // Publication runs as promises between Effect boundaries. These spans keep its two
+                // costs apart in a trace: choosing what changed, and the collection's own commit
+                // (its indexes and every live query over it), under the publication's span.
+                const traced = <B>(
+                    name: string,
+                    parent: Tracer.AnySpan | undefined,
+                    attributes: Record<string, number>,
+                    work: Effect.Effect<B>
+                ) => work.pipe(Effect.withSpan(name, { attributes, ...(parent ? { parent } : {}) }));
+                const writeRows = async (
+                    rows: ReadonlyMap<Key, A>,
+                    changed?: ReadonlySet<Key>,
+                    parent?: Tracer.AnySpan
+                ) => {
                     if (!active || !alive) return;
+                    const selected = Effect.runSyncWith(context)(
+                        traced(
+                            "Ontology.collection.compare",
+                            parent,
+                            { candidates: changed?.size ?? rows.size },
+                            Effect.sync(() => selectWrites(rows, changed))
+                        )
+                    );
+                    if (!selected) return;
+                    const { updates, stale } = selected;
+                    await Effect.runPromiseWith(context)(
+                        traced(
+                            "Ontology.collection.commit",
+                            parent,
+                            { updates: updates.length, deletes: stale.size },
+                            Effect.promise(async () => {
+                                begin();
+                                for (const [key, value] of updates)
+                                    write({ type: installed.has(key) ? "update" : "insert", value });
+                                for (const key of stale) write({ type: "delete", key: key as K });
+                                await whenSyncAccepted(commit());
+                            })
+                        )
+                    );
+                    for (const key of stale) installed.delete(key);
+                    for (const [key, , next] of updates) installed.set(key, next);
+                };
+                const selectWrites = (rows: ReadonlyMap<Key, A>, changed?: ReadonlySet<Key>) => {
                     const stale = new Set<Key>();
                     for (const key of changed ?? installed.keys())
                         if (installed.has(key) && !rows.has(key)) stale.add(key);
@@ -204,10 +269,21 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                               rows.has(key) ? [[key, rows.get(key)!] as const] : []
                           )
                         : [...rows];
-                    const updates = candidates.filter(([key, value]) => {
-                        const encoded = fingerprint(value);
-                        return encoded === undefined || installed.get(key) !== encoded;
-                    });
+                    // Each update with the fingerprint its comparison took, if it took one.
+                    const updates: Array<readonly [Key, A, Installed]> = [];
+                    for (const [key, value] of candidates) {
+                        const previous = installed.get(key);
+                        const next: Installed = { value };
+                        if (
+                            previous &&
+                            sameAsInstalled(previous, value, () => {
+                                next.fingerprinted = true;
+                                return (next.fingerprint = fingerprint(value));
+                            })
+                        )
+                            continue;
+                        updates.push([key, value, next]);
+                    }
                     // A reload can receive its demanded subsets independently.
                     // Keep the old rows until every active subset has a first batch.
                     if (observing && [...demands.values()].some((demand) => !demand.received)) {
@@ -217,17 +293,10 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         for (const key of installed.keys()) if (!rows.has(key)) stale.add(key);
                         reconcileInstalled = false;
                     }
-                    if (!updates.length && !stale.size) return;
-                    begin();
-                    for (const [key, value] of updates)
-                        write({ type: installed.has(key) ? "update" : "insert", value });
-                    for (const key of stale) write({ type: "delete", key: key as K });
-                    const receipt = commit();
-                    await whenSyncAccepted(receipt);
-                    for (const key of stale) installed.delete(key);
-                    for (const [key, value] of updates) installed.set(key, fingerprint(value));
+                    if (!updates.length && !stale.size) return undefined;
+                    return { updates, stale };
                 };
-                const load = () => {
+                const load = (parent?: Tracer.AnySpan) => {
                     const work = async () => {
                         if (!active || !alive) return;
                         // Observation batches identify every key whose winning
@@ -251,7 +320,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                                 for (const row of loaded) rows.set(row.key, row.value);
                             }
                         }
-                        await writeRows(rows, changed);
+                        await writeRows(rows, changed, parent);
                     };
                     // Start an idle publisher in this turn. Its first sync commit
                     // can install a native memory snapshot before a query reads it.
@@ -287,7 +356,8 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                 };
                 const publishObservation = async (
                     group: Observation,
-                    batch?: RowsBatch<A> & { readonly revision: number }
+                    batch?: RowsBatch<A> & { readonly revision: number },
+                    parent?: Tracer.AnySpan
                 ) => {
                     if (!alive || !active || observations.get(group.key) !== group) return;
                     let changed = false;
@@ -325,7 +395,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         for (const key of group.rows.keys()) dirtyKeys.add(key);
                     }
                     const published = [...group.members].filter((member) => member.received);
-                    if (changed || admitted || reconcileInstalled) await load();
+                    if (changed || admitted || reconcileInstalled) await load(parent);
                     for (const member of published) {
                         if (!alive || !active || !group.members.has(member)) continue;
                         if (member.keys?.every((key) => group.rows.has(key)))
@@ -359,10 +429,12 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                             current.members.add(demand);
                             if (created) {
                                 yield* Stream.runForEach(native!.observe(demand.subset), (batch) =>
-                                    Effect.tryPromise({
-                                        try: () => publishObservation(current, batch),
-                                        catch: (cause) => cause,
-                                    }).pipe(
+                                    Effect.flatMap(Effect.currentSpan, (span) =>
+                                        Effect.tryPromise({
+                                            try: () => publishObservation(current, batch, span),
+                                            catch: (cause) => cause,
+                                        })
+                                    ).pipe(
                                         Effect.withSpan("Ontology.collection.publish", {
                                             attributes: {
                                                 collection: options.id,
@@ -400,12 +472,12 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     }
                     yield* Deferred.await(demand.observed);
                 });
-                refresh = load;
+                refresh = () => load();
                 const watcher = run(
                     Effect.forkIn(
                         Stream.runForEach(observing ? Stream.empty : options.changes, () =>
                             queried && (demands.size || typeof options.load !== "function")
-                                ? Effect.tryPromise({ try: load, catch: (cause) => cause })
+                                ? Effect.tryPromise({ try: () => load(), catch: (cause) => cause })
                                 : Effect.void
                         ).pipe(
                             Effect.catch((error) =>
@@ -736,8 +808,12 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
             getKey: options.getKey,
             primaryKey: options.replica.ir.objectTypes.find((type) => type.name === options.objectType)
                 ?.primaryKey,
-            supportsOrderedWindow: (subset) =>
-                analyzeOntologySubset(subset, options.replica.ir, options.objectType).orderedWindowExact,
+            supportsOrderedWindow: (subset) => {
+                const analysis = analyzeOntologySubset(subset, options.replica.ir, options.objectType);
+                if (!analysis.orderedWindowExact && subset.limit !== undefined)
+                    warnUnboundedList(options.objectType, analysis);
+                return analysis.orderedWindowExact;
+            },
             covers: (requested, held) =>
                 coversSubset(
                     {
@@ -817,3 +893,26 @@ export const makeReplicatedCollection = Effect.fn("Ontology.replicatedCollection
 >(options: Parameters<typeof replicatedCollectionOptions<A>>[0], client?: DbClient) {
     return yield* scopedCollection(yield* replicatedCollectionOptions(options), client);
 });
+
+const warnedUnboundedLists = new Set<string>();
+/** In development, says once per object type and reason why a limited list loads every row its
+ * filter matches instead of only its window. */
+function warnUnboundedList(
+    objectType: string,
+    analysis: { readonly filterExact: boolean; readonly orderExact: boolean }
+) {
+    if (
+        (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV ===
+        "production"
+    )
+        return;
+    const reason = !analysis.filterExact
+        ? "its filter has a condition storage cannot evaluate exactly"
+        : !analysis.orderExact
+          ? "its order compares strings by locale or a custom comparator, or sorts by a value that is not a stored scalar (use lexical string sorting)"
+          : "its order or window cannot be compared exactly";
+    const key = `${objectType}: ${reason}`;
+    if (warnedUnboundedLists.has(key)) return;
+    warnedUnboundedLists.add(key);
+    console.warn(`A limited list of ${objectType} loads every matching row, because ${reason}.`);
+}

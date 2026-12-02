@@ -30,7 +30,8 @@ describe("worker session", () => {
         }, child);
         const session = await openWorker({ create: () => host, configuration: {} });
         const receive = vi.fn();
-        session.endpoint.subscribe(receive, () => {});
+        expect(session.port).toBe(session.endpoint);
+        session.port.subscribe(receive, () => {});
         expect(receive).toHaveBeenCalledWith(new Uint8Array([3]));
         await Promise.all([session.close(), session.close()]);
         expect(released).toHaveBeenCalledOnce();

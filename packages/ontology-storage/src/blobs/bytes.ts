@@ -129,7 +129,10 @@ export const digestBytesSync = (bytes: Uint8Array): string =>
 export type NativeSha256 = (bytes: Uint8Array<ArrayBuffer>) => Promise<ArrayBuffer | Uint8Array>;
 let nativeSha256: NativeSha256 | undefined;
 /** Bound native one-shot hashing; larger or longer inputs keep streaming JavaScript hashing. */
-const nativeDigestLimit = 8 * 1024 * 1024;
+// Inputs up to this size are buffered and hashed by the platform digest in one call. A large
+// Ontology's definition and contract signatures run to 10-20 MiB; portable SHA-256 took ~12 s
+// for one on Hermes (simulator, iPhone 17 Pro), the platform digest a fraction of a second.
+const nativeDigestLimit = 64 * 1024 * 1024;
 /** Install a platform digest. Portable JavaScript SHA-256 is far slower on mobile
  * engines (hundreds of milliseconds per MiB on Hermes). Platform runtimes call
  * this from their polyfill; omit it to restore the portable implementation.

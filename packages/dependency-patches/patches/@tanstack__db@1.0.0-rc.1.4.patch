@@ -1,5 +1,5 @@
 diff --git a/dist/cjs/query/compiler/order-by.cjs b/dist/cjs/query/compiler/order-by.cjs
-index ae4a4162b4b2d998e07d41c4b0937507ccfce021..6f31ab44d0989e804a8dc29e0d8bf402029d7648 100644
+index ae4a4162b4b2d998e07d41c4b0937507ccfce021..6d5c831df680bca915dd72190a5133a5fbe397a3 100644
 --- a/dist/cjs/query/compiler/order-by.cjs
 +++ b/dist/cjs/query/compiler/order-by.cjs
 @@ -144,6 +144,7 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
@@ -10,7 +10,7 @@ index ae4a4162b4b2d998e07d41c4b0937507ccfce021..6f31ab44d0989e804a8dc29e0d8bf402
          sourceHoldsAllRows: followRefResult.collection.config.syncMode !== `on-demand`,
          requiresFullSource: sourceOrderBy.some(
            ({ compareOptions }) => compareOptions.stringSort === `custom`
-@@ -153,6 +154,46 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+@@ -153,6 +154,51 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
          // root match may sit past the prefix.
          (rawQuery.join?.some(({ type }) => type !== `left`) ?? false) || (rawQuery.where?.some(ir.isResidualWhere) ?? false) || hasCrossAliasWhere && joinedFilterSourceId === void 0 || (rawQuery.fnWhere?.length ?? 0) > 0 || rawQuery.groupBy !== void 0 || rawQuery.having !== void 0 || rawQuery.fnHaving !== void 0 || rawQuery.distinct === true
        };
@@ -42,6 +42,7 @@ index ae4a4162b4b2d998e07d41c4b0937507ccfce021..6f31ab44d0989e804a8dc29e0d8bf402
 +            ),
 +            compare: comparison.makeComparator(term.compareOptions),
 +          }))
++          const sourceCollection = followRefResult.collection
 +          info.comparator = (a, b) => {
 +            for (const term of terms) {
 +              const compared = term.compare(
@@ -50,14 +51,18 @@ index ae4a4162b4b2d998e07d41c4b0937507ccfce021..6f31ab44d0989e804a8dc29e0d8bf402
 +              )
 +              if (compared !== 0) return compared
 +            }
-+            return 0
++            // Rows that tie on every term order by key, as the query's result does,
++            // so an ordering without its primary key is still a total order.
++            return a && b
++              ? dbIvm.compareKeys(sourceCollection.getKeyFromItem(a), sourceCollection.getKeyFromItem(b))
++              : 0
 +          }
 +        }
 +      }
        orderByOptimizationInfo = info;
        const previous = optimizableOrderByCollections[orderBySourceId];
        optimizableOrderByCollections[orderBySourceId] = previous ? {
-@@ -172,19 +213,21 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+@@ -172,19 +218,21 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
              info.offset + info.limit
            ) - this.offset;
          },
@@ -82,7 +87,7 @@ index ae4a4162b4b2d998e07d41c4b0937507ccfce021..6f31ab44d0989e804a8dc29e0d8bf402
                  row[orderByAlias],
                  boundary
                ) <= 0)
-@@ -235,4 +278,3 @@ function resolveCompareOptions(clause, defaults) {
+@@ -235,4 +283,3 @@ function resolveCompareOptions(clause, defaults) {
  }
  exports.buildCompareOptions = buildCompareOptions;
  exports.processOrderBy = processOrderBy;
@@ -191,11 +196,12 @@ index 7aad9cbbd5a1241da433fdd366bc80a9fb7ddf53..04cfc7a977e9f67065b3043664e4f7b5
      joinedFilterSourceIds?: ReadonlyArray<string>;
  };
 diff --git a/dist/esm/query/compiler/order-by.js b/dist/esm/query/compiler/order-by.js
-index 9a0a188851a196728a27421c15df5f0239b34400..7095ca4ef2ac0ea769ebdf4cf765e6730bb01e60 100644
+index 9a0a188851a196728a27421c15df5f0239b34400..27025711a3ddccdbac5e9c8079c157c16a36f2c5 100644
 --- a/dist/esm/query/compiler/order-by.js
 +++ b/dist/esm/query/compiler/order-by.js
 @@ -1,13 +1,13 @@
- import { groupedOrderByWithFractionalIndex, orderByWithFractionalIndex } from "@tanstack/db-ivm";
+-import { groupedOrderByWithFractionalIndex, orderByWithFractionalIndex } from "@tanstack/db-ivm";
++import { compareKeys, groupedOrderByWithFractionalIndex, orderByWithFractionalIndex } from "@tanstack/db-ivm";
  import { makeComparator, defaultComparator } from "../../utils/comparison.js";
 -import { followRef, collectCollectionSources, PropRef, getWhereExpression, isResidualWhere } from "../ir.js";
 +import { followRef, collectCollectionSources, Func, PropRef, getWhereExpression, isResidualWhere } from "../ir.js";
@@ -218,7 +224,7 @@ index 9a0a188851a196728a27421c15df5f0239b34400..7095ca4ef2ac0ea769ebdf4cf765e673
          sourceHoldsAllRows: followRefResult.collection.config.syncMode !== `on-demand`,
          requiresFullSource: sourceOrderBy.some(
            ({ compareOptions }) => compareOptions.stringSort === `custom`
-@@ -151,6 +152,46 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+@@ -151,6 +152,51 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
          // root match may sit past the prefix.
          (rawQuery.join?.some(({ type }) => type !== `left`) ?? false) || (rawQuery.where?.some(isResidualWhere) ?? false) || hasCrossAliasWhere && joinedFilterSourceId === void 0 || (rawQuery.fnWhere?.length ?? 0) > 0 || rawQuery.groupBy !== void 0 || rawQuery.having !== void 0 || rawQuery.fnHaving !== void 0 || rawQuery.distinct === true
        };
@@ -250,6 +256,7 @@ index 9a0a188851a196728a27421c15df5f0239b34400..7095ca4ef2ac0ea769ebdf4cf765e673
 +            ),
 +            compare: makeComparator(term.compareOptions),
 +          }))
++          const sourceCollection = followRefResult.collection
 +          info.comparator = (a, b) => {
 +            for (const term of terms) {
 +              const compared = term.compare(
@@ -258,14 +265,18 @@ index 9a0a188851a196728a27421c15df5f0239b34400..7095ca4ef2ac0ea769ebdf4cf765e673
 +              )
 +              if (compared !== 0) return compared
 +            }
-+            return 0
++            // Rows that tie on every term order by key, as the query's result does,
++            // so an ordering without its primary key is still a total order.
++            return a && b
++              ? compareKeys(sourceCollection.getKeyFromItem(a), sourceCollection.getKeyFromItem(b))
++              : 0
 +          }
 +        }
 +      }
        orderByOptimizationInfo = info;
        const previous = optimizableOrderByCollections[orderBySourceId];
        optimizableOrderByCollections[orderBySourceId] = previous ? {
-@@ -170,19 +211,21 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+@@ -170,19 +216,21 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
              info.offset + info.limit
            ) - this.offset;
          },
@@ -290,7 +301,7 @@ index 9a0a188851a196728a27421c15df5f0239b34400..7095ca4ef2ac0ea769ebdf4cf765e673
                  row[orderByAlias],
                  boundary
                ) <= 0)
-@@ -235,4 +278,3 @@ export {
+@@ -235,4 +283,3 @@ export {
    buildCompareOptions,
    processOrderBy
  };
@@ -373,10 +384,14 @@ index 734ebd81f8aadd42a5872f759c7a42a2b830f620..795be3fc6fb6e36af9414f030b452312
          collection: Collection<T, TKey, any, any, any>;
          /**
 diff --git a/src/query/compiler/order-by.ts b/src/query/compiler/order-by.ts
-index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8980af2a9 100644
+index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e152c3f1f72b3d606c43dadc443f3270c06e228d 100644
 --- a/src/query/compiler/order-by.ts
 +++ b/src/query/compiler/order-by.ts
-@@ -4,6 +4,7 @@ import {
+@@ -1,9 +1,11 @@
+ import {
++  compareKeys,
+   groupedOrderByWithFractionalIndex,
+   orderByWithFractionalIndex,
  } from '@tanstack/db-ivm'
  import { defaultComparator, makeComparator } from '../../utils/comparison.js'
  import {
@@ -384,7 +399,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
    PropRef,
    collectCollectionSources,
    followRef,
-@@ -20,7 +21,11 @@ import { hasVirtualPropPath } from '../../virtual-props.js'
+@@ -20,7 +22,11 @@ import { hasVirtualPropPath } from '../../virtual-props.js'
  import { deepEquals } from '../../utils.js'
  import { devBuild } from '../../error-message.js'
  import { compileExpression } from './evaluators.js'
@@ -397,7 +412,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
  import type { CompareOptions } from '../builder/types.js'
  import type { WindowOptions } from './types.js'
  import type { Grouping } from './grouping.js'
-@@ -67,6 +72,8 @@ export type OrderByOptimizationInfo = {
+@@ -67,6 +73,8 @@ export type OrderByOptimizationInfo = {
    requiresFullSource: boolean
    /** Whether the ordered source's installed rows are the whole source. */
    sourceHoldsAllRows: boolean
@@ -406,7 +421,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
    /** Sources whose lazy demand must settle before a joined-filter page. */
    joinedFilterSourceIds?: ReadonlyArray<string>
  }
-@@ -297,6 +304,7 @@ export function processOrderBy(
+@@ -297,6 +305,7 @@ export function processOrderBy(
          joinedFilterSourceIds: joinedFilterSourceId
            ? [joinedFilterSourceId]
            : undefined,
@@ -414,7 +429,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
          sourceHoldsAllRows:
            followRefResult.collection.config.syncMode !== `on-demand`,
          requiresFullSource:
-@@ -319,6 +327,46 @@ export function processOrderBy(
+@@ -319,6 +328,51 @@ export function processOrderBy(
            rawQuery.fnHaving !== undefined ||
            rawQuery.distinct === true,
        }
@@ -446,6 +461,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
 +            ) as CompiledSingleRowExpression,
 +            compare: makeComparator(term.compareOptions),
 +          }))
++          const sourceCollection = followRefResult.collection
 +          info.comparator = (a, b) => {
 +            for (const term of terms) {
 +              const compared = term.compare(
@@ -454,14 +470,18 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
 +              )
 +              if (compared !== 0) return compared
 +            }
-+            return 0
++            // Rows that tie on every term order by key, as the query's result does,
++            // so an ordering without its primary key is still a total order.
++            return a && b
++              ? compareKeys(sourceCollection.getKeyFromItem(a), sourceCollection.getKeyFromItem(b))
++              : 0
 +          }
 +        }
 +      }
        orderByOptimizationInfo = info
  
        // Ordered loading is owned by one lexical source. A collection can occur
-@@ -349,8 +397,19 @@ export function processOrderBy(
+@@ -349,8 +403,19 @@ export function processOrderBy(
                  ) - this.offset
                )
              },
@@ -481,7 +501,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
                !deepEquals(previous.orderBy, info.orderBy) ||
                previous.requiresFullSource ||
                info.requiresFullSource,
-@@ -366,7 +425,7 @@ export function processOrderBy(
+@@ -366,7 +431,7 @@ export function processOrderBy(
        // index, only an on-demand joined filter can leave the window short.
        const needsCount =
          joinedFilterSourceId !== undefined && !info.sourceHoldsAllRows
@@ -490,7 +510,7 @@ index 01c61fbf48116aa3b0e19cc1eea68290afd39e4c..e757709b5d9b113cabee8d71388ca5d8
          setSizeCallback = (getSize) => {
            info.dataNeeded = (boundary) => {
              // Window rows at or before the boundary are a leading run of
-@@ -374,7 +433,7 @@ export function processOrderBy(
+@@ -374,7 +439,7 @@ export function processOrderBy(
              const size = getSize(
                boundary &&
                  ((row) =>

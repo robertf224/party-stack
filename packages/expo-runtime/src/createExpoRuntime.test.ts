@@ -6,7 +6,7 @@ import { acquireRuntime } from "@party-stack/runtime/testing";
 import { runtimeFixtureContext } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { openSqliteClient } from "./sqlite.js";
+import { openSqliteClient } from "./internal/sqlite.js";
 import { make, expoRuntime, layer as platformLayer } from "./index.js";
 const createExpoRuntime = (owner: string, namespace: string) =>
     make().pipe(Effect.provideService(RuntimePartition, { owner, namespace }));

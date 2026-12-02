@@ -14,7 +14,7 @@ import { ExpoFileSystemBlobBytesStore } from "./ExpoFileSystemBlobBytesStore.js"
 import { makeKeyMaterialStore } from "./ExpoKeyMaterialStore.js";
 import { makeExpoNetworkLinks } from "./ExpoNetworkConnectivity.js";
 import { hashStorageName } from "./hashStorageName.js";
-import { openSqliteClient, deleteSqliteDatabase } from "./sqlite.js";
+import { openSqliteClient, deleteSqliteDatabase } from "./internal/sqlite.js";
 import type { Geolocation } from "@party-stack/runtime";
 
 // Content digests use the platform SHA-256; portable JavaScript hashing costs
@@ -66,7 +66,10 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
     });
     const tables = Effect.gen(function* () {
         const sql = yield* openSqliteClient(`${storageName}-storage.db`);
-        return yield* SqlTables.make().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        // Batch native calls while staying within SQLite's legacy parameter limit.
+        return yield* SqlTables.make({ maxParameters: 900 }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql)
+        );
     });
     const secrets = makeKeyMaterialStore(`${name}:secrets`);
     const ownedTables = yield* tables;

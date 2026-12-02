@@ -2,6 +2,8 @@
 
 This runtime targets Expo SDK 57. Install `@party-stack/expo-runtime` and its Expo peer dependencies using SDK 57-compatible versions. Use Expo's installed native fetch; no separate `expo-fetch` package or fetch installer is needed. Persistent storage uses the Effect React Native SQLite adapter and OP-SQLite. The tested worker configuration uses Effect 4.1.4, `@effect/sql-sqlite-react-native@4.1.4`, and `@op-engineering/op-sqlite@18.2.5`. Install compatible peers and rebuild the app. Replicas reopen in the existing document directory under `SQLite/` with the same partition filenames. The runtime includes `expo-blob`.
 
+The adapter imports OP-SQLite as a native peer. Install it directly in the Expo app so autolinking includes it in the binary. Choose a version allowed by the installed adapter and pin `18.2.5` for the worker patch. This repository builds and unit-tests against Effect and adapter `4.0.5` with OP-SQLite `17.1.2`. Adapter `4.0.5` requires OP-SQLite 17.x, while adapter `4.1.4` also accepts 18.x.
+
 Import the required polyfill first in your application entry point, before importing application code or creating clients:
 
 ```ts
@@ -23,6 +25,10 @@ keys. It retains Expo browser authentication and network connectivity without op
 SQLite, creating filesystem directories, or accessing SecureStore. This is useful for
 `AuthenticationProvider` and a memory UI replica that needs Expo's platform capabilities.
 Both modes acquire partitions lazily and release their NetInfo listeners with the scope.
+
+`expoRuntime()` opens storage in the JS runtime that builds its layer. To move that work to a dedicated Hermes thread, start a worker in the host and build the persistent layer in its entry. The [Expo worker example](https://partystack.dev/docs/expo#run-a-dedicated-worker) includes Metro, the host and the worker handler.
+
+The worker integration acquires a scoped writer lease for the configured owner before opening its server. Replica storage and partition cleanup are internal to the runtime.
 
 For a durable parent plus a memory UI replica, build this layer in the application's Effect scope, provide its context while constructing the ontology server, then connect with `localClient(server)` from `@party-stack/ontology/local`. Use `expoRuntime({ storage: "memory" })` for React views that need Expo's native browser authentication without persistent UI storage. The [Expo guide](../../apps/website/content/docs/expo.mdx) shows Connect sign-in, saved Foundry accounts, ontology selection, object browsing, and background checkpoints through one shared device owner. Passing the default persistent runtime directly to `OntologyProvider` or `createLiveOntology` instead creates one persistent UI replica.
 

@@ -359,7 +359,9 @@ for (const storeBroaderSubsets of [undefined, false, true])
                         execute: () => Effect.void,
                         startSync: false,
                         storeBroaderSubsets,
+                        // Exactly the window, so the counts below are the window's own.
                         demand: { idleRetentionMs: 0 },
+                        windowHeadroom: 0,
                     });
                     yield* replica.demand(selected);
                     yield* replica.syncSubset(selected);
@@ -544,6 +546,8 @@ test("default storage retains the required offset prefix without retaining the b
                     tables: yield* Memory.make(),
                     execute: () => Effect.void,
                     startSync: false,
+                    // Exactly the prefix, so the counts below are the prefix's own.
+                    windowHeadroom: 0,
                     backend: makeOntologyBackend({
                         ir,
                         name: "test",

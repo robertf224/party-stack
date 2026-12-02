@@ -1,5 +1,6 @@
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { createLiveQueryCollection, eq, IR, type LoadSubsetOptions } from "@tanstack/db";
 import { Effect, Stream } from "effect";
@@ -60,12 +61,10 @@ test.each([
     expect(admits(request(), definition(type))).toBe(true);
 });
 
-test("ordered windows decline uncertain domains, incomplete ordering and inexact pushdown", () => {
+test("ordered windows decline uncertain domains and inexact pushdown", () => {
     expect(admits(request(), definition(o.unknown({})))).toBe(false);
     expect(admits(request(), definition(o.list({ elementType: o.string({}) })))).toBe(false);
     expect(admits({ ...request(), orderBy: [term("missing"), term("id")] })).toBe(false);
-    expect(admits({ ...request(), orderBy: [term("rank")] })).toBe(false);
-    expect(admits({ ...request(), orderBy: [term("id"), term("rank")] })).toBe(false);
     const optionalKey = definition();
     optionalKey.objectTypes[0]!.properties[0]!.type = o.optional({ type: o.string({}) });
     expect(admits(request(), optionalKey)).toBe(false);
@@ -85,6 +84,16 @@ test("ordered windows decline uncertain domains, incomplete ordering and inexact
     expect(admits({ ...request(), where: new IR.Func("unsupported", [new IR.PropRef(["rank"])]) })).toBe(
         false
     );
+});
+
+test("an order without the primary key is admitted: the key ends it, as TanStack breaks ties by key", () => {
+    expect(admits({ ...request(), orderBy: [term("rank")] })).toBe(true);
+    expect(admits({ ...request(), orderBy: [term("id"), term("rank")] })).toBe(true);
+    const analysis = analyzeOntologySubset({ ...request(), orderBy: [term("rank")] }, definition(), "Note");
+    expect(analysis.subset.orderBy?.map((order) => order.expression)).toEqual([
+        q.field("row", "rank"),
+        q.field("row", "id"),
+    ]);
 });
 
 test.each([false, true])(

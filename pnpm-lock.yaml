@@ -25,11 +25,11 @@ overrides:
 
 patchedDependencies:
   '@tanstack/db@1.0.0-rc.1.4':
-    hash: da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e
-    path: packages/patches/patches/@tanstack__db@1.0.0-rc.1.4.patch
+    hash: 6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072
+    path: packages/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch
   '@tanstack/react-db@1.0.0-rc.1.4':
     hash: 98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa
-    path: packages/patches/patches/@tanstack__react-db@1.0.0-rc.1.4.patch
+    path: packages/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.4.patch
 
 importers:
 
@@ -206,7 +206,7 @@ importers:
         version: link:../../packages/web-runtime
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
@@ -321,7 +321,7 @@ importers:
         version: link:../../packages/web-runtime
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
@@ -472,7 +472,7 @@ importers:
         version: link:../../packages/web-runtime
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
@@ -554,7 +554,7 @@ importers:
         version: link:../../packages/web-runtime
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
@@ -977,7 +977,7 @@ importers:
         version: link:../sql-ontology-storage
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       better-auth:
         specifier: ^1.7.1
         version: 1.7.1(@cloudflare/workers-types@5.20261023.1)(@tanstack/react-start@1.167.12(@voidzero-dev/vite-plus-core@1.2.0)(crossws@0.4.17(srvx@1.0.8))(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(better-sqlite3@12.9.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)(vitest@5.0.4)
@@ -1054,13 +1054,40 @@ importers:
         version: link:../build-config
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
       react:
         specifier: ^19.3.0
         version: 19.3.0
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@1.2.0
+        version: '@voidzero-dev/vite-plus-core@1.2.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.2.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.0.4(@voidzero-dev/vite-plus-core@1.2.0)(playwright@1.61.1)(vitest@5.0.4))(@vitest/ui@5.0.4(vitest@5.0.4))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
+
+  packages/dependency-patches:
+    devDependencies:
+      '@effect/platform-node':
+        specifier: 4.0.5
+        version: 4.0.5(effect@4.0.5)(redis@6.3.1)
+      '@effect/vitest':
+        specifier: ^4.0.5
+        version: 4.0.5(effect@4.0.5)(vitest@5.0.4)
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
+      '@types/node':
+        specifier: ^24.10.1
+        version: 24.10.1
+      effect:
+        specifier: ^4.0.5
+        version: 4.0.5
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -1133,7 +1160,7 @@ importers:
         version: link:../ontology-replica
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       alchemy:
         specifier: ^2.0.0-beta.83
         version: 2.0.0-beta.83(@effect/platform-node@4.0.5(effect@4.0.5)(redis@6.3.1))(@effect/sql-pg@4.0.5(effect@4.0.5))(@effect/vitest@4.0.5(effect@4.0.5)(vitest@5.0.4))(@types/node@24.10.1)(@types/react@19.3.0)(@voidzero-dev/vite-plus-core@1.2.0)(effect@4.0.5)(hono@4.11.4)(react-devtools-core@6.1.5)(typescript@7.0.2)(ws@8.22.1)
@@ -1180,6 +1207,12 @@ importers:
 
   packages/expo-runtime:
     dependencies:
+      '@party-stack/ontology-backend':
+        specifier: workspace:*
+        version: link:../ontology-backend
+      '@party-stack/ontology-server':
+        specifier: workspace:*
+        version: link:../ontology-server
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
@@ -1207,6 +1240,9 @@ importers:
       expo-web-browser:
         specifier: ^57.0.3
         version: 57.0.3(expo@57.0.29)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))
+      react-native:
+        specifier: 0.86.x
+        version: 0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0)
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0
@@ -1220,6 +1256,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/expo-worker':
+        specifier: workspace:*
+        version: link:../expo-worker
       '@react-native-community/netinfo':
         specifier: ^12.0.1
         version: 12.0.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
@@ -1403,7 +1442,7 @@ importers:
         version: link:../build-config
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -1713,7 +1752,7 @@ importers:
         version: link:../build-config
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -1823,7 +1862,7 @@ importers:
         version: 4.1.17
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
@@ -1890,7 +1929,7 @@ importers:
         version: 0.2.4(@babel/core@7.29.7)(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7))(@babel/runtime@7.29.7)(@voidzero-dev/vite-plus-core@1.2.0)(rolldown@1.2.13)
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.4
         version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
@@ -2106,33 +2145,6 @@ importers:
         specifier: 'catalog:'
         version: 5.0.4(@types/node@24.10.1)(@vitest/browser-playwright@5.0.4(@voidzero-dev/vite-plus-core@1.2.0)(playwright@1.61.1)(vitest@5.0.4))(@vitest/browser-preview@5.0.4)(@vitest/ui@5.0.4(vitest@5.0.4))(@voidzero-dev/vite-plus-core@1.2.0)(jsdom@27.2.0)
 
-  packages/patches:
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 4.0.5
-        version: 4.0.5(effect@4.0.5)(redis@6.3.1)
-      '@effect/vitest':
-        specifier: ^4.0.5
-        version: 4.0.5(effect@4.0.5)(vitest@5.0.4)
-      '@party-stack/build-config':
-        specifier: workspace:*
-        version: link:../build-config
-      '@types/node':
-        specifier: ^24.10.1
-        version: 24.10.1
-      effect:
-        specifier: ^4.0.5
-        version: 4.0.5
-      typescript:
-        specifier: ~7.0.2
-        version: 7.0.2
-      vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@1.2.0
-        version: '@voidzero-dev/vite-plus-core@1.2.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
-      vite-plus:
-        specifier: 'catalog:'
-        version: 1.2.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.0.4(@voidzero-dev/vite-plus-core@1.2.0)(playwright@1.61.1)(vitest@5.0.4))(@vitest/ui@5.0.4(vitest@5.0.4))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
-
   packages/runtime:
     dependencies:
       '@party-stack/ontology-storage':
@@ -2218,7 +2230,7 @@ importers:
         version: link:../build-config
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -2384,7 +2396,7 @@ importers:
         version: link:../ontology-spec
       '@tanstack/db':
         specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+        version: 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       playwright:
         specifier: ^1.61.1
         version: 1.61.1
@@ -2579,11 +2591,6 @@ packages:
   '@babel/highlight@7.25.9':
     resolution: {integrity: sha512-llL88JShoCsth8fF8R4SJnIn+WLvR6ccFxu1H3FlMhDontdcmZWf2HgIZ7AIqV3Xcck1idlohrN4EUBQz6klbw==}
     engines: {node: '>=6.9.0'}
-
-  '@babel/parser@7.29.7':
-    resolution: {integrity: sha512-hnORnjP/1P/zFEndoeX+n+t1RwWRJiJpM/jO7FW32Kn9r5+sJB2JWOdYo4L6k78j15eCwY3Gm/7364B1EMwtNg==}
-    engines: {node: '>=6.0.0'}
-    hasBin: true
 
   '@babel/parser@7.29.9':
     resolution: {integrity: sha512-CjXrNHTnvqBVqHgdBysY3vk2T8tpJHb5/RMeHJBTyVa9xgugCB0CJTx/3oO8RV2QRQP391RWpB7D6hLjm8V9uA==}
@@ -13562,7 +13569,7 @@ snapshots:
 
   '@babel/generator@7.29.7':
     dependencies:
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/types': 7.29.7
       '@jridgewell/gen-mapping': 0.3.13
       '@jridgewell/trace-mapping': 0.3.31
@@ -13700,10 +13707,6 @@ snapshots:
       chalk: 2.4.2
       js-tokens: 4.0.0
       picocolors: 1.1.1
-
-  '@babel/parser@7.29.7':
-    dependencies:
-      '@babel/types': 7.29.7
 
   '@babel/parser@7.29.9':
     dependencies:
@@ -14070,7 +14073,7 @@ snapshots:
       '@babel/code-frame': 7.29.7
       '@babel/generator': 7.29.7
       '@babel/helper-globals': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/template': 7.29.7
       '@babel/types': 7.29.7
       debug: 4.4.3(supports-color@8.1.1)
@@ -17419,7 +17422,7 @@ snapshots:
   '@react-native/codegen@0.83.10(@babel/core@7.29.7)':
     dependencies:
       '@babel/core': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       glob: 7.2.3
       hermes-parser: 0.32.0
       invariant: 2.2.4
@@ -17439,7 +17442,7 @@ snapshots:
   '@react-native/codegen@0.86.3(@babel/core@7.29.7)':
     dependencies:
       '@babel/core': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       hermes-parser: 0.36.0
       invariant: 2.2.4
       nullthrows: 1.1.1
@@ -17993,7 +17996,7 @@ snapshots:
       fractional-indexing: 3.4.0
       typescript: 7.0.2
 
-  '@tanstack/db@1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)':
+  '@tanstack/db@1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@tanstack/db-ivm': 1.0.0-rc.1.2(typescript@7.0.2)
@@ -18083,7 +18086,7 @@ snapshots:
 
   '@tanstack/react-db@1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)':
     dependencies:
-      '@tanstack/db': 1.0.0-rc.1.4(patch_hash=da8f86f9799c78c95b7f2c67bc34eea457c6b4b575e79d55c93038d7a7de4a5e)(typescript@7.0.2)
+      '@tanstack/db': 1.0.0-rc.1.4(patch_hash=6f24755f140a81aeaa930a7425d0df3dfb1d2e67b8935377891211b985298072)(typescript@7.0.2)
       react: 19.3.0
     transitivePeerDependencies:
       - typescript
@@ -22381,7 +22384,7 @@ snapshots:
       metro-cache: 0.84.6
       metro-core: 0.84.6
       metro-runtime: 0.84.6
-      yaml: 2.9.0
+      yaml: 2.9.1
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -22601,7 +22604,7 @@ snapshots:
     dependencies:
       '@babel/core': 7.29.7
       '@babel/generator': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/types': 7.29.7
       flow-enums-runtime: 0.0.6
       metro: 0.83.8
@@ -22621,7 +22624,7 @@ snapshots:
     dependencies:
       '@babel/core': 7.29.7
       '@babel/generator': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/types': 7.29.7
       flow-enums-runtime: 0.0.6
       metro: 0.84.5
@@ -22641,7 +22644,7 @@ snapshots:
     dependencies:
       '@babel/core': 7.29.7
       '@babel/generator': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/types': 7.29.7
       flow-enums-runtime: 0.0.6
       metro: 0.84.6
@@ -22662,7 +22665,7 @@ snapshots:
       '@babel/code-frame': 7.29.7
       '@babel/core': 7.29.7
       '@babel/generator': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/template': 7.29.7
       '@babel/traverse': 7.29.7
       '@babel/types': 7.29.7
@@ -22707,7 +22710,7 @@ snapshots:
       '@babel/code-frame': 7.29.7
       '@babel/core': 7.29.7
       '@babel/generator': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/template': 7.29.7
       '@babel/traverse': 7.29.7
       '@babel/types': 7.29.7
@@ -22752,7 +22755,7 @@ snapshots:
       '@babel/code-frame': 7.29.7
       '@babel/core': 7.29.7
       '@babel/generator': 7.29.7
-      '@babel/parser': 7.29.7
+      '@babel/parser': 7.29.9
       '@babel/template': 7.29.7
       '@babel/traverse': 7.29.7
       '@babel/types': 7.29.7
@@ -23171,7 +23174,7 @@ snapshots:
 
   mlly@1.8.2:
     dependencies:
-      acorn: 8.16.0
+      acorn: 8.18.0
       pathe: 2.0.3
       pkg-types: 1.3.1
       ufo: 1.6.3

@@ -74,6 +74,11 @@ const ops = {
         kind: Schema.Literal("read"),
         subset: Schema.Literals(["whole", "groupA", "point"]),
     }),
+    // A one-shot read that takes no demand: rows only if current coverage proves them fresh.
+    lookup: Schema.Struct({
+        kind: Schema.Literal("lookup"),
+        subset: Schema.Literals(["whole", "groupA", "point"]),
+    }),
     // Later loads or action dispatches block until `release`.
     hold: Schema.Struct({ kind: Schema.Literal("hold"), what: Schema.Literals(["loads", "actions"]) }),
     // Held loads resume one at a time: in start order, or newest first. "one" resumes
@@ -147,6 +152,8 @@ const Scenario = Schema.Struct({
     // The source deduplicates a resent action by its id, so the replica retries an
     // unknown outcome instead of blocking it.
     idempotent: Schema.optional(Schema.Boolean),
+    // During the liveness window, a covered read of every subset is made at each step.
+    lookups: Schema.optional(Schema.Boolean),
     operations: Schema.Array(Operation),
 });
 // Focused generators: each explores one family of interleavings densely.
@@ -325,6 +332,64 @@ const EditsScenario = scenario(Schema.Union([ops.edit, ops.read, ops.advance, op
     actionLatencyMs: Schema.Literals([1_000, 3_000]),
     editEveryMs: Schema.Literal(1_000),
 });
+
+// Covered reads: one-shot reads (`readCovered`) that take no demand, as an action's parameter
+// defaults make. One returns rows only when current coverage proves them fresh, so every row it
+// returns must be within the fresh bound, whatever demands, loads, polls, actions, collection
+// and restarts are doing around it; otherwise it declines.
+const LookupScenario = scenario(
+    Schema.Union([
+        ops.lookup,
+        ops.read,
+        ops.edit,
+        ops.advance,
+        ops.hold,
+        ops.release,
+        ops.pass,
+        ops.revalidate,
+        ops.increment,
+        ops.drop,
+        ops.gc,
+        ops.reopen,
+    ]),
+    {
+        stale: Schema.Boolean,
+        poll: Schema.Boolean,
+        serial: Schema.Boolean,
+        background: Schema.Boolean,
+        capture: Schema.Literal("end"),
+    }
+);
+// Progress for covered reads. Fetches are slower than the poll interval, so every load is
+// overtaken by a tick, and in the second scenario edits keep dispatching too. Through all of it
+// a covered read of each subset is made at every step, and each must answer at the instant it
+// is made: it waits for no load, pass or dispatch.
+const LookupLivenessScenario = scenario(
+    Schema.Union([ops.lookup, ops.read, ops.edit, ops.advance, ops.revalidate, ops.pass, ops.drop, ops.gc]),
+    {
+        stale: Schema.Boolean,
+        poll: Schema.Literal(true),
+        serial: Schema.Literal(false),
+        background: Schema.Boolean,
+        capture: Schema.Literal("end"),
+        latencyMs: Schema.Literals([2_500, 4_500]),
+        lookups: Schema.Literal(true),
+    }
+);
+const LookupEditsScenario = scenario(
+    Schema.Union([ops.lookup, ops.edit, ops.read, ops.advance, ops.increment, ops.pass]),
+    {
+        stale: Schema.Boolean,
+        poll: Schema.Boolean,
+        serial: Schema.Literal(false),
+        background: Schema.Literal(true),
+        capture: Schema.Literal("end"),
+        latencyMs: Schema.Literal(2_500),
+        actionLatencyMs: Schema.Literals([1_000, 3_000]),
+        editEveryMs: Schema.Literal(1_000),
+        lookups: Schema.Literal(true),
+    }
+);
 
 // The replica runs on the device clock, which a restart may find corrected by
 // `skew`; the oracle judges freshness by the source's clock.
@@ -613,6 +678,35 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     );
                     reads.push(fiber);
                 });
+            // A covered read takes no demand and waits for nothing: one read transaction that
+            // either proves its rows fresh or declines.
+            const lookup = (name: string) =>
+                Effect.gen(function* () {
+                    const subset = subsets[name]!;
+                    const fiber = yield* Effect.forkScoped(
+                        Effect.gen(function* () {
+                            const covered = yield* Effect.result(replica.readCovered(subset));
+                            if (covered._tag === "Failure")
+                                return fail(`${name}: covered read failed ${covered.failure.kind}`);
+                            if (!covered.success || scenario.capture === "start") return;
+                            const now = source.currentTimeMillisUnsafe();
+                            const rows = new Map(
+                                covered.success.map((row) => [String(row.key), row.value as Item])
+                            );
+                            for (const id of ids)
+                                if (!recent(id, subset, rows.get(id), now, maxCoverageAgeMs))
+                                    fail(
+                                        `${name}: covered read ${id} ${JSON.stringify(rows.get(id))} outside ${maxCoverageAgeMs} ms at ${now}`
+                                    );
+                        })
+                    );
+                    for (let step = 0; step < 40 && fiber.pollUnsafe() === undefined; step++)
+                        yield* Effect.yieldNow;
+                    if (fiber.pollUnsafe() === undefined) {
+                        fail(`${name}: covered read did not answer at once`);
+                        yield* Fiber.interrupt(fiber);
+                    }
+                });
             const passes: Array<Fiber.Fiber<unknown>> = [];
             const seen = new Map<string, number>();
             const monotonic = Effect.gen(function* () {
@@ -730,6 +824,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     yield* write({ id: operation.id, value: operation.value, group: operation.group });
                 else if (operation.kind === "advance") yield* TestClock.adjust(operation.ms);
                 else if (operation.kind === "read") yield* read(operation.subset);
+                else if (operation.kind === "lookup") yield* lookup(operation.subset);
                 else if (operation.kind === "hold") {
                     if (operation.what === "loads") holds.loads = true;
                     else holds.actions ??= yield* Deferred.make<void>();
@@ -844,6 +939,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     yield* TestClock.adjust(500);
                     yield* progress;
                     yield* monotonic;
+                    if (scenario.lookups) for (const name of Object.keys(subsets)) yield* lookup(name);
                     if (waited >= 1_000)
                         for (const demand of (yield* replica.status).demands)
                             if (demand.installed === demand.revision) proven.add(subsetName(demand));
@@ -942,6 +1038,23 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                     ) !== JSON.stringify(expected)
                 )
                     fail(`${name}: did not converge`);
+                // Rows a demand proves fresh are rows a covered read returns: it may decline
+                // only what it cannot prove.
+                const proof = (yield* replica.status).demands.find(
+                    (entry) => subsetName(entry) === name
+                )?.coverageProof;
+                if (proof && !proof.stale) {
+                    const covered = yield* replica.readCovered(subset);
+                    if (!covered) fail(`${name}: a covered read declined rows its demand proves fresh`);
+                    else if (
+                        JSON.stringify(
+                            covered
+                                .map((row) => row.value)
+                                .sort((a, b) => String((a as Item).id).localeCompare(String((b as Item).id)))
+                        ) !== JSON.stringify(expected)
+                    )
+                        fail(`${name}: a covered read differs from the converged source`);
+                }
             }
             // A typed failure keeps the violated invariant in the shrunk report.
             if (violation) return yield* Effect.fail(new Error(violation));
@@ -1003,6 +1116,50 @@ it.effect.prop(
     [EditsScenario],
     ([value]) => run(asScenario(value)),
     { arbitrary: { runs: 50, size: 24, seed: "stale-coverage-edits-v1" }, timeout: 120_000 }
+);
+
+it.effect.prop(
+    "a covered read returns only rows within the fresh bound, or declines",
+    [LookupScenario],
+    ([value]) => run(asScenario(value)),
+    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-lookup-v1" }, timeout: 120_000 }
+);
+it.effect.prop(
+    "covered reads answer at once while polls keep invalidating loads slower than the poll interval",
+    [LookupLivenessScenario],
+    ([value]) => run(asScenario(value)),
+    { arbitrary: { runs: 100, size: 24, seed: "stale-coverage-lookup-liveness-v1" }, timeout: 120_000 }
+);
+it.effect.prop(
+    "covered reads answer at once while edits keep dispatching",
+    [LookupEditsScenario],
+    ([value]) => run(asScenario(value)),
+    { arbitrary: { runs: 50, size: 24, seed: "stale-coverage-lookup-edits-v1" }, timeout: 120_000 }
+);
+
+it.effect("a stale proof past its bound is no longer reported while edits keep dispatching", () =>
+    Effect.gen(function* () {
+        // Edits keep an action unsettled, which fences installs: a refresh that is due cannot
+        // land. The proof it would replace must still expire, not be reported past its bound.
+        const agreed = yield* run({
+            stale: true,
+            poll: true,
+            serial: false,
+            background: true,
+            capture: "end",
+            latencyMs: 2_500,
+            actionLatencyMs: 1_000,
+            editEveryMs: 1_000,
+            operations: [
+                { kind: "increment", id: "i0" },
+                { kind: "edit", id: "i0", value: 0, group: "a" },
+                { kind: "pass" },
+                { kind: "advance", ms: 1_200 },
+                { kind: "increment", id: "i0" },
+            ],
+        });
+        expect(agreed).toBe(true);
+    })
 );
 
 it.effect("a read during a held refresh of a stale collection is served within the bound", () =>

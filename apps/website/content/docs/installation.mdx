@@ -20,7 +20,7 @@ The examples use two optional patches for ordered-query pagination and avoiding
 unnecessary Suspense loading states. Apply them explicitly at your pnpm workspace root:
 
 ```sh
-pnpm dlx @party-stack/patches setup
+pnpm dlx @party-stack/dependency-patches setup
 ```
 
 The default group configures TanStack DB and React DB. Use `--core-only` for TanStack DB alone.
@@ -34,13 +34,13 @@ When a worker opens databases with `@op-engineering/op-sqlite@18.2.5`, also regi
 OP-SQLite fix. The tested worker combination uses Effect and its React Native SQLite adapter at 4.1.4. Each command checks the selected package independently.
 
 ```sh
-pnpm dlx @party-stack/patches setup --group expo-worker
-pnpm dlx @party-stack/patches setup --group op-sqlite
+pnpm dlx @party-stack/dependency-patches setup --group expo-worker
+pnpm dlx @party-stack/dependency-patches setup --group op-sqlite
 ```
 
 Commit the workspace configuration and lockfile, then rebuild the native app. Use `check`
 with the same group to verify the installed code. Before the new package is published,
-use the [local setup instructions](https://github.com/robertf224/party-stack/tree/main/packages/patches).
+use the [local setup instructions](https://github.com/robertf224/party-stack/tree/main/packages/dependency-patches).
 
 ## Choose your environment
 

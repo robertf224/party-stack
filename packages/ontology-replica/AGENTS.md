@@ -62,6 +62,20 @@ the state involved. Each fact below cites where to verify it.
   (`shortWindowFilter`), recorded both when a window loads (`prepareSnapshotIn`) and when a
   child installs a delivered window (counting its local matches). Children find those
   derived proofs through `coverageFor`, so a live query's follow-up reads stay local.
+- **Full windows.** A source may answer an ordered, limited subset with only that window, so
+  the rows after it are not in the cache. Its coverage row records where the loaded rows ended
+  (`windowEnd`: the last row's order values and key). The window stays proven while the cache
+  holds as many rows at or before that point as its limit: a row entering the window arrives
+  through a watch or another load, but when one leaves (changed, removed, or kept out of an
+  install by a newer write) the row that takes its place was never fetched. `settleWindows`
+  checks this in every transaction that changes or removes base rows (installs, read-backs,
+  watch changes), marks a window that no longer holds invalid and bumps its demand's
+  revision, so it loads again. A window is requested with a few rows of headroom after it
+  (`demand.windowHeadroom`), so `windowEnd` lies that many rows past the limit and that many
+  rows can leave before a reload. A window that loads repairs by identity only the cached
+  rows its order places at or before `windowEnd` that the source did not return (they would
+  sort into the local window), not every cached row its filter matches. A journal source's
+  windows are tied to their cursor instead, and a lookup by primary key is not a window.
 - **Fetch stamps.** Loads outside the gate install in any order, so each fetch takes a
   sequence number when it starts and each base row remembers the newest fetch or watch
   change that wrote it (`rowFetches`). An install skips rows that a later fetch wrote.

@@ -81,6 +81,8 @@ export async function openWorker<Send, Receive, C>(options: WorkerStartup<C>) {
         throw cause;
     }
     return {
+        port: channel.port,
+        /** @deprecated Use port. */
         endpoint: channel.port,
         closed: closed.promise,
         close() {

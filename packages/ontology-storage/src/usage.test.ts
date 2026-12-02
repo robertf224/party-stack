@@ -47,3 +47,45 @@ test("paged usage inspection agrees with stored rows across rollback, reopen and
         )
     );
 });
+
+test("the default measurement sizes stored rows without decoding or re-encoding them", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                let decoded = 0;
+                let encoded = 0;
+                const plain = Table.make<string>({ name: "objects" });
+                const rows: Table<string> = {
+                    ...plain,
+                    encode: (value) => {
+                        encoded++;
+                        return plain.encode(value);
+                    },
+                    decode: (stored) => {
+                        decoded++;
+                        return plain.decode(stored);
+                    },
+                };
+                const values = ["plain", "é", "💛".repeat(40)];
+                yield* tables.putMany(
+                    rows,
+                    values.map((value, key) => ({ key, value }))
+                );
+                const usage = tableUsage({ tables: () => [rows] as Table<unknown>[] });
+                [decoded, encoded] = [0, 0];
+                const measured = yield* tables.read(usage.measure);
+                expect([decoded, encoded]).toEqual([0, 0]);
+                const expected = values.reduce(
+                    (total, value) => total + new TextEncoder().encode(plain.encode(value)).byteLength,
+                    0
+                );
+                expect(measured).toEqual({ bytes: expected, byTable: { objects: expected } });
+                // One value's share agrees with the measurement, for callers that subtract removals.
+                expect(
+                    values.reduce((total, value) => total + usage.size(rows as Table<unknown>, value), 0)
+                ).toBe(expected);
+            })
+        )
+    );
+});

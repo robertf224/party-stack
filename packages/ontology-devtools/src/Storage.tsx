@@ -1,7 +1,8 @@
-import { ChevronDown } from "lucide-react";
+import { Effect } from "effect";
+import { ChevronDown, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import { diagnosticTargets, useReplicaStatus } from "./diagnostics.js";
-import type { Status } from "./diagnostics.js";
+import { diagnosticTargets, useReplicaUsage } from "./diagnostics.js";
+import type { Usage } from "./diagnostics.js";
 import type { LiveOntology } from "@party-stack/ontology";
 
 const bytes = (value?: number) => {
@@ -11,7 +12,7 @@ const bytes = (value?: number) => {
     return `${(value / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB"][unit]}`;
 };
 type StorageView = "total" | "available" | "objects" | "attachments";
-type StorageStatus = Pick<Status, "cache" | "capacity">;
+type StorageStatus = Partial<Usage>;
 const views = (status?: StorageStatus): readonly { value: StorageView; label: string }[] => [
     { value: "total", label: "Total usage" },
     ...(status?.capacity?.storage?.availableBytes !== undefined
@@ -29,9 +30,15 @@ export function Storage({ ontology }: { ontology: LiveOntology }) {
     const targets = diagnosticTargets(ontology.diagnostics);
     const [index, setIndex] = useState(() => (ontology.diagnostics?.parent ? 1 : 0));
     const target = targets[index] ?? targets[0];
-    const snapshot = useReplicaStatus(target?.value);
+    // Measured when this tab shows a source and on Refresh, not while it sits open. This view's
+    // own replica answers directly; the replica it syncs through, by the system ontology.
+    const snapshot = useReplicaUsage(target?.value, () =>
+        target === targets[0]
+            ? Effect.runPromise(ontology.replica.usage)
+            : ontology.system.queryFunctions.replicaUsage()
+    );
     const [view, setView] = useState<StorageView>("total");
-    const choices = views(snapshot.status);
+    const choices = views(snapshot.usage);
     const selected = choices.some((choice) => choice.value === view) ? view : "total";
     return (
         <div className="ps-diagnostics-screen ps-storage" aria-label="Storage inspector">
@@ -75,12 +82,21 @@ export function Storage({ ontology }: { ontology: LiveOntology }) {
                         <ChevronDown size={12} aria-hidden />
                     </span>
                 </div>
+                <span className="ps-trace-toolbar-separator" aria-hidden />
+                <button
+                    type="button"
+                    className="ps-button"
+                    onClick={snapshot.refresh}
+                    disabled={snapshot.measuring}
+                >
+                    <RefreshCw size={12} aria-hidden /> Refresh
+                </button>
             </header>
             <div className="ps-storage-content">
                 {snapshot.error && <p role="alert">{snapshot.error}</p>}
-                {snapshot.status ? (
+                {snapshot.usage ? (
                     <StorageDetails
-                        status={snapshot.status}
+                        status={snapshot.usage}
                         objectTypes={ontology.ir.objectTypes}
                         view={selected}
                     />

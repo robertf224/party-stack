@@ -81,6 +81,78 @@ leaves Expo's fetch unchanged; do not enable `EXPO_PUBLIC_USE_RN_FETCH`. The
 runtime's browser authentication uses Expo's native auth session and returns its
 callback to Connect directly. This native flow needs no web callback-relay page.
 
+## Run a dedicated worker
+
+`expoRuntime()` uses the JS runtime that builds its layer. To keep a durable replica off the UI thread, start a dedicated Hermes worker and give the UI a memory runtime. This example connects to a Party Stack HTTP server that serves an ontology with an empty context. Replace the endpoint with the absolute URL of your server.
+
+Install `@party-stack/expo-worker` and `@ammarahmed/react-native-workers@1.1.0-alpha.0` alongside the Expo packages above. Apply both [Expo worker fixes](/docs/installation#expo-worker-fixes), add the following entry to the app’s plugins and rebuild the native client.
+
+```json
+["@party-stack/expo-worker/plugin", { "excludeAndroidModules": ["expo.modules.location.LocationModule"] }]
+```
+
+For a standalone Expo project, configure the worker entry and the module that holds its release bundle.
+
+```js title="metro.config.js"
+const { getDefaultConfig } = require("expo/metro-config");
+const withExpoWorker = require("@party-stack/expo-worker/metro");
+
+module.exports = withExpoWorker(getDefaultConfig(__dirname), {
+    root: __dirname,
+    entry: "src/issues.worker.ts",
+    sourceModule: "app:issues-worker",
+});
+```
+
+```ts title="src/issues.worker.ts"
+import "@party-stack/expo-runtime/worker/bootstrap";
+import { expoRuntime } from "@party-stack/expo-runtime";
+import { serveOntologyWorker } from "@party-stack/expo-runtime/worker/runner";
+import { httpClient } from "@party-stack/ontology/http";
+import { makeOntologyServer } from "@party-stack/ontology-server";
+import { Effect } from "effect";
+
+serveOntologyWorker<{ endpoint: string }>({
+    owner: () => "issues",
+    runtime: expoRuntime({ geolocation: false }),
+    open: ({ endpoint }) =>
+        Effect.gen(function* () {
+            const client = yield* httpClient(endpoint);
+            return yield* makeOntologyServer({
+                enableRealtime: true,
+                replicas: { scope: "issues" },
+                routes: {
+                    issues: {
+                        kind: "replica",
+                        upstream: { client },
+                        context: {},
+                        dangerouslyAllowInternalAccess: true,
+                    },
+                },
+            });
+        }),
+});
+```
+
+```ts title="src/ontology-options.ts"
+import { expoRuntime } from "@party-stack/expo-runtime";
+import { workerClient } from "@party-stack/expo-runtime/worker";
+import { expoWorkerSource, startExpoWorker } from "@party-stack/expo-worker";
+
+const source = expoWorkerSource("/src/issues.worker.bundle", () => require("app:issues-worker"));
+export const ontologyOptions = {
+    client: workerClient(() => startExpoWorker({ endpoint: "https://example.com/api/ontology/rpc" }, source)),
+    ontology: "issues",
+    runtime: expoRuntime({ storage: "memory" }),
+} as const;
+```
+
+Pass these options to one `OntologyProvider`. The client starts the worker on acquisition and closes it with the view. In a monorepo, the development bundle URL is relative to Metro’s workspace root. Metro embeds the worker in the parent bundle for releases and OTA updates.
+
+The [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker) gives each tab a port to one named server. On Expo each start creates a dedicated worker. A foreground view and background callback in the **same JS runtime** can reuse a session cached by the app. An independently started headless runtime has its own cache and cannot attach by name. The worker integration acquires an exclusive SQLite lease before opening the server. Use the same owner key for every host serving the same durable data. A competing start fails until the owner closes or its runtime exits.
+
+For a worker that also serves application RPCs, use `runExpoReplicaWorker` from the same runner entry. It acquires the same lease before invoking the app’s handler. Pass an already-owned port to `workerClient(port)` when the app manages its lifetime.
+
 ## Open one device owner
 
 Keep the server outside React so the app and scheduled callbacks share its native

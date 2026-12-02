@@ -16,9 +16,9 @@ import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
 import { replicaStateSource } from "./infrastructure.js";
-import { pinRecordKey } from "./pinModel.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
+import { pinRecordKey } from "./systemOntology.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -112,7 +112,7 @@ const fixture = Effect.fnUntraced(function* () {
     return { tables, network: connectivity, data, loads, backend };
 });
 
-test("capacity estimates are live diagnostics and a failed sensor does not stop replica status", async () => {
+test("capacity estimates are measured on request and a failed sensor does not fail the usage", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -133,7 +133,7 @@ test("capacity estimates are live diagnostics and a failed sensor does not stop 
                         storage: Effect.sync(() => ({ scope: "filesystem", availableBytes })),
                     },
                 });
-                const status = yield* replica.status.get;
+                const status = yield* replica.usage;
                 expect(status.capacity).toEqual({
                     memory: undefined,
                     memoryError: "Memory estimate unavailable.",
@@ -142,7 +142,7 @@ test("capacity estimates are live diagnostics and a failed sensor does not stop 
                 });
                 expect(JSON.stringify(status)).not.toContain("private sensor details");
                 availableBytes = 1024;
-                expect((yield* replica.status.get).capacity?.storage?.availableBytes).toBe(1024);
+                expect((yield* replica.usage).capacity?.storage?.availableBytes).toBe(1024);
             })
         )
     );
@@ -913,7 +913,12 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 ];
                 const owner = yield* Scope.make();
                 let replica = yield* Scope.provide(
-                    makeReplica({ ...f, namespace: "pin-offset", ir, live: false }),
+                    makeReplica({
+                        ...f,
+                        namespace: "pin-offset",
+                        ir,
+                        live: false,
+                    }),
                     owner
                 );
                 const subset = {
@@ -923,7 +928,8 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 };
                 yield* Effect.scoped(replica.demand.acquire(subset));
                 expect((yield* replica.readSubset(subset)).map((row) => row.key)).toEqual(["b"]);
-                expect(f.loads[0]?.query).toMatchObject({ offset: 0, limit: 2 });
+                // The page's offset and limit, plus the replica's headroom (4 rows at least).
+                expect(f.loads[0]?.query).toMatchObject({ offset: 0, limit: 6 });
                 yield* replica.demand.pins.set({
                     name: "page",
                     query: {
@@ -934,7 +940,12 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 });
                 expect(yield* replica.demand.pins.list).toMatchObject([{ ready: true }]);
                 yield* Scope.close(owner, Exit.void);
-                replica = yield* makeReplica({ ...f, namespace: "pin-offset", ir, live: false });
+                replica = yield* makeReplica({
+                    ...f,
+                    namespace: "pin-offset",
+                    ir,
+                    live: false,
+                });
                 yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
                 expect((yield* replica.readSubset(subset)).map((row) => row.key)).toEqual(["b"]);
                 yield* replica.demand.pins.clear("page");
@@ -965,10 +976,10 @@ test("object cache budgets override age but never evict the pinned graph", async
                 yield* replica.collectGarbage();
                 expect(yield* replica.get("Project", "a")).toBeDefined();
                 expect(yield* replica.get("Project", "b")).toBeUndefined();
-                expect((yield* replica.status.get).cache?.objects.bytes).toBeGreaterThan(1);
+                expect((yield* replica.usage).cache.objects.bytes).toBeGreaterThan(1);
                 yield* replica.demand.pins.clear("project");
                 yield* replica.collectGarbage();
-                expect((yield* replica.status.get).cache?.objects.bytes).toBe(0);
+                expect((yield* replica.usage).cache.objects.bytes).toBe(0);
             })
         )
     );
@@ -993,7 +1004,7 @@ test("cache pressure releases idle demand before reclaiming its rows", async () 
                 expect((yield* replica.status.get).demands).toHaveLength(1);
                 yield* replica.collectGarbage();
                 expect((yield* replica.status.get).demands).toEqual([]);
-                expect((yield* replica.status.get).cache?.objects.bytes).toBe(0);
+                expect((yield* replica.usage).cache.objects.bytes).toBe(0);
             })
         )
     );
@@ -1099,7 +1110,7 @@ test("a definition reset clears only the changed type, and downloads drop and re
     );
 });
 
-test("a change to a shared named type resets every object type", async () => {
+test("a named value type that no object type reaches changes no cached rows", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -1121,9 +1132,9 @@ test("a change to a shared named type resets every object type", async () => {
                 };
                 yield* f.network.set(false);
                 const reset = yield* makeReplica({ ...options, ir: changed, onDefinitionChange: "reset" });
-                expect(yield* cached("Issue")).toEqual([]);
-                expect(yield* cached("Project")).toEqual([]);
-                expect(yield* reset.demand.pins.list).toMatchObject([{ name: "folders", ready: false }]);
+                // Only a type whose properties reach a changed value type is reset.
+                expect((yield* cached("Issue")).length).toBeGreaterThan(0);
+                expect(yield* reset.demand.pins.list).toMatchObject([{ name: "folders", ready: true }]);
             })
         )
     );

@@ -306,7 +306,7 @@ test("a denied or QoS-limited watcher fails explicitly so Replica can fall back 
     );
 });
 
-test("HTTP reads and watches use the same conservative subset filter while window evaluation stays local", async () => {
+test("HTTP reads and watches use the same conservative subset filter, rechecked locally", async () => {
     const subscribe = vi.fn(() =>
         Stream.concat(Stream.make({ type: "state", status: "open" }), Stream.never)
     );
@@ -335,7 +335,6 @@ test("HTTP reads and watches use the same conservative subset filter while windo
                     query: {
                         where: and(eq(field("project"), "one"), like(field("title"), "hello%")),
                         orderBy: [{ field: field("rank") }],
-                        limit: 1,
                     },
                 };
                 yield* Effect.forkScoped(
@@ -366,7 +365,7 @@ test("HTTP reads and watches use the same conservative subset filter while windo
                     objectSubset("Issue", { where: subset.query.where })
                 );
                 const snapshot = yield* loadSubset(backend, objectSubset(subset.objectType, subset.query));
-                expect(snapshot.rows.map((row) => row.key)).toEqual(["a"]);
+                expect(snapshot.rows.map((row) => row.key)).toEqual(["a", "b"]);
                 expect(snapshot.fetchedRows).toBe(3);
                 expect(snapshot.pushdown).toEqual({
                     source: "Foundry",
@@ -375,7 +374,7 @@ test("HTTP reads and watches use the same conservative subset filter while windo
                         { path: [1], execution: "candidate" },
                     ],
                     sorting: "engine",
-                    pagination: "engine",
+                    pagination: "none",
                     rechecksFilter: true,
                     native: { language: "json", text: JSON.stringify(filter, null, 2) },
                 });

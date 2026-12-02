@@ -86,6 +86,21 @@ test("ranges are exact, counting a missing value as lower than every value like 
     expect(analyzeSubsetFilter(lt(field("rank"), 5)).predicates).toEqual([{ path: [], execution: "source" }]);
 });
 
+test("a string range bound holding a character at U+D800 or later stays local", () => {
+    // Foundry's string ranges compare by code point, storage's by UTF-16 code unit: they
+    // disagree between an emoji and a character in U+E000 to U+FFFF.
+    for (const bound of ["a\u{1F600}", "\uE000", "\uFF21"])
+        expect(analyzeSubsetFilter(lt(field("title"), bound)).predicates).toEqual([
+            { path: [], execution: "adapter" },
+        ]);
+    expect(subsetFilter(gt(field("title"), "Zed"))).toEqual({ type: "gt", field: "title", value: "Zed" });
+    expect(subsetFilter(eq(field("title"), "\u{1F600}"))).toEqual({
+        type: "eq",
+        field: "title",
+        value: "\u{1F600}",
+    });
+});
+
 test("LIKE sends the leading word as a token prefix, since Foundry wildcards match single tokens", () => {
     const title = { type: "property", apiName: "title" };
     expect(subsetFilter(ilike(field("title"), "Urgent fix%"))).toEqual({
@@ -200,4 +215,43 @@ test("negations of exact filters are sent as Foundry's not, which is a plain com
             analyzeSubsetFilter(not(approximate)).predicates.every(({ execution }) => execution === "adapter")
         ).toBe(true);
     }
+});
+
+test("a guard against null on a property that is never null is answered without being sent", () => {
+    // What a range comparison compiles to: the value must be present before it is compared.
+    const present = and(ne(field("rank"), undefined), ne(field("rank"), null), gte(field("rank"), 1));
+    const nullFree = new Set(["rank"]);
+    const guarded = analyzeSubsetFilter(present, new Map(), nullFree);
+    expect(guarded.query).toEqual({
+        type: "and",
+        value: [
+            { type: "not", value: { type: "isNull", field: "rank", value: true } },
+            { type: "gte", field: "rank", value: 1 },
+        ],
+    });
+    expect(guarded.predicates.map((predicate) => predicate.execution)).toEqual([
+        "source",
+        "source",
+        "source",
+    ]);
+    // Sent to a watch, the filter is the same as before the guard was understood.
+    expect(subsetFilter(present, new Map(), nullFree)).toEqual(subsetFilter(present));
+    // A property that may decode to null keeps its guard local, and the filter a superset.
+    expect(analyzeSubsetFilter(present).predicates.map((predicate) => predicate.execution)).toEqual([
+        "source",
+        "adapter",
+        "source",
+    ]);
+    // Alone, or as one branch of an OR, the guard selects every row: nothing is sent.
+    expect(analyzeSubsetFilter(not(eq(field("rank"), null)), new Map(), nullFree)).toEqual({
+        query: undefined,
+        predicates: [{ path: [0], execution: "source" }],
+    });
+    expect(
+        analyzeSubsetFilter(or(ne(field("rank"), null), eq(field("title"), "x")), new Map(), nullFree).query
+    ).toBeUndefined();
+    // The opposite check selects no row, which is not something to send either.
+    expect(analyzeSubsetFilter(eq(field("rank"), null), new Map(), nullFree).predicates[0]!.execution).toBe(
+        "adapter"
+    );
 });

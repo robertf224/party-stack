@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/salesforce-ontology",
-    "version": "0.6.11",
+    "version": "0.6.12",
     "files": [
         "lib"
     ],

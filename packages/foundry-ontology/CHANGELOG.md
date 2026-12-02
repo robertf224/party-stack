@@ -1,5 +1,44 @@
 # @party-stack/foundry-ontology
 
+## 0.21.12
+
+### Patch Changes
+
+- d3ac301: Load an ordered, limited subset from Foundry as only its window, in one request. Since the
+  move to Effect-native replicas the adapter sent Foundry the filter alone, so a list of 100 rows
+  fetched every object its filter matched.
+
+    Foundry orders as storage does, checked against a live stack: strings by character code, case
+    sensitively; a missing value lowest (first ascending, last descending); timestamps as instants.
+    Rows that tie on every requested field come back in no particular order, so the adapter always
+    ends the order with the primary key, which Foundry honours. A query that places a leading
+    field's missing values the other way reads them as a second filtered segment, asked for only
+    when the first does not fill the window. A cursor becomes a range filter (`throughCursor`, new
+    in `@party-stack/ontology-storage`), so the next page is one request too.
+
+    A filter Foundry answers with a superset (a `like` prefix, sent as a word prefix) returns one
+    ordered page and says how far it read (`scannedThrough`); the backend fills the window from
+    there. A property Foundry cannot sort, an order by a boolean or a list, and a later order field
+    that places missing values where Foundry does not, load in full. A range comparison's guard against
+    `null` no longer makes its filter a superset.
+
+- f79f99b: Reading query function types by name leaves out a name Foundry does not know (`QueryNotFound`)
+  instead of failing the whole read, as a lookup of a missing object or action type already did.
+- Updated dependencies [e39bc5b]
+- Updated dependencies [96eccdb]
+- Updated dependencies [d3ac301]
+- Updated dependencies [a497446]
+- Updated dependencies [70a53a9]
+- Updated dependencies [d08dd62]
+- Updated dependencies [a4219bc]
+- Updated dependencies [96eccdb]
+- Updated dependencies [146a569]
+    - @party-stack/ontology-backend@0.8.2
+    - @party-stack/ontology@0.26.2
+    - @party-stack/ontology-storage@0.4.3
+    - @party-stack/connect@0.4.6
+    - @party-stack/runtime@0.7.2
+
 ## 0.21.11
 
 ### Patch Changes

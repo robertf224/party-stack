@@ -36,7 +36,14 @@ const CapacityEstimate = Schema.Struct({
     limitBytes: Schema.optional(Schema.Number),
     availableBytes: Schema.optional(Schema.Number),
 });
-export const ReplicaStatusSchema = Schema.Struct({
+/**
+ * What a replica stores and has room for: the bytes its object and attachment caches hold, their
+ * configured budgets, and the platform's capacity estimates. Measured when asked for
+ * (`ReplicaService.usage`, or the system ontology's `replicaUsage` query function for the
+ * replica a view syncs through), never as part of the status: measuring reads sizes from storage and
+ * asks the platform, and nothing needs it on every change.
+ */
+export const ReplicaUsageSchema = Schema.Struct({
     capacity: Schema.optional(
         Schema.Struct({
             memory: Schema.optional(CapacityEstimate),
@@ -45,25 +52,26 @@ export const ReplicaStatusSchema = Schema.Struct({
             storageError: Schema.optional(Schema.String),
         })
     ),
-    cache: Schema.optional(
-        Schema.Struct({
-            attachments: Schema.optional(
-                Schema.Struct({
-                    bytes: Schema.Number,
-                    maxBytes: Schema.optional(Schema.Number),
-                    targetBytes: Schema.optional(Schema.Number),
-                })
-            ),
-            objects: Schema.Struct({
-                byObjectType: Schema.optional(
-                    Schema.Array(Schema.Struct({ objectType: Schema.String, bytes: Schema.Number }))
-                ),
+    cache: Schema.Struct({
+        attachments: Schema.optional(
+            Schema.Struct({
                 bytes: Schema.Number,
                 maxBytes: Schema.optional(Schema.Number),
                 targetBytes: Schema.optional(Schema.Number),
-            }),
-        })
-    ),
+            })
+        ),
+        objects: Schema.Struct({
+            byObjectType: Schema.optional(
+                Schema.Array(Schema.Struct({ objectType: Schema.String, bytes: Schema.Number }))
+            ),
+            bytes: Schema.Number,
+            maxBytes: Schema.optional(Schema.Number),
+            targetBytes: Schema.optional(Schema.Number),
+        }),
+    }),
+});
+export type ReplicaUsage = Schema.Schema.Type<typeof ReplicaUsageSchema>;
+export const ReplicaStatusSchema = Schema.Struct({
     sourceId: Schema.String,
     upstreamId: Schema.String,
     mode: Schema.Literals(["adapter", "protocol"]),

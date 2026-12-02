@@ -112,6 +112,8 @@ test("SQLite uses native expression indexes and paginates residual queries corre
         check("sqlite").pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
     );
 }, 30000);
+// PGlite boots a WebAssembly PostgreSQL in the test process: about 3 s alone, but over 30 s on a CI
+// runner busy with every package's tests at once.
 test("PostgreSQL uses native expression indexes and paginates residual queries correctly", async () => {
     await Effect.runPromise(check("pg").pipe(Effect.provide(PgliteClient.layer())));
-}, 30000);
+}, 120_000);

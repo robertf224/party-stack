@@ -1,7 +1,7 @@
 # Dependency patches
 
 Flag every new dependency patch to the user, including its package, behavior and
-reason. The publishable [patches package](../packages/patches/README.md)
+reason. The publishable [patches package](../packages/dependency-patches/README.md)
 owns both patch files and provides a bundled Effect setup CLI. This workspace
 registers those same files through native pnpm `patchedDependencies`, with no
 custom `.pnpmfile.cjs`.
@@ -36,7 +36,9 @@ Explicitly approved on November 9, 2026. Adds the optional adapter declaration
 `sync.supportsOrderedWindow(options)` for exact finite prefixes under the full
 ordering. Party Stack derives its declaration from typed ontology metadata:
 filters and ordering must push down exactly, comparisons must match, and the
-ordering must end in the non-null primary key.
+collection's non-null primary key ends the ordering. An admitted window's
+comparator breaks ties by key (`compareKeys`), as DB's own top-k results do, so
+the ordering need not state the key (added December 1, 2026).
 
 Admitted direct queries use the existing bounded-prefix acquisition and repair
 paths, compare the complete ordering, and skip the leading-field tie request.
@@ -60,7 +62,7 @@ Regressions live in `packages/ontology/src/tanstack/ordered-window.test.ts` and
 `orderedWindow.contract.test.ts`: typed admission, timestamp and boolean orders,
 window growth, mixed-domain fallback, optimistic rollback and confirmation,
 invalidation, late receipts, retry and scoped release. The upstream proposal is
-in [ordered-window.md](../packages/patches/ordered-window.md).
+in [ordered-window.md](../packages/dependency-patches/ordered-window.md).
 
 Remove this patch after an upstream release supports
 the same exact ordered-prefix contract and passes those regressions unmodified.
@@ -93,4 +95,4 @@ DB RC's internals. Unlike workspace pnpm patches, this adapter ships in
 `@party-stack/db-fragments`; it should be replaced when native child pagination
 provides the same behavior.
 
-Expo apps can use the [patch CLI](../packages/patches/README.md) to register `expo-worker` and `op-sqlite` independently. The patches cover Android Expo module startup and teardown, and runtime-local OP-SQLite binding installation and callbacks.
+Expo apps can use the [patch CLI](../packages/dependency-patches/README.md) to register `expo-worker` and `op-sqlite` independently. The patches cover Android Expo module startup and teardown, and runtime-local OP-SQLite binding installation and callbacks.

@@ -1,5 +1,57 @@
 # @party-stack/ontology
 
+## 0.26.2
+
+### Patch Changes
+
+- 96eccdb: A collection no longer encodes every row it receives to detect changes.
+
+    To skip rewriting unchanged rows, the TanStack collection layer encoded each incoming row to a string twice (once to compare, once to remember) and kept the string. A first load has nothing to compare with, yet it encoded every row and held a second, encoded copy of the whole collection. A row is now fingerprinted only when a different object arrives for a key the collection already holds, and a row offered again as the same object is not read at all.
+
+    The replica also stops copying each incoming row of an object type that has no encrypted property.
+
+- a497446: A limited list no longer has to end its order with the primary key to load only its window.
+  TanStack DB already breaks ties by key in a query's results; the DB patch now does the same in
+  an exact window's comparator, and the collection appends the primary key, ascending, to the
+  order it sends the replica. In development, a limited list that still loads every matching row
+  says why, once per object type and reason.
+- a4219bc: A replica's status no longer measures what it stores. Usage is its own request.
+
+    Every status computation measured the object cache by reading, decoding and re-encoding every cached row of every object type, and the status is recomputed on each change while something follows it: the system ontology's `Replica` row, a sync indicator, devtools. With ~3k cached objects of ~110 properties that was about a second of work per change on a phone, repeated all through a load.
+
+    - **Breaking:** `ReplicaStatus` no longer has `cache` or `capacity`. They are a `ReplicaUsage` (cache bytes by object type, the attachment cache, budgets and platform capacity), measured when asked for: `replica.usage` on a replica, and for the replica a view syncs through, a `replicaUsage()` query function on the system ontology (`ontology.system.queryFunctions.replicaUsage()`), served through the same resource as the `Replica` row. The devtools Storage tab measures when it opens a source and on Refresh.
+    - Sizes are measured where the rows are stored, without reading or decoding them: `Tables` gains `storedBytes(tables)` (drivers may implement `dataBytes`; SQLite and PostgreSQL sum in the database), and `tableUsage` uses it unless given a custom `size`. Cache budgets (`cache.objects.maxBytes`) measure the same way.
+    - The `Replica` status row is written from one status computation per change, and skips storage when the row is unchanged.
+
+- 146a569: The storage value codec reads and writes timestamps without Temporal's parser and formatter where it can prove the same result, and the path from a replica to a collection has spans where it had none.
+
+    - A stored row is decoded and encoded many times on its way through a replica, and a wide row holds dozens of timestamps. An instant written at second or exact millisecond precision is now parsed with the engine's own date code, checked against the exact text; an ISO calendar date is built from its digits; an instant in years 0000 to 9999 is formatted from its epoch value. Any other text, and every invalid one, still goes to Temporal. The stored format is unchanged, byte for byte.
+    - New spans: `Replica.observe.read` (a full read of an observed subset: the first batch, or a repair after a missed commit or a change under a window), and `Ontology.collection.compare` and `Ontology.collection.commit` under `Ontology.collection.publish` (choosing what changed, and the collection's own commit with its indexes and live queries).
+
+- Updated dependencies [e39bc5b]
+- Updated dependencies [96eccdb]
+- Updated dependencies [d3ac301]
+- Updated dependencies [70a53a9]
+- Updated dependencies [d08dd62]
+- Updated dependencies [cfbdd2f]
+- Updated dependencies [5e0ee96]
+- Updated dependencies [076e9b5]
+- Updated dependencies [a4219bc]
+- Updated dependencies [b18e5a6]
+- Updated dependencies [96eccdb]
+- Updated dependencies [e307a51]
+- Updated dependencies [5e0ee96]
+- Updated dependencies [146a569]
+- Updated dependencies [f1ca245]
+    - @party-stack/ontology-backend@0.8.2
+    - @party-stack/ontology-replica@0.8.2
+    - @party-stack/ontology-storage@0.4.3
+    - @party-stack/sql-ontology-storage@0.3.5
+    - @party-stack/ontology-server@0.15.2
+    - @party-stack/node-runtime@0.4.8
+    - @party-stack/connect@0.4.6
+    - @party-stack/runtime@0.7.2
+
 ## 0.26.1
 
 ### Patch Changes
