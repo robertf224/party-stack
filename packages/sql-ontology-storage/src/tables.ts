@@ -27,13 +27,32 @@ import {
 } from "./compiler.js";
 import * as Postgres from "./postgres.js";
 
-/** Bound parameters in one batched statement. Some hosted SQLite engines allow a hundred. */
-const BATCH_PARAMETERS = 96;
+/** Bound parameters in one batched statement, unless `maxParameters` says the engine takes more.
+ * Some hosted SQLite engines allow only a hundred. */
+const DEFAULT_MAX_PARAMETERS = 96;
 
 /** SQLite and PostgreSQL, through any Effect SqlClient driver for those dialects.
  * PostgreSQL transaction callbacks must be replay-safe: serialization/deadlock
  * aborts retry the entire callback, with external IO staged before the boundary. */
-export const make = Effect.fnUntraced(function* (options: { readonly prefix?: string } = {}) {
+export const make = Effect.fnUntraced(function* (
+    options: {
+        readonly prefix?: string;
+        /**
+         * The most bound parameters one statement may carry. Batched writes and reads are cut to
+         * fit: a row takes four in an insert, so the default of 96 writes 24 rows a statement.
+         * SQLite itself allows 32,766 (999 before 3.32), and where every statement crosses a
+         * native bridge, as on a phone, a higher limit means proportionally fewer calls.
+         */
+        readonly maxParameters?: number;
+    } = {}
+) {
+    const BATCH_PARAMETERS = options.maxParameters ?? DEFAULT_MAX_PARAMETERS;
+    if (!Number.isSafeInteger(BATCH_PARAMETERS) || BATCH_PARAMETERS < 8)
+        return yield* Effect.fail(
+            configurationError("maxParameters", "The parameter limit must be an integer of at least 8.")
+        );
+    // Reads by key took 400 keys a statement before the limit was configurable.
+    const KEYS_PER_READ = Math.max(400, BATCH_PARAMETERS - 1);
     const original = yield* SqlClient.SqlClient;
     const sql = original.withoutTransforms();
     const dialect = sql.onDialectOrElse({
@@ -367,9 +386,13 @@ export const make = Effect.fnUntraced(function* (options: { readonly prefix?: st
                                       check(
                                           Effect.gen(function* () {
                                               const found = new Map<string, string>();
-                                              for (let offset = 0; offset < keys.length; offset += 400) {
+                                              for (
+                                                  let offset = 0;
+                                                  offset < keys.length;
+                                                  offset += KEYS_PER_READ
+                                              ) {
                                                   const batch = [
-                                                      ...new Set(keys.slice(offset, offset + 400)),
+                                                      ...new Set(keys.slice(offset, offset + KEYS_PER_READ)),
                                                   ];
                                                   for (const row of yield* run(
                                                       sql<{

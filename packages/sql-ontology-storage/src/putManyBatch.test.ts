@@ -14,7 +14,8 @@ interface Task {
     tags: string[];
 }
 /** SQLite tables over a client that records each statement, as a native bridge would see them. */
-const fixture = Effect.gen(function* () {
+const fixture = Effect.suspend(() => fixtureWith());
+const fixtureWith = Effect.fnUntraced(function* (maxParameters?: number) {
     const database = new DatabaseSync(":memory:");
     const statements: string[] = [];
     const sql = yield* SQLite.makeClient({
@@ -39,7 +40,7 @@ const fixture = Effect.gen(function* () {
             }
         },
     }).pipe(Effect.provide(Reactivity.layer));
-    const tables = yield* make().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    const tables = yield* make({ maxParameters }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
     const tasks = Table.make<Task>({ name: "Task" });
     yield* tables.ensureIndex(tasks, { name: "primaryKey", field: field("id"), unique: true });
     yield* tables.ensureIndex(tasks, { name: "email", field: field("email"), unique: true });
@@ -56,7 +57,7 @@ const fixture = Effect.gen(function* () {
         },
     });
     const count = (pattern: RegExp) => statements.filter((statement) => pattern.test(statement)).length;
-    return { tables, tasks, task, statements, count };
+    return { tables, tasks, task, statements, count, sql };
 });
 
 test("SQLite writes a batch in a few statements and keeps every index queryable", async () => {
@@ -91,6 +92,34 @@ test("SQLite writes a batch in a few statements and keeps every index queryable"
             expect((yield* tables.query(tasks, { where: eq(field("title"), "Renamed") })).length).toBe(450);
             expect((yield* tables.query(tasks, { where: contains(field("tags"), "tag1") })).length).toBe(0);
             expect((yield* tables.storedBytes([tasks]))[tasks.name]).toBeGreaterThan(450 * 50);
+        })
+    );
+});
+
+test("a higher parameter limit writes a page of rows in one statement", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            // As a runtime configures an engine that takes more than the default.
+            const { tables, tasks, task, statements, count, sql } = yield* fixtureWith(900);
+            const rows = Array.from({ length: 450 }, (_, n) => task(n));
+            statements.length = 0;
+            yield* tables.putMany(tasks, rows);
+            // 225 rows to an insert, and each unique index's 450 owners in one query.
+            expect(count(/^INSERT INTO/)).toBe(2);
+            expect(count(/ IN \(/)).toBe(2);
+            expect(yield* tables.getMany(tasks, ["t0", "t449"])).toEqual([rows[0], rows[449]]);
+            statements.length = 0;
+            expect(
+                yield* tables.getMany(
+                    tasks,
+                    rows.map((row) => row.key)
+                )
+            ).toEqual(rows);
+            expect(count(/ IN \(/)).toBe(1);
+            const failure = yield* Effect.flip(
+                make({ maxParameters: 3 }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+            );
+            expect(failure.reason).toMatchObject({ _tag: "ConfigurationError" });
         })
     );
 });

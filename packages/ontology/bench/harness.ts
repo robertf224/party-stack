@@ -212,7 +212,8 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
                     }
                 },
             }).pipe(Effect.provide(Reactivity.layer), Effect.orDie);
-            const tables = yield* SqlTables.make().pipe(
+            // As the Expo runtime configures it.
+            const tables = yield* SqlTables.make({ maxParameters: 900 }).pipe(
                 Effect.provideService(SqlClient.SqlClient, sql),
                 Effect.orDie
             );

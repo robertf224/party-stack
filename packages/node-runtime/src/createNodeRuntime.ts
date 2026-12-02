@@ -55,7 +55,9 @@ export const make = Effect.fn("NodeRuntime.make")(function* (options: CreateNode
             Effect.provide(Reactivity.layer),
             Effect.mapError((cause) => storageError("sql", "open", cause))
         );
-        return yield* SqlTables.make().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        return yield* SqlTables.make({ maxParameters: 900 }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql)
+        );
     });
     const blobBytes = new NodeFileSystemBlobBytesStore({
         directory: join(directory, "blobs"),
