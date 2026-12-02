@@ -1,10 +1,18 @@
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { and, evaluateQuery, field, isUndefined, not, throughCursor } from "@party-stack/ontology-storage";
+import {
+    and,
+    cursorOf,
+    evaluateQuery,
+    field,
+    isUndefined,
+    not,
+    throughCursor,
+} from "@party-stack/ontology-storage";
 import { analyzeSubsetFilter } from "./subsetFilter.js";
 import type { ArrayProperties } from "./subsetFilter.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
 import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
-import type { Cursor, Filter, Order, Query } from "@party-stack/ontology-storage";
+import type { Cursor, Filter, Key, Order, Query } from "@party-stack/ontology-storage";
 
 /**
  * Loading an ordered, limited subset as only its window, in one request.
@@ -106,11 +114,15 @@ export type WindowSearch = (options: {
 }) => Promise<readonly Record<string, unknown>[]>;
 
 export interface WindowResult {
+    /** The window's rows; with `scannedThrough`, rows of a looser filter that may not match. */
     readonly rows: readonly Record<string, unknown>[];
     readonly requests: number;
+    /** Set when Foundry could only apply a looser filter and its page came back full: the rows
+     * were read in the query's order as far as this row (see `BackendSnapshot.scannedThrough`). */
+    readonly scannedThrough?: Cursor;
 }
 
-/** Asks Foundry for a window. Search failures are the caller's to classify. */
+/** Asks Foundry for a window, one request per segment. Search failures are the caller's to classify. */
 export async function loadWindow(
     plan: WindowPlan,
     definition: ObjectTypeDef,
@@ -125,17 +137,6 @@ export async function loadWindow(
         return present.length > 1 ? and(...present) : present[0];
     };
     const key = definition.primaryKey;
-    const after = (order: readonly Order[], row: Record<string, unknown>): Filter =>
-        not(
-            throughCursor(
-                order,
-                {
-                    values: order.map((term) => row[term.field.path[0]!]) as Cursor["values"],
-                    key: row[key] as Cursor["key"],
-                },
-                field(key)
-            )
-        );
     const start = plan.after ? not(throughCursor(plan.order, plan.after, field(key))) : undefined;
     const segments: { readonly where: Filter | undefined; readonly fields: SearchOrderByV2["fields"] }[] = [];
     if (plan.split) {
@@ -145,43 +146,40 @@ export async function loadWindow(
         segments.push(...(plan.split.missingFirst ? [absent, present] : [present, absent]));
     } else segments.push({ where: all(where, start), fields: plan.fields });
     const rows: Record<string, unknown>[] = [];
+    let matched = 0;
     for (const segment of segments) {
-        // The segment's order as Foundry applies it, missing values lowest, to continue from a row.
-        const order: Order[] = segment.fields.map((term) => ({
-            field: field(term.field),
-            direction: term.direction === "desc" ? "desc" : "asc",
-            nulls: term.direction === "desc" ? "last" : "first",
-        }));
-        let from: Filter | undefined;
-        let size = plan.limit - rows.length;
-        while (rows.length < plan.limit) {
-            const filter = all(segment.where, from);
-            const translated = filter
-                ? analyzeSubsetFilter(filter, properties.arrays, properties.nullFree)
-                : undefined;
-            const exact =
-                !translated || translated.predicates.every((predicate) => predicate.execution === "source");
-            const wanted = plan.limit - rows.length;
-            requests++;
-            const batch = await search({
-                where: translated?.query,
-                orderBy: { fields: segment.fields },
-                limit: exact ? wanted : size,
-            });
-            // Foundry answers this filter with a superset: its rows are checked here, and the
-            // next rows asked for, twice as many each time, until the window is full.
-            const kept = exact
-                ? batch
-                : batch.filter(
-                      (value) =>
-                          evaluateQuery([{ key: value[key] as Cursor["key"], value }], { where: filter })
-                              .length
-                  );
-            rows.push(...kept.slice(0, wanted));
-            if (exact || batch.length < size) break;
-            from = after(order, batch.at(-1)!);
-            size *= 2;
+        if (matched >= plan.limit) break;
+        const translated = segment.where
+            ? analyzeSubsetFilter(segment.where, properties.arrays, properties.nullFree)
+            : undefined;
+        const exact =
+            !translated || translated.predicates.every((predicate) => predicate.execution === "source");
+        const wanted = plan.limit - matched;
+        requests++;
+        const batch = await search({
+            where: translated?.query,
+            orderBy: { fields: segment.fields },
+            limit: wanted,
+        });
+        rows.push(...batch);
+        if (exact) {
+            matched += batch.length;
+            continue;
         }
+        // Foundry answered a looser filter: its rows are checked by the consumer. A full page
+        // may have more matches after it; the consumer asks again from its last row.
+        if (batch.length === wanted)
+            return {
+                rows,
+                requests,
+                scannedThrough: cursorOf(
+                    { key: batch.at(-1)![key] as Key, value: batch.at(-1)! },
+                    { orderBy: plan.order }
+                ),
+            };
+        matched += batch.filter(
+            (value) => evaluateQuery([{ key: value[key] as Key, value }], { where: segment.where }).length
+        ).length;
     }
     return { rows, requests };
 }

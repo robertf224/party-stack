@@ -1,10 +1,12 @@
+import { evaluateQuery } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "./errors.js";
-import { objectSubset, resolveSubsetSnapshot } from "./subset.js";
-import type { OntologyBackendService } from "./index.js";
+import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
+import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query";
 import type {
     QueryReader as Reader,
     QueryExecutionOptions as ExecutionOptions,
@@ -56,7 +58,45 @@ const subsetReader = (ir: OntologyIR, backend: Pick<OntologyBackendService, "loa
         ),
 });
 
-/** Install shared finite query execution when a provider has no native executor. */
+/**
+ * Fills a window a provider answered from a looser filter (`scannedThrough`): asks again from
+ * the last row read, twice as many rows each time, until the request's own filter has matched
+ * its whole window or the source has no more rows. The result covers the request exactly.
+ */
+const fillWindow = (
+    ir: OntologyIR,
+    context: Record<string, unknown> | undefined,
+    loadSubset: OntologyBackendService["loadSubset"]
+) =>
+    Effect.fnUntraced(function* (request: ObjectSubset, first: BackendSnapshot) {
+        const compiled = yield* compileObjectSubset(ir, request, context);
+        const query = compiled.query ?? {};
+        const wanted = (query.offset ?? 0) + (query.limit ?? Infinity);
+        const rows = new Map(first.rows.map((row) => [row.key, row]));
+        const matching = () =>
+            evaluateQuery([...rows.values()], { where: query.where, orderBy: query.orderBy }).length;
+        let through = first.scannedThrough;
+        let size = Math.max(1, first.rows.length);
+        let fetched = first.fetchedRows ?? first.rows.length;
+        let pages = 1;
+        while (through && matching() < wanted) {
+            size *= 2;
+            const next = yield* loadSubset({
+                ...request,
+                page: { limit: size, after: { values: [...through.values], key: through.key } },
+            });
+            for (const row of next.rows) rows.set(row.key, row);
+            fetched += next.fetchedRows ?? next.rows.length;
+            through = next.scannedThrough;
+            pages++;
+        }
+        yield* Effect.annotateCurrentSpan({ windowPages: pages, windowFetchedRows: fetched });
+        const { scannedThrough: _scanned, ...rest } = first;
+        return { ...rest, rows: [...rows.values()], fetchedRows: fetched } satisfies BackendSnapshot;
+    });
+
+/** Install shared finite query execution when a provider has no native executor, and fill
+ * windows a provider answered from a looser filter. */
 export function makeOntologyBackend(
     options: Omit<OntologyBackendService, "query"> & {
         readonly ir: OntologyIR;
@@ -64,7 +104,19 @@ export function makeOntologyBackend(
         readonly query?: OntologyBackendService["query"];
     }
 ): OntologyBackendService {
-    const { ir, context, query, ...backend } = options;
+    const { ir, context, query, ...provider } = options;
+    const fill = fillWindow(ir, context, provider.loadSubset);
+    const backend: Omit<OntologyBackendService, "query"> = {
+        ...provider,
+        loadSubset: (request) =>
+            provider
+                .loadSubset(request)
+                .pipe(
+                    Effect.flatMap((snapshot) =>
+                        snapshot.scannedThrough ? fill(request, snapshot) : Effect.succeed(snapshot)
+                    )
+                ),
+    };
     const reader = subsetReader(ir, backend);
     return {
         ...backend,

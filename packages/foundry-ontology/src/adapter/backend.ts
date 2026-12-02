@@ -310,6 +310,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             // A lookup by key is already bounded by its keys.
             const window = keys ? "keys" : planWindow(options.ir, definition, subset.query);
             let windowRows: readonly Record<string, unknown>[] | undefined;
+            let scannedThrough: WindowResult["scannedThrough"];
             let windowOutcome: string = typeof window === "string" ? window : "bounded";
             let requests = 0;
             if (typeof window !== "string") {
@@ -346,8 +347,11 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                     catch: unavailable,
                 });
                 requests = result.requests;
-                if ("rows" in result) windowRows = result.rows;
-                else {
+                if ("rows" in result) {
+                    windowRows = result.rows;
+                    scannedThrough = result.scannedThrough;
+                    if (scannedThrough) windowOutcome = "looser";
+                } else {
                     windowOutcome = result.declined;
                     // Foundry indexes some properties without sorting: the app should not order
                     // a limited list by one. It is loaded in full, as any order Foundry cannot serve.
@@ -421,6 +425,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 } satisfies SourceQueryPlan,
                 rows,
                 complete: true,
+                ...(scannedThrough ? { scannedThrough } : {}),
             };
         }),
         applyAction: Effect.fn("Foundry.applyAction")(function* (invocation: ActionRequest) {
