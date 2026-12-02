@@ -1,5 +1,29 @@
 # @party-stack/ontology-backend
 
+## 0.8.2
+
+### Patch Changes
+
+- e39bc5b: Resolving an action's parameter defaults reads each object once, and reads an object the replica already holds without loading it again.
+
+    An edit form's defaults each look up the edited object (`lookup` of the object parameter, then one property). Every lookup read it separately, and in a replica each read acquired a demand for that one row, subscribed to it at the source, and waited for a sync. A form of ~110 parameters did that ~110 times for the same row, which took seconds on a phone.
+
+    - `resolveReadActionParameters` reads each looked-up object and each related subset once per resolution, so every default sees the same moment. Executing an action still reads through its transaction, so a step sees the writes of the steps before it.
+    - A replica resolves from rows its current coverage already proves (`readCovered`: the same proof a sync accepts, fresh proofs only, checked in the transaction that reads the rows) without acquiring a demand. Objects it does not hold, or holds stale, still take a demand and a sync, once per object.
+
+- 70a53a9: A provider can answer a windowed subset from a looser filter than the request's, one its source
+  can apply: it returns that filter's first rows in the request's order and sets `scannedThrough`
+  to the last row it read. `makeOntologyBackend` then asks again from that row, twice as many rows
+  each time, until the request's own filter has matched its whole window or the source runs out,
+  so every consumer of the backend gets a complete window. The Foundry adapter uses it for `like`
+  prefixes, which Foundry can only match by word.
+- Updated dependencies [d3ac301]
+- Updated dependencies [d08dd62]
+- Updated dependencies [a4219bc]
+- Updated dependencies [96eccdb]
+- Updated dependencies [146a569]
+    - @party-stack/ontology-storage@0.4.3
+
 ## 0.8.1
 
 ### Patch Changes

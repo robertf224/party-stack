@@ -1,5 +1,79 @@
 # @party-stack/ontology-replica
 
+## 0.8.2
+
+### Patch Changes
+
+- e39bc5b: Resolving an action's parameter defaults reads each object once, and reads an object the replica already holds without loading it again.
+
+    An edit form's defaults each look up the edited object (`lookup` of the object parameter, then one property). Every lookup read it separately, and in a replica each read acquired a demand for that one row, subscribed to it at the source, and waited for a sync. A form of ~110 parameters did that ~110 times for the same row, which took seconds on a phone.
+
+    - `resolveReadActionParameters` reads each looked-up object and each related subset once per resolution, so every default sees the same moment. Executing an action still reads through its transaction, so a step sees the writes of the steps before it.
+    - A replica resolves from rows its current coverage already proves (`readCovered`: the same proof a sync accepts, fresh proofs only, checked in the transaction that reads the rows) without acquiring a demand. Objects it does not hold, or holds stale, still take a demand and a sync, once per object.
+
+- 96eccdb: A collection no longer encodes every row it receives to detect changes.
+
+    To skip rewriting unchanged rows, the TanStack collection layer encoded each incoming row to a string twice (once to compare, once to remember) and kept the string. A first load has nothing to compare with, yet it encoded every row and held a second, encoded copy of the whole collection. A row is now fingerprinted only when a different object arrives for a key the collection already holds, and a row offered again as the same object is not read at all.
+
+    The replica also stops copying each incoming row of an object type that has no encrypted property.
+
+- cfbdd2f: A demand for one object no longer waits for a list of its type to finish loading.
+
+    A primary-key lookup waited for every earlier load of its type, in case one returned its row. An object opened while its type's list was still loading (a detail screen, a form's parameter defaults) showed nothing until the list was in.
+
+    Now a lookup takes what has already landed, and one that nothing serves yet fetches its own row at once. Fetch stamps keep the installs correct in either order, and if its fetch fails, a list of its type can still answer it. A lookup already served from stale coverage still waits for a covering refresh, since it blocks no reader. More generally, a load now waits only for earlier loads that provably answer it: its own older revision, or a load whose subset contains it.
+
+- 5e0ee96: When windows of one filter and order are due in the same sync pass, the widest loads first and the
+  narrower ones are answered by it, so a refresh makes one fetch instead of one per window.
+- 076e9b5: Opening a replica does less work for each object type. It no longer rebases when no action is
+  pending (overlays hold only pending actions' predictions, and every rebase commits with its
+  write, so they are already empty), and it ensures primary-key indexes only for types it has not
+  indexed before, which it records, instead of reading every type's index catalog. Opening also
+  reports spans for its phases (`Replica.make.*`).
+- a4219bc: A replica's status no longer measures what it stores. Usage is its own request.
+
+    Every status computation measured the object cache by reading, decoding and re-encoding every cached row of every object type, and the status is recomputed on each change while something follows it: the system ontology's `Replica` row, a sync indicator, devtools. With ~3k cached objects of ~110 properties that was about a second of work per change on a phone, repeated all through a load.
+
+    - **Breaking:** `ReplicaStatus` no longer has `cache` or `capacity`. They are a `ReplicaUsage` (cache bytes by object type, the attachment cache, budgets and platform capacity), measured when asked for: `replica.usage` on a replica, and for the replica a view syncs through, a `replicaUsage()` query function on the system ontology (`ontology.system.queryFunctions.replicaUsage()`), served through the same resource as the `Replica` row. The devtools Storage tab measures when it opens a source and on Refresh.
+    - Sizes are measured where the rows are stored, without reading or decoding them: `Tables` gains `storedBytes(tables)` (drivers may implement `dataBytes`; SQLite and PostgreSQL sum in the database), and `tableUsage` uses it unless given a custom `size`. Cache budgets (`cache.objects.maxBytes`) measure the same way.
+    - The `Replica` status row is written from one status computation per change, and skips storage when the row is unchanged.
+
+- b18e5a6: A definition change resets only object types whose own contract changed, counting just the
+  named value types each type reaches. Before, any difference in a definition's named value types
+  reset every type, so a definition that gained or lost an object type (and the value types only
+  it used) cleared all cached rows. The shared contract (context and policy) likewise counts only
+  the value types the context reaches.
+- e307a51: A demand served from stale coverage stops reporting that proof once the coverage passes `maxStaleAgeMs`.
+
+    When stale coverage expired, the replica invalidated the stored confirmation but left the proof recorded on the demands served through it. Normally the refresh that was due replaces it at once. While an action is being sent or awaits confirmation, though, installs are held back, so the refresh could not land and the demand went on reporting a stale proof past its bound, for as long as edits kept dispatching. An expired confirmation now clears those proofs, so the demand reads as unproven until a refresh installs.
+
+- 5e0ee96: Internal: the system ontology's model and backend live in `systemOntology.ts` and `systemControl.ts`
+  (were `pinModel.ts` and `pinManager.ts`), since they hold the replica's status and usage as well as pins.
+- 146a569: The storage value codec reads and writes timestamps without Temporal's parser and formatter where it can prove the same result, and the path from a replica to a collection has spans where it had none.
+
+    - A stored row is decoded and encoded many times on its way through a replica, and a wide row holds dozens of timestamps. An instant written at second or exact millisecond precision is now parsed with the engine's own date code, checked against the exact text; an ISO calendar date is built from its digits; an instant in years 0000 to 9999 is formatted from its epoch value. Any other text, and every invalid one, still goes to Temporal. The stored format is unchanged, byte for byte.
+    - New spans: `Replica.observe.read` (a full read of an observed subset: the first batch, or a repair after a missed commit or a change under a window), and `Ontology.collection.compare` and `Ontology.collection.commit` under `Ontology.collection.publish` (choosing what changed, and the collection's own commit with its indexes and live queries).
+
+- f1ca245: Keep an ordered, limited subset correct when its source returns only that window. The replica
+  records where a loaded window ended and loads it again when a watched change, a read-back or
+  another load moves rows out of it, since the row that takes their place was never fetched;
+  before, it kept showing the moved row. A window is now loaded with a few rows of headroom
+  (an eighth of its limit, at least 4 and at most 32), so a row that leaves is replaced
+  at once and the reload waits until the headroom is used up. A window that loads reads back by
+  identity only the cached rows that would sort into it, instead of every cached row its filter
+  matches.
+- Updated dependencies [e39bc5b]
+- Updated dependencies [d3ac301]
+- Updated dependencies [70a53a9]
+- Updated dependencies [d08dd62]
+- Updated dependencies [a4219bc]
+- Updated dependencies [96eccdb]
+- Updated dependencies [146a569]
+    - @party-stack/ontology-backend@0.8.2
+    - @party-stack/ontology-storage@0.4.3
+    - @party-stack/connect@0.4.6
+    - @party-stack/runtime@0.7.2
+
 ## 0.8.1
 
 ### Patch Changes

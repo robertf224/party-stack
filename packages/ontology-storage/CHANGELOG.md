@@ -1,5 +1,51 @@
 # @party-stack/ontology-storage
 
+## 0.4.3
+
+### Patch Changes
+
+- d3ac301: Load an ordered, limited subset from Foundry as only its window, in one request. Since the
+  move to Effect-native replicas the adapter sent Foundry the filter alone, so a list of 100 rows
+  fetched every object its filter matched.
+
+    Foundry orders as storage does, checked against a live stack: strings by character code, case
+    sensitively; a missing value lowest (first ascending, last descending); timestamps as instants.
+    Rows that tie on every requested field come back in no particular order, so the adapter always
+    ends the order with the primary key, which Foundry honours. A query that places a leading
+    field's missing values the other way reads them as a second filtered segment, asked for only
+    when the first does not fill the window. A cursor becomes a range filter (`throughCursor`, new
+    in `@party-stack/ontology-storage`), so the next page is one request too.
+
+    A filter Foundry answers with a superset (a `like` prefix, sent as a word prefix) returns one
+    ordered page and says how far it read (`scannedThrough`); the backend fills the window from
+    there. A property Foundry cannot sort, an order by a boolean or a list, and a later order field
+    that places missing values where Foundry does not, load in full. A range comparison's guard against
+    `null` no longer makes its filter a superset.
+
+- d08dd62: The platform SHA-256 digest is used for inputs up to 64 MiB (was 8 MiB). A large Ontology's
+  definition and contract signatures run to 10-20 MiB, and hashing one in portable JavaScript took
+  about 12 seconds on Hermes; the platform digest takes a fraction of a second.
+- a4219bc: A replica's status no longer measures what it stores. Usage is its own request.
+
+    Every status computation measured the object cache by reading, decoding and re-encoding every cached row of every object type, and the status is recomputed on each change while something follows it: the system ontology's `Replica` row, a sync indicator, devtools. With ~3k cached objects of ~110 properties that was about a second of work per change on a phone, repeated all through a load.
+
+    - **Breaking:** `ReplicaStatus` no longer has `cache` or `capacity`. They are a `ReplicaUsage` (cache bytes by object type, the attachment cache, budgets and platform capacity), measured when asked for: `replica.usage` on a replica, and for the replica a view syncs through, a `replicaUsage()` query function on the system ontology (`ontology.system.queryFunctions.replicaUsage()`), served through the same resource as the `Replica` row. The devtools Storage tab measures when it opens a source and on Refresh.
+    - Sizes are measured where the rows are stored, without reading or decoding them: `Tables` gains `storedBytes(tables)` (drivers may implement `dataBytes`; SQLite and PostgreSQL sum in the database), and `tableUsage` uses it unless given a custom `size`. Cache budgets (`cache.objects.maxBytes`) measure the same way.
+    - The `Replica` status row is written from one status computation per change, and skips storage when the row is unchanged.
+
+- 96eccdb: SQLite writes a `putMany` batch in a few statements instead of two or more per row.
+
+    Each row of a batch took its own `INSERT`, and each unique index a `SELECT` per row to check its value was free. Installing ~3k loaded objects made ~9.5k statements (the rows, their retention records, and the primary-key probes); on a phone every statement is a native call that is prepared on its own, and they took most of the install.
+
+    Drivers may now implement `putMany` (several rows in one request) and `owners` (which rows hold any of a list of unique values). When a batch has distinct keys, claims each unique value once, and no other stored row owns one of them, the rows go in multi-row inserts and each unique index is checked with one query per batch. Any other batch is written row by row as before, so conflicts are reported exactly as they were. SQLite implements both; PostgreSQL keeps per-row writes under its coordination locks.
+
+    How much one statement carries is set by the new `maxParameters` option of the SQL tables (`make({ maxParameters })`). It defaults to 96 bound parameters (24 rows an insert), which every supported engine accepts. The Expo and Node runtimes set 900, so a replica's 128-row page is one insert: the same install makes about 500 statements, 48 of them inserts.
+
+- 146a569: The storage value codec reads and writes timestamps without Temporal's parser and formatter where it can prove the same result, and the path from a replica to a collection has spans where it had none.
+
+    - A stored row is decoded and encoded many times on its way through a replica, and a wide row holds dozens of timestamps. An instant written at second or exact millisecond precision is now parsed with the engine's own date code, checked against the exact text; an ISO calendar date is built from its digits; an instant in years 0000 to 9999 is formatted from its epoch value. Any other text, and every invalid one, still goes to Temporal. The stored format is unchanged, byte for byte.
+    - New spans: `Replica.observe.read` (a full read of an observed subset: the first batch, or a repair after a missed commit or a change under a window), and `Ontology.collection.compare` and `Ontology.collection.commit` under `Ontology.collection.publish` (choosing what changed, and the collection's own commit with its indexes and live queries).
+
 ## 0.4.2
 
 ### Patch Changes
