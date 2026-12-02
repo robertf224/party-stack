@@ -14,6 +14,8 @@ React Native → memory replica → localClient → device server
                                                    SQLite + files + SecureStore
 ```
 
+To run the persistent server on a separate Hermes thread, see [Run a dedicated worker](#run-a-dedicated-worker).
+
 Selecting an account lists its available Foundry ontologies. Selecting an ontology
 opens a small generic object browser. Background work uses the same server owner,
 without mounting a second UI replica.
@@ -55,7 +57,7 @@ export const foundry = {
 ```
 
 Apply the scheme and plugin changes in a new native build. The runtime plugin
-composes SecureStore's Android backup exclusions and SQLite defaults. The
+configures SecureStore's Android backup exclusions and foreground Location. The
 background-task plugin adds iOS's processing mode and permitted scheduler ID.
 Projects maintaining native files manually need the
 [equivalent background configuration](https://docs.expo.dev/versions/v57.0.0/sdk/background-task/#configuration-in-app-config).
@@ -83,56 +85,26 @@ callback to Connect directly. This native flow needs no web callback-relay page.
 
 ## Run a dedicated worker
 
-`expoRuntime()` uses the JS runtime that builds its layer. To keep a durable replica off the UI thread, start a dedicated Hermes worker and give the UI a memory runtime. This example connects to a Party Stack HTTP server that serves an ontology with an empty context. Replace the endpoint with the absolute URL of your server.
+As in the [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker), the worker owns the durable replica and the UI opens a memory view. `expoRuntime()` builds storage in whichever JS runtime calls it. The app supplies a worker entry and tells the UI how to start it.
 
-Install `@party-stack/expo-worker` alongside the Expo packages above. Apply the [OP-SQLite fix](/docs/installation#expo-worker-fixes), add the following entry to the app’s plugins and rebuild the native client.
+### Worker and UI entries
 
-```json
-["@party-stack/expo-worker/plugin", { "excludeAndroidModules": ["expo.modules.location.LocationModule"] }]
-```
-
-For a standalone Expo project, configure the worker entry and the module that holds its release bundle.
-
-```js title="metro.config.js"
-const { getDefaultConfig } = require("expo/metro-config");
-const withExpoWorker = require("@party-stack/expo-worker/metro");
-
-module.exports = withExpoWorker(getDefaultConfig(__dirname), {
-    root: __dirname,
-    entry: "src/issues.worker.ts",
-    sourceModule: "app:issues-worker",
-});
-```
+Import the bootstrap first so the worker has its native modules before loading the runtime. `serveOntologyWorker` acquires the SQLite writer lease for `owner`, builds the persistent runtime, then calls the app’s `open` function to create the server. The server for this example is defined below. Location stays in the foreground.
 
 ```ts title="src/issues.worker.ts"
 import "@party-stack/expo-runtime/worker/bootstrap";
 import { expoRuntime } from "@party-stack/expo-runtime";
 import { serveOntologyWorker } from "@party-stack/expo-runtime/worker/runner";
-import { httpClient } from "@party-stack/ontology/http";
-import { makeOntologyServer } from "@party-stack/ontology-server";
-import { Effect } from "effect";
+import { openIssuesServer } from "./issues-server";
 
-serveOntologyWorker<{ endpoint: string }>({
+serveOntologyWorker({
     owner: () => "issues",
     runtime: expoRuntime({ geolocation: false }),
-    open: ({ endpoint }) =>
-        Effect.gen(function* () {
-            const client = yield* httpClient(endpoint);
-            return yield* makeOntologyServer({
-                enableRealtime: true,
-                replicas: { scope: "issues" },
-                routes: {
-                    issues: {
-                        kind: "replica",
-                        upstream: { client },
-                        context: {},
-                        dangerouslyAllowInternalAccess: true,
-                    },
-                },
-            });
-        }),
+    open: openIssuesServer,
 });
 ```
+
+In the UI, `workerClient` starts the host when the view opens. `startExpoWorker` passes the configured endpoint to `openIssuesServer`. Replace the URL with your server’s absolute RPC URL.
 
 ```ts title="src/ontology-options.ts"
 import { expoRuntime } from "@party-stack/expo-runtime";
@@ -147,11 +119,70 @@ export const ontologyOptions = {
 } as const;
 ```
 
-Pass these options to one `OntologyProvider`. The client starts the worker on acquisition and closes it with the view. In a monorepo, the development bundle URL is relative to Metro’s workspace root. Metro embeds the worker in the parent bundle for releases and OTA updates.
+Pass these options to one `OntologyProvider`. Closing the view closes its worker session.
 
-The [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker) gives each tab a port to one named server. On Expo each start creates a dedicated worker. A foreground view and background callback in the **same JS runtime** can reuse a session cached by the app. An independently started headless runtime has its own cache and cannot attach by name. The worker integration acquires an exclusive SQLite lease before opening the server. Use the same owner key for every host serving the same durable data. A competing start fails until the owner closes or its runtime exits.
+### Server opened by the worker
 
-For a worker that also serves application RPCs, use `runExpoReplicaWorker` from the same runner entry. It acquires the same lease before invoking the app’s handler. Pass an already-owned port to `workerClient(port)` when the app manages its lifetime.
+This example exposes the `issues` route over the app’s private worker port. Its upstream HTTP server serves a single ontology with an empty context. The local replica retains the definition and data for offline use.
+
+```ts title="src/issues-server.ts"
+import { httpClient } from "@party-stack/ontology/http";
+import { makeOntologyServer } from "@party-stack/ontology-server";
+import { Effect } from "effect";
+
+export function openIssuesServer({ endpoint }: { endpoint: string }) {
+    return Effect.gen(function* () {
+        const client = yield* httpClient(endpoint);
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            replicas: { scope: "issues" },
+            routes: {
+                issues: {
+                    kind: "replica",
+                    upstream: { client },
+                    context: {},
+                    dangerouslyAllowInternalAccess: true,
+                },
+            },
+        });
+    });
+}
+```
+
+### Native build and Metro
+
+Install `@party-stack/expo-worker` alongside the Expo packages above and apply the [OP-SQLite fix](/docs/installation#expo-worker-fixes). Add this entry to the app’s plugins and rebuild the native client. On Android, NetInfo supplies the worker runtime’s network connectivity. Foreground Location can still serve the UI.
+
+```json
+[
+    "@party-stack/expo-worker/plugin",
+    {
+        "androidReactPackages": ["com.reactnativecommunity.netinfo.NetInfoPackage"],
+        "excludeAndroidModules": ["expo.modules.location.LocationModule"]
+    }
+]
+```
+
+For a standalone app, use the following Metro configuration. In a monorepo, the development URL passed to `expoWorkerSource` is relative to Metro’s workspace root. Metro embeds the worker in the parent bundle for releases and OTA updates.
+
+```js title="metro.config.js"
+const { getDefaultConfig } = require("expo/metro-config");
+const withExpoWorker = require("@party-stack/expo-worker/metro");
+
+module.exports = withExpoWorker(getDefaultConfig(__dirname), {
+    root: __dirname,
+    entry: "src/issues.worker.ts",
+    sourceModule: "app:issues-worker",
+});
+```
+
+### Foreground and background callers
+
+Each `startExpoWorker` call creates a dedicated session with a `port`. To share it between a foreground view and a background callback in the **same JS runtime**, acquire one `workerClient(session.port)` in an app-owned scope and give both callers that client. Keep the scope and session open until both callers finish.
+
+An independently launched headless runtime has its own cache and cannot attach to the first worker by name. Use the same owner key in every host serving the same durable data. A competing start fails at the SQLite lease until the current owner closes or its runtime exits.
+
+For a worker that also serves application RPCs, use `runExpoReplicaWorker` from the same runner entry. It acquires the same lease before invoking the app’s handler.
 
 ## Open one device owner
 

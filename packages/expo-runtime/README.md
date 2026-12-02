@@ -26,9 +26,13 @@ SQLite, creating filesystem directories, or accessing SecureStore. This is usefu
 `AuthenticationProvider` and a memory UI replica that needs Expo's platform capabilities.
 Both modes acquire partitions lazily and release their NetInfo listeners with the scope.
 
-`expoRuntime()` opens storage in the JS runtime that builds its layer. To move that work to a dedicated Hermes thread, start a worker in the host and build the persistent layer in its entry. The [Expo worker example](https://partystack.dev/docs/expo#run-a-dedicated-worker) includes Metro, the host and the worker handler.
+### Serve a replica from a worker
 
-The worker integration acquires a scoped writer lease for the configured owner before opening its server. Replica storage and partition cleanup are internal to the runtime.
+`expoRuntime()` builds storage in the JS runtime that calls it. To move the durable replica off the UI thread, define a worker entry that imports `@party-stack/expo-runtime/worker/bootstrap` and calls `serveOntologyWorker({ owner, runtime, open })` from `@party-stack/expo-runtime/worker/runner`. The runner acquires the SQLite writer lease before invoking the app’s server factory. Opening replica databases and deleting partitions are internal operations.
+
+In the UI, pass `workerClient(() => startExpoWorker(configuration, source))` and `expoRuntime({ storage: "memory" })` to the provider. For an app-owned session, pass `workerClient(session.port)` and close the session when its callers finish. The [Expo guide](../../apps/website/content/docs/expo.mdx#run-a-dedicated-worker) includes both entries, the server factory, the Android NetInfo configuration and the Metro setup.
+
+### Serve a replica in the app runtime
 
 For a durable parent plus a memory UI replica, build this layer in the application's Effect scope, provide its context while constructing the ontology server, then connect with `localClient(server)` from `@party-stack/ontology/local`. Use `expoRuntime({ storage: "memory" })` for React views that need Expo's native browser authentication without persistent UI storage. The [Expo guide](../../apps/website/content/docs/expo.mdx) shows Connect sign-in, saved Foundry accounts, ontology selection, object browsing, and background checkpoints through one shared device owner. Passing the default persistent runtime directly to `OntologyProvider` or `createLiveOntology` instead creates one persistent UI replica.
 

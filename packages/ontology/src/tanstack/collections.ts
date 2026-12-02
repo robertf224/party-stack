@@ -106,7 +106,8 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
         transaction: { mutations: readonly (Change<A> & { collection: unknown })[] };
         collection: unknown;
     }) => Promise<void> = options.persist
-        ? async ({ transaction, collection }) => {
+        ? async (args) => {
+              const { transaction, collection } = args;
               await run(
                   options.persist!(
                       transaction.mutations.filter((mutation) => mutation.collection === collection)

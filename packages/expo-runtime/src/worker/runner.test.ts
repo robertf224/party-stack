@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runExpoWorker } from "@party-stack/expo-worker/runner";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
+import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { expect, it, vi } from "vite-plus/test";
@@ -61,7 +63,16 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
                     state.events.push("closed server");
                 })
             );
-            return yield* makeOntologyServer({ routes: {} });
+            const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], queryFunctionTypes: [] };
+            const backend = yield* makeOwnedBackend({
+                namespace: "worker-test",
+                ir,
+                tables: yield* MemoryTables.make(),
+                mutators: {},
+            });
+            return yield* makeOntologyServer({
+                routes: { issues: { kind: "owned", backend, ir, dangerouslyAllowInternalAccess: true } },
+            });
         })
     );
     serveOntologyWorker({ owner: () => "one", open, runtime: Runtimes.layer(MemoryRuntime.layer) });
@@ -89,6 +100,8 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
         });
         const spawn = vi.fn(async () => ({ port: first.host, close }));
         const client = await Effect.runPromise(Scope.provide(workerClient(spawn), scope));
+        const issues = await Effect.runPromise(Scope.provide(client.ontology("issues"), scope));
+        expect(issues.ir?.objectTypes).toEqual([]);
         await expect(
             Effect.runPromise(Scope.provide(client.ontology("missing"), scope))
         ).rejects.toBeDefined();
