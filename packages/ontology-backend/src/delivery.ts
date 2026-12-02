@@ -3,6 +3,7 @@ import { digestBytes } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Deferred, Effect, Option, Queue, Schema, Semaphore, Stream } from "effect";
 import { ClientLeaseSchema } from "./clients.js";
+import { BackendErrorKindSchema } from "./errors.js";
 import { CompiledSubsetSchema, PendingActionSchema, protocolValueCodec } from "./protocol.js";
 import { BackendError, classifyBackendFailure } from "./index.js";
 import type { Row } from "@party-stack/ontology-storage";
@@ -51,6 +52,15 @@ export const DeliveryMetadataSchema = Schema.Struct({
             complete: Schema.Boolean,
             /** Previously confirmed resident coverage, independently of current freshness. */
             cached: Schema.optional(Schema.Boolean),
+            /** The parent's own load of this subset failed and will not succeed by retrying,
+             * such as a source refusing the caller access. Readers of the subset fail with it
+             * instead of waiting for rows that will not come. */
+            failure: Schema.optional(
+                Schema.Struct({
+                    kind: BackendErrorKindSchema,
+                    message: Schema.String,
+                })
+            ),
         })
     ),
     client: Schema.optional(ClientLeaseSchema),
