@@ -347,10 +347,6 @@ test("a property Foundry cannot sort is loaded in full each time, with nothing r
 });
 
 test.each([
-    [
-        "a filter Foundry answers with a superset",
-        { where: like(field("title"), "Title 00%"), orderBy: recent, limit: 5 },
-    ],
     ["an order by a boolean", { orderBy: [{ field: field("done") }, { field: field("id") }], limit: 5 }],
     [
         "a later field placed where Foundry does not place missing values",
@@ -363,6 +359,21 @@ test.each([
     expect(loaded.keys).toEqual(f.expected(query as Query));
     expect(f.requests.every((request) => request.orderBy === undefined)).toBe(true);
     expect(loaded.raw.pushdown?.pagination).not.toBe("source");
+});
+
+test("a filter Foundry answers with a superset reads pages, checked here, until the window is full", async () => {
+    // `like "Title 00%"` is sent as a prefix of any word, which every title matches; only the
+    // titles that start with "Title 00" (one in ten) belong.
+    const f = foundry(
+        tasks(3_000, (index) => ({ title: `${index % 10 ? "Title 9" : "Title 00"} ${index}` }))
+    );
+    const query: Query = { where: like(field("title"), "Title 00%"), orderBy: recent, limit: 20 };
+    const loaded = await f.load(query);
+    expect(loaded.keys).toEqual(f.expected(query));
+    expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
+    // Pages of 20, 40, 80 and 160 rows: four requests and 300 rows, not 3,000.
+    expect(f.requests.map((request) => request.pageSize)).toEqual([20, 40, 80, 160]);
+    expect(f.fullRows()).toBe(300);
 });
 
 // Under Foundry's rules, the rows a load returns are the rows the query selects from the
@@ -387,7 +398,7 @@ const Scenario = Schema.Struct({
     offset: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
     /** Start after the row at this position of the full order, instead of an offset. */
     cursor: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 13 }))),
-    filtered: Schema.Boolean,
+    filtered: Schema.Literals(["none", "exact", "superset"]),
 });
 const check = async (scenario: typeof Scenario.Type) => {
     const rows = [...new Map(scenario.rows.map((row) => [row.id, row])).values()];
@@ -399,7 +410,13 @@ const check = async (scenario: typeof Scenario.Type) => {
     }));
     // Storage's order, made total by the key, as the cursor's position is defined.
     const total: Order[] = [...orderBy, { field: field("id") }];
-    const base: Query = { ...(scenario.filtered ? { where: gte(field("rank"), 1) } : {}), orderBy: total };
+    const where =
+        scenario.filtered === "exact"
+            ? gte(field("rank"), 1)
+            : scenario.filtered === "superset"
+              ? like(field("title"), "a%")
+              : undefined;
+    const base: Query = { ...(where ? { where } : {}), orderBy: total };
     const all = f.expected(base);
     const at = scenario.cursor !== undefined && scenario.cursor < all.length ? scenario.cursor : undefined;
     const row = at === undefined ? undefined : rows.find((candidate) => candidate.id === all[at]);
@@ -420,7 +437,12 @@ const check = async (scenario: typeof Scenario.Type) => {
     const loaded = await f.load(query);
     if (JSON.stringify(loaded.keys) !== JSON.stringify(f.expected(query))) return false;
     const bounded = loaded.raw.pushdown?.pagination === "source";
-    if (bounded && f.fullRows() > scenario.limit + (row ? 0 : scenario.offset)) return false;
+    if (
+        bounded &&
+        scenario.filtered !== "superset" &&
+        f.fullRows() > scenario.limit + (row ? 0 : scenario.offset)
+    )
+        return false;
     // Unbounded only for a later field placed where Foundry would not put missing values.
     const keyAt = total.findIndex((term) => term.field.path[0] === "id");
     const placedOtherwise = total

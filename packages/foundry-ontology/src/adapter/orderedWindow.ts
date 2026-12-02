@@ -1,5 +1,5 @@
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { and, field, isUndefined, not, throughCursor } from "@party-stack/ontology-storage";
+import { and, evaluateQuery, field, isUndefined, not, throughCursor } from "@party-stack/ontology-storage";
 import { analyzeSubsetFilter } from "./subsetFilter.js";
 import type { ArrayProperties } from "./subsetFilter.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
@@ -101,7 +101,7 @@ export type WindowSearch = (options: {
 
 export type WindowResult =
     | { readonly rows: readonly Record<string, unknown>[]; readonly requests: number }
-    /** A filter Foundry cannot answer exactly: limiting a superset would cut off matching rows. */
+    /** A cursor holding a string whose range Foundry would compare differently. */
     | { readonly declined: "filter"; readonly requests: number };
 
 // UTF-16 order (storage) and code point order (Foundry's ranges) agree against a string that
@@ -118,26 +118,25 @@ export async function loadWindow(
 ): Promise<WindowResult> {
     let requests = 0;
     if (plan.limit === 0) return { rows: [], requests };
-    // A filter is sent only if Foundry answers it exactly: a superset would be cut off by
-    // the limit before the rows that do not match are dropped.
-    const exact = (
-        filter: Filter | undefined
-    ): { readonly query: SearchJsonQueryV2 | undefined } | undefined => {
-        if (!filter) return { query: undefined };
-        const translated = analyzeSubsetFilter(filter, properties.arrays, properties.nullFree);
-        return translated.predicates.every((predicate) => predicate.execution === "source")
-            ? { query: translated.query }
-            : undefined;
-    };
     const all = (...filters: (Filter | undefined)[]) => {
         const present = filters.filter((filter): filter is Filter => filter !== undefined);
         return present.length > 1 ? and(...present) : present[0];
+    };
+    const key = definition.primaryKey;
+    const after = (order: readonly Order[], row: Record<string, unknown>): Filter | undefined => {
+        const cursor: Cursor = {
+            values: order.map((term) => row[term.field.path[0]!]) as Cursor["values"],
+            key: row[key] as Cursor["key"],
+        };
+        return [...cursor.values, cursor.key].every(comparable)
+            ? not(throughCursor(order, cursor, field(key)))
+            : undefined;
     };
     let start: Filter | undefined;
     if (plan.after) {
         if (![...plan.after.values, plan.after.key].every(comparable))
             return { declined: "filter", requests };
-        start = not(throughCursor(plan.order, plan.after, field(definition.primaryKey)));
+        start = not(throughCursor(plan.order, plan.after, field(key)));
     }
     const segments: { readonly where: Filter | undefined; readonly fields: SearchOrderByV2["fields"] }[] = [];
     if (plan.split) {
@@ -146,19 +145,46 @@ export async function loadWindow(
         const present = { where: all(where, start, not(missing)), fields: plan.fields };
         segments.push(...(plan.split.missingFirst ? [absent, present] : [present, absent]));
     } else segments.push({ where: all(where, start), fields: plan.fields });
-    const filters = segments.map((segment) => exact(segment.where));
-    if (filters.some((filter) => !filter)) return { declined: "filter", requests };
     const rows: Record<string, unknown>[] = [];
-    for (const [index, segment] of segments.entries()) {
-        if (rows.length >= plan.limit) break;
-        requests++;
-        rows.push(
-            ...(await search({
-                where: filters[index]!.query,
+    for (const segment of segments) {
+        // The segment's order as Foundry applies it, missing values lowest, to continue from a row.
+        const order: Order[] = segment.fields.map((term) => ({
+            field: field(term.field),
+            direction: term.direction === "desc" ? "desc" : "asc",
+            nulls: term.direction === "desc" ? "last" : "first",
+        }));
+        let from: Filter | undefined;
+        let size = plan.limit - rows.length;
+        while (rows.length < plan.limit) {
+            const filter = all(segment.where, from);
+            const translated = filter
+                ? analyzeSubsetFilter(filter, properties.arrays, properties.nullFree)
+                : undefined;
+            const exact =
+                !translated || translated.predicates.every((predicate) => predicate.execution === "source");
+            const wanted = plan.limit - rows.length;
+            requests++;
+            const batch = await search({
+                where: translated?.query,
                 orderBy: { fields: segment.fields },
-                limit: plan.limit - rows.length,
-            }))
-        );
+                limit: exact ? wanted : size,
+            });
+            // Foundry answers this filter with a superset: its rows are checked here, and the
+            // next rows asked for, twice as many each time, until the window is full.
+            const kept = exact
+                ? batch
+                : batch.filter(
+                      (value) =>
+                          evaluateQuery([{ key: value[key] as Cursor["key"], value }], {
+                              where: segment.where,
+                          }).length
+                  );
+            rows.push(...kept.slice(0, wanted));
+            if (exact || batch.length < size) break;
+            from = after(order, batch.at(-1)!);
+            if (!from) return { declined: "filter", requests };
+            size *= 2;
+        }
     }
     return { rows, requests };
 }

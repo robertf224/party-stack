@@ -15,6 +15,8 @@ field's missing values the other way reads them as a second filtered segment, as
 when the first does not fill the window. A cursor becomes a range filter (`throughCursor`, new
 in `@party-stack/ontology-storage`), so the next page is one request too.
 
-A property Foundry cannot sort, an order by a boolean or a list, and a later order field that
-places missing values where Foundry does not, load in full. A range comparison's guard against
+A filter Foundry answers with a superset (a `like` prefix, sent as a word prefix) is read in
+pages in order, each row checked locally, twice as many rows each time, until the window is
+full. A property Foundry cannot sort, an order by a boolean or a list, and a later order field
+that places missing values where Foundry does not, load in full. A range comparison's guard against
 `null` no longer makes its filter a superset.
