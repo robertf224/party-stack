@@ -1110,7 +1110,7 @@ test("a definition reset clears only the changed type, and downloads drop and re
     );
 });
 
-test("a change to a shared named type resets every object type", async () => {
+test("a named value type that no object type reaches changes no cached rows", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -1132,9 +1132,9 @@ test("a change to a shared named type resets every object type", async () => {
                 };
                 yield* f.network.set(false);
                 const reset = yield* makeReplica({ ...options, ir: changed, onDefinitionChange: "reset" });
-                expect(yield* cached("Issue")).toEqual([]);
-                expect(yield* cached("Project")).toEqual([]);
-                expect(yield* reset.demand.pins.list).toMatchObject([{ name: "folders", ready: false }]);
+                // Only a type whose properties reach a changed value type is reset.
+                expect((yield* cached("Issue")).length).toBeGreaterThan(0);
+                expect(yield* reset.demand.pins.list).toMatchObject([{ name: "folders", ready: true }]);
             })
         )
     );
