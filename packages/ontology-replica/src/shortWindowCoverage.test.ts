@@ -66,6 +66,8 @@ const fixture = (initial: readonly Item[], options?: { readonly delay?: Effect.E
             tables: yield* Memory.make(),
             backend,
             execute: () => Effect.void,
+            // Windows are loaded exactly, so each test decides whether one is full or short.
+            demand: { windowHeadroom: 0 },
         });
         const read = (subset: CompiledSubset) =>
             Effect.gen(function* () {

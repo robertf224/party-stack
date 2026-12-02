@@ -41,6 +41,7 @@ import {
     inValues,
     not,
     indexesForQuery,
+    cursorOf,
     lte,
     OntologyStorageError,
     ConfigurationError,
@@ -177,6 +178,13 @@ interface Coverage {
     snapshotCursor?: string;
     barrierCursor?: string;
     rowKeys?: readonly Key[];
+    /** Where a full window ended when it loaded: its last row's order values and key. Every
+     * row its filter matches that sorted at or before this was in the cache then, so the
+     * window stays proven for as long as the cache holds that many rows at or before it
+     * (`settleWindows`). Absent for a window that came back short, which proves its whole
+     * filter instead, and for a source with a change journal, whose windows are tied to a
+     * cursor. */
+    windowEnd?: Cursor;
     updatedAt: number;
     invalidated?: boolean;
     /** Due for revalidation, but not known to have changed. Still servable within
@@ -959,6 +967,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Plans passes one at a time; never held while a load runs.
     const passGate = yield* Semaphore.make(1);
     const replicaScope = yield* Effect.scope;
+    const configuredHeadroom = options.demand?.windowHeadroom;
+    if (
+        configuredHeadroom !== undefined &&
+        (!Number.isSafeInteger(configuredHeadroom) || configuredHeadroom < 0)
+    )
+        return yield* fault("InvalidConfiguration", "demand.windowHeadroom must be a nonnegative integer.");
+    const windowHeadroom = (limit: number) =>
+        configuredHeadroom ?? Math.min(32, Math.max(4, Math.ceil(limit / 8)));
     const lookupWaitMs = options.demand?.lookupWaitMs ?? 300;
     if (Number.isNaN(lookupWaitMs) || lookupWaitMs < 0)
         return yield* fault("InvalidConfiguration", "demand.lookupWaitMs must not be negative.");
@@ -1839,6 +1855,77 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             );
+    // The last row of a window that came back full, as a cursor in the window's order. A
+    // lookup by primary key has no rows after it, so it is not treated as a window.
+    const windowEnd = (
+        objectType: string,
+        query: Query | undefined,
+        rows: readonly Row<ObjectValue>[]
+    ): Cursor | undefined => {
+        const prefix = retentionQuery(query);
+        return prefix.limit !== undefined &&
+            prefix.limit > 0 &&
+            rows.length >= prefix.limit &&
+            primaryKeyLookup(query, definitions.get(objectType)!.primaryKey) === undefined
+            ? cursorOf(rows[prefix.limit - 1]!, prefix)
+            : undefined;
+    };
+    const pastEnd = (row: Row<ObjectValue>, window: Query, end: Cursor) =>
+        evaluateQuery([row], { orderBy: window.orderBy, after: end }).length > 0;
+    // Cached rows a window's order places at or before `end`, read in that order.
+    const rowsThrough = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        base: ReadTable<ObjectValue>,
+        window: Query,
+        end: Cursor
+    ) {
+        const found: Row<ObjectValue>[] = [];
+        const size = Math.max(128, (window.limit ?? 0) + 1);
+        for (let after = window.after; ;) {
+            const page = yield* tx.query(base, {
+                where: window.where,
+                orderBy: window.orderBy,
+                after,
+                limit: size,
+            });
+            for (const row of page) {
+                if (pastEnd(row, window, end)) return found;
+                found.push(row);
+            }
+            if (page.length < size) return found;
+            after = cursorOf(page.at(-1)!, window);
+        }
+    });
+    // A full window stays proven while the cache holds as many rows at or before where it
+    // ended as its limit: rows entering the window arrive through a watch or another load,
+    // but when one leaves (changed, removed, or kept out of an install by a newer write) the
+    // row that takes its place was never fetched. Called in every transaction that changes
+    // or removes base rows of a source without a change journal. A window that no longer
+    // holds is marked invalid, and its demand loads it again.
+    const settleWindows = Effect.fnUntraced(function* (tx: Transaction, objectType: string) {
+        if (adapter?.changes) return;
+        const v = yield* view(objectType);
+        const lost: string[] = [];
+        for (const { key, value: record } of yield* tx.query(coverage, {
+            where: eq(field("subset", "objectType"), objectType),
+        })) {
+            if (!record.complete || record.invalidated || !record.windowEnd) continue;
+            const window = retentionQuery(record.subset.query);
+            const [last] = yield* tx.query(v.base, { ...window, offset: window.limit! - 1, limit: 1 });
+            if (last && !pastEnd(last, window, record.windowEnd)) continue;
+            yield* tx.put(coverage, key, { ...record, invalidated: true });
+            lost.push(String(key));
+        }
+        if (!lost.length) return;
+        yield* Effect.annotateCurrentSpan("windowsLost", lost.length);
+        afterCommit(tx, () => {
+            for (const key of lost) {
+                const demand = demands.get(key);
+                if (demand && (!demand.loadFailure || demand.loadFailure.error.retryable)) demand.revision++;
+            }
+            if (!closed) Queue.offerUnsafe(queue, undefined);
+        });
+    });
     const prepareSnapshot = (
         subset: CompiledSubset,
         keys?: readonly Key[],
@@ -1878,7 +1965,22 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             capturedDemand?.revision !== demandRevision;
         // Local reads apply their own offset. Install the complete leading prefix
         // so a pushed-down offset is not applied twice against a cold cache.
-        const request = subset.query ? { ...subset, query: retentionQuery(subset.query) } : subset;
+        const prefix = subset.query ? retentionQuery(subset.query) : undefined;
+        // A window is asked for with a few rows of headroom after it. They are the rows that
+        // take a place in the window when one of its rows leaves, so that change (and a
+        // pending action's prediction of it) is answered from rows the source returned,
+        // not from whatever else the cache holds, and without loading the window again.
+        const headroom =
+            !backend.changes &&
+            !keys &&
+            prefix?.limit !== undefined &&
+            prefix.limit > 0 &&
+            primaryKeyLookup(prefix, definitions.get(subset.objectType)!.primaryKey) === undefined
+                ? windowHeadroom(prefix.limit)
+                : 0;
+        const request = prefix
+            ? { ...subset, query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix }
+            : subset;
         const resolved = yield* loadSubset(request, reason);
         const snapshot = resolved.snapshot;
         const expanded = options.storeBroaderSubsets === true;
@@ -1899,6 +2001,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                   : undefined;
         const storedSubset = broader ?? subset;
         const storedRows = broader ? resolved.fulfilledRows : snapshot.rows;
+        const windowed = !backend.changes && snapshot.complete && !keys;
+        const requestEnd = windowed ? windowEnd(subset.objectType, request.query, snapshot.rows) : undefined;
+        const storedWindow = retentionQuery(storedSubset.query);
+        const storedEnd = !windowed
+            ? undefined
+            : broader
+              ? windowEnd(subset.objectType, storedWindow, storedRows)
+              : requestEnd;
         yield* Effect.annotateCurrentSpan({
             rows: snapshot.rows.length,
             storedRows: storedRows.length,
@@ -1925,7 +2035,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }
         } else if (!backend.changes && snapshot.complete && !isWholeCollection(storedSubset.query)) {
             const returned = new Set(storedRows.map((row) => row.key));
-            const candidates = yield* boundary(tables.query(v.base, { where: storedSubset.query?.where }));
+            // A full window says nothing about the rows after it, so only cached rows its own
+            // order places inside it contradict the source: they changed or were removed
+            // there, and would sort into the local window. Reading back every cached row the
+            // filter matches would fetch the whole cached type again each time a window loads.
+            const candidates = storedEnd
+                ? yield* boundary(tables.read((tx) => rowsThrough(tx, v.base, storedWindow, storedEnd)))
+                : yield* boundary(tables.query(v.base, { where: storedSubset.query?.where }));
             const missing = candidates.filter((row) => !returned.has(row.key)).map((row) => row.key);
             repairCandidates = missing.length;
             for (let offset = 0; offset < missing.length; offset += 128) {
@@ -2088,6 +2204,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         barrierCursor:
                             snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
                         rowKeys: storedRows.map((row) => row.key),
+                        ...(storedEnd ? { windowEnd: storedEnd } : {}),
                         updatedAt: now,
                         ...(due ? { revalidate: true } : {}),
                     });
@@ -2099,9 +2216,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     barrierCursor:
                         snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
                     rowKeys: snapshot.rows.map((row) => row.key),
+                    ...(requestEnd ? { windowEnd: requestEnd } : {}),
                     updatedAt: now,
                     ...(due ? { revalidate: true } : {}),
                 });
+                // This install's own window, when a newer write kept one of its rows out, and
+                // any other window of the type a changed or removed row may have left.
+                if (requestEnd || storedEnd || updated + removed + superseded > 0)
+                    yield* settleWindows(tx, subset.objectType);
                 yield* Effect.annotateCurrentSpan({
                     rows: incoming.length,
                     retentionRows,
@@ -2479,6 +2601,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 yield* tx.delete(v.base, change.key);
                                 yield* tx.delete(retention, identity(objectType, change.key));
                             }
+                            // A change can move a row out of a loaded window, whose next row
+                            // was never fetched.
+                            yield* settleWindows(tx, objectType);
                             yield* rebase(tx);
                         })
                     )

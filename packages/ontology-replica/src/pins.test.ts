@@ -913,7 +913,13 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 ];
                 const owner = yield* Scope.make();
                 let replica = yield* Scope.provide(
-                    makeReplica({ ...f, namespace: "pin-offset", ir, live: false }),
+                    makeReplica({
+                        ...f,
+                        namespace: "pin-offset",
+                        ir,
+                        live: false,
+                        demand: { windowHeadroom: 0 },
+                    }),
                     owner
                 );
                 const subset = {
@@ -934,7 +940,13 @@ test("offset demand loads a prefix once and pins retain it for local evaluation 
                 });
                 expect(yield* replica.demand.pins.list).toMatchObject([{ ready: true }]);
                 yield* Scope.close(owner, Exit.void);
-                replica = yield* makeReplica({ ...f, namespace: "pin-offset", ir, live: false });
+                replica = yield* makeReplica({
+                    ...f,
+                    namespace: "pin-offset",
+                    ir,
+                    live: false,
+                    demand: { windowHeadroom: 0 },
+                });
                 yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
                 expect((yield* replica.readSubset(subset)).map((row) => row.key)).toEqual(["b"]);
                 yield* replica.demand.pins.clear("page");

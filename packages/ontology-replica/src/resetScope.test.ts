@@ -79,6 +79,8 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
         startSync: false,
         objectCacheGc: false,
         execute: () => Effect.void,
+        // Requests are compared with the subsets demanded, so windows are loaded exactly.
+        demand: { windowHeadroom: 0 },
         tables: {
             ...storage,
             read: (body) =>

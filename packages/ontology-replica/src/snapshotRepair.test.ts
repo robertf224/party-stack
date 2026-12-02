@@ -1,7 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { evaluateQuery, field, gt } from "@party-stack/ontology-storage";
+import { evaluateQuery, field, gt, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Scope } from "effect";
@@ -102,7 +102,7 @@ test("bounded snapshot repair protects later optimistic windows from stale rows 
     );
 });
 
-test("identity repairs preserve unchanged cache ages without losing changed, inserted, or demanded rows", async () => {
+test("a window reads back only the cached rows it displaces, keeps the other rows' cache ages, and loses no changed, inserted or demanded row", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -132,13 +132,14 @@ test("identity repairs preserve unchanged cache ages without losing changed, ins
                     value: { id: `i${index}`, rank: 140 - index },
                 }));
                 let evictDuringRepair = false;
+                const repaired: unknown[] = [];
                 const replica = yield* makeReplica({
                     namespace,
                     ir,
                     tables,
                     startSync: false,
                     execute: () => Effect.void,
-                    demand: { refresh: { maxCoverageAgeMs: 0 } },
+                    demand: { refresh: { maxCoverageAgeMs: 0 }, windowHeadroom: 0 },
                     backend: makeOntologyBackend({
                         ir,
                         name: "snapshot",
@@ -149,6 +150,8 @@ test("identity repairs preserve unchanged cache ages without losing changed, ins
                         loadSubset: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
+                                if (subset.query?.where?.kind === "in")
+                                    repaired.push(...inValues(subset.query.where));
                                 if (evictDuringRepair && subset.query?.where?.kind === "in") {
                                     evictDuringRepair = false;
                                     // A concurrent collector can remove a candidate after
@@ -156,10 +159,10 @@ test("identity repairs preserve unchanged cache ages without losing changed, ins
                                     yield* storage
                                         .transaction((tx) =>
                                             tx
-                                                .delete(base, "i138")
+                                                .delete(base, "i1")
                                                 .pipe(
                                                     Effect.andThen(
-                                                        tx.delete(retention, JSON.stringify(["Item", "i138"]))
+                                                        tx.delete(retention, JSON.stringify(["Item", "i1"]))
                                                     )
                                                 )
                                         )
@@ -175,8 +178,14 @@ test("identity repairs preserve unchanged cache ages without losing changed, ins
                 yield* Scope.close(initial, Exit.void);
                 retentionWrites.length = 0;
                 yield* TestClock.adjust(100);
+                // The cache's first two rows changed at the source: one no longer matches the
+                // filter, the other now sorts last. The window is the two rows after them.
                 source = source.map((row) =>
-                    row.key === "i139" ? { ...row, value: { ...row.value, rank: -1 } } : row
+                    row.key === "i0"
+                        ? { ...row, value: { ...row.value, rank: -1 } }
+                        : row.key === "i1"
+                          ? { ...row, value: { ...row.value, rank: 1 } }
+                          : row
                 );
                 evictDuringRepair = true;
                 const query: Query = {
@@ -188,17 +197,23 @@ test("identity repairs preserve unchanged cache ages without losing changed, ins
                 yield* Scope.provide(replica.demand({ objectType: "Item", query }), selected);
                 yield* replica.syncSubset({ objectType: "Item", query });
 
+                // Only the two cached rows the window's order places inside it are read back,
+                // not the 136 after its end.
+                expect(repaired.map(String).sort()).toEqual(["i0", "i1"]);
                 expect(retentionWrites.sort()).toEqual(
-                    ["i0", "i1", "i138", "i139"].map((id) => JSON.stringify(["Item", id])).sort()
+                    ["i0", "i1", "i2", "i3"].map((id) => JSON.stringify(["Item", id])).sort()
                 );
                 const ages = new Map(
                     (yield* storage.query(retention)).map((row) => [row.value.key, row.value.accessedAt])
                 );
+                expect(ages.get("i2")).toBe(100);
+                expect(ages.get("i4")).toBe(0);
+                expect(ages.get("i139")).toBe(0);
+                // The changed row, and the one a collector removed while it was read back.
                 expect(ages.get("i0")).toBe(100);
-                expect(ages.get("i2")).toBe(0);
-                expect(ages.get("i138")).toBe(100);
-                expect(ages.get("i139")).toBe(100);
-                expect((yield* replica.get("Item", "i139"))?.rank).toBe(-1);
+                expect(ages.get("i1")).toBe(100);
+                expect((yield* replica.get("Item", "i0"))?.rank).toBe(-1);
+                expect((yield* replica.get("Item", "i1"))?.rank).toBe(1);
 
                 expect(yield* replica.collectGarbage({ minUnusedAgeMs: 50, maxCandidates: 1000 })).toBe(136);
                 yield* TestClock.adjust(100);
@@ -206,8 +221,8 @@ test("identity repairs preserve unchanged cache ages without losing changed, ins
                 // access age becomes eligible, while unrelated repairs expire.
                 expect(yield* replica.collectGarbage({ minUnusedAgeMs: 50, maxCandidates: 1000 })).toBe(2);
                 expect((yield* replica.loadSubset("Item", query)).map((row) => row.key)).toEqual([
-                    "i0",
-                    "i1",
+                    "i2",
+                    "i3",
                 ]);
                 yield* Scope.close(selected, Exit.void);
                 expect(yield* replica.collectGarbage({ minUnusedAgeMs: 0, maxCandidates: 1000 })).toBe(2);

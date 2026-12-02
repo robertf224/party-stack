@@ -50,6 +50,17 @@ export interface DemandPolicy {
      * Zero fetches at once; `Infinity` always waits for the earlier load.
      */
     readonly lookupWaitMs?: number;
+    /**
+     * How many rows after an ordered, limited subset are loaded with it. Default: an eighth of
+     * its limit, at least 4 and at most 32.
+     *
+     * A source that answers such a subset with only that window leaves the rows after it out
+     * of the cache. With headroom, a row that leaves the window (removed, or changed so that it
+     * sorts later) is replaced at once by a row the source returned, and the window is loaded
+     * again only after that many rows have left. Zero loads exactly the window, and loads it
+     * again whenever one of its rows leaves.
+     */
+    readonly windowHeadroom?: number;
 }
 
 /** One lease owner for all replica consumers, including cached-proxy requests. */
