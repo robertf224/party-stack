@@ -154,3 +154,22 @@ diff --git a/cpp/bindings/WorkerExpoModulesAndroid.cpp b/cpp/bindings/WorkerExpo
  
      // Teardown thunk: run on the worker JS thread in Worker.cpp's setPreDestroy
      // (runtime still alive). Releases the per-worker AppContext (Kotlin onDestroy)
+diff --git a/android/build.gradle b/android/build.gradle
+--- a/android/build.gradle
++++ b/android/build.gradle
+@@ -67,6 +67,7 @@
+   compileSdkVersion getExtOrDefault("compileSdkVersion")
+ 
+   defaultConfig {
++    consumerProguardFiles "consumer-rules.pro"
+     minSdkVersion getExtOrDefault("minSdkVersion")
+   }
+ 
+diff --git a/android/consumer-rules.pro b/android/consumer-rules.pro
+new file mode 100644
+--- /dev/null
++++ b/android/consumer-rules.pro
+@@ -0,0 +1,3 @@
++# The worker matches the application manifest's module class names at startup.
++# Expo permits R8 to obfuscate these names in the foreground registry.
++-keepnames class * extends expo.modules.kotlin.modules.Module
