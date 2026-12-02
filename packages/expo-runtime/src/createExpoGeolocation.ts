@@ -1,6 +1,5 @@
 import { GeolocationError } from "@party-stack/runtime";
 import { Cause, Effect, Option, Queue, Stream } from "effect";
-import * as ExpoLocation from "expo-location";
 import type { Geolocation, GeolocationOptions, GeolocationPosition } from "@party-stack/runtime";
 
 interface ExpoLocationObject {
@@ -52,7 +51,19 @@ const toPosition = ({ coords, timestamp }: ExpoLocationObject): GeolocationPosit
 });
 
 /** Device location through expo-location, with the web API's options and reasons. */
-export function createExpoGeolocation(location: ExpoLocationModule = ExpoLocation): Geolocation {
+export function createExpoGeolocation(location?: ExpoLocationModule): Geolocation {
+    if (!location) {
+        const native = Effect.tryPromise({
+            try: () => import("expo-location"),
+            catch: (cause) => fail("PositionUnavailable", "Could not load device location.", cause),
+        }).pipe(Effect.map((module) => createExpoGeolocation(module)));
+        return {
+            getCurrentPosition: (options) =>
+                Effect.flatMap(native, (service) => service.getCurrentPosition(options)),
+            watchPosition: (options) =>
+                Stream.unwrap(Effect.map(native, (service) => service.watchPosition(options))),
+        };
+    }
     const permitted = Effect.tryPromise({
         try: () => location.requestForegroundPermissionsAsync(),
         catch: (cause) => fail("PermissionDenied", "Location permission could not be requested.", cause),

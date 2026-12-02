@@ -6,6 +6,7 @@ import { acquireRuntime } from "@party-stack/runtime/testing";
 import { runtimeFixtureContext } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { openSqliteClient } from "./sqlite.js";
 import { make, expoRuntime, layer as platformLayer } from "./index.js";
 const createExpoRuntime = (owner: string, namespace: string) =>
     make().pipe(Effect.provideService(RuntimePartition, { owner, namespace }));
@@ -32,7 +33,28 @@ const state = vi.hoisted(() => ({
     availableDiskSpace: 4096,
 }));
 vi.mock("expo-file-system", () => ({
+    Directory: class {
+        uri = "file:///private/test%20app/Documents/SQLite";
+        constructor(documents: unknown, name: string) {
+            expect(documents).toBe("/test/documents");
+            expect(name).toBe("SQLite");
+        }
+        create = vi.fn();
+    },
+    File: class {
+        constructor(
+            _directory: unknown,
+            readonly name: string
+        ) {}
+        get exists() {
+            return !this.name.endsWith("-journal");
+        }
+        delete() {
+            state.delete(this.name);
+        }
+    },
     Paths: {
+        document: "/test/documents",
         totalDiskSpace: 16384,
         get availableDiskSpace() {
             return state.availableDiskSpace;
@@ -47,7 +69,7 @@ vi.mock("expo-crypto", () => ({
         Promise.resolve(createHash("sha256").update(value).digest("hex")),
 }));
 vi.mock("expo-location", () => ({ Accuracy: { Balanced: 3, High: 4 } }));
-vi.mock("expo-sqlite", () => ({ openDatabaseAsync: state.open, deleteDatabaseAsync: state.delete }));
+vi.mock("@op-engineering/op-sqlite", () => ({ open: state.open }));
 vi.mock("./ExpoNetworkConnectivity.js", () => ({
     makeExpoNetworkLinks: () =>
         Effect.acquireRelease(
@@ -82,20 +104,22 @@ describe("createExpoRuntime", () => {
         state.authenticate.mockImplementation(() =>
             Effect.succeed({ open: () => Effect.succeed({ callbackUrl: "notes://callback" }) })
         );
-        state.close.mockImplementation(async () => {
-            await Promise.resolve();
+        state.close.mockImplementation(() => {
             state.events.push("closed");
         });
         state.delete.mockImplementation(() => {
             state.events.push("deleted");
             return Promise.resolve();
         });
-        state.open.mockResolvedValue({
-            closeAsync: state.close,
-            execSync: vi.fn(),
-            getAllSync: vi.fn(() => []),
-            runSync: vi.fn(),
+        state.open.mockReturnValue({
+            close: state.close,
+            executeSync: () => ({ rows: [] }),
         });
+    });
+
+    it("rejects paths outside the replica directory before opening native storage", async () => {
+        await expect(Effect.runPromise(Effect.scoped(openSqliteClient("../elsewhere.db")))).rejects.toThrow();
+        expect(state.open).not.toHaveBeenCalled();
     });
 
     it("reports live device storage capacity without inventing available memory", async () => {
@@ -124,14 +148,17 @@ describe("createExpoRuntime", () => {
             .update(JSON.stringify([owner, "namespace"]))
             .digest("hex")}`;
         await runtimeFixtureContext(runtime).runtime.runPromise(Runtime);
-        expect(state.open).toHaveBeenCalledWith(`${name}-storage.db`);
+        expect(state.open).toHaveBeenCalledWith({
+            name: `${name}-storage.db`,
+            location: "/private/test app/Documents/SQLite",
+        });
         expect(state.directory).toHaveBeenCalledWith({ directoryName: `${name}-blobs` });
         await runtime.cleanup?.();
         const a = await acquireRuntime(createExpoRuntime("a:b", "c"));
         const b = await acquireRuntime(createExpoRuntime("a", "b:c"));
         await runtimeFixtureContext(a).runtime.runPromise(Runtime);
         await runtimeFixtureContext(b).runtime.runPromise(Runtime);
-        expect(state.open.mock.calls[1]?.[0]).not.toBe(state.open.mock.calls[2]?.[0]);
+        expect(state.open.mock.calls[1]?.[0].name).not.toBe(state.open.mock.calls[2]?.[0].name);
         await a.cleanup?.();
         await b.cleanup?.();
     });
@@ -145,14 +172,21 @@ describe("createExpoRuntime", () => {
             await Promise.all([runtime.destroy?.(), runtime.cleanup?.(), runtime.destroy?.()]);
             expect(state.close).toHaveBeenCalledTimes(1);
             expect(state.disconnect).toHaveBeenCalledTimes(1);
-            expect(state.delete).toHaveBeenCalledTimes(1);
+            const filename = state.open.mock.calls[0]![0].name;
+            expect(state.delete.mock.calls.map(([path]) => path)).toEqual([
+                filename,
+                filename + "-wal",
+                filename + "-shm",
+            ]);
             expect(state.clear).toHaveBeenCalledTimes(1);
-            expect(state.events).toEqual(["closed", "deleted"]);
+            expect(state.events).toEqual(["closed", "deleted", "deleted", "deleted"]);
         }
     );
 
     it("does not delete the database if closing it fails", async () => {
-        state.close.mockRejectedValue(new Error("close failed"));
+        state.close.mockImplementation(() => {
+            throw new Error("close failed");
+        });
         const runtime = await acquireRuntime(createExpoRuntime("owner", "namespace"));
         await runtimeFixtureContext(runtime).runtime.runPromise(Runtime);
         await expect(runtime.destroy?.()).rejects.toThrow("close failed");
@@ -186,7 +220,9 @@ describe("createExpoRuntime", () => {
     });
 
     it("releases the connectivity subscription if database acquisition fails", async () => {
-        state.open.mockRejectedValueOnce(new Error("storage denied"));
+        state.open.mockImplementationOnce(() => {
+            throw new Error("storage denied");
+        });
         await Effect.runPromise(
             Effect.result(
                 Effect.scoped(

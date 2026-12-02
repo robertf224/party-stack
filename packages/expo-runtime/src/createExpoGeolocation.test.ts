@@ -4,7 +4,19 @@ import { expect, test, vi } from "vite-plus/test";
 import { createExpoGeolocation, type ExpoLocationModule } from "./createExpoGeolocation.js";
 
 // The native module is not available under Node; each test passes a fake instead.
-vi.mock("expo-location", () => ({ Accuracy: { Balanced: 3, High: 4 } }));
+const loaded = vi.hoisted(() => vi.fn());
+vi.mock("expo-location", () => {
+    loaded();
+    return { requestForegroundPermissionsAsync: async () => ({ status: "denied" }) };
+});
+
+test("constructing a runtime leaves native Location unloaded until the first request", async () => {
+    const service = createExpoGeolocation();
+    const request = service.getCurrentPosition();
+    expect(loaded).not.toHaveBeenCalled();
+    expect(await failure(request)).toBe("PermissionDenied");
+    expect(loaded).toHaveBeenCalledOnce();
+});
 
 const fix = (latitude: number, accuracy: number | null = 10) => ({
     coords: {

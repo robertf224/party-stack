@@ -17,16 +17,11 @@ test("registers native plugins once, configures backups and does not request Fac
     expect(result.ios?.infoPlist?.NSFaceIDUsageDescription).toBeUndefined();
     const history = result._internal?.pluginHistory;
     expect(Object.keys(history ?? {})).toEqual(
-        expect.arrayContaining([
-            "expo-secure-store",
-            "expo-sqlite",
-            "expo-location",
-            "@party-stack/expo-runtime",
-        ])
+        expect.arrayContaining(["expo-secure-store", "expo-location", "@party-stack/expo-runtime"])
     );
     expect(withPartyStack(result)).toBe(result);
     expect(result.mods?.android?.manifest).toBeTypeOf("function");
-    expect(result.mods?.android?.gradleProperties).toBeTypeOf("function");
+    expect(history).not.toHaveProperty("expo-sqlite");
 });
 
 test("preserves an application-provided Face ID description", () => {

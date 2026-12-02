@@ -1,0 +1,45 @@
+{
+    "name": "@party-stack/expo-worker",
+    "version": "0.0.0",
+    "files": [
+        "lib",
+        "metro.cjs",
+        "empty.cjs",
+        "plugin",
+        "expo-module.config.json",
+        "ios",
+        "patches"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.cts",
+            "default": "./lib/index.cjs"
+        },
+        "./runner": {
+            "types": "./lib/runner.d.cts",
+            "default": "./lib/runner.cjs"
+        },
+        "./bootstrap": {
+            "types": "./lib/bootstrap.d.cts",
+            "default": "./lib/bootstrap.cjs"
+        },
+        "./metro": "./metro.cjs",
+        "./plugin": {
+            "types": "./plugin/index.d.cts",
+            "default": "./plugin/index.cjs"
+        }
+    },
+    "devDependencies": {
+        "@party-stack/build-config": "workspace:*",
+        "@types/react": "^19.3.0",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "@ammarahmed/react-native-workers": "1.1.0-alpha.0",
+        "expo": "^57.0.29",
+        "react-native": "0.86.x"
+    }
+}

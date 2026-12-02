@@ -135,7 +135,7 @@ const storageSummary = () =>
             tables: count("SELECT count(DISTINCT table_name) AS n FROM party_tables_rows"),
         };
     });
-/** One SQLite file per partition, bridged the way the Expo runtime bridges expo-sqlite. */
+/** One SQLite file per partition, exposed through an Effect SQL client. */
 const sqliteRuntime = Layer.effect(
     Runtime,
     Effect.gen(function* () {

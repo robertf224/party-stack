@@ -1,0 +1,156 @@
+diff --git a/cpp/bindings/WorkerExpoModules.h b/cpp/bindings/WorkerExpoModules.h
+--- a/cpp/bindings/WorkerExpoModules.h
++++ b/cpp/bindings/WorkerExpoModules.h
+@@ -29,6 +29,24 @@
+ // runtime and invokes it from another (some event emitters) or that keeps
+ // main-thread-only native state can misbehave; that is why this is opt-in.
+ 
++// Expo's Hermes host objects still use JSIContext from their destructors.
++#if defined(__ANDROID__)
++inline constexpr jsi::UUID expoFinalizerKey{
++    0xd9176939, 0xf65b, 0x4277, 0x891d, 0x08eaddb389ce};
++#endif
++struct WorkerRuntimeDeleter {
++  void operator()(jsi::Runtime* runtime) const noexcept {
++#if defined(__ANDROID__)
++    auto afterDestroy = std::static_pointer_cast<std::function<void()>>(
++        runtime->getRuntimeData(expoFinalizerKey));
++#endif
++    delete runtime;
++#if defined(__ANDROID__)
++    if (afterDestroy) (*afterDestroy)();
++#endif
++  }
++};
++
+ // Signature of a platform installer: install Expo modules into `rt`, using
+ // `invoker` (the WORKER's CallInvoker) for async-function promise resolution.
+ // Returns a teardown thunk to be run ON THE WORKER THREAD right before the
+diff --git a/cpp/runtime/HermesWorkerHost.cpp b/cpp/runtime/HermesWorkerHost.cpp
+--- a/cpp/runtime/HermesWorkerHost.cpp
++++ b/cpp/runtime/HermesWorkerHost.cpp
+@@ -1,6 +1,7 @@
+ #include "HermesWorkerHost.h"
+ 
+ #include "../core/InjectedScript.h"
++#include "../bindings/WorkerExpoModules.h"
+ 
+ #include <hermes/Public/GCConfig.h>
+ #include <hermes/Public/RuntimeConfig.h>
+@@ -235,8 +236,8 @@
+           .withMicrotaskQueue(true)
+           .build();
+ 
+-  std::unique_ptr<facebook::hermes::HermesRuntime> runtime =
+-      facebook::hermes::makeHermesRuntime(config);
++  std::unique_ptr<facebook::hermes::HermesRuntime, WorkerRuntimeDeleter> runtime(
++      facebook::hermes::makeHermesRuntime(config).release());
+   Runtime& rt = *runtime;
+   logStartupTiming("runtime-created", since());
+ 
+diff --git a/cpp/runtime/UiWorkerHost.h b/cpp/runtime/UiWorkerHost.h
+--- a/cpp/runtime/UiWorkerHost.h
++++ b/cpp/runtime/UiWorkerHost.h
+@@ -1,4 +1,6 @@
+ #pragma once
++
++#include "../bindings/WorkerExpoModules.h"
+ 
+ #include <jsi/jsi.h>
+ 
+@@ -59,7 +61,7 @@
+   // thread, so every access goes through `lock` (see WorkerJsLock.h).
+   struct State {
+     std::shared_ptr<WorkerRuntimeLock> lock;
+-    std::unique_ptr<jsi::Runtime> runtime;
++    std::unique_ptr<jsi::Runtime, WorkerRuntimeDeleter> runtime;
+     std::atomic<bool> stopped{false};
+     std::unordered_map<uint32_t, std::shared_ptr<TimerState>> timers;
+     uint32_t nextTimerId = 1;
+diff --git a/cpp/runtime/UiWorkerHost.cpp b/cpp/runtime/UiWorkerHost.cpp
+--- a/cpp/runtime/UiWorkerHost.cpp
++++ b/cpp/runtime/UiWorkerHost.cpp
+@@ -126,7 +126,7 @@
+     // Grab the concrete-type reference before moving ownership into `state`
+     // (a unique_ptr move keeps the same object, so the reference stays valid).
+     facebook::hermes::HermesRuntime& hermesRt = *hermesRuntime;
+-    state->runtime = std::move(hermesRuntime);
++    state->runtime.reset(hermesRuntime.release());
+     Runtime& rt = *state->runtime;
+ 
+     // Publish to the lock before anything can enter. Cleared again in the
+diff --git a/android/src/expo/java/com/ammarahmed/reactnativeworkers/WorkerExpoModules.kt b/android/src/expo/java/com/ammarahmed/reactnativeworkers/WorkerExpoModules.kt
+--- a/android/src/expo/java/com/ammarahmed/reactnativeworkers/WorkerExpoModules.kt
++++ b/android/src/expo/java/com/ammarahmed/reactnativeworkers/WorkerExpoModules.kt
+@@ -1,10 +1,12 @@
+ package com.ammarahmed.reactnativeworkers
+ 
++import android.content.pm.PackageManager
+ import com.facebook.react.bridge.RuntimeExecutor
+ import com.facebook.react.common.annotations.FrameworkAPI
+ import com.facebook.react.common.annotations.UnstableReactNativeAPI
+ import com.facebook.react.turbomodule.core.CallInvokerHolderImpl
+ import expo.modules.kotlin.ExpoModulesHelper
++import expo.modules.kotlin.ModulesProvider
+ import expo.modules.kotlin.KotlinInteropModuleRegistry
+ import java.lang.ref.WeakReference
+ 
+@@ -92,8 +94,14 @@
+           runtimeExecutor,
+         )
+ 
++      // OnCreate runs before worker JS can opt out of Activity-dependent modules.
++      val excluded = host.packageManager.getApplicationInfo(host.packageName, PackageManager.GET_META_DATA)
++        .metaData?.getString("reactNativeWorkers.excludedExpoModules")?.split(',')?.toSet().orEmpty()
++      val provider = object : ModulesProvider by modulesProvider {
++        override fun getModulesMap() = modulesProvider.getModulesMap().filterKeys { it.name !in excluded }
++      }
+       val interop = KotlinInteropModuleRegistry(
+-        modulesProvider,
++        provider,
+         legacyRegistry,
+         WeakReference(workerContext),
+       )
+@@ -180,11 +188,15 @@
+   @JvmStatic
+   fun teardown(handle: Any) {
+     val h = handle as? Handle ?: return
+-    // onDestroy first (MODULE_DESTROY, cancels queues, runtime.deallocate), then
+-    // free the JSIContext ourselves — deallocate does not, and we own it (we set
+-    // the field by reflection). JSIContext is AutoCloseable across SDKs.
++    // Release JNI wrappers for individual JSI values while Hermes is alive.
+     runCatching { h.interop.onDestroy() }
+-    runCatching { (h.jsiContext as? AutoCloseable)?.close() }
+     runCatching { h.workerContext.invalidateRuntime() }
+   }
++
++  @JvmStatic
++  fun releaseJSIContext(handle: Any) {
++    // Called after the Hermes host objects have finished using this context.
++    val h = handle as Handle
++    (h.jsiContext as? AutoCloseable)?.close()
++  }
+ }
+diff --git a/cpp/bindings/WorkerExpoModulesAndroid.cpp b/cpp/bindings/WorkerExpoModulesAndroid.cpp
+--- a/cpp/bindings/WorkerExpoModulesAndroid.cpp
++++ b/cpp/bindings/WorkerExpoModulesAndroid.cpp
+@@ -170,6 +170,19 @@
+ 
+     std::shared_ptr<_jobject> handle = retainGlobal(handleLocal);
+     env->DeleteLocalRef(handleLocal);
++
++    auto bridgeClass = retainGlobal(cls);
++    auto release = env->GetStaticMethodID(cls, "releaseJSIContext", "(Ljava/lang/Object;)V");
++    auto afterDestroy = [handle, bridgeClass, release]() {
++      facebook::jni::ThreadScope scope;
++      auto env = facebook::jni::Environment::current();
++      env->CallStaticVoidMethod(static_cast<jclass>(bridgeClass.get()), release, handle.get());
++      if (env->ExceptionCheck()) {
++        env->ExceptionDescribe();
++        env->ExceptionClear();
++      }
++    };
++    rt.setRuntimeData(expoFinalizerKey, std::make_shared<std::function<void()>>(afterDestroy));
+ 
+     // Teardown thunk: run on the worker JS thread in Worker.cpp's setPreDestroy
+     // (runtime still alive). Releases the per-worker AppContext (Kotlin onDestroy)

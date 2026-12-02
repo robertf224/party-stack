@@ -1,0 +1,265 @@
+--- a/android/src/main/java/com/op/sqlite/OPSQLiteBridge.kt
++++ b/android/src/main/java/com/op/sqlite/OPSQLiteBridge.kt
+@@ -21,7 +21,7 @@
+     fun install(context: ReactContext): Long {
+         val jsContextPointer = context.javaScriptContextHolder!!.get()
+         val jsCallInvokerHolder =
+-            context.catalystInstance.jsCallInvokerHolder as CallInvokerHolderImpl
++            context.getJSCallInvokerHolder() as CallInvokerHolderImpl
+         // Trick to get the base database path
+         val dbPath =
+             context.getDatabasePath("defaultDatabase").absolutePath.replace("defaultDatabase", "")
+--- a/cpp/OPDatabase.cpp
++++ b/cpp/OPDatabase.cpp
+@@ -282,6 +282,9 @@
+ 
+ void OPDatabase::create_jsi_functions(jsi::Runtime &rt,
+                                         jsi::Object &js_object) {
++  const auto state = runtimeState(rt);
++  invoker = state->invoker;
++  alive = state->alive;
+   js_object.setProperty(rt, "attach", HFN(this) {
+     throw_if_closed("attach");
+ 
+--- a/cpp/OPDatabase.hpp
++++ b/cpp/OPDatabase.hpp
+@@ -88,18 +88,8 @@
+   void flush_pending_reactive_queries(const std::shared_ptr<jsi::Value> &resolve);
+ 
+   std::string base_path;
+-  // Bound at construction, on the JS thread, to the generation that created
+-  // this database.
+-  //
+-  // NOTE: these deliberately shadow the process-global opsqlite::invoker and
+-  // opsqlite::generation_alive inside every member function, which is what
+-  // fixes the update/commit/rollback hooks and flush_pending_reactive_queries
+-  // without touching each call site. Reading the globals at callback time
+-  // instead lets a database belonging to a torn-down runtime post work into the
+-  // runtime that replaced it, and then call asFunction() on a jsi::Value owned
+-  // by the dead one.
+-  std::shared_ptr<react::CallInvoker> invoker = opsqlite::invoker;
+-  std::shared_ptr<std::atomic<bool>> alive = opsqlite::generation_alive;
++  std::shared_ptr<react::CallInvoker> invoker;
++  std::shared_ptr<std::atomic<bool>> alive;
+   std::shared_ptr<ThreadPool> thread_pool;
+   std::string db_name;
+   std::string delete_db_name;
+--- a/cpp/OPSqlite.cpp
++++ b/cpp/OPSqlite.cpp
+@@ -1,3 +1,4 @@
++#include <mutex>
+ #include "OPSqlite.hpp"
+ #include "OPDatabase.hpp"
+ #include "OPDumbHostObject.hpp"
+@@ -21,10 +22,10 @@
+ namespace jsi = facebook::jsi;
+ namespace react = facebook::react;
+ 
+-std::string _base_path;
++#ifdef OP_SQLITE_USE_SQLITE_VEC
+ std::string _sqlite_vec_path;
+-std::shared_ptr<react::CallInvoker> invoker;
+-std::shared_ptr<std::atomic<bool>> generation_alive;
++static std::once_flag sqliteVecPathInitialized;
++#endif
+ 
+ // Each platform module calls its own invalidate() lifecycle hook when React
+ // Native tears down the JS context (CodePush/Hot Reload, or any other
+@@ -47,22 +48,17 @@
+ install(jsi::Runtime &rt, const std::shared_ptr<react::CallInvoker> &invoker,
+         const char *base_path, const char *sqlite_vec_path) {
+ 
+-  _base_path = std::string(base_path);
+-  _sqlite_vec_path = std::string(sqlite_vec_path);
+-  opsqlite::invoker = invoker;
+-
+-  // Also returned to the caller: DBs opened by this generation shadow-copy
+-  // the global at construction time (see OPDatabase.hpp), while
+-  // invalidate() needs the shared_ptr handed back directly so it flips THIS
+-  // generation's flag even if a newer, overlapping generation's install()
+-  // has already reassigned the global.
++#ifdef OP_SQLITE_USE_SQLITE_VEC
++  std::call_once(sqliteVecPathInitialized, [&] { _sqlite_vec_path = sqlite_vec_path; });
++#endif
+   auto local_generation_alive = std::make_shared<std::atomic<bool>>(true);
+-  opsqlite::generation_alive = local_generation_alive;
++  rt.setRuntimeData(runtimeStateKey, std::make_shared<RuntimeState>(
++      RuntimeState{invoker, local_generation_alive, base_path}));
+ 
+   auto open = HFN0 {
+     jsi::Object options = args[0].asObject(rt);
+     std::string name = options.getProperty(rt, "name").asString(rt).utf8(rt);
+-    std::string path = std::string(_base_path);
++    std::string path = runtimeState(rt)->basePath;
+     std::string location;
+     std::string encryption_key;
+     bool readOnly = false;
+@@ -148,7 +144,7 @@
+     std::shared_ptr<OPDatabase> db =
+         std::make_shared<OPDatabase>(rt, js_db, url, auth_token);
+ #else
+-    std::string path = std::string(_base_path);
++    std::string path = runtimeState(rt)->basePath;
+     std::shared_ptr<OPDatabase> db =
+         std::make_shared<OPDatabase>(rt, js_db, url, auth_token, path);
+ #endif
+@@ -160,7 +156,7 @@
+   auto open_sync = HFN(=) {
+     jsi::Object options = args[0].asObject(rt);
+     std::string name = options.getProperty(rt, "name").asString(rt).utf8(rt);
+-    std::string path = std::string(_base_path);
++    std::string path = runtimeState(rt)->basePath;
+     std::string url = options.getProperty(rt, "url").asString(rt).utf8(rt);
+     std::string auth_token =
+       options.getProperty(rt, "authToken").asString(rt).utf8(rt);
+--- a/cpp/OPTypes.hpp
++++ b/cpp/OPTypes.hpp
+@@ -3,6 +3,7 @@
+ #include <ReactCommon/CallInvoker.h>
+ #include <atomic>
+ #include <memory>
++#include <jsi/jsi.h>
+ #include <sqlite3.h>
+ #include <string>
+ #include <variant>
+@@ -10,20 +11,17 @@
+ 
+ namespace opsqlite {
+ 
+-extern std::shared_ptr<facebook::react::CallInvoker> invoker;
++struct RuntimeState {
++  std::shared_ptr<facebook::react::CallInvoker> invoker;
++  std::shared_ptr<std::atomic<bool>> alive;
++  std::string basePath;
++};
+ 
+-// Liveness of the current JS runtime generation. Replaced by install() and
+-// cleared by invalidate(), so each generation gets its own flag rather than
+-// sharing one process-global bool.
+-//
+-// Whoever queues work copies the shared_ptr when the work is created, so it
+-// always observes ITS OWN generation's liveness. install() also returns this
+-// same shared_ptr so invalidate() can be handed it back directly, rather
+-// than reading this global -- which, during a bridgeless reload where two
+-// generations briefly overlap, might already have been reassigned to the
+-// incoming generation's flag by the time the outgoing generation's
+-// invalidate() runs.
+-extern std::shared_ptr<std::atomic<bool>> generation_alive;
++inline constexpr facebook::jsi::UUID runtimeStateKey{
++    0x26480308, 0x18a4, 0x4ca1, 0xaf77, 0xfda628bfc925};
++inline std::shared_ptr<RuntimeState> runtimeState(facebook::jsi::Runtime &rt) {
++  return std::static_pointer_cast<RuntimeState>(rt.getRuntimeData(runtimeStateKey));
++}
+ 
+ struct ArrayBuffer {
+   std::shared_ptr<uint8_t[]> data;
+--- a/cpp/OPUtils.cpp
++++ b/cpp/OPUtils.cpp
+@@ -384,13 +384,9 @@
+     auto resolve = std::make_shared<jsi::Value>(rt, args[0]);
+     auto reject = std::make_shared<jsi::Value>(rt, args[1]);
+ 
+-    // Bind this generation's invoker and liveness flag here, on the JS thread,
+-    // while the promise is being constructed. Reading the process globals from
+-    // the worker instead lets a task queued by a torn-down runtime post into the
+-    // runtime that replaced it, and then call asFunction() on a jsi::Value that
+-    // belongs to the dead one.
+-    auto invoker = opsqlite::invoker;
+-    auto alive = opsqlite::generation_alive;
++    auto state = runtimeState(rt);
++    auto invoker = state->invoker;
++    auto alive = state->alive;
+ 
+     auto task = [lambda = lambda, resolve_callback = resolve_callback,
+                  resolve = std::move(resolve), reject = std::move(reject),
+--- a/ios/OPSQLite.mm
++++ b/ios/OPSQLite.mm
+@@ -1,22 +1,13 @@
+ #import "OPSQLite.h"
+ #import "../cpp/OPSqlite.hpp"
+-#import <React/RCTBridge+Private.h>
++#import <ReactCommon/RCTInteropTurboModule.h>
++#import <ReactCommon/RCTTurboModuleWithJSIBindings.h>
+ #import <React/RCTLog.h>
+ #import <React/RCTUtils.h>
+ #import <ReactCommon/RCTTurboModule.h>
+ #import <jsi/jsi.h>
+ 
+-// RCTCxxBridge (the old-architecture class that exposed `.runtime`) no
+-// longer ships as of React Native 0.87 — old architecture was removed and
+-// `_bridge` is now an `RCTBridgeProxy` (an NSProxy) in bridgeless mode.
+-// RCTBridgeProxy implements `-(void *)runtime` directly (see
+-// React/Base/RCTBridgeProxy.mm), so a lightweight duck-typed protocol
+-// dodges the need to import either concrete, architecture-specific class.
+-@protocol OPSQLiteRuntimeProvider <NSObject>
+-- (void *)runtime;
+-@end
+-
+-@interface OPSQLite () {
++@interface OPSQLite () <RCTTurboModule, RCTTurboModuleWithJSIBindings> {
+   // This generation's liveness flag. Set by install(), consumed by
+   // invalidate() -- kept as a plain ivar (not routed through the JS
+   // runtime) because invalidate() runs with no Runtime reference at all,
+@@ -52,36 +43,17 @@
+   return [self constantsToExport];
+ }
+ 
++// Keep the existing JS methods and constants while using RN's runtime-local JSI installer.
++- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:(const facebook::react::ObjCTurboModule::InitParams &)params {
++  return std::make_shared<facebook::react::ObjCInteropTurboModule>(params);
++}
++
+ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(install) {
+-  if (_bridge == nil) {
+-    return @false;
+-  }
++  return @(_generationAlive != nullptr);
++}
+ 
+-  // `_bridge` is `RCTBridgeProxy` (an NSProxy) in bridgeless mode, which
+-  // implements `-(void *)runtime` directly (React/Base/RCTBridgeProxy.mm;
+-  // confirmed present in the compiled binary via `nm`). Both
+-  // `-respondsToSelector:` and `-methodSignatureForSelector:` return false
+-  // negatives for this method on this NSProxy subclass — its forwarding
+-  // machinery only accounts for selectors it dynamically forwards, not the
+-  // ones it implements directly — so introspecting for support isn't
+-  // reliable here. Since old architecture is fully removed as of RN 0.87,
+-  // `_bridge` is always an RCTBridgeProxy; call `-runtime` directly and
+-  // guard with an exception handler instead, in case that ever changes.
+-  facebook::jsi::Runtime *jsiRuntime = nullptr;
+-  @try {
+-    id<OPSQLiteRuntimeProvider> runtimeProvider = (id<OPSQLiteRuntimeProvider>)_bridge;
+-    jsiRuntime = (facebook::jsi::Runtime *)[runtimeProvider runtime];
+-  } @catch (NSException *exception) {
+-    RCTLogError(@"[OP-SQLITE] Failed to obtain the JSI runtime from the bridge: %@", exception);
+-    return @false;
+-  }
+-  if (jsiRuntime == nil) {
+-    return @false;
+-  }
+-
+-  auto &runtime = *jsiRuntime;
+-  auto callInvoker = _bridge.jsCallInvoker;
+-
++- (void)installJSIBindingsWithRuntime:(facebook::jsi::Runtime &)runtime
++                         callInvoker:(const std::shared_ptr<facebook::react::CallInvoker> &)callInvoker {
+   // Get appGroupID value from Info.plist using key "AppGroup"
+   NSString *appGroupID =
+       [[NSBundle mainBundle] objectForInfoDictionaryKey:@"OPSQLite_AppGroup"];
+@@ -98,7 +70,7 @@
+             @"value of "
+             @"\"AppGroup\" in your Info.plist file",
+             appGroupID);
+-      return @false;
++      return;
+     }
+ 
+     documentPath = [storeUrl path];
+@@ -123,7 +95,6 @@
+   _generationAlive =
+       opsqlite::install(runtime, callInvoker, [documentPath UTF8String],
+                        [sqlite_vec_path UTF8String]);
+-  return @true;
+ }
+ 
+ RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(getDylibPath : (

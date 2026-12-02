@@ -1,6 +1,5 @@
 const { createRunOncePlugin, withPlugins } = require("expo/config-plugins");
 const withSecureStore = require("expo-secure-store/app.plugin.js").default;
-const withSQLite = require("expo-sqlite/app.plugin.js").default;
 const withLocation = require("expo-location/app.plugin.js").default;
 const { name, version } = require("../package.json");
 
@@ -17,7 +16,6 @@ const withPartyStack = (config, options = {}) =>
                 faceIDPermission: config.ios?.infoPlist?.NSFaceIDUsageDescription ?? false,
             },
         ],
-        [withSQLite, {}],
         [
             withLocation,
             {
