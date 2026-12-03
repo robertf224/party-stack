@@ -1,5 +1,12 @@
 # @party-stack/foundry-ontology
 
+## 0.21.14
+
+### Patch Changes
+
+- Updated dependencies [f72f140]
+    - @party-stack/ontology@0.26.4
+
 ## 0.21.13
 
 ### Patch Changes

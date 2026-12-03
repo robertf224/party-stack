@@ -1,5 +1,15 @@
 # @party-stack/remote-notes
 
+## 0.2.35
+
+### Patch Changes
+
+- Updated dependencies [f72f140]
+    - @party-stack/ontology@0.26.4
+    - @party-stack/ontology-devtools@0.8.14
+    - @party-stack/ontology-react@0.4.5
+    - @party-stack/web-runtime@0.6.3
+
 ## 0.2.34
 
 ### Patch Changes
