@@ -11,17 +11,25 @@ pnpm exec vp run @party-stack/website#dev
 
 ## Deploy to Cloudflare
 
-Sign in to the account that owns `partystack.dev`, then build and deploy:
+Every push to `main` deploys the site. The Publish workflow runs `vp run deploy`
+at the workspace root, which runs the whole CI graph first and then this
+package's `deploy` task: `cf deploy` of the Build Output that `vp build` writes
+to `.cloudflare/output`. The workflow authenticates with the
+`CLOUDFLARE_API_TOKEN` repository secret, a Workers-edit token for the account
+that owns `partystack.dev`.
+
+`cloudflare.config.ts` configures the Worker, its account, and the
+`partystack.dev` custom domain. Cloudflare manages the domain's DNS and
+certificate. The live client demo runs in the visitor's browser and
+SharedWorker; it needs no server database.
+
+To deploy by hand, sign in to that account with the Cloudflare CLI, then run the
+task:
 
 ```sh
-pnpm --dir apps/website exec wrangler login
+pnpm --dir apps/website exec cf auth login
 pnpm exec vp run @party-stack/website#deploy
 ```
-
-The deploy task builds prerequisites and the website, then publishes the generated
-Worker and static assets. `wrangler.jsonc` binds the Worker to `partystack.dev`.
-Cloudflare manages the custom domain's DNS and certificate. The live client demo
-runs in the visitor's browser and SharedWorker; it needs no server database.
 
 MDX pages live in `content/docs`. The documentation separates implemented APIs
 from design proposals. `src/lib/source.ts` defines the content collection;
