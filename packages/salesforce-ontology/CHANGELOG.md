@@ -1,5 +1,12 @@
 # @party-stack/salesforce-ontology
 
+## 0.6.14
+
+### Patch Changes
+
+- Updated dependencies [f72f140]
+    - @party-stack/ontology@0.26.4
+
 ## 0.6.13
 
 ### Patch Changes
