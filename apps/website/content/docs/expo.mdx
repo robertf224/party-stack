@@ -14,6 +14,8 @@ React Native → memory replica → localClient → device server
                                                    SQLite + files + SecureStore
 ```
 
+To run the persistent server on a separate Hermes thread, see [Run a dedicated worker](#run-a-dedicated-worker).
+
 Selecting an account lists its available Foundry ontologies. Selecting an ontology
 opens a small generic object browser. Background work uses the same server owner,
 without mounting a second UI replica.
@@ -23,8 +25,8 @@ without mounting a second UI replica.
 Use an Expo SDK 57 project and install the packages:
 
 ```sh
-pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/connect @party-stack/foundry-ontology @party-stack/expo-runtime effect @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
-npx expo install expo-sqlite expo-file-system @react-native-community/netinfo expo-background-task expo-task-manager
+pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/connect @party-stack/foundry-ontology @party-stack/expo-runtime effect@4.1.4 @effect/sql-sqlite-react-native@4.1.4 @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
+npx expo install @op-engineering/op-sqlite@18.2.5 expo-file-system @react-native-community/netinfo expo-background-task expo-task-manager
 ```
 
 Both TanStack packages are pinned to the supported release. The optional
@@ -55,7 +57,7 @@ export const foundry = {
 ```
 
 Apply the scheme and plugin changes in a new native build. The runtime plugin
-composes SecureStore's Android backup exclusions and SQLite defaults. The
+configures SecureStore's Android backup exclusions and foreground Location. The
 background-task plugin adds iOS's processing mode and permitted scheduler ID.
 Projects maintaining native files manually need the
 [equivalent background configuration](https://docs.expo.dev/versions/v57.0.0/sdk/background-task/#configuration-in-app-config).
@@ -80,6 +82,111 @@ The polyfill supplies compatible `Blob`/`File` and missing secure randomness. It
 leaves Expo's fetch unchanged; do not enable `EXPO_PUBLIC_USE_RN_FETCH`. The
 runtime's browser authentication uses Expo's native auth session and returns its
 callback to Connect directly. This native flow needs no web callback-relay page.
+
+## Run a dedicated worker
+
+As in the [web SharedWorker setup](/docs/tanstack-start#share-persistent-state-with-a-sharedworker), the worker owns the durable replica and the UI opens a memory view. `expoRuntime()` builds storage in whichever JS runtime calls it. The app supplies a worker entry and tells the UI how to start it.
+
+### Worker and UI entries
+
+Import the bootstrap first so the worker has its native modules before loading the runtime. `serveOntologyWorker` acquires the SQLite writer lease for `owner`, builds the persistent runtime, then calls the app’s `open` function to create the server. The server for this example is defined below. Location stays in the foreground.
+
+```ts title="src/issues.worker.ts"
+import "@party-stack/expo-runtime/worker/bootstrap";
+import { expoRuntime } from "@party-stack/expo-runtime";
+import { serveOntologyWorker } from "@party-stack/expo-runtime/worker";
+import { openIssuesServer } from "./issues-server";
+
+serveOntologyWorker({
+    owner: () => "issues",
+    runtime: expoRuntime({ geolocation: false }),
+    open: openIssuesServer,
+});
+```
+
+In the UI, the factory starts a dedicated Hermes worker when the view opens. The literal URL names the entry relative to this file. The worker can keep a fixed upstream RPC URL in its own module.
+
+```ts title="src/ontology-options.ts"
+import { expoRuntime } from "@party-stack/expo-runtime";
+import { workerClient } from "@party-stack/expo-runtime/worker";
+import { ExpoWorker } from "@party-stack/expo-worker";
+
+export const ontologyOptions = {
+    client: workerClient(
+        () => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url), { name: "issues" })
+    ),
+    ontology: "issues",
+    runtime: expoRuntime({ storage: "memory" }),
+} as const;
+```
+
+Pass these options to one `OntologyProvider`. Closing the view closes its worker session.
+
+### Server opened by the worker
+
+This example exposes the `issues` route over the app’s private worker port. Its upstream HTTP server serves a single ontology with an empty context. The local replica retains the definition and data for offline use.
+
+```ts title="src/issues-server.ts"
+import { httpClient } from "@party-stack/ontology/http";
+import { makeOntologyServer } from "@party-stack/ontology-server";
+import { Effect } from "effect";
+
+export function openIssuesServer() {
+    return Effect.gen(function* () {
+        const client = yield* httpClient("https://example.com/api/ontology/rpc");
+        return yield* makeOntologyServer({
+            enableRealtime: true,
+            replicas: { scope: "issues" },
+            routes: {
+                issues: {
+                    kind: "replica",
+                    upstream: { client },
+                    context: {},
+                    dangerouslyAllowInternalAccess: true,
+                },
+            },
+        });
+    });
+}
+```
+
+### Native build and Metro
+
+Install `@party-stack/expo-worker` alongside the Expo packages above and apply the [OP-SQLite fix](/docs/installation#expo-worker-fixes). Add this entry to the app’s plugins and rebuild the native client. On Android, NetInfo supplies the worker runtime’s network connectivity. Foreground Location can still serve the UI.
+
+```json
+[
+    "@party-stack/expo-worker/plugin",
+    {
+        "androidReactPackages": ["com.reactnativecommunity.netinfo.NetInfoPackage"],
+        "excludeAndroidModules": ["expo.modules.location.LocationModule"]
+    }
+]
+```
+
+Register the Babel plugin in the app’s existing plugins list. It resolves the constructor’s literal URL at build time. Metro serves the worker from the current development server and embeds the matching code in each platform’s release and OTA bundles.
+
+```js title="babel.config.js"
+module.exports = {
+    presets: ["babel-preset-expo"],
+    plugins: ["@party-stack/expo-worker/babel"],
+};
+```
+
+```js title="metro.config.js"
+const { getDefaultConfig } = require("expo/metro-config");
+const withExpoWorker = require("@party-stack/expo-worker/metro");
+
+module.exports = withExpoWorker(getDefaultConfig(__dirname));
+```
+
+### Foreground and background callers
+
+Each `new ExpoWorker(...)` creates a dedicated session with a `port`. To share it between a foreground view and a background callback in the **same JS runtime**, acquire one `workerClient(session.port)` in an app-owned scope and give both callers that client. Keep the scope and session open until both callers finish.
+
+An independently launched headless runtime has its own cache and cannot attach to the first worker by name. Use the same owner key in every host serving the same durable data. A competing start fails at the SQLite lease until the current owner closes or its runtime exits.
+
+For a worker that also serves application RPCs, use `runExpoReplicaWorker` from `@party-stack/expo-runtime/worker`. It acquires the same lease before invoking the app’s handler.
 
 ## Open one device owner
 

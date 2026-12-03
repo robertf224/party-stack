@@ -44,7 +44,7 @@ browser tabs, SharedWorkers, servers and mobile runtimes.
   writes. Memory tables and ordered indexes use copy-on-write data structures.
 - Upgrade TanStack DB to 1.0.0-rc.1.4 and migrate the sync adapter. Two tracked
   dependency patches cover synchronous Suspense readiness/error retention and
-  exact ordered windows; the setup CLI lives in `@party-stack/tanstack-db-patches`.
+  exact ordered windows; the setup CLI lives in `@party-stack/dependency-patches`.
 
 ### Migration notes
 

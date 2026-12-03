@@ -2,7 +2,7 @@
 /**
  * Shared measurement for the benchmarks in this folder: Effect spans aggregated by name (and
  * optionally kept whole, for a trace file), thread stalls measured by a timer probe as the app's
- * probe measures them, and a SQLite runtime bridged the way the Expo runtime bridges expo-sqlite.
+ * probe measures them, and a file-backed SQLite runtime exposed through Effect SQL.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,7 +145,7 @@ export const makeStallProbe = (onStall?: (durationMs: number) => void) => {
 export type StatementStats = Map<string, { count: number; prepareMs: number; runMs: number }>;
 
 /**
- * One SQLite file per partition, bridged the way the Expo runtime bridges expo-sqlite: synchronous
+ * One SQLite file per partition exposed through an Effect SQL client with synchronous
  * statements, prepared per call, inside a native exclusive transaction. Memory partitions are
  * discarded with their owner, so a memory reopen is not meaningful.
  */

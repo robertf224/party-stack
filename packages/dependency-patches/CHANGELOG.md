@@ -1,4 +1,4 @@
-# @party-stack/tanstack-db-patches
+# @party-stack/dependency-patches
 
 ## 0.2.1
 

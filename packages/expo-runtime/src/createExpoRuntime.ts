@@ -1,16 +1,12 @@
 import { configureNativeSha256 } from "@party-stack/ontology-storage/blobs";
-import { storageError } from "@party-stack/ontology-storage/driver";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
 import { Runtime, RuntimeError, RuntimePartition, makeKeyMaterialStoreKeyring } from "@party-stack/runtime";
 import { Runtimes, MemoryBlobBytesStore, type KeyMaterialStore } from "@party-stack/runtime";
-import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
-import { Effect, Layer, Schema } from "effect";
-import * as Reactivity from "effect/reactivity/Reactivity";
+import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { Paths } from "expo-file-system";
-import { deleteDatabaseAsync, openDatabaseAsync } from "expo-sqlite";
 import { createExpoBrowserAuthentication } from "./createExpoBrowserAuthentication.js";
 import { createExpoGeolocation } from "./createExpoGeolocation.js";
 import { nativeKeyCodec } from "./encryptionKeys.js";
@@ -18,8 +14,8 @@ import { ExpoFileSystemBlobBytesStore } from "./ExpoFileSystemBlobBytesStore.js"
 import { makeKeyMaterialStore } from "./ExpoKeyMaterialStore.js";
 import { makeExpoNetworkLinks } from "./ExpoNetworkConnectivity.js";
 import { hashStorageName } from "./hashStorageName.js";
+import { openSqliteClient, deleteSqliteDatabase } from "./internal/sqlite.js";
 import type { Geolocation } from "@party-stack/runtime";
-import type { SQLiteBindValue } from "expo-sqlite";
 
 // Content digests use the platform SHA-256; portable JavaScript hashing costs
 // hundreds of milliseconds per MiB on Hermes. Bounded inputs only; see digestBytes.
@@ -69,39 +65,8 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
         directoryName: `${storageName}-blobs`,
     });
     const tables = Effect.gen(function* () {
-        const database = yield* Effect.acquireRelease(
-            Effect.tryPromise({
-                try: () => openDatabaseAsync(`${storageName}-storage.db`),
-                catch: (cause) => storageError("sql", "open", cause),
-            }),
-            (database) => Effect.promise(() => database.closeAsync())
-        );
-        let active = database;
-        const sql = yield* SQLite.makeClient({
-            exec: (query) => active.execSync(query),
-            prepare: (query) => ({
-                all: (...values) => active.getAllSync(query, values as SQLiteBindValue[]),
-                run: (...values) => active.runSync(query, values as SQLiteBindValue[]),
-            }),
-            transactionAsync: <A>(body: () => Promise<A>) => {
-                let value: A;
-                return database
-                    .withExclusiveTransactionAsync(async (tx) => {
-                        active = tx;
-                        try {
-                            value = await body();
-                        } finally {
-                            active = database;
-                        }
-                    })
-                    .then(() => value);
-            },
-        }).pipe(
-            Effect.provide(Reactivity.layer),
-            Effect.mapError((cause) => storageError("sql", "open", cause))
-        );
-        // Each statement is a native call, prepared on its own: let a batch fill one statement.
-        // 900 parameters fits any SQLite expo-sqlite ships (999 before SQLite 3.32, 32,766 since).
+        const sql = yield* openSqliteClient(`${storageName}-storage.db`);
+        // Batch native calls while staying within SQLite's legacy parameter limit.
         return yield* SqlTables.make({ maxParameters: 900 }).pipe(
             Effect.provideService(SqlClient.SqlClient, sql)
         );
@@ -128,21 +93,14 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
         links,
 
         tables: ownedTables,
-        destroy: Effect.tryPromise({
-            try: async () => {
-                await Promise.all([
-                    deleteDatabaseAsync(`${storageName}-storage.db`).catch((cause) => {
-                        if (
-                            !Schema.is(Schema.Struct({ code: Schema.Literal("ERR_DATABASE_NOT_FOUND") }))(
-                                cause
-                            )
-                        )
-                            throw cause;
-                    }),
-                    Effect.runPromise(blobBytes.clear()),
-                ]);
-            },
-            catch: (cause) => new RuntimeError({ operation: "destroy", cause }),
+        destroy: Effect.gen(function* () {
+            yield* Effect.try({
+                try: () => deleteSqliteDatabase(`${storageName}-storage.db`),
+                catch: (cause) => new RuntimeError({ operation: "destroy", cause }),
+            });
+            yield* blobBytes
+                .clear()
+                .pipe(Effect.mapError((cause) => new RuntimeError({ operation: "destroy", cause })));
         }),
     });
 });

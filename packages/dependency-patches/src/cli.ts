@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, FileSystem, Option, Schema } from "effect";
 import { CliError, Command, Flag } from "effect/cli";
 import { check, setup } from "./setup.js";
 
@@ -11,9 +11,13 @@ const options = {
         Flag.withDefault(process.cwd()),
         Flag.withDescription("Project or workspace directory")
     ),
+    group: Flag.Literals("group", ["tanstack-db", "op-sqlite"]).pipe(Flag.withDefault("tanstack-db")),
     coreOnly: Flag.Boolean("core-only").pipe(
-        Flag.withDefault(false),
-        Flag.withDescription("Configure core DB only, without React DB")
+        Flag.optional,
+        Flag.map(Option.getOrUndefined),
+        Flag.withDescription(
+            "Configure core DB only. Use --no-core-only to add React DB to a core-only workspace."
+        )
     ),
     local: Flag.Boolean("local").pipe(
         Flag.withDefault(false),
@@ -41,10 +45,8 @@ Effect.gen(function* () {
     const pkg = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
     )(yield* fs.readFileString(fileURLToPath(new URL("../package.json", import.meta.url))));
-    yield* Command.make("tanstack-db-patches").pipe(
-        Command.withDescription(
-            "Install Party Stack's tested TanStack DB patches without a custom pnpm hook"
-        ),
+    yield* Command.make("dependency-patches").pipe(
+        Command.withDescription("Configure and verify Party Stack patches for a pnpm workspace"),
         Command.withSubcommands([install, verify]),
         Command.run({ version: pkg.version })
     );

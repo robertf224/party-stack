@@ -1,6 +1,8 @@
 # Expo runtime
 
-This runtime targets Expo SDK 57. Install `@party-stack/expo-runtime` and its Expo peer dependencies using SDK 57-compatible versions. Use Expo's installed native fetch; no separate `expo-fetch` package or fetch installer is needed. The runtime includes `expo-blob`.
+This runtime targets Expo SDK 57. Install `@party-stack/expo-runtime` and its Expo peer dependencies using SDK 57-compatible versions. Use Expo's installed native fetch; no separate `expo-fetch` package or fetch installer is needed. Persistent storage uses the Effect React Native SQLite adapter and OP-SQLite. The tested worker configuration uses Effect 4.1.4, `@effect/sql-sqlite-react-native@4.1.4`, and `@op-engineering/op-sqlite@18.2.5`. Install compatible peers and rebuild the app. Replicas reopen in the existing document directory under `SQLite/` with the same partition filenames. The runtime includes `expo-blob`.
+
+The adapter imports OP-SQLite as a native peer. Install it directly in the Expo app so autolinking includes it in the binary. Choose a version allowed by the installed adapter and pin `18.2.5` for the worker patch. This repository builds and unit-tests against Effect and adapter `4.0.5` with OP-SQLite `17.1.2`. Adapter `4.0.5` requires OP-SQLite 17.x, while adapter `4.1.4` also accepts 18.x.
 
 Import the required polyfill first in your application entry point, before importing application code or creating clients:
 
@@ -23,6 +25,14 @@ keys. It retains Expo browser authentication and network connectivity without op
 SQLite, creating filesystem directories, or accessing SecureStore. This is useful for
 `AuthenticationProvider` and a memory UI replica that needs Expo's platform capabilities.
 Both modes acquire partitions lazily and release their NetInfo listeners with the scope.
+
+### Serve a replica from a worker
+
+`expoRuntime()` builds storage in the JS runtime that calls it. To move the durable replica off the UI thread, define a worker entry that imports `@party-stack/expo-runtime/worker/bootstrap` and calls `serveOntologyWorker({ owner, runtime, open })` from `@party-stack/expo-runtime/worker`. The runner acquires the SQLite writer lease before invoking the app’s server factory. Opening replica databases and deleting partitions are internal operations.
+
+In the UI, pass `workerClient(() => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url)))` and `expoRuntime({ storage: "memory" })` to the provider. For an app-owned session, pass `workerClient(session.port)` and close the session when its callers finish. The [Expo guide](../../apps/website/content/docs/expo.mdx#run-a-dedicated-worker) includes both entries, the server factory, the Android NetInfo configuration and the Metro setup.
+
+### Serve a replica in the app runtime
 
 For a durable parent plus a memory UI replica, build this layer in the application's Effect scope, provide its context while constructing the ontology server, then connect with `localClient(server)` from `@party-stack/ontology/local`. Use `expoRuntime({ storage: "memory" })` for React views that need Expo's native browser authentication without persistent UI storage. The [Expo guide](../../apps/website/content/docs/expo.mdx) shows Connect sign-in, saved Foundry accounts, ontology selection, object browsing, and background checkpoints through one shared device owner. Passing the default persistent runtime directly to `OntologyProvider` or `createLiveOntology` instead creates one persistent UI replica.
 
@@ -61,9 +71,9 @@ Add the config plugin when using Expo prebuild/CNG:
 ```
 
 The separate CommonJS entry runs in Expo's build process and does not load React
-Native or the runtime. It composes the SDK's SecureStore and SQLite plugins.
+Native or the runtime. It configures SecureStore and foreground Location.
 SecureStore supplies Android backup exclusions for entries whose device keys
-cannot be restored. SQLite's native configuration stays at SDK defaults.
+cannot be restored.
 No Face ID permission description is added, and an existing application-provided
 description is preserved. WebBrowser's default plugin adds no configuration, so
 it is not included; the experimental Android launcher activity stays disabled.
@@ -77,7 +87,7 @@ the iOS "when in use" purpose string (keeping yours, or pass
 ## Device location
 
 `Runtime.geolocation` (and `Runtimes.geolocation`) reads the device location through
-expo-location. Permission is requested the first time it is used. Failures are a
+expo-location. The native module loads and requests permission on first use. Failures are a
 `GeolocationError` whose `reason` is `PermissionDenied`, `PositionUnavailable` or
 `Timeout`; without a fresh fix it falls back to one at most five minutes old. Pass
 `geolocation: false` to `expoRuntime` to leave it out. The web runtime provides the

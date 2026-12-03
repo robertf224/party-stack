@@ -5,7 +5,7 @@ import { Effect, FileSystem } from "effect";
 import { findProjectRoot, mergePatches, SetupError } from "./setup.js";
 
 const root = path.resolve("/tmp/patch-consumer");
-const directory = path.join(root, "node_modules/.pnpm-config/@party-stack/tanstack-db-patches");
+const directory = path.join(root, "node_modules/.pnpm-config/@party-stack/dependency-patches");
 
 it("merges portable patch paths without mutating or discarding unrelated configuration", () => {
     const external = path.resolve("/another-workspace/other.patch");
@@ -23,9 +23,9 @@ it("merges portable patch paths without mutating or discarding unrelated configu
         "inside@2.0.0": "patches/inside.patch",
         "relative@3.0.0": "patches/relative.patch",
         "@tanstack/db@1.0.0-rc.1.4":
-            "node_modules/.pnpm-config/@party-stack/tanstack-db-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch",
+            "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch",
         "@tanstack/react-db@1.0.0-rc.1.4":
-            "node_modules/.pnpm-config/@party-stack/tanstack-db-patches/patches/@tanstack__react-db@1.0.0-rc.1.4.patch",
+            "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.4.patch",
     });
     expect(mergePatches(root, result, directory, false)).toEqual(result);
 });
@@ -45,7 +45,7 @@ it("core-only setup leaves an independently managed React patch alone", () => {
     );
     expect(result["@tanstack/react-db@1.0.0-rc.1.4"]).toBe("patches/custom-react.patch");
     expect(result["@tanstack/db@1.0.0-rc.1.4"]).toBe(
-        "node_modules/.pnpm-config/@party-stack/tanstack-db-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch"
+        "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch"
     );
 });
 
@@ -101,3 +101,32 @@ it.effect("reports a directory without a project instead of configuring an arbit
         expect(error.message).toContain("Run from a pnpm project");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 );
+
+it("installs only the requested native fixes and preserves the TanStack configuration", () => {
+    const db = mergePatches(root, {}, directory, false);
+    const result = mergePatches(root, db, directory, false, "op-sqlite");
+    expect(Object.keys(result)).toHaveLength(3);
+    expect(result["@op-engineering/op-sqlite@18.2.5"]).toContain("/@party-stack/dependency-patches/patches/");
+    expect(mergePatches(root, result, directory, false, "op-sqlite")).toEqual(result);
+    expect(() => mergePatches(root, db, directory, true, "op-sqlite")).toThrow("--core-only");
+});
+
+it("migrates canonical paths from the old TanStack config dependency", () => {
+    const oldDirectory = path.join(root, "node_modules/.pnpm-config/@party-stack/tanstack-db-patches");
+    const previous = mergePatches(root, {}, oldDirectory, false);
+    expect(mergePatches(root, previous, directory, false)).toEqual(mergePatches(root, {}, directory, false));
+});
+
+it("migrates the preview SQLite mapping without changing core or custom React selections", () => {
+    const preview = path.join(root, "node_modules/.pnpm-config/@party-stack/patches");
+    const db = mergePatches(
+        root,
+        { "@tanstack/react-db@1.0.0-rc.1.4": "patches/react.patch" },
+        preview,
+        true
+    );
+    const previous = mergePatches(root, db, preview, false, "op-sqlite");
+    expect(mergePatches(root, previous, directory, false, "op-sqlite")).toEqual(
+        mergePatches(root, db, directory, false, "op-sqlite")
+    );
+});

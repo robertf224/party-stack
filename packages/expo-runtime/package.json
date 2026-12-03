@@ -3,11 +3,13 @@
     "version": "0.7.3",
     "files": [
         "lib",
-        "plugin"
+        "plugin",
+        "worker-bootstrap.cjs"
     ],
     "type": "module",
     "sideEffects": [
-        "./lib/polyfill.js"
+        "./lib/polyfill.js",
+        "./worker-bootstrap.cjs"
     ],
     "exports": {
         ".": {
@@ -21,9 +23,20 @@
         "./plugin": {
             "types": "./plugin/index.d.cts",
             "default": "./plugin/index.cjs"
-        }
+        },
+        "./worker": {
+            "types": "./lib/worker/index.d.ts",
+            "default": "./lib/worker/index.js"
+        },
+        "./worker/runner": {
+            "types": "./lib/worker/runner.d.ts",
+            "default": "./lib/worker/runner.js"
+        },
+        "./worker/bootstrap": "./worker-bootstrap.cjs"
     },
     "dependencies": {
+        "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-server": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/runtime": "workspace:*",
         "@party-stack/sql-ontology-storage": "workspace:*",
@@ -36,19 +49,32 @@
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {
+        "@effect/sql-sqlite-react-native": "^4.0.5",
+        "@op-engineering/op-sqlite": "^17.1.2",
         "@party-stack/build-config": "workspace:*",
+        "@party-stack/expo-worker": "workspace:*",
         "@react-native-community/netinfo": "^12.0.1",
         "expo": "^57.0.29",
         "expo-file-system": "^57.0.7",
-        "expo-sqlite": "^57.0.4",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"
     },
     "peerDependencies": {
+        "@effect/sql-sqlite-react-native": "^4.0.5",
+        "@op-engineering/op-sqlite": ">=17.1.2 <19",
+        "@party-stack/expo-worker": "workspace:*",
         "@react-native-community/netinfo": "^12.0.1",
         "expo": "^57.0.29",
         "expo-file-system": "^57.0.7",
-        "expo-sqlite": "^57.0.4"
+        "react-native": "0.86.x"
+    },
+    "peerDependenciesMeta": {
+        "@party-stack/expo-worker": {
+            "optional": true
+        },
+        "react-native": {
+            "optional": true
+        }
     }
 }
