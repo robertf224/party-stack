@@ -4,6 +4,7 @@
     "files": [
         "lib",
         "metro.cjs",
+        "babel.cjs",
         "empty.cjs",
         "plugin",
         "expo-module.config.json",
@@ -30,6 +31,7 @@
             "types": "./lib/bootstrap.d.cts",
             "default": "./lib/bootstrap.cjs"
         },
+        "./babel": "./babel.cjs",
         "./metro": "./metro.cjs",
         "./plugin": {
             "types": "./plugin/index.d.cts",
@@ -40,6 +42,7 @@
         "js-base64": "^3.7.7"
     },
     "devDependencies": {
+        "@babel/core": "^7.29.7",
         "@party-stack/build-config": "workspace:*",
         "@types/react": "^19.3.0",
         "typescript": "~7.0.2",

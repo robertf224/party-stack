@@ -1,69 +1,76 @@
 const fs = require("node:fs");
 const { createHash } = require("node:crypto");
 const path = require("node:path");
+const { createRequire } = require("node:module");
 const { execFileSync } = require("node:child_process");
 
 // Embed the worker source in the platform's own Metro bundle. Expo Updates then
 // selects (and rolls back) both entry points as one content-addressed asset.
-module.exports = function withExpoWorker(config, { root, entry, sourceModule }) {
+module.exports = function withExpoWorker(config, { root = config.projectRoot, entry, sourceModule } = {}) {
     const exporting = process.argv.includes("export") || process.argv.includes("export:embed");
     const child = process.env.PARTY_STACK_BUNDLE_WORKER === "1";
-    const platforms = process.argv.flatMap((arg, i, args) => (arg === "--platform" ? [args[i + 1]] : []));
     const generated = path.join(root, ".expo", "worker");
     const sources = new Map();
-    if (exporting && !child) {
+    const entries = new Set(entry ? [path.resolve(root, entry)] : []);
+    let bundler;
+    function embedded(filePath, os) {
+        if (child || !exporting || os === "web") return require.resolve("./empty.cjs");
+        const key = os + ":" + filePath;
+        if (sources.has(key)) return sources.get(key);
         fs.mkdirSync(generated, { recursive: true });
         const expo = require.resolve("expo/bin/cli", { paths: [root] });
-        for (const os of ["ios", "android"]) {
-            if (platforms.length && !platforms.includes("all") && !platforms.includes(os)) continue;
-            const output = path.join(generated, os + "-" + process.pid);
-            execFileSync(
-                process.execPath,
-                [
-                    expo,
-                    "export:embed",
-                    "--platform",
-                    os,
-                    "--entry-file",
-                    entry,
-                    "--dev",
-                    "false",
-                    "--max-workers",
-                    "3",
-                    "--bundle-output",
-                    output,
-                ],
-                {
-                    cwd: root,
-                    stdio: "inherit",
-                    env: { ...process.env, PARTY_STACK_BUNDLE_WORKER: "1" },
-                }
-            );
-            const code = fs.readFileSync(output, "utf8");
-            const hash = createHash("sha256").update(code).digest("hex");
-            const file = path.join(generated, os + "-" + hash + ".js");
-            fs.writeFileSync(output + ".js", "module.exports = " + JSON.stringify(code) + ";\n");
-            fs.renameSync(output + ".js", file);
-            fs.unlinkSync(output);
-            sources.set(os, file);
-        }
+        const output = path.join(generated, os + "-" + process.pid);
+        execFileSync(
+            process.execPath,
+            [
+                expo,
+                "export:embed",
+                "--platform",
+                os,
+                "--entry-file",
+                filePath,
+                "--dev",
+                "false",
+                "--max-workers",
+                "3",
+                "--bundle-output",
+                output,
+            ],
+            {
+                cwd: root,
+                stdio: "inherit",
+                env: { ...process.env, PARTY_STACK_BUNDLE_WORKER: "1" },
+            }
+        );
+        const code = fs.readFileSync(output, "utf8");
+        const hash = createHash("sha256").update(code).digest("hex");
+        fs.unlinkSync(output);
+        // An export snapshots the filesystem before it resolves the app graph. Register
+        // newly discovered worker bundles with the same virtual module store Expo uses.
+        const file = "\0party-stack-worker:" + os + ":" + hash;
+        bundler.setVirtualModule(file, "module.exports = " + JSON.stringify(code) + ";");
+        sources.set(key, file);
+        return file;
     }
 
     const prelude = config.serializer?.getModulesRunBeforeMainModule;
     const serializer = {
         ...config.serializer,
         getModulesRunBeforeMainModule: (file) =>
-            child || /\.worker\.[cm]?[jt]sx?$/.test(file) || path.resolve(file) === path.resolve(root, entry)
+            child || /\.worker\.[cm]?[jt]sx?$/.test(file) || entries.has(path.resolve(file))
                 ? []
                 : (prelude?.(file) ?? []),
     };
     const previous = config.resolver?.resolveRequest;
     const resolveRequest = (context, name, platform) => {
-        if (name === sourceModule) {
-            if (exporting && !child && platform !== "web" && !sources.has(platform)) {
-                throw new Error("Missing bundled worker for " + platform);
-            }
-            return { type: "sourceFile", filePath: sources.get(platform) || require.resolve("./empty.cjs") };
+        const prefix = "party-stack-worker:";
+        if (name.startsWith(prefix) || name === sourceModule) {
+            const file =
+                name === sourceModule
+                    ? path.resolve(root, entry)
+                    : path.resolve(path.dirname(context.originModulePath), name.slice(prefix.length));
+            entries.add(file);
+            return { type: "sourceFile", filePath: embedded(file, platform) };
         }
         if (child)
             context = {
@@ -94,5 +101,16 @@ module.exports = function withExpoWorker(config, { root, entry, sourceModule }) 
         }
         return (previous ?? context.resolveRequest)(context, name, platform);
     };
-    return { ...config, serializer, resolver: { ...config.resolver, resolveRequest } };
+    const server = { ...config.server };
+    if (exporting && !child) {
+        server.enhanceMiddleware = (middleware, metro) => {
+            const fromExpo = createRequire(require.resolve("expo/package.json", { paths: [root] }));
+            const { getMetroBundlerWithVirtualModules } = fromExpo(
+                "@expo/cli/build/src/start/server/metro/metroVirtualModules"
+            );
+            bundler = getMetroBundlerWithVirtualModules(metro.getBundler().getBundler());
+            return config.server?.enhanceMiddleware?.(middleware, metro) ?? middleware;
+        };
+    }
+    return { ...config, server, serializer, resolver: { ...config.resolver, resolveRequest } };
 };

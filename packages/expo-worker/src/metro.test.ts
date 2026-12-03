@@ -30,3 +30,40 @@ it("composes the app resolver and isolates the worker graph and startup modules"
         "/app/foreground.js",
     ]);
 });
+
+it("compiles only imported ExpoWorker constructors and resolves their literal relative entries", () => {
+    const { transformSync } = require("@babel/core");
+    const filename = path.join(process.cwd(), "src", "screens", "example.ts");
+    function transform(body: string) {
+        return transformSync(
+            'import { ExpoWorker as NativeWorker } from "@party-stack/expo-worker";\n' + body,
+            { filename, configFile: false, babelrc: false, plugins: [require("../babel.cjs")] }
+        ).code;
+    }
+    const compiled = transform(
+        'new NativeWorker(new URL("../issues.worker.ts", import.meta.url), { name: "issues" })'
+    );
+    expect(compiled).toContain("party-stack-worker:../issues.worker.ts");
+    expect(compiled).toContain("/src/issues.worker.bundle");
+    expect(compiled).not.toContain("import.meta");
+    expect(
+        transform(
+            'function demo(NativeWorker) {return new NativeWorker(new URL("./x.ts", import.meta.url));}'
+        )
+    ).toContain("import.meta");
+    expect(() => transform("new NativeWorker(new URL(variable, import.meta.url))")).toThrow(
+        /literal relative/
+    );
+});
+
+it("discovers multiple constructor entries without a Metro entry list", () => {
+    const root = process.cwd();
+    const metro = require("../metro.cjs")({ projectRoot: root });
+    const host = { originModulePath: path.join(root, "screens", "view.ts") };
+    for (const name of ["one.ts", "two.ts"]) {
+        expect(metro.resolver.resolveRequest(host, "party-stack-worker:../" + name, "ios").filePath).toBe(
+            require.resolve("../empty.cjs")
+        );
+        expect(metro.serializer.getModulesRunBeforeMainModule(path.join(root, name))).toEqual([]);
+    }
+});

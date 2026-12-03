@@ -94,7 +94,7 @@ Import the bootstrap first so the worker has its native modules before loading t
 ```ts title="src/issues.worker.ts"
 import "@party-stack/expo-runtime/worker/bootstrap";
 import { expoRuntime } from "@party-stack/expo-runtime";
-import { serveOntologyWorker } from "@party-stack/expo-runtime/worker/runner";
+import { serveOntologyWorker } from "@party-stack/expo-runtime/worker";
 import { openIssuesServer } from "./issues-server";
 
 serveOntologyWorker({
@@ -104,16 +104,17 @@ serveOntologyWorker({
 });
 ```
 
-In the UI, `workerClient` starts the host when the view opens. `startExpoWorker` passes the configured endpoint to `openIssuesServer`. Replace the URL with your server’s absolute RPC URL.
+In the UI, the factory starts a dedicated Hermes worker when the view opens. The literal URL names the entry relative to this file. The worker can keep a fixed upstream RPC URL in its own module.
 
 ```ts title="src/ontology-options.ts"
 import { expoRuntime } from "@party-stack/expo-runtime";
 import { workerClient } from "@party-stack/expo-runtime/worker";
-import { expoWorkerSource, startExpoWorker } from "@party-stack/expo-worker";
+import { ExpoWorker } from "@party-stack/expo-worker";
 
-const source = expoWorkerSource("/src/issues.worker.bundle", () => require("app:issues-worker"));
 export const ontologyOptions = {
-    client: workerClient(() => startExpoWorker({ endpoint: "https://example.com/api/ontology/rpc" }, source)),
+    client: workerClient(
+        () => new ExpoWorker(new URL("./issues.worker.ts", import.meta.url), { name: "issues" })
+    ),
     ontology: "issues",
     runtime: expoRuntime({ storage: "memory" }),
 } as const;
@@ -130,9 +131,9 @@ import { httpClient } from "@party-stack/ontology/http";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { Effect } from "effect";
 
-export function openIssuesServer({ endpoint }: { endpoint: string }) {
+export function openIssuesServer() {
     return Effect.gen(function* () {
-        const client = yield* httpClient(endpoint);
+        const client = yield* httpClient("https://example.com/api/ontology/rpc");
         return yield* makeOntologyServer({
             enableRealtime: true,
             replicas: { scope: "issues" },
@@ -163,26 +164,29 @@ Install `@party-stack/expo-worker` alongside the Expo packages above and apply t
 ]
 ```
 
-For a standalone app, use the following Metro configuration. In a monorepo, the development URL passed to `expoWorkerSource` is relative to Metro’s workspace root. Metro embeds the worker in the parent bundle for releases and OTA updates.
+Register the Babel plugin in the app’s existing plugins list. It resolves the constructor’s literal URL at build time. Metro serves the worker from the current development server and embeds the matching code in each platform’s release and OTA bundles.
+
+```js title="babel.config.js"
+module.exports = {
+    presets: ["babel-preset-expo"],
+    plugins: ["@party-stack/expo-worker/babel"],
+};
+```
 
 ```js title="metro.config.js"
 const { getDefaultConfig } = require("expo/metro-config");
 const withExpoWorker = require("@party-stack/expo-worker/metro");
 
-module.exports = withExpoWorker(getDefaultConfig(__dirname), {
-    root: __dirname,
-    entry: "src/issues.worker.ts",
-    sourceModule: "app:issues-worker",
-});
+module.exports = withExpoWorker(getDefaultConfig(__dirname));
 ```
 
 ### Foreground and background callers
 
-Each `startExpoWorker` call creates a dedicated session with a `port`. To share it between a foreground view and a background callback in the **same JS runtime**, acquire one `workerClient(session.port)` in an app-owned scope and give both callers that client. Keep the scope and session open until both callers finish.
+Each `new ExpoWorker(...)` creates a dedicated session with a `port`. To share it between a foreground view and a background callback in the **same JS runtime**, acquire one `workerClient(session.port)` in an app-owned scope and give both callers that client. Keep the scope and session open until both callers finish.
 
 An independently launched headless runtime has its own cache and cannot attach to the first worker by name. Use the same owner key in every host serving the same durable data. A competing start fails at the SQLite lease until the current owner closes or its runtime exits.
 
-For a worker that also serves application RPCs, use `runExpoReplicaWorker` from the same runner entry. It acquires the same lease before invoking the app’s handler.
+For a worker that also serves application RPCs, use `runExpoReplicaWorker` from `@party-stack/expo-runtime/worker`. It acquires the same lease before invoking the app’s handler.
 
 ## Open one device owner
 

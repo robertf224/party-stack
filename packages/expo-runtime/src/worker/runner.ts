@@ -1,10 +1,7 @@
 import { runExpoWorker } from "@party-stack/expo-worker/runner";
 import { serveOntologyWorker as serveRpc } from "@party-stack/ontology-server/rpc/worker";
-import { Effect, Fiber } from "effect";
+import { Effect, Fiber, Layer } from "effect";
 import { WorkerRunner } from "effect/workers";
-import { expoRuntime } from "../createExpoRuntime.js";
-import { hashStorageName } from "../hashStorageName.js";
-import { openSqliteClient } from "../internal/sqlite.js";
 import { workerRunner, type ExpoWorkerPort } from "./platform.js";
 import type { OntologyServer } from "@party-stack/ontology-server";
 import type { Runtimes, RuntimesLayer } from "@party-stack/runtime";
@@ -31,6 +28,9 @@ export function runExpoReplicaWorker<C>(
         Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
+                    const [{ hashStorageName }, { openSqliteClient }] = yield* Effect.promise(() =>
+                        Promise.all([import("../hashStorageName.js"), import("../internal/sqlite.js")])
+                    );
                     const hash = yield* Effect.promise(() => hashStorageName(options.owner(config)));
                     const lease = yield* openSqliteClient(
                         `${options.namespace ?? "party-stack"}-worker-owner-${hash}.db`
@@ -63,6 +63,15 @@ export function serveOntologyWorker<C>(
                 );
                 ready();
                 yield* Fiber.join(rpc);
-            }).pipe(Effect.provide(options.runtime ?? expoRuntime({ geolocation: false }))),
+            }).pipe(
+                Effect.provide(
+                    options.runtime ??
+                        Layer.unwrap(
+                            Effect.promise(async () =>
+                                (await import("../createExpoRuntime.js")).expoRuntime({ geolocation: false })
+                            )
+                        )
+                )
+            ),
     });
 }

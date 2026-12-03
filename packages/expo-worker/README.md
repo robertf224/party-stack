@@ -4,7 +4,8 @@
 
 ## Starting and stopping a worker
 
-- In the parent, `supportsExpoWorker()` checks native availability. `await startExpoWorker(configuration, source, options)` resolves to `{ port, closed, close }` when the child signals readiness. The source callback returns `{ inline, sourceUrl? }` containing the worker’s JavaScript bundle. `closed` resolves on worker exit. Each call starts a dedicated worker, even when two calls use the same name. A host can cache the returned session for several callers in its own JS runtime.
+- In the parent, import `ExpoWorker` from `@party-stack/expo-worker`. Construct a session with `new ExpoWorker(new URL("./task.worker.ts", import.meta.url), { name: "tasks", configuration })`. Subscribe through `worker.port`, await `worker.ready` before posting, and call `worker.close()` to release it. `worker.closed` signals exit. Each construction starts a dedicated worker, including when two calls use the same name. An app can share its session within one JS runtime.
+- The optional `configuration` is app-defined startup data delivered to the child. An app with a fixed server URL can define it directly in its worker entry. The lower-level `startExpoWorker(configuration, source, options)` also accepts a source callback.
 - In the worker entry, call `installExpoWorkerModules(names)` from `/bootstrap` before loading code that uses Expo modules. Register a handler with `runExpoWorker` from `/runner`. It receives the configuration, port, abort signal and `ready` callback. Call `ready()` after opening the resources needed to serve requests.
 - Both ports carry JSON messages, `Uint8Array`s and `ArrayBuffer`s. They expose `postMessage` and `subscribe(onMessage, onError, accepts?)`. They buffer up to 64 messages or 1 MiB until a matching listener attaches. `close()` signals the handler to abort and waits for cleanup. Repeated calls share the same shutdown. The default startup and shutdown timeouts are 30 and 5 seconds, respectively.
 
@@ -14,12 +15,10 @@ Add the package along with its native peer dependencies. Register `@party-stack/
 
 ```js
 const withExpoWorker = require("@party-stack/expo-worker/metro");
-module.exports = withExpoWorker(config, {
-    root: __dirname,
-    entry: "src/task.worker.ts",
-    sourceModule: "app:worker-source",
-});
+module.exports = withExpoWorker(config);
 ```
+
+Add `"@party-stack/expo-worker/babel"` to the app's Babel plugins. The constructor accepts a literal relative file URL. The plugin and Metro adapter discover each worker entry from its call site.
 
 Development clients fetch the worker from the current Metro origin. Release exports embed it in the platform's launch bundle, so EAS Update selects or rolls back the parent and worker together.
 

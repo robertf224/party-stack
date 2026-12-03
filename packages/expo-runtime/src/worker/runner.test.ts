@@ -10,8 +10,7 @@ import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { expect, it, vi } from "vite-plus/test";
-import { serveOntologyWorker } from "./runner.js";
-import { workerClient, type ExpoWorkerPort } from "./index.js";
+import { serveOntologyWorker, workerClient, type ExpoWorkerPort } from "./index.js";
 
 const state = vi.hoisted(() => ({ directory: "", events: [] as string[] }));
 vi.mock("@party-stack/expo-worker/runner", () => ({ runExpoWorker: vi.fn() }));
@@ -98,7 +97,7 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
             controller.abort();
             await serving.catch(() => {});
         });
-        const spawn = vi.fn(async () => ({ port: first.host, close }));
+        const spawn = vi.fn(() => ({ port: first.host, ready, close }));
         const client = await Effect.runPromise(Scope.provide(workerClient(spawn), scope));
         const issues = await Effect.runPromise(Scope.provide(client.ontology("issues"), scope));
         expect(issues.ir?.objectTypes).toEqual([]);
@@ -119,4 +118,20 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
         await Effect.runPromise(Scope.close(scope, Exit.void));
         rmSync(state.directory, { recursive: true, force: true });
     }
+});
+
+it("closes the constructed session when worker readiness fails", async () => {
+    const close = vi.fn(async () => {});
+    const { host } = ports();
+    const opening = Effect.runPromise(
+        Effect.scoped(
+            workerClient(() => ({
+                port: host,
+                ready: Promise.reject(new Error("Worker entry failed")),
+                close,
+            }))
+        )
+    );
+    await expect(opening).rejects.toBeDefined();
+    expect(close).toHaveBeenCalledOnce();
 });

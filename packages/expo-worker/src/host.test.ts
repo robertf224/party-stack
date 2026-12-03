@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 import { decodeFrame, encodeFrame } from "./wire.js";
-import { startExpoWorker } from "./index.js";
+import { ExpoWorker, startExpoWorker } from "./index.js";
 
 const harness = vi.hoisted(() => {
     const listeners = new Set<(event: { id: string; kind: string; payload: string }) => void>();
@@ -46,5 +46,23 @@ it("shares a single shutdown and drops frames from a previous native generation"
     }
     expect(receive).toHaveBeenCalledExactlyOnceWith(secondId);
     await second.close();
+    expect(harness.listeners.size).toBe(0);
+});
+
+it("exposes a dedicated port immediately and closes a pending startup", async () => {
+    const source = Promise.withResolvers<{ inline: string }>();
+    const worker = new ExpoWorker(() => source.promise, { name: "issues" });
+    const error = vi.fn();
+    worker.port.subscribe(vi.fn(), error);
+    expect(worker.name).toBe("issues");
+    expect(() => worker.port.postMessage("early")).toThrow(/ready/);
+    await worker.close();
+    await expect(worker.ready).rejects.toThrow("Worker closed");
+    expect(error).toHaveBeenCalledOnce();
+    const startsBeforeResolution = harness.native.start.mock.calls.length;
+    source.resolve({ inline: "worker" });
+    // Let the pending createNativeWorker continuation finish after cancellation.
+    await source.promise;
+    expect(harness.native.start).toHaveBeenCalledTimes(startsBeforeResolution);
     expect(harness.listeners.size).toBe(0);
 });
