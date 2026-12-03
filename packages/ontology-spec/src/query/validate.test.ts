@@ -11,7 +11,10 @@ import {
     eq,
     field,
     gt,
+    input,
     literal,
+    local,
+    lookup,
     selectCase,
     selectField,
     sub,
@@ -56,6 +59,33 @@ const document = (): QueryDocument => ({
 });
 
 describe("query semantic validation", () => {
+    it("looks up MAP bindings over input reference lists, but not over row fields", () => {
+        const ir = definition();
+        const reference = o.objectReference({ objectType: "Project" });
+        ir.objectTypes[0]!.properties.push(property("related", o.list({ elementType: reference })));
+        const titles = (source: ReturnType<typeof input>) =>
+            o.Expression.map({
+                source,
+                binding: "project",
+                body: o.Expression.getAt({ source: lookup(local("project")), path: ["title"] }),
+            });
+        const inputs = [property("projects", o.list({ elementType: reference }))];
+        expect(
+            validateQueryDocument(ir, { inputs, select: [selectField("titles", titles(input("projects")))] })
+        ).toEqual([]);
+        expect(
+            validateQueryDocument(ir, {
+                inputs,
+                select: [
+                    sub("projects", {
+                        from: { source: { objectType: "Project" }, binding: "p" },
+                        select: [selectField("titles", titles(field("p", "related")))],
+                    }),
+                ],
+            })
+        ).toEqual([expect.objectContaining({ message: expect.stringContaining("use related") })]);
+    });
+
     it("boolean comparisons use the same false-before-true order as storage and preserve uncertainty", () => {
         for (const a of [false, true])
             for (const b of [false, true]) {

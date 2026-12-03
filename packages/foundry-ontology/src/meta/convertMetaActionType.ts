@@ -587,8 +587,41 @@ function decodeLiteralValue(value: unknown): unknown {
     return value;
 }
 
+/** A property of an object parameter. Foundry lets a rule read a property of a list-of-objects
+ * parameter as the list of that property's values; that is a MAP of a LOOKUP over the list. */
+function objectParameterPropertyValue(
+    parameterId: string,
+    property: string,
+    parameters: ActionTypeFullMetadata["actionType"]["parameters"]
+): Expression {
+    const dataType = parameters[parameterId]?.dataType;
+    if (dataType?.type !== "array") return objectField(parameterId, [property]);
+    if (dataType.subType.type !== "object")
+        throw new Error(
+            `Foundry action argument reads property "${property}" of parameter "${parameterId}", ` +
+                "which is not an object or a list of objects."
+        );
+    return {
+        kind: "map",
+        value: {
+            source: inputReference(parameterId),
+            binding: FOUNDRY_LIST_ITEM_BINDING,
+            body: getAtExpression(
+                {
+                    kind: "lookup",
+                    value: {
+                        reference: { kind: "localReference", value: { name: FOUNDRY_LIST_ITEM_BINDING } },
+                    },
+                },
+                [property]
+            ),
+        },
+    };
+}
+
 function convertLogicRuleArgument(
     argument: LogicRuleArgument | StructFieldArgument,
+    parameters: ActionTypeFullMetadata["actionType"]["parameters"],
     syntheticParameters: {
         uniqueIdentifierParametersByLinkId: Map<string, string>;
         nowParameterName?: string;
@@ -598,7 +631,11 @@ function convertLogicRuleArgument(
         case "parameterId":
             return inputReference(argument.parameterId);
         case "objectParameterPropertyValue":
-            return objectField(argument.parameterId, [argument.propertyTypeApiName]);
+            return objectParameterPropertyValue(
+                argument.parameterId,
+                argument.propertyTypeApiName,
+                parameters
+            );
         case "structParameterFieldValue":
             return getAtExpression(inputReference(argument.parameterId), [
                 argument.structParameterFieldApiName,
@@ -649,7 +686,7 @@ function convertAssignments(
     return [
         ...Object.entries(rule.propertyArguments).map(([property, argument]) => ({
             property: [property],
-            value: convertLogicRuleArgument(argument, syntheticParameters),
+            value: convertLogicRuleArgument(argument, parameters, syntheticParameters),
         })),
         ...Object.entries(rule.structPropertyArguments).flatMap(([property, fields]) =>
             convertStructPropertyAssignments(property, fields, parameters, syntheticParameters)
@@ -682,7 +719,7 @@ function convertStructPropertyAssignments(
     if (listEntries.length === 0) {
         return entries.map(([field, argument]) => ({
             property: [property, field],
-            value: convertLogicRuleArgument(argument, syntheticParameters),
+            value: convertLogicRuleArgument(argument, parameters, syntheticParameters),
         }));
     }
 
@@ -731,7 +768,7 @@ function convertStructPropertyAssignments(
                                               },
                                               [argument.structParameterFieldApiName]
                                           )
-                                        : convertLogicRuleArgument(argument, syntheticParameters),
+                                        : convertLogicRuleArgument(argument, parameters, syntheticParameters),
                             })),
                         },
                     },

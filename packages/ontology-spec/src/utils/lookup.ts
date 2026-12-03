@@ -1,12 +1,15 @@
-import type { Expression, FieldDef, OntologyIR, TypeDef } from "../ir/generated/types.js";
+import type { Expression, FieldDef, MapExpression, OntologyIR, TypeDef } from "../ir/generated/types.js";
 
-/** LOOKUP accepts explicit input/context reference paths. Row relationships use
- * related; a scalar foreign key is not implicitly an object-reference property. */
-export function resolveLookupReference(
+/** Static types of the lexical bindings in scope (MAP bindings), by name. */
+export type LookupScope = ReadonlyMap<string, TypeDef>;
+
+/** The declared type at an input/context/local-binding reference path, without unwrapping. */
+function resolveReferencePath(
     ir: OntologyIR,
     expression: Expression,
-    inputs: readonly FieldDef[] = []
-): { objectType: string; optional: boolean } | undefined {
+    inputs: readonly FieldDef[],
+    locals: LookupScope
+): { type: TypeDef | undefined; optional: boolean } {
     let node = expression;
     let path: string[] = [];
     while (node.kind === "getAt") {
@@ -31,7 +34,9 @@ export function resolveLookupReference(
             ? inputs.find((field) => field.name === node.value.name)?.type
             : node.kind === "contextReference"
               ? ir.context?.type
-              : undefined;
+              : node.kind === "localReference"
+                ? locals.get(node.value.name)
+                : undefined;
     if (node.kind === "contextReference") path.unshift(node.value.name);
     for (const name of path) {
         const source = resolve(type);
@@ -40,6 +45,33 @@ export function resolveLookupReference(
                 ? source.value.fields.find((field) => field.name === name)?.type
                 : undefined;
     }
-    type = resolve(type);
+    return { type: resolve(type), optional };
+}
+
+/** LOOKUP accepts explicit input/context reference paths, and MAP bindings over a list of
+ * object references drawn from one. Row relationships use related; a scalar foreign key is
+ * not implicitly an object-reference property. */
+export function resolveLookupReference(
+    ir: OntologyIR,
+    expression: Expression,
+    inputs: readonly FieldDef[] = [],
+    locals: LookupScope = new Map()
+): { objectType: string; optional: boolean } | undefined {
+    const { type, optional } = resolveReferencePath(ir, expression, inputs, locals);
     return type?.kind === "objectReference" ? { objectType: type.value.objectType, optional } : undefined;
+}
+
+/** The lookup scope inside a MAP body: its binding takes the element type of a source that is
+ * an input/context/local reference path to a list, and otherwise shadows any outer binding. */
+export function bindLookupScope(
+    ir: OntologyIR,
+    map: MapExpression,
+    inputs: readonly FieldDef[] = [],
+    locals: LookupScope = new Map()
+): LookupScope {
+    const { type } = resolveReferencePath(ir, map.source, inputs, locals);
+    const scope = new Map(locals);
+    if (type?.kind === "list") scope.set(map.binding, type.value.elementType);
+    else scope.delete(map.binding);
+    return scope;
 }
