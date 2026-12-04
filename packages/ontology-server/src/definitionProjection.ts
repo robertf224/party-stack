@@ -1,8 +1,10 @@
 import {
+    bindLookupScope,
     getActionTargetType,
     isRelatedFromForeignKeySource,
     resolveRelatedLink,
     resolveLookupReference,
+    type LookupScope,
 } from "@party-stack/ontology-spec/utils";
 import type {
     ActionLogicStep,
@@ -107,17 +109,24 @@ function getVisibleActionParameterNames(
 function getExpressionObjectType(
     ir: OntologyIR,
     actionName: string,
-    expression: Expression
+    expression: Expression,
+    lookupScope?: LookupScope
 ): string | undefined {
     if (expression.kind === "lookup") {
         return resolveLookupReference(
             ir,
             expression.value.reference,
-            getActionType(ir, actionName).parameters
+            getActionType(ir, actionName).parameters,
+            lookupScope
         )?.objectType;
     }
     if (expression.kind === "related") {
-        const sourceObjectType = getExpressionObjectType(ir, actionName, expression.value.source);
+        const sourceObjectType = getExpressionObjectType(
+            ir,
+            actionName,
+            expression.value.source,
+            lookupScope
+        );
         if (!sourceObjectType) return undefined;
         const link = resolveRelatedLink(ir, sourceObjectType, expression.value.link);
         if (!link) return undefined;
@@ -145,6 +154,8 @@ function projectExpression(opts: {
     fixedActionParameterValues: FixedActionParameterValues | undefined;
     allowedObjectTypeProperties: Record<string, readonly string[]>;
     projectFixedParameterValues: boolean;
+    /** Lookup types of the MAP bindings in scope. */
+    lookupScope?: LookupScope;
 }): Expression | undefined {
     switch (opts.expression.kind) {
         case "contextReference": {
@@ -171,7 +182,8 @@ function projectExpression(opts: {
             const objectType = getExpressionObjectType(
                 opts.ir,
                 opts.actionName,
-                opts.expression.value.source
+                opts.expression.value.source,
+                opts.lookupScope
             );
             if (
                 objectType &&
@@ -210,7 +222,8 @@ function projectExpression(opts: {
                 ...opts,
                 expression: opts.expression.value.source,
             });
-            return source && getExpressionObjectType(opts.ir, opts.actionName, opts.expression)
+            return source &&
+                getExpressionObjectType(opts.ir, opts.actionName, opts.expression, opts.lookupScope)
                 ? {
                       kind: "related",
                       value: {
@@ -248,6 +261,12 @@ function projectExpression(opts: {
             const body = projectExpression({
                 ...opts,
                 expression: opts.expression.value.body,
+                lookupScope: bindLookupScope(
+                    opts.ir,
+                    opts.expression.value,
+                    getActionType(opts.ir, opts.actionName).parameters,
+                    opts.lookupScope
+                ),
             });
             return source && body
                 ? {

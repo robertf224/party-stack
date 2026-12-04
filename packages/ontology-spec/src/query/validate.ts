@@ -1,6 +1,6 @@
 import { o } from "../ir/generated/builders.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
-import { resolveLookupReference } from "../utils/lookup.js";
+import { bindLookupScope, resolveLookupReference, type LookupScope } from "../utils/lookup.js";
 import { resolveQuerySource } from "./sources.js";
 import type {
     Expression,
@@ -97,6 +97,8 @@ export function analyzeQueryDocument(
         return value;
     };
     const inputs = new Map((options.inputs ?? document.inputs ?? []).map((f) => [f.name, f.type]));
+    // MAP bindings over input/context reference lists, as runtime LOOKUP resolves them.
+    const lookupScopes = new WeakMap<Scope, LookupScope>();
     const at = (type: TypeDef, path: readonly string[]): TypeDef | undefined => {
         let value = type;
         for (const key of path) {
@@ -197,9 +199,16 @@ export function analyzeQueryDocument(
                     issue("Object lookup requires an object reference.", path);
                     return unknown;
                 }
-                if (!resolveLookupReference(ir, e.value.reference, options.inputs ?? document.inputs))
+                if (
+                    !resolveLookupReference(
+                        ir,
+                        e.value.reference,
+                        options.inputs ?? document.inputs,
+                        lookupScopes.get(scope)
+                    )
+                )
                     issue(
-                        "Lookup requires an input/context object-reference path; use related for row relationships.",
+                        "Lookup requires an input/context object-reference path or a MAP binding over one; use related for row relationships.",
                         path
                     );
                 const object = objectType(source.value.objectType);
@@ -241,16 +250,15 @@ export function analyzeQueryDocument(
                 }
                 if (!e.value.binding || scope.has(e.value.binding))
                     issue("Map binding is empty or shadows an existing lexical binding.", path);
-                return o.list({
-                    elementType: expression(
-                        e.value.body,
-                        new Map([
-                            ...scope,
-                            [e.value.binding, source.kind === "list" ? source.value.elementType : unknown],
-                        ]),
-                        [...path, "value", "body"]
-                    ),
-                });
+                const body: Scope = new Map([
+                    ...scope,
+                    [e.value.binding, source.kind === "list" ? source.value.elementType : unknown],
+                ]);
+                lookupScopes.set(
+                    body,
+                    bindLookupScope(ir, e.value, options.inputs ?? document.inputs, lookupScopes.get(scope))
+                );
+                return o.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
             case "uuid":
             case "now":
@@ -445,10 +453,16 @@ export function analyzeQueryDocument(
         }
         if (!value.from.binding || parent.has(value.from.binding))
             issue("Query binding is empty or shadows an ancestor binding.", [...path, "from", "binding"]);
-        const scope = new Map([
+        const scope: Scope = new Map([
             ...parent,
             [value.from.binding, object ? objectValue(object, source) : unknown],
         ]);
+        const lookupScope = lookupScopes.get(parent);
+        if (lookupScope) {
+            const rows = new Map(lookupScope);
+            rows.delete(value.from.binding);
+            lookupScopes.set(scope, rows);
+        }
         const previous = querySources.get(value.from.binding);
         querySources.set(value.from.binding, resolved);
         subset(value, scope, path);

@@ -8,6 +8,7 @@ import {
     unwrapValueType,
     resolveRelatedLink,
     isRelatedFromForeignKeySource,
+    bindLookupScope,
     resolveLookupReference,
     certain,
 } from "@party-stack/ontology-spec/utils";
@@ -26,7 +27,7 @@ import type {
     TypeDef,
     QueryDocument,
 } from "@party-stack/ontology-spec";
-import type { Uncertain } from "@party-stack/ontology-spec/utils";
+import type { LookupScope, Uncertain } from "@party-stack/ontology-spec/utils";
 import type { Key } from "@party-stack/ontology-storage";
 
 export type ActionMutator = (
@@ -107,6 +108,8 @@ export const actionExpressions = (options: {
     const action = ir.actionTypes.find((a) => a.name === request.name);
     const parameters: Record<string, unknown> = { ...request.parameters };
     const resolving = new Set<string>();
+    // Lookup types of MAP bindings, kept beside the value scope each MAP body creates.
+    const lookupScopes = new WeakMap<ReadonlyMap<string, unknown>, LookupScope>();
     const object = (name: string) => {
         const type = ir.objectTypes.find((t) => t.name === name);
         return type
@@ -169,9 +172,16 @@ export const actionExpressions = (options: {
                 return getAtPath(source instanceof Loaded ? source.value : source, e.value.path);
             }
             case "lookup": {
-                const reference = resolveLookupReference(ir, e.value.reference, action?.parameters);
+                const reference = resolveLookupReference(
+                    ir,
+                    e.value.reference,
+                    action?.parameters,
+                    lookupScopes.get(locals)
+                );
                 if (!reference)
-                    return yield* failure("Lookup requires an input/context object-reference path.");
+                    return yield* failure(
+                        "Lookup requires an input/context object-reference path or a MAP binding over one."
+                    );
                 const valueKey = unwrapped(yield* child(e.value.reference, "reference"));
                 if (valueKey == null) return undefined;
                 const key = yield* keyOf(valueKey);
@@ -222,13 +232,17 @@ export const actionExpressions = (options: {
                 const source = yield* child(e.value.source, "source");
                 if (source === undefined) return undefined;
                 if (!Array.isArray(source)) return yield* failure("Map source must resolve to a list.");
-                return yield* Effect.forEach(source, (item, index) =>
-                    raw(
-                        e.value.body,
-                        [...location, "item", index],
-                        new Map([...locals, [e.value.binding, item]])
-                    )
+                const lookupScope = bindLookupScope(
+                    ir,
+                    e.value,
+                    action?.parameters,
+                    lookupScopes.get(locals)
                 );
+                return yield* Effect.forEach(source, (item, index) => {
+                    const scope = new Map([...locals, [e.value.binding, item]]);
+                    lookupScopes.set(scope, lookupScope);
+                    return raw(e.value.body, [...location, "item", index], scope);
+                });
             }
             case "uuid": {
                 if (!request.replay) return crypto.randomUUID();

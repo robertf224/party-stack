@@ -358,6 +358,86 @@ test("input/context reference paths use the same lookup target in actions and qu
     expect(gets).toBe(2);
 });
 
+test("MAP bindings over an input list of references look each one up in actions and queries", async () => {
+    const ir = definition();
+    ir.objectTypes = [
+        {
+            name: "Facility",
+            displayName: "Facility",
+            pluralDisplayName: "Facilities",
+            primaryKey: "id",
+            properties: [p("id", o.string({})), p("code", o.string({}))],
+        },
+    ];
+    ir.actionTypes[0]!.parameters.push(
+        p("facilities", o.list({ elementType: o.objectReference({ objectType: "Facility" }) }))
+    );
+    const rows = new Map([
+        ["a1", { id: "a1", code: "F-001" }],
+        ["a2", { id: "a2", code: "F-002" }],
+    ]);
+    const tx: OwnedTransaction = {
+        ...noIO,
+        get: (type, key) =>
+            Effect.sync(() => {
+                expect(type).toBe("Facility");
+                return rows.get(key as string);
+            }),
+        loadSubset: (_type, scan) =>
+            Effect.succeed(
+                evaluateQuery(
+                    [...rows].map(([key, value]) => ({ key, value })),
+                    scan
+                )
+            ),
+    };
+    const expression = o.Expression.map({
+        source: q.input("facilities"),
+        binding: "facility",
+        body: o.Expression.getAt({ source: q.lookup(q.local("facility")), path: ["code"] }),
+    });
+    const values = { n: 1, text: "", flag: true, facilities: ["a1", "a2"] };
+    expect(
+        await Effect.runPromise(
+            actionExpressions({
+                ir,
+                tx,
+                request: { id: "map", name: "test", parameters: values },
+            }).evaluate(expression)
+        )
+    ).toEqual(["F-001", "F-002"]);
+    expect(
+        (
+            await Effect.runPromise(
+                executeQuery(
+                    { inputs: ir.actionTypes[0]!.parameters, select: [q.selectField("value", expression)] },
+                    {
+                        reader: { ir, loadSubset: (type, scan) => tx.loadSubset(type, scan) },
+                        inputs: values,
+                    }
+                )
+            )
+        ).value
+    ).toEqual({ value: ["F-001", "F-002"] });
+    // A MAP binding over a list that is not an input/context reference path is not a lookup target.
+    const literal = o.Expression.map({
+        source: q.literal(["a1"]),
+        binding: "facility",
+        body: q.lookup(q.local("facility")),
+    });
+    expect(
+        await Effect.runPromise(
+            Effect.result(
+                actionExpressions({
+                    ir,
+                    tx,
+                    request: { id: "literal", name: "test", parameters: values },
+                }).evaluate(literal)
+            )
+        )
+    ).toMatchObject({ _tag: "Failure", failure: { message: expect.stringContaining("MAP binding") } });
+});
+
 test("unsupported row-field lookups fail validation before source IO", async () => {
     const ir = definition();
     ir.objectTypes = [

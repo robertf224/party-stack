@@ -1057,6 +1057,107 @@ describe("convertFoundryMetaActionType struct assignments", () => {
     });
 });
 
+describe("convertFoundryMetaActionType list-of-object property arguments", () => {
+    function facilityList(subType: ActionParameterV2["dataType"]): ActionParameterV2 {
+        return {
+            displayName: "Facilities",
+            dataType: { type: "array", subType } as ActionParameterV2["dataType"],
+            required: true,
+            typeClasses: [],
+        };
+    }
+    function copyFacilityCodes(metadata: ActionTypeFullMetadata) {
+        metadata.fullLogicRules = [
+            {
+                type: "modifyObject",
+                objectToModify: "task",
+                propertyArguments: {
+                    facilityCodes: {
+                        type: "objectParameterPropertyValue",
+                        parameterId: "facilities",
+                        propertyTypeApiName: "code",
+                    },
+                },
+                structPropertyArguments: {},
+            },
+        ] as never;
+        return metadata;
+    }
+
+    it("maps a property of a list-of-objects parameter over each looked-up object", () => {
+        const converted = convertFoundryMetaActionType(
+            copyFacilityCodes(
+                actionType({
+                    task: objectParameter("Task", true),
+                    facilities: facilityList(objectParameter("Facility", true).dataType),
+                })
+            )
+        );
+        const step = converted.logic[0]!;
+        expect(step.kind === "updateObject" && step.value.values).toEqual([
+            {
+                property: ["facilityCodes"],
+                value: {
+                    kind: "map",
+                    value: {
+                        source: { kind: "inputReference", value: { name: "facilities" } },
+                        binding: "item",
+                        body: {
+                            kind: "getAt",
+                            value: {
+                                source: {
+                                    kind: "lookup",
+                                    value: { reference: { kind: "localReference", value: { name: "item" } } },
+                                },
+                                path: ["code"],
+                            },
+                        },
+                    },
+                },
+            },
+        ]);
+        const string = { kind: "string", value: {} } as const;
+        const objectType = (
+            name: string,
+            properties: Array<[string, OntologyIR["types"][number]["type"]]>
+        ) => ({
+            name,
+            displayName: name,
+            pluralDisplayName: `${name}s`,
+            primaryKey: "id",
+            properties: [["id", string] as const, ...properties].map(([property, type]) => ({
+                name: property,
+                displayName: property,
+                type,
+            })),
+        });
+        const ontology: OntologyIR = {
+            types: [],
+            objectTypes: [
+                objectType("Task", [["facilityCodes", { kind: "list", value: { elementType: string } }]]),
+                objectType("Facility", [["code", string]]),
+            ],
+            linkTypes: [],
+            actionTypes: [converted],
+            queryFunctionTypes: [],
+        };
+        expect(validate(ontology)).toEqual({ kind: "ok" });
+    });
+
+    it("rejects a property argument over a list parameter that does not hold objects", () => {
+        expect(() =>
+            convertFoundryMetaActionType(
+                copyFacilityCodes(
+                    actionType({
+                        task: objectParameter("Task", true),
+                        facilities: facilityList({ type: "string" }),
+                    })
+                )
+            )
+        ).toThrow(/not an object or a list of objects/);
+    });
+});
+
 describe("convertFoundryMetaActionType OMS string constraints", () => {
     it("uses a closed OMS one-of and preserves its prefill", () => {
         const result = convertFoundryMetaActionType(

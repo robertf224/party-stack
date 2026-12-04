@@ -6,7 +6,13 @@ import {
     validateQueryDocument,
     selectedProperty,
 } from "@party-stack/ontology-spec/query";
-import { certain, uncertain, resolveLookupReference } from "@party-stack/ontology-spec/utils";
+import {
+    bindLookupScope,
+    certain,
+    uncertain,
+    resolveLookupReference,
+    type LookupScope,
+} from "@party-stack/ontology-spec/utils";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "@party-stack/ontology-spec/utils";
 import { Effect, Schema } from "effect";
 import { field, fieldExpression, and, eq, inArray, ne, not, or, type Filter } from "../model.js";
@@ -86,6 +92,8 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         context = options.context ?? {};
     const rowEntities = new WeakMap<object, QueryEntity>();
     const grants = new Map<string, QueryEntity>();
+    // Lookup types of MAP bindings, kept beside the value scope each MAP body or row creates.
+    const lookupScopes = new WeakMap<Scope, LookupScope>();
     // Per-execution candidates only; ordinary evaluation still checks each
     // parent's predicate, ordering and projection. Weak keys release old scopes.
     const batched = new WeakMap<Query, WeakMap<Scope, readonly Row<Record<string, unknown>>[]>>();
@@ -230,11 +238,16 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 if (!list.certain || list.value === undefined) return list;
                 if (!Array.isArray(list.value)) return yield* fail("Map source must be a list.");
                 const result: unknown[] = [];
+                const lookupScope = bindLookupScope(
+                    ir,
+                    e.value,
+                    options.inputDefinitions,
+                    lookupScopes.get(locals)
+                );
                 for (const item of list.value) {
-                    const value = yield* evaluate(
-                        e.value.body,
-                        new Map([...locals, [e.value.binding, item]])
-                    );
+                    const scope = new Map([...locals, [e.value.binding, item]]);
+                    lookupScopes.set(scope, lookupScope);
+                    const value = yield* evaluate(e.value.body, scope);
                     if (!value.certain) return uncertain();
                     result.push(value.value);
                 }
@@ -243,8 +256,16 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             case "lookup": {
                 const key = yield* evaluate(e.value.reference, locals);
                 if (!key.certain || key.value == null) return key;
-                const reference = resolveLookupReference(ir, e.value.reference, options.inputDefinitions);
-                if (!reference) return yield* fail("Lookup requires an input/context object-reference path.");
+                const reference = resolveLookupReference(
+                    ir,
+                    e.value.reference,
+                    options.inputDefinitions,
+                    lookupScopes.get(locals)
+                );
+                if (!reference)
+                    return yield* fail(
+                        "Lookup requires an input/context object-reference path or a MAP binding over one."
+                    );
                 const object = ir.objectTypes.find((t) => t.name === reference.objectType)!;
                 const rows = yield* fetch(
                     { objectType: object.name },
@@ -501,6 +522,12 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         const keep = (q.page?.offset ?? 0) + (q.page?.limit ?? 0);
         const accept = Effect.fnUntraced(function* (row: Row<Record<string, unknown>>) {
             const scope = new Map([...parent, [q.from.binding, row.value]]);
+            const lookupScope = lookupScopes.get(parent);
+            if (lookupScope) {
+                const rows = new Map(lookupScope);
+                rows.delete(q.from.binding);
+                lookupScopes.set(scope, rows);
+            }
             if (q.where) {
                 const test = yield* evaluate(q.where, scope);
                 if (!test.certain) {

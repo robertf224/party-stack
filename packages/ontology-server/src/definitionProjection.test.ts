@@ -174,6 +174,48 @@ describe("secured ontology projection", () => {
         );
         expect(projected.actionTypes[0]!.parameters[1]!.defaultValue).toBeUndefined();
     });
+    it("guards defaults that look up each object of a list parameter", () => {
+        const titles = (name: string) =>
+            o.Expression.map({
+                source: o.Expression.inputReference({ name: "notes" }),
+                binding: "note",
+                body: o.Expression.getAt({
+                    source: o.Expression.lookup({
+                        reference: o.Expression.localReference({ name: "note" }),
+                    }),
+                    path: [name],
+                }),
+            });
+        const listIR: OntologyIR = {
+            ...ir,
+            actionTypes: [
+                {
+                    name: "inspect",
+                    displayName: "Inspect",
+                    logic: [],
+                    parameters: [
+                        {
+                            name: "notes",
+                            displayName: "Notes",
+                            type: o.list({ elementType: o.objectReference({ objectType: "Note" }) }),
+                        },
+                        ...["title", "secret"].map((name) => ({
+                            name,
+                            displayName: name,
+                            type: o.list({ elementType: o.string({}) }),
+                            defaultValue: titles(name),
+                        })),
+                    ],
+                },
+            ],
+        };
+        const projected = projectOntologyDefinition({
+            ir: listIR,
+            allowedObjectTypeProperties: { Note: ["id", "title"] },
+        });
+        expect(projected.actionTypes[0]!.parameters[1]!.defaultValue).toEqual(titles("title"));
+        expect(projected.actionTypes[0]!.parameters[2]!.defaultValue).toBeUndefined();
+    });
     it("hides fixed parameters and strips hidden context assignments", () => {
         const projected = projectOntologyDefinition({
             ir,
