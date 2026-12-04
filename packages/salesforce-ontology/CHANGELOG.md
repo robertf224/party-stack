@@ -1,5 +1,17 @@
 # @party-stack/salesforce-ontology
 
+## 0.6.15
+
+### Patch Changes
+
+- Updated dependencies [50f272b]
+    - @party-stack/ontology-spec@0.6.0
+    - @party-stack/ontology-storage@0.4.5
+    - @party-stack/ontology-backend@0.8.4
+    - @party-stack/connect@0.4.8
+    - @party-stack/ontology@0.26.5
+    - @party-stack/runtime@0.7.4
+
 ## 0.6.14
 
 ### Patch Changes
