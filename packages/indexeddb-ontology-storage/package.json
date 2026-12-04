@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/indexeddb-ontology-storage",
-    "version": "0.2.9",
+    "version": "0.2.10",
     "files": [
         "lib"
     ],

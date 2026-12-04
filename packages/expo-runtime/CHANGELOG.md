@@ -1,5 +1,16 @@
 # @party-stack/expo-runtime
 
+## 1.0.1
+
+### Patch Changes
+
+- Updated dependencies [50f272b]
+    - @party-stack/ontology-storage@0.4.5
+    - @party-stack/ontology-backend@0.8.4
+    - @party-stack/ontology-server@0.15.4
+    - @party-stack/sql-ontology-storage@0.3.7
+    - @party-stack/runtime@0.7.4
+
 ## 1.0.0
 
 ### Minor Changes

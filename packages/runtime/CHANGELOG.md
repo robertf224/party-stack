@@ -1,5 +1,12 @@
 # @party-stack/runtime
 
+## 0.7.4
+
+### Patch Changes
+
+- Updated dependencies [50f272b]
+    - @party-stack/ontology-storage@0.4.5
+
 ## 0.7.3
 
 ### Patch Changes
