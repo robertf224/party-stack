@@ -63,6 +63,21 @@ export interface Query {
     /** Exclusive keyset cursor in the query's complete sort order. */
     readonly after?: Cursor;
 }
+/** One object type's rows, filtered, grouped and reduced. Expressions read the storage row
+ * binding; other operands are literals. Each measure is an aggregate expression (count, sum,
+ * avg, min, max or percentile) whose arguments read the row. */
+export interface AggregateQuery {
+    readonly where?: Filter;
+    readonly keys: readonly { readonly name: string; readonly expression: Expression }[];
+    readonly measures: readonly { readonly name: string; readonly expression: Expression }[];
+    readonly accuracy: "exact" | "approximate";
+}
+/** Rows hold each key and measure by name. */
+export interface AggregateResult {
+    readonly rows: readonly Record<string, unknown>[];
+    readonly approximate: boolean;
+    readonly truncated: boolean;
+}
 export interface ReadTable<A> {
     readonly name: string;
     /** Version this when the persisted representation or index meaning changes. */

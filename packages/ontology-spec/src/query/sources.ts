@@ -112,6 +112,38 @@ export function resolveQuerySources(
             case "concat":
             case "coalesce":
                 return { ...e, value: { expressions: e.value.expressions.map(visit) } };
+            case "count":
+                return {
+                    ...e,
+                    value: {
+                        ...e.value,
+                        expression: e.value.expression && visit(e.value.expression),
+                        where: e.value.where && visit(e.value.where),
+                    },
+                };
+            case "sum":
+            case "avg":
+            case "min":
+            case "max":
+            case "percentile":
+                return {
+                    ...e,
+                    value: {
+                        ...e.value,
+                        expression: visit(e.value.expression),
+                        where: e.value.where && visit(e.value.where),
+                    },
+                } as Expression;
+            case "timeBucket":
+                return {
+                    ...e,
+                    value: {
+                        ...e.value,
+                        expression: visit(e.value.expression),
+                        timeZone: e.value.timeZone && visit(e.value.timeZone),
+                        origin: e.value.origin && visit(e.value.origin),
+                    },
+                };
             default:
                 return { ...e, value: { left: visit(e.value.left), right: visit(e.value.right) } };
         }
@@ -153,6 +185,17 @@ export function resolveQuerySources(
                 ...order,
                 expression: expression(order.expression, scope),
             })),
+            ...(q.groupBy
+                ? {
+                      groupBy: {
+                          ...q.groupBy,
+                          keys: q.groupBy.keys.map((key) => ({
+                              ...key,
+                              expression: expression(key.expression, scope),
+                          })),
+                      },
+                  }
+                : {}),
             select: selections(q.select, scope),
         };
     }

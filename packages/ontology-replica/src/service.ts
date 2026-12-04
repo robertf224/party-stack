@@ -200,6 +200,9 @@ export interface ReplicaService extends ReplicaReads {
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
     readonly queryFunction: OntologyBackendService["queryFunction"];
+    /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
+     * cached or synced. Grouped queries are aggregated where the source supports it. */
+    readonly query: OntologyBackendService["query"];
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -692,6 +695,17 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
+        query: (document, settings) =>
+            options.backend
+                ? options.backend.query(document, settings)
+                : Effect.fail(
+                      new BackendError({
+                          operation: "query",
+                          kind: "NotImplemented",
+                          retryable: false,
+                          message: "This replica has no query backend.",
+                      })
+                  ),
         queryFunction: (name, parameters) =>
             options.backend
                 ? options.backend.queryFunction(name, parameters)

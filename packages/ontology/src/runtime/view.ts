@@ -340,6 +340,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
+        query: (document, settings) =>
+            run(replica.query(document, { inputs: settings?.inputs }), settings?.signal),
         queryFunctions: Object.fromEntries(
             ir.queryFunctionTypes.map((query) => [
                 query.name,

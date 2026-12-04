@@ -1,0 +1,136 @@
+# Aggregation queries
+
+Status: v0 implemented. Grouped queries run one-shot against a backend; nothing is synced. The
+storage layering this builds toward is in [backend layering](../2026-12-04-backend-layering/README.md).
+
+## What v0 adds
+
+### Grammar (`ontology-spec`)
+
+`Query` gains two optional fields:
+
+- `groupBy: { binding, keys: QueryFieldSelection[] }`. Keys are named, and `binding` exposes
+  them to `select` and `orderBy` as a struct (`field("g", "status")`).
+- `accuracy: "exact" | "approximate"`, valid only with `groupBy`. Exact is the default.
+
+New expression variants:
+
+| Variant                    | Payload                                               | Meaning                             |
+| -------------------------- | ----------------------------------------------------- | ----------------------------------- |
+| `count`                    | `expression?`, `distinct?`, `where?`                  | Rows, or non-null (distinct) values |
+| `sum`, `avg`, `min`, `max` | `expression`, `where?`                                | Over non-null values                |
+| `percentile`               | `expression`, `fraction` (0–1), `where?`              | Continuous interpolation            |
+| `timeBucket`               | `expression`, `unit`, `step?`, `timeZone?`, `origin?` | Bucket start                        |
+
+- `where` on an aggregate is SQL's `FILTER (WHERE …)`: it limits the rows that one aggregate reads.
+- Time buckets: units up to an hour are fixed durations counted from `origin` (the Unix epoch).
+  Days and longer follow the calendar in `timeZone` (UTC by default). Days and weeks count from
+  1970-01-01 and Monday 1970-01-05; months and years from January 1970.
+
+Validation rules:
+
+- `where` and keys read rows and cannot contain aggregates.
+- `select` and `orderBy` read the group binding, and aggregates.
+- The row binding is visible only inside an aggregate's arguments.
+- Aggregates do not nest, and are invalid outside a grouped query.
+- Grouped queries cannot use cursor windows (`page.after`), cannot appear in `exists`, and cannot
+  run in entity mode.
+
+### Results
+
+- An exact grouped query returns plain rows, like any subquery.
+- With `accuracy: "approximate"`, it returns `{ rows, approximate, truncated }`, or
+  `{ row, approximate, truncated }` for cardinality `"one"`.
+- Exact queries never return estimates or drop groups. A backend that cannot answer exactly
+  fails instead.
+- Without keys there is exactly one row, even over no input rows: count 0, other aggregates
+  missing.
+
+### Execution
+
+- **Shared executor (`ontology-storage/query`).** It groups rows in memory as the reference
+  semantics (`evaluateGrouped`). When a reader has `aggregateSubset` and every part lowers exactly,
+  it pushes the query down instead (`pushGrouped`).
+    - Lowering: the filter becomes a storage filter; keys and aggregate arguments become row paths,
+      time buckets or literals.
+    - Aggregates are sent as named measures, and their values are mapped back to the expression
+      nodes that asked for them.
+- **`aggregation: "evaluate" | "pushdown"`.** Provider backends built with `makeOntologyBackend`
+  default to `pushdown`, so a grouped query they cannot aggregate fails `NotImplemented` rather
+  than reading every row. Owned storage evaluates.
+- **Backend contract.** `aggregateSubset?(AggregateSubset) → AggregateSnapshot`, wrapped by
+  `guardBackend` and the replica's definition checks.
+- **App API.** `ReplicaService.query` and `LiveOntology.query(document, { inputs, signal })`.
+    - A child replica forwards to its parent, so a tab's query crosses the worker over the existing
+      `Query` RPC.
+    - Nothing is installed in the replica.
+
+### Adapters
+
+- **`ontology-sql`.** Compiles storage subsets and aggregate queries to parameterized SQL through
+  a `SqlDialect` and a column resolver. Only a DuckDB dialect exists so far.
+    - Predicates are two-valued, as storage filters are.
+    - Time buckets compute the same boundaries as the reference.
+- **`duckdb-ontology`.** A read-only backend over DuckDB relations (tables, views,
+  `read_parquet`), with an injected executor and an in-process `@duckdb/node-api` executor.
+    - A property test checks it against the reference evaluator over random data: keys, local-day
+      and fixed buckets, filters, distinct counts, percentiles, windows and plain subsets.
+- **Foundry (`foundryAggregate.ts`).** Uses the objects aggregate endpoint.
+    - Keys map to Foundry groupings:
+        - property keys: `exact`;
+        - fixed buckets from the epoch, and single UTC calendar units: `duration`;
+        - local or multi-step calendar buckets: `ranges` over the time bounds in the filter.
+    - Aggregates map to Foundry metrics:
+        - `count(expression)` becomes a count with a not-null filter;
+        - distinct counts use `exactDistinct`, estimated with `approximateDistinct` when allowed;
+        - percentiles use `approximatePercentile`, under approximate accuracy only.
+    - Each distinct aggregate filter is its own request, joined on the group keys; the unfiltered
+      request lists the groups.
+    - The response's `APPROXIMATE` accuracy and `excludedItems` set the flags.
+
+### Issue tracker
+
+The sidebar's "Issue stats" panel runs three grouped queries through `LiveOntology.query`:
+
+- counts by status;
+- totals, with a filtered count and a distinct count;
+- completions per UTC week.
+
+It refreshes when the issue list changes.
+
+## Known gaps
+
+1. **Authorization.** Servers that project a policy view evaluate grouped queries in memory over
+   that view. That is exact and safe, but it pushes nothing down: a proxy over a remote provider
+   would read every visible row. Pushdown under a policy needs the policy's row filter folded
+   into the aggregate's `where`.
+2. **Correlated grouped subqueries.** Counts per parent row (a grouped `sub` over `related`) are
+   evaluated per parent. Batching them into one query grouped by the link key, and pushing that
+   down, is not done.
+3. **Foundry.** Checked against a live ontology through the issue tracker:
+    - exact grouping;
+    - UTC week durations, which return empty buckets the adapter now drops;
+    - per-aggregate filters fanned out into separate requests;
+    - `exactDistinct`;
+    - an input-scoped filter.
+
+    Still to verify:
+    - the percentile scale: v0 sends `fraction × 100`, following Studio's working requests;
+    - range group keys, for local-day buckets;
+    - behavior past 10,000 groups.
+
+4. **DuckDB.**
+    - `loadSubset` rejects keyset windows (`page.after`).
+    - Struct columns use a dotted default resolver.
+    - The backend is read-only.
+5. **Grammar deferred from v0.** `having`, `rangeBucket` with explicit boundaries, `distinct` on
+   `sum`/`avg`, ordered aggregates, and aggregates over aggregates.
+6. **Developer experience.** There is no React hook (apps call `ontology.query` directly) and no
+   typed builder for grouped queries.
+
+## Next
+
+- Move Studio's observability dashboards onto `LiveOntology.query` and delete the Foundry REST
+  query module. Pair it with verifying gap 3.
+- Then take up the storage layering (B1 onward in the layering spec). B1 gives owned SQL storage
+  native `GROUP BY` through `ontology-sql`.

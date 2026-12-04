@@ -43,7 +43,26 @@ export const queryExpressionVariants = [
     { name: "length", type: ref("LengthExpression") },
     { name: "case", type: ref("CaseExpression") },
     { name: "exists", type: ref("ExistsExpression") },
+    { name: "count", type: ref("CountExpression") },
+    ...["sum", "avg", "min", "max"].map((name) => ({ name, type: ref("AggregateExpression") })),
+    { name: "percentile", type: ref("PercentileExpression") },
+    { name: "timeBucket", type: ref("TimeBucketExpression") },
 ];
+
+/** Aggregate expression variants: valid only in a grouped query's select and orderBy. */
+export const aggregateExpressionKinds = ["count", "sum", "avg", "min", "max", "percentile"] as const;
+/** Units of a time bucket. Units up to an hour are fixed durations from an origin; days and
+ * longer follow the calendar in a time zone. */
+export const timeBucketUnits = [
+    "millisecond",
+    "second",
+    "minute",
+    "hour",
+    "day",
+    "week",
+    "month",
+    "year",
+] as const;
 
 /** Portable grammar. Interpreters validate capabilities, types and binding scopes. */
 export const queryTypes: NamedTypeDef[] = [
@@ -72,6 +91,40 @@ export const queryTypes: NamedTypeDef[] = [
     ]),
     struct("ExistsExpression", "Whether a correlated query produces at least one result.", [
         field("query", ref("Query")),
+    ]),
+    struct(
+        "CountExpression",
+        "Counts a group's input rows or, with an expression, its non-null (optionally distinct) values.",
+        [
+            field("expression", optional(ref("Expression"))),
+            field("distinct", optional(o.boolean({}))),
+            field("where", optional(ref("Expression"))),
+        ]
+    ),
+    struct(
+        "AggregateExpression",
+        "Combines a group's non-null input values; where limits the input rows it reads.",
+        [field("expression", ref("Expression")), field("where", optional(ref("Expression")))]
+    ),
+    struct("PercentileExpression", "The continuous percentile (0 to 1) of a group's non-null values.", [
+        field("expression", ref("Expression")),
+        field("fraction", o.double({})),
+        field("where", optional(ref("Expression"))),
+    ]),
+    struct(
+        "TimeBucketExpression",
+        "The start of the bucket containing a timestamp: fixed units from origin, calendar units in timeZone.",
+        [
+            field("expression", ref("Expression")),
+            field("unit", options(...timeBucketUnits)),
+            field("step", optional(o.integer({}))),
+            field("timeZone", optional(ref("Expression"))),
+            field("origin", optional(ref("Expression"))),
+        ]
+    ),
+    struct("QueryGroupBy", "Groups a query's rows by named keys and binds each group's keys.", [
+        field("binding", o.string({})),
+        field("keys", o.list({ elementType: ref("QueryFieldSelection") })),
     ]),
     struct("QuerySource", "A logical object source, resolved by an execution binding rather than raw SQL.", [
         field("ontology", optional(o.string({}))),
@@ -133,6 +186,8 @@ export const queryTypes: NamedTypeDef[] = [
     struct("Query", "A finite query; nested reads may capture ancestor row bindings.", [
         field("from", ref("QueryFrom")),
         ...subsetFields,
+        field("groupBy", optional(ref("QueryGroupBy"))),
+        field("accuracy", optional(options("exact", "approximate"))),
         field("select", list("QuerySelection")),
     ]),
     struct("QueryDocument", "A multi-root selection without a mandatory starting object type.", [

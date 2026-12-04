@@ -6,7 +6,9 @@ import type {
     Subset,
     QuerySource,
     QuerySelection,
+    QueryFieldSelection,
     SelectCaseSelection,
+    TimeBucketExpression,
 } from "../ir/generated/types.js";
 
 export type {
@@ -26,7 +28,14 @@ export type {
     SelectCaseSelection,
     SelectCaseBranch,
     ExistsExpression,
+    QueryGroupBy,
+    QueryFieldSelection,
+    CountExpression,
+    AggregateExpression,
+    PercentileExpression,
+    TimeBucketExpression,
 } from "../ir/generated/types.js";
+export { aggregateExpressionKinds, timeBucketUnits } from "../ir/query-schema.js";
 
 /** A standalone subset needs an explicit object type, without ancestor bindings. */
 export type ObjectQuerySource = QuerySource & { objectType: string; related?: never };
@@ -96,6 +105,58 @@ export const lookup = (reference: Expression): Expression => o.Expression.lookup
 /** Existence needs a source and predicate, without a result projection. */
 export const exists = (query: Query | ObjectSubset): Expression =>
     o.Expression.exists({ query: { ...query, select: "select" in query ? query.select : [] } });
+
+/** Aggregates are valid in a grouped query's select and orderBy. `where` limits the rows each reads. */
+export const count = (
+    expression?: Expression,
+    options: { readonly distinct?: boolean; readonly where?: Expression } = {}
+): Expression =>
+    o.Expression.count({
+        ...(expression ? { expression } : {}),
+        ...(options.distinct ? { distinct: true } : {}),
+        ...(options.where ? { where: options.where } : {}),
+    });
+const aggregate =
+    (kind: "sum" | "avg" | "min" | "max") =>
+    (expression: Expression, options: { readonly where?: Expression } = {}): Expression =>
+        o.Expression[kind]({ expression, ...(options.where ? { where: options.where } : {}) });
+export const sum = aggregate("sum");
+export const avg = aggregate("avg");
+export const min = aggregate("min");
+export const max = aggregate("max");
+/** The continuous percentile: `fraction` 0.95 is p95. */
+export const percentile = (
+    expression: Expression,
+    fraction: number,
+    options: { readonly where?: Expression } = {}
+): Expression =>
+    o.Expression.percentile({ expression, fraction, ...(options.where ? { where: options.where } : {}) });
+/** The start of the bucket containing a timestamp. Units up to an hour are fixed durations from
+ * `origin` (the Unix epoch by default); days and longer follow the calendar in `timeZone` (UTC). */
+export const timeBucket = (
+    expression: Expression,
+    options: Omit<TimeBucketExpression, "expression">
+): Expression => o.Expression.timeBucket({ expression, ...options });
+
+/** One object type's rows, filtered, grouped by keys and reduced by aggregate measures. This is
+ * the unit an aggregating backend answers. Expressions read the row binding; other operands are
+ * literals. */
+export interface AggregateSubset {
+    readonly from: { readonly source: ObjectQuerySource; readonly binding: string };
+    readonly where?: Expression;
+    readonly keys: readonly QueryFieldSelection[];
+    /** Each expression is an aggregate (count, sum, avg, min, max or percentile). */
+    readonly measures: readonly QueryFieldSelection[];
+    readonly accuracy: "exact" | "approximate";
+}
+/** Rows hold each key and measure by name. */
+export interface AggregateSnapshot {
+    readonly rows: readonly Record<string, unknown>[];
+    /** Some measure or group is an estimate. Never true under exact accuracy. */
+    readonly approximate: boolean;
+    /** Some groups were left out. Never true under exact accuracy. */
+    readonly truncated: boolean;
+}
 
 export const selectField = (name: string, expression: Expression): QuerySelection =>
     o.QuerySelection.field({ name, expression });

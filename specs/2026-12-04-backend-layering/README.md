@@ -1,0 +1,473 @@
+# Backends, stores and change feeds: future layering
+
+Status: draft for discussion. Nothing here is implemented. It records the target the
+aggregation work (v0) should line up with. It extends
+[ontology composition future work](../2026-10-19-effect-tables-replica/ontology-composition-future-work.md),
+which already asks for per-type capabilities and independently resumable change feeds.
+
+## Summary
+
+- **One backend contract.** Every authority implements it: Foundry, Salesforce, and our own
+  owned backend over any database. It reports capabilities per object type.
+- **One owned backend module.** It is composed over a **store**. A store must provide
+  transactions over native columns. It may also provide native capabilities: SQL pushdown, a
+  change feed, retention and bulk append. The owned backend uses a native capability when the
+  store has one, and its own built-in implementation when it doesn't.
+- **One way to use each database.** DuckDB is a store, like SQLite, Postgres and IndexedDB.
+  Whether it is local or DuckLake, read-only or written through actions, it is configuration of
+  the same store.
+- **Change feeds are one abstraction.** It covers the owned journal, Postgres logical
+  replication, DuckLake snapshots and provider feeds. Server delivery to replicas consumes any
+  feed, not only the owned journal.
+- **The parent-replica protocol is the backend contract plus a speculative extension.** A
+  parent is a backend for committed state, and it also carries predictions and outbox handoff.
+
+```
+apps ── LiveOntology ── replica (store: IndexedDB / SQLite / OPFS)
+                           │  committed batches ◄── any change feed
+                           │  speculative frames ◄── parent replica only
+                           ▼
+                     ontology-server (transports, authorization, delivery)
+                           │
+                     backend contract ── per-type capabilities
+                      │                         │
+           provider adapters              owned backend
+           Foundry, Salesforce     mutators · receipts · capture · retention
+                                                │
+                                              store
+                     IndexedDB · SQLite · Durable Object · Postgres · DuckDB/DuckLake
+                                                │
+                                    shared SQL compiler (SQL stores)
+```
+
+## 1. The backend contract
+
+This is the evolution of today's `OntologyBackendService`. It keeps the same reads and
+`applyAction`. Its single `changes` hook becomes a list of feeds, and global capability flags
+become per-type capabilities.
+
+```ts
+interface OntologyBackend {
+    readonly sourceId: string;
+    readonly describe: Effect<BackendDescription, BackendError>;
+
+    // reads
+    readonly loadSubset: (subset: ObjectSubset) => Effect<BackendSnapshot, BackendError>;
+    readonly aggregateSubset?: (subset: AggregateSubset) => Effect<AggregateSnapshot, BackendError>;
+    readonly query: (document: QueryDocument, options?: QueryOptions) => Effect<Record<string, unknown>, BackendError>;
+    readonly queryFunction?: (name: string, parameters: Record<string, unknown>) => Effect<unknown, BackendError>;
+
+    // writes
+    readonly applyAction?: (request: ActionRequest) => Effect<ActionReceipt, BackendError>;
+
+    // freshness
+    readonly feeds: readonly ChangeFeed[];
+    readonly watchSubset?: (subset: ObjectSubset) => Effect<Stream<SubsetWatchEvent>, BackendError, Scope> | undefined;
+}
+
+interface BackendDescription {
+    readonly types: Record<string, TypeCapabilities>;
+}
+interface TypeCapabilities {
+    readonly reads: { readonly aggregate: boolean; readonly pushdown: "subset" | "plan" };
+    readonly writes: boolean;
+    /** How a replica keeps this type fresh. */
+    readonly freshness:
+        | { readonly kind: "feed"; readonly feed: string } // durable, resumable changes
+        | { readonly kind: "invalidate" } // watchSubset hints; reload on change
+        | { readonly kind: "refresh"; readonly maxAgeMs: number } // poll
+        | { readonly kind: "none" }; // one-shot reads only (analytical types)
+}
+
+/** One resumable source of committed changes. A backend may have several. */
+interface ChangeFeed {
+    readonly id: string;
+    readonly objectTypes: readonly string[];
+    readonly pull: (from: FeedPosition | undefined, limit?: number) => Effect<FeedPage, BackendError>;
+    /** Wake-up hints; pull recovers after reconnect. */
+    readonly watch?: Effect<Stream<void, BackendError>, BackendError, Scope>;
+}
+interface FeedPage {
+    readonly batches: readonly ChangeBatch[]; // today's BackendCommit
+    readonly position: FeedPosition;
+    readonly hasMore: boolean;
+    /** The position is behind retained history: take a snapshot. */
+    readonly expired?: true;
+}
+interface ChangeBatch {
+    readonly position: FeedPosition;
+    readonly changes: readonly ObjectChange[];
+    /** Correlates the batch with an action receipt. */
+    readonly operationId?: string;
+}
+```
+
+A replica persists one position per feed instead of one journal head. Positions for different
+feeds are not ordered relative to each other.
+
+## 2. The store
+
+A store is what a database provides. It is today's `OntologyStorage`
+(`ontology-storage/src/ontology/storage.ts`), grown in three ways. Today's stack has three
+layers:
+
+- `Driver`: physical rows (`table`, `key`, `data` as encoded JSON, index projections) and
+  index entries.
+- `Tables`: typed tables, indexes, transactions, and subset queries. The driver answers a query
+  natively (SQL), or the shared planner does (memory, IndexedDB).
+- `OntologyStorage`: object types over `Tables`. It provides `get`, `query` (a whole document,
+  or one object type), `queryGrouped`, `put`, `delete`, `ensureIndex`, and transactions. The
+  owned backend writes through it, and adds receipts, the journal and delivery on top.
+
+The store is `OntologyStorage` with:
+
+1. **Native columns.** One physical table per object type, derived from the IR. Only for
+   object rows; bookkeeping tables (journal, receipts, outbox, coverage) can stay generic.
+2. **Aggregates** as a read every store answers.
+3. **Optional native capabilities** the owned backend can use.
+
+SQL is not part of the interface. Reads go down as logical queries (subset, aggregate, and
+later plans with joins). Each driver answers them natively or through the shared planner and
+executor. SQL drivers (SQLite, Postgres, DuckDB) use the shared SQL compiler; memory and
+IndexedDB use the existing planner. A future non-SQL driver answers them its own way.
+
+```ts
+interface OntologyStore {
+    readonly name: string;
+    /** Transactions over object types with native columns. */
+    readonly transaction: <A, E, R>(body: (tx: StoreTransaction) => Effect<A, E, R>) => Effect<A, E | StoreError, R>;
+    readonly read: <A, E, R>(body: (tx: StoreReadTransaction) => Effect<A, E, R>) => Effect<A, E | StoreError, R>;
+    readonly migrate: (ir: OntologyIR) => Effect<void, StoreError>;
+    // tx: get, put, patch, delete, query(subset | document), aggregate(AggregateQuery)
+
+    // Optional native capabilities. The owned backend fills in any that are missing.
+    /** A change feed the database produces itself. Otherwise, the owned journal. */
+    readonly capture?: NativeCapture;
+    /** Drop rows older than a bound cheaply (partition drop, snapshot expiry). Otherwise, a sweep. */
+    readonly expire?: (objectType: string, olderThan: Date) => Effect<void, StoreError>;
+    /** A bulk path for append-heavy types (COPY, the DuckDB appender, Parquet). */
+    readonly append?: (tx: StoreTransaction, objectType: string, rows: readonly Row[]) => Effect<void, StoreError>;
+}
+
+interface NativeCapture {
+    readonly covers: (objectType: string) => boolean;
+    /** Tag the current transaction with an action's operation ID, so its batch carries it. */
+    readonly tag: (tx: StoreTransaction, operationId: string) => Effect<void, StoreError>;
+    readonly feed: (decode: (row: NativeChange) => ObjectChange) => ChangeFeed;
+}
+```
+
+The shared SQL compiler sits below the store, inside the SQL drivers:
+
+```ts
+interface SqlDialect {
+    readonly name: "sqlite" | "pg" | "duckdb";
+    readonly placeholder: (index: number) => string; // ? or $1
+    readonly timeBucket: (expression: string, bucket: TimeBucket) => string;
+    readonly percentile?: (expression: string, fraction: number) => string; // absent: not supported
+    readonly filterClause: boolean;
+    // identifier quoting, null ordering, collation, …
+}
+/** Where a property lives: a native column, a JSON path (today's layout), or a Parquet column. */
+type ColumnResolver = (objectType: string, path: readonly string[]) => string;
+```
+
+The replica's local storage uses the same store interface, through its core only for now.
+Local SQL pushdown for live queries comes with our own query engine.
+
+## 3. The owned backend
+
+It's still one module, now parameterized by the store and by per-type policy.
+
+```ts
+makeOwnedBackend({
+    ir,
+    store,
+    mutators,
+    queryFunctions,
+    receipts: { retention: days(7) },
+    types: {
+        "*": { capture: "auto", history: days(7) },
+        // overrides per object type
+    },
+});
+
+interface TypePolicy {
+    /**
+     * auto: the store's native capture if it covers the type, else the journal.
+     * journal: the built-in journal, written in the action's transaction.
+     * native: require the store's capture; fail at startup if absent.
+     * none: no feed; the type is read one-shot (freshness "none" or "refresh").
+     */
+    readonly capture?: "auto" | "journal" | "native" | "none";
+    /** Retained journal history for the type. */
+    readonly history?: Duration;
+    /** Row lifetime by a timestamp property, for append-only types. */
+    readonly rows?: { readonly by: string; readonly retain: Duration };
+}
+```
+
+How the owned backend chooses, per operation:
+
+| Operation         | With the native capability                                       | Without it (built in)                              |
+| ----------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
+| `loadSubset`      | `tx.query`: SQL drivers compile it                               | `tx.query`: the shared planner over indexes        |
+| `aggregateSubset` | `tx.aggregate`: SQL drivers compile `GROUP BY`                   | `tx.aggregate`: the shared executor over a scan    |
+| `query`           | Whole-document compilation where a driver supports it            | Shared executor over `tx.query` and `tx.aggregate` |
+| `applyAction`     | Mutators in `store.transaction`; receipt in the same transaction | Same                                               |
+| Change feed       | `store.capture.feed(...)`                                        | Journal rows written in the action's transaction   |
+| Row retention     | `store.expire(type, before)`                                     | Bounded sweep by `rows.by`                         |
+| Bulk writes       | `store.append` from mutators that write many rows                | Row-at-a-time `put`                                |
+
+### Receipts
+
+Receipts do three jobs:
+
+1. **Deduplicate retries.** A retried action with the same operation ID returns its stored
+   receipt instead of running again.
+2. **Return results.**
+3. **Correlate** an action with the change batch it produced, so a replica can confirm its
+   prediction.
+
+Native transaction identities only cover correlation:
+
+| System                 | Native identity                          | Can carry our operation ID                                |
+| ---------------------- | ---------------------------------------- | --------------------------------------------------------- |
+| Postgres               | `xid` and commit LSN in logical decoding | `pg_logical_emit_message(true, …)` inside the transaction |
+| MySQL                  | GTID in the binlog                       | Only through a row we write                               |
+| SQL Server             | CDC start LSN, transaction ID            | Only through a row we write                               |
+| SQLite, Durable Object | None                                     | Our journal                                               |
+| DuckLake               | Snapshot ID                              | Snapshot commit metadata (to verify)                      |
+
+A retry runs in a new transaction with a new `xid`, so no database deduplicates our actions for
+us. The receipts table therefore stays ours, written in the action's transaction. Correlation
+can be native: on Postgres, `NativeCapture.tag` emits a transactional logical-decoding message
+carrying the operation ID, which arrives in the same batch as the rows.
+
+### Delivery
+
+The owned backend implements the same contract as Foundry. It also implements two optional
+methods only it can serve today, `subscribeSelection` and `acknowledgeDelivery`. Those are
+backed by a delivery manager (`makeDeliveryManager` in `ontology-backend/src/delivery.ts`)
+that reads the owned journal and the owned tables. So selected delivery to a child replica
+works only when the server's backend is owned. For anything else, ontology-server runs a
+replica over the backend (role `replica`) and serves that replica's state.
+
+The target moves the delivery manager into ontology-server, as a component over any backend
+that offers:
+
+- **a feed** for the selected types;
+- **snapshots consistent with a feed position**: `loadSubset` returns the position its rows
+  are consistent with. `BackendSnapshot.cursor` is already that field for the single journal;
+  with several feeds it becomes a position per feed. Owned stores read the journal head in the same transaction. Postgres
+  reads in a snapshot and records the LSN. DuckLake reads at a snapshot ID.
+
+Then an owned backend over Postgres with logical replication, or over DuckLake, serves
+selected delivery without the owned journal. A backend without consistent snapshots, such as
+Foundry, keeps the replica role. Delivery bookkeeping (streams, positions, acknowledgements)
+lives in the server's own store.
+
+## 4. Wiring each database
+
+### IndexedDB: we implement everything
+
+```ts
+const store = indexedDbStore({ database: "notes" }); // transactions only
+const backend = makeOwnedBackend({ ir, store, mutators });
+// executor reads, journal feed, sweeps: all built in
+```
+
+### SQLite and Durable Object SQLite: SQL reads, our journal
+
+```ts
+const store = durableObjectStore(ctx.storage); // sql: sqlite dialect; no native capture
+const backend = makeOwnedBackend({ ir, store, mutators, maintenance: false }); // alarms run sweeps
+```
+
+### Postgres: SQL reads, logical replication as the feed
+
+```ts
+const store = postgresStore({
+    sql: pool,
+    capture: logicalReplication({ slot: "party_stack", publication: "party_stack" }), // optional
+});
+const backend = makeOwnedBackend({ ir, store, mutators, types: { "*": { capture: "auto" } } });
+// feed position = LSN; transaction boundaries preserved; no journal table
+// without `capture` (no replication permission), the same wiring falls back to the journal
+```
+
+Costs: `wal_level=logical`, a replication slot per backend, and monitoring so an abandoned slot
+doesn't hold WAL indefinitely.
+
+### DuckDB and DuckLake: one store, local file or lake
+
+```ts
+const store = duckDbStore({
+    connection: ducklake({ catalog: quackCatalog(catalogUrl), data: "r2://telemetry/" }),
+    // or: duckDbFile("/data/app.duckdb"), or an in-memory connection for tests
+    capture: ducklakeSnapshots(), // optional: snapshot ID as position, snapshot diffs as batches
+    execute: queryService(url, token), // or ducklings in a Worker, or @duckdb/node-api in Node
+});
+```
+
+A telemetry ontology that writes and reads entirely through party-stack:
+
+```ts
+const backend = makeOwnedBackend({
+    ir: telemetryIr, // Span, LogRecord, MetricPoint; action recordSignals
+    store,
+    mutators: {
+        recordSignals: (tx, { parameters }) => mergeSignals(tx, parameters.batch), // merge rules, bulk append
+    },
+    types: {
+        Span: { capture: "none", rows: { by: "startTime", retain: days(90) } },
+        LogRecord: { capture: "none", rows: { by: "timestamp", retain: days(90) } },
+        MetricPoint: { capture: "none", rows: { by: "intervalStart", retain: days(90) } },
+    },
+});
+// served by ontology-server; writers submit recordSignals through an outbox (receipts dedupe retries);
+// viewers call LiveOntology.query; aggregates compile to DuckDB SQL; retention expires snapshots or files
+```
+
+Reading tables that something else writes is the same store, with tables mapped to external
+relations and no mutators:
+
+```ts
+const store = duckDbStore({
+    execute: queryService(url, token),
+    tables: { Span: parquetFiles(listSpanFiles), LogRecord: parquetFiles(listLogFiles) },
+});
+const backend = makeOwnedBackend({ ir, store, mutators: {}, types: { "*": { capture: "none" } } });
+```
+
+### Foundry and Salesforce: provider adapters
+
+These implement the backend contract directly: their APIs are the authority. Foundry reports
+`aggregate: true` and `pushdown: "subset"` per type, plus `freshness: "invalidate"` where the
+object-set watcher covers the type, and `refresh` elsewhere.
+
+### What each database fills in
+
+| Slot          | IndexedDB | SQLite / Durable Object | Postgres                        | DuckDB / DuckLake           |
+| ------------- | --------- | ----------------------- | ------------------------------- | --------------------------- |
+| Transactions  | native    | native                  | native                          | native                      |
+| Read pushdown | executor  | SQL (sqlite)            | SQL (pg)                        | SQL (duckdb)                |
+| Change feed   | journal   | journal                 | logical replication, or journal | snapshots, journal, or none |
+| Row retention | sweep     | sweep                   | partition drop, or sweep        | snapshot or file expiry     |
+| Bulk append   | none      | none                    | `COPY`                          | appender / Parquet          |
+
+DuckLake details to verify before relying on them: the snapshot change-feed function, small-write
+inlining, `MERGE INTO`, and catalog access from a Worker (quacklake, or a custom ducklings build).
+
+## 5. Parent replicas and the backend contract
+
+The speculative extension is what a parent replica sends a child beyond committed rows. Each
+`ClientState` carries a `ReplicaStateSnapshot`:
+
+- `base`: committed rows;
+- `overrides`: the parent's predicted values for rows, from its pending actions;
+- `pending` and `completed`: action records.
+
+Around it are:
+
+- **Sessions:** `openClient` leases a session, and a resume token survives reconnects.
+- **Views:** the child's selected subsets and action IDs, with a generation number.
+  `updateView` changes them in place.
+- **Acceptance:** `accept` moves a child's outbox action into the parent's outbox. The child
+  keeps it, marked as included, until its final outcome.
+- **Acknowledgements:** let the parent collect delivery state.
+
+For example, a browser tab is a child of a SharedWorker replica, which is a child of a Foundry
+backend. The tab sees the worker's predictions immediately, and its actions go through the
+worker's outbox.
+
+Today a replica has two kinds of upstream:
+
+- `committed`: a backend. Snapshots through `loadSubset`, and the journal through `changes.pull`.
+- `speculative`: a parent replica over `OntologySource`. That's sessions and views, selected
+  delivery frames (`snapshot` and `patch`), acceptance of the child's actions, and
+  acknowledgements. Frames carry the parent's predictions and action records as well as
+  committed rows.
+
+The target reconciles them by layering, not by flattening:
+
+```ts
+/** A parent is a backend for committed state, plus a speculative extension. */
+interface ReplicaParent extends OntologyBackend {
+    readonly speculative: {
+        readonly openClient: (resume?: ClientToken) => Effect<ClientLease, BackendError>;
+        readonly subscribe: (session: ClientSession, view: ClientView, resume?: DeliveryPosition) => Effect<DeliverySubscription, BackendError, Scope>;
+        readonly updateView: (session: ClientSession, view: ClientView) => Effect<void, BackendError>;
+        readonly accept: (submission: ClientSubmission) => Effect<void, BackendError>;
+        readonly acknowledge: (position: DeliveryPosition) => Effect<void, BackendError>;
+    };
+}
+```
+
+- **Shared:** subsets and demand, one-shot reads (`query`, `aggregateSubset`), and committed
+  change batches. A delivery frame's committed part is a `ChangeBatch`, so the replica has one
+  ingest path for committed changes, whatever their source.
+- **Parent-only:** predicted overrides, pending action records, and outbox handoff. A backend
+  has no predictions, and a child's actions are accepted into the parent's outbox, not
+  applied.
+- **Why not flatten:** Zero and Electric keep the same split. Upstream is database
+  replication; downstream is a sync protocol with client mutation state. Flattening would
+  either push speculative concepts into Foundry's adapter or drop them from parent sync.
+
+## 6. How the aggregation work lines up
+
+| v0 piece                            | Place in this layering                                             |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| Query grammar, reference evaluator  | Definition and query engine                                        |
+| `aggregateSubset`                   | A read in the backend contract (`reads.aggregate`)                 |
+| Shared SQL compiler, DuckDB dialect | The compiler inside SQL drivers                                    |
+| `duckdb-ontology`                   | The DuckDB store's read half: dialect, relation mapping, `execute` |
+
+The store interface doesn't exist yet, so v0 ships a temporary read-only factory in
+`duckdb-ontology` over those same pieces. When the store and the owned backend's per-type
+policy land, the factory becomes `makeOwnedBackend({ store: duckDbStore(…) })`. Callers change
+one line, and the compiler, dialect and relation mapping carry over unchanged.
+
+## Sequencing
+
+Two tracks. Track A unblocks the observability work; track B is the storage layering. Sizes
+are relative: S (a focused PR), M (a few packages), L (needs its own design pass first).
+
+### Track A: aggregation
+
+A1–A4 are implemented: see [aggregation queries](../2026-12-04-aggregations/README.md), including
+the gaps found while building them. A5 remains.
+
+| Step | Work                                                                                                                      | Packages                                      | Size | Needs |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---- | ----- |
+| A1   | Grouped-query grammar, validation, exact reference evaluator                                                              | ontology-spec, ontology-storage               | M    | —     |
+| A2   | `aggregateSubset` in the contract; executor planning; `ReplicaService.query`, `LiveOntology.query`; authorization         | ontology-backend, -replica, -server, ontology | M    | A1    |
+| A3   | Shared SQL compiler (dialect, column resolver), DuckDB dialect; `duckdb-ontology` read path; conformance tests against A1 | new compiler package, duckdb-ontology         | M    | A1    |
+| A4   | Foundry `aggregateSubset`                                                                                                 | foundry-ontology                              | M    | A2    |
+| A5   | Move Studio's dashboards onto queries; delete the REST layer                                                              | Streamline                                    | M    | A2–A4 |
+
+### Track B: storage layering
+
+| Step | Work                                                                                                                                                                                                                                                                                    | Size | Needs  |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------ |
+| B1   | Store aggregates: `aggregate` on `OntologyStorage` and an optional driver hook (like `queryGrouped`). SQL drivers compile through A3's compiler with a JSON-path column resolver; memory and IndexedDB use the executor. Owned backends get native `aggregateSubset`.                   | S–M  | A1, A3 |
+| B2   | Native columns: physical tables per object type derived from the IR, DDL, definition-change migrations, backfill from the JSON layout, native indexes. The column resolver switches to columns. Design pass first: it is the deferred native-schema half of the schema-migrations spec. | L    | B1     |
+| B3   | Per-type capabilities and feeds as a list in the contract and describe; one position per feed in the replica                                                                                                                                                                            | M    | —      |
+| B4   | Owned per-type policy: capture `journal`/`none`, history, row retention                                                                                                                                                                                                                 | M    | B3     |
+| B5   | Delivery manager into ontology-server over any feed, with snapshot-consistent positions                                                                                                                                                                                                 | M–L  | B3, B4 |
+| B6   | Postgres logical replication capture, with `NativeCapture.tag`                                                                                                                                                                                                                          | M    | B4, B5 |
+| B7   | DuckDB store write half, then DuckLake connection, capture and retention                                                                                                                                                                                                                | L    | B2, B4 |
+| B8   | `ReplicaParent` layering: shared committed ingest, speculative extension                                                                                                                                                                                                                | M–L  | B3     |
+
+B3 and B8 touch replica scheduling. They follow `packages/ontology-replica/AGENTS.md`: oracle
+tests, and a progress property paired with each safety property.
+
+### Order
+
+1. A1, then A2 and A3. This is the first cut for observability, and it fixes the compiler B1
+   and B2 build on.
+2. A4 and B1. Both are small once A2 and A3 exist.
+3. B2's design pass, alongside B3. B2 is the largest unknown; B3 is independent of it.
+4. B4, then B5. With B2, these unlock a telemetry ontology that writes and reads through
+   DuckDB (B7).
+5. B6 and B8 as needed.

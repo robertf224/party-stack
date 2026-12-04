@@ -121,6 +121,31 @@ function rewrite(expression: Expression, replace: (e: Expression) => Expression 
             case "like":
             case "ilike":
                 return { kind: e.kind, value: { left: visit(e.value.left), right: visit(e.value.right) } };
+            // Aggregate measures and bucket keys read row fields the same way filters do.
+            case "count":
+                return {
+                    kind: "count",
+                    value: {
+                        ...e.value,
+                        ...(e.value.expression ? { expression: visit(e.value.expression) } : {}),
+                        ...(e.value.where ? { where: visit(e.value.where) } : {}),
+                    },
+                };
+            case "sum":
+            case "avg":
+            case "min":
+            case "max":
+            case "percentile":
+                return {
+                    kind: e.kind,
+                    value: {
+                        ...e.value,
+                        expression: visit(e.value.expression),
+                        ...(e.value.where ? { where: visit(e.value.where) } : {}),
+                    },
+                } as Expression;
+            case "timeBucket":
+                return { kind: "timeBucket", value: { ...e.value, expression: visit(e.value.expression) } };
             default:
                 return e;
         }
@@ -129,10 +154,10 @@ function rewrite(expression: Expression, replace: (e: Expression) => Expression 
 }
 
 /** The same filter over another row binding, for embedding in a spec subset. */
-export function rebindFilter(expression: Filter, binding: string): Expression {
-    if (binding === rowBinding) return expression;
+export function rebindFilter(expression: Filter, binding: string, from: string = rowBinding): Expression {
+    if (binding === from) return expression;
     return rewrite(expression, (e) =>
-        e.kind === "localReference" && e.value.name === rowBinding
+        e.kind === "localReference" && e.value.name === from
             ? { kind: "localReference", value: { name: binding } }
             : undefined
     );

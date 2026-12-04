@@ -1,12 +1,13 @@
-import { evaluateQuery } from "@party-stack/ontology-storage";
+import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "./errors.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateQuery } from "@party-stack/ontology-storage";
 import type {
     QueryReader as Reader,
     QueryExecutionOptions as ExecutionOptions,
@@ -34,9 +35,33 @@ export const executeQuery = Effect.fn("Backend.query")(function* (
     return yield* execute(document, { ...options, error });
 });
 
+/** A storage aggregate query as a source-bound subset, over the storage row binding. */
+export const aggregateSubset = (
+    objectType: string,
+    query: AggregateQuery,
+    binding = "row"
+): AggregateSubset => {
+    const rebind = (expression: Expression) => rebindFilter(expression, binding);
+    return {
+        from: { source: { objectType }, binding },
+        ...(query.where ? { where: rebind(query.where) } : {}),
+        keys: query.keys.map((key) => ({ name: key.name, expression: rebind(key.expression) })),
+        measures: query.measures.map((measure) => ({
+            name: measure.name,
+            expression: rebind(measure.expression),
+        })),
+        accuracy: query.accuracy,
+    };
+};
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
-const subsetReader = (ir: OntologyIR, backend: Pick<OntologyBackendService, "loadSubset">): QueryReader => ({
+const subsetReader = (
+    ir: OntologyIR,
+    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">
+): QueryReader => ({
     ir,
+    ...(backend.aggregateSubset && {
+        aggregateSubset: (objectType, query) => backend.aggregateSubset!(aggregateSubset(objectType, query)),
+    }),
     loadSubset: (objectType, query) =>
         backend.loadSubset(objectSubset(objectType, query)).pipe(
             Effect.flatMap((snapshot) =>
@@ -102,9 +127,12 @@ export function makeOntologyBackend(
         readonly ir: OntologyIR;
         readonly context?: Record<string, unknown>;
         readonly query?: OntologyBackendService["query"];
+        /** Grouped queries the provider cannot aggregate natively: fail (`pushdown`, the
+         * default, since provider rows are remote), or read every row and group in memory. */
+        readonly aggregation?: "pushdown" | "evaluate";
     }
 ): OntologyBackendService {
-    const { ir, context, query, ...provider } = options;
+    const { ir, context, query, aggregation = "pushdown", ...provider } = options;
     const fill = fillWindow(ir, context, provider.loadSubset);
     const backend: Omit<OntologyBackendService, "query"> = {
         ...provider,
@@ -127,6 +155,7 @@ export function makeOntologyBackend(
                     reader,
                     context,
                     inputs: options?.inputs,
+                    aggregation,
                 }).pipe(Effect.map((result) => result.value))),
     };
 }

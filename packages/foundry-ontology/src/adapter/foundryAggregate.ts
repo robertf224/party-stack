@@ -1,0 +1,402 @@
+import { OntologyObjectsV2 } from "@osdk/foundry.ontologies";
+import { resolveType } from "@party-stack/ontology-spec/utils";
+import { and, eq, field as storageField, not, rebindFilter, rowBinding } from "@party-stack/ontology-storage";
+import { scalarKey, timeBucketValue } from "@party-stack/ontology-storage/query";
+import { Temporal } from "temporal-polyfill";
+import { foundryErrorName } from "./foundryErrors.js";
+import { exactSubsetFilter, arrayProperties, nullFreeProperties } from "./subsetFilter.js";
+import type {
+    AggregateObjectsRequestV2,
+    AggregateObjectsResponseV2,
+    AggregationGroupByV2,
+    AggregationV2,
+    SearchJsonQueryV2,
+    TimeUnit,
+} from "@osdk/foundry.ontologies";
+import type { OntologyClient } from "@party-stack/foundry-client";
+import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
+import type { AggregateSnapshot, AggregateSubset } from "@party-stack/ontology-spec/query";
+import type { Filter } from "@party-stack/ontology-storage";
+
+/** A grouped query part Foundry's aggregate endpoint cannot answer exactly as asked. */
+export class FoundryAggregateUnsupported extends Error {
+    override readonly name = "FoundryAggregateUnsupported";
+}
+const unsupported = (message: string): never => {
+    throw new FoundryAggregateUnsupported(message);
+};
+
+/** Foundry caps each grouping; groups past it are reported as excluded items. */
+const MAX_GROUPS = 10_000;
+/** Calendar buckets in a local time zone become explicit ranges; this bounds how many. */
+const MAX_RANGES = 2_000;
+const fixedUnits: Partial<Record<string, TimeUnit>> = {
+    millisecond: "MILLISECONDS",
+    second: "SECONDS",
+    minute: "MINUTES",
+    hour: "HOURS",
+};
+const fixedMilliseconds: Partial<Record<string, number>> = {
+    millisecond: 1,
+    second: 1_000,
+    minute: 60_000,
+    hour: 3_600_000,
+};
+const calendarUnits: Partial<Record<string, TimeUnit>> = {
+    day: "DAYS",
+    week: "WEEKS",
+    month: "MONTHS",
+    year: "YEARS",
+};
+const tag = (value: unknown) =>
+    typeof value === "object" && value !== null
+        ? (Reflect.get(value, Symbol.toStringTag) as unknown)
+        : undefined;
+const isoInstant = /\d{4}-\d{2}-\d{2}T[^\s/]+?(?:Z|[+-]\d{2}:?\d{2})/;
+const isoDate = /\d{4}-\d{2}-\d{2}/;
+const literal = (e: Expression | undefined) =>
+    e?.kind === "literal" ? (e.value as { readonly value?: unknown }).value : undefined;
+const fieldPath = (e: Expression) =>
+    e.kind === "getAt" && e.value.source.kind === "localReference" && e.value.source.value.name === rowBinding
+        ? e.value.path
+        : undefined;
+/** Foundry aggregates by top-level property. */
+const propertyOf = (e: Expression | undefined, what: string): string => {
+    const path = e && fieldPath(e);
+    return path?.length === 1
+        ? path[0]!
+        : unsupported(`Foundry aggregates ${what} by a top-level property only.`);
+};
+
+/** The literal bounds a top-level conjunction places on one property: `[from, to)`. */
+function bounds(where: Filter | undefined, property: string): { from?: unknown; to?: unknown } {
+    const found: { from?: unknown; to?: unknown } = {};
+    const visit = (e: Filter) => {
+        if (e.kind === "and") return e.value.expressions.forEach(visit);
+        if (!["gte", "gt", "lt", "lte"].includes(e.kind) || !("left" in e.value)) return;
+        const { left, right } = e.value as { left: Expression; right: Expression };
+        const [path, value, flipped] = fieldPath(left)
+            ? [fieldPath(left), literal(right), false]
+            : [fieldPath(right), literal(left), true];
+        if (path?.length !== 1 || path[0] !== property || value == null) return;
+        const lower = (e.kind === "gte" || e.kind === "gt") !== flipped;
+        if (lower) found.from = value;
+        else found.to = value;
+    };
+    if (where) visit(where);
+    return found;
+}
+/** Epoch milliseconds of a timestamp or date value, for range bounds and matching. */
+const epochMs = (value: unknown): number | undefined => {
+    if (typeof value === "number") return value;
+    if (value instanceof Date) return value.getTime();
+    if (tag(value) === "Temporal.Instant")
+        return Temporal.Instant.from(String(value as string)).epochMilliseconds;
+    if (tag(value) === "Temporal.PlainDate")
+        return Temporal.PlainDate.from(String(value as string)).toZonedDateTime("UTC").epochMilliseconds;
+    if (typeof value === "string") {
+        const instant = isoInstant.exec(value)?.[0];
+        if (instant) return Temporal.Instant.from(instant).epochMilliseconds;
+        const date = isoDate.exec(value)?.[0];
+        if (date) return Temporal.PlainDate.from(date).toZonedDateTime("UTC").epochMilliseconds;
+    }
+    return undefined;
+};
+
+interface Grouping {
+    readonly name: string;
+    readonly property: string;
+    readonly groupBy: AggregationGroupByV2;
+    /** Group value from Foundry to the key's value. */
+    readonly decode: (raw: unknown) => unknown;
+}
+interface Metric {
+    readonly name: string;
+    readonly aggregation: AggregationV2;
+    /** Rows this metric reads beyond the subset's filter. */
+    readonly filter?: Filter;
+    readonly decode: (raw: unknown) => unknown;
+    readonly empty: unknown;
+}
+
+export interface FoundryAggregateOptions {
+    readonly client: OntologyClient;
+    readonly ir: OntologyIR;
+    readonly definition: ObjectTypeDef;
+    readonly decodeValue: (type: TypeDef, value: unknown) => unknown;
+    readonly signal?: AbortSignal;
+}
+
+/**
+ * Answer an aggregate subset with Foundry's aggregate endpoint, or throw
+ * `FoundryAggregateUnsupported`. Each distinct measure filter is one request, joined on the
+ * group keys; the unfiltered request lists the groups.
+ */
+export async function aggregateFoundryObjects(
+    options: FoundryAggregateOptions,
+    subset: AggregateSubset
+): Promise<AggregateSnapshot> {
+    const { ir, definition } = options;
+    const exact = subset.accuracy === "exact";
+    const local = (e: Expression) => rebindFilter(e, rowBinding, subset.from.binding);
+    const where = subset.where && local(subset.where);
+    const arrays = arrayProperties(ir, definition);
+    const nullFree = nullFreeProperties(ir, definition);
+    const translate = (filter: Filter | undefined) =>
+        exactSubsetFilter(filter, arrays, nullFree) ??
+        unsupported("Foundry cannot filter these rows exactly for an aggregate.");
+    const base = translate(where).query;
+    const typeOf = (property: string) =>
+        definition.properties.find((p) => p.name === property)?.type ??
+        unsupported(`Unknown property ${property}.`);
+    const kindOf = (property: string) => {
+        const resolved = resolveType(ir, typeOf(property));
+        return (resolved.kind === "optional" ? resolveType(ir, resolved.value.type) : resolved).kind;
+    };
+    const decodeAs = (property: string) => (raw: unknown) => {
+        if (raw == null) return undefined;
+        const kind = kindOf(property);
+        if (kind === "timestamp" && typeof raw === "number")
+            return Temporal.Instant.fromEpochMilliseconds(raw);
+        return options.decodeValue(typeOf(property), raw);
+    };
+
+    const groupings: Grouping[] = subset.keys.map((key) => {
+        const e = local(key.expression);
+        if (e.kind !== "timeBucket") {
+            const property = propertyOf(e, "groups");
+            return {
+                name: key.name,
+                property,
+                groupBy: {
+                    type: "exact",
+                    field: property,
+                    maxGroupCount: MAX_GROUPS,
+                    includeNullValues: true,
+                },
+                decode: decodeAs(property),
+            };
+        }
+        const property = propertyOf(e.value.expression, "time buckets");
+        const kind = kindOf(property);
+        if (kind !== "timestamp" && kind !== "date")
+            unsupported("Time buckets need a timestamp or date property.");
+        const step = e.value.step ?? 1;
+        const zone = literal(e.value.timeZone) ?? "UTC";
+        const timeZone =
+            typeof zone === "string" ? zone : unsupported("A bucket time zone must be a literal.");
+        const bucket = (value: unknown) =>
+            timeBucketValue(value, { unit: e.value.unit, step, timeZone, origin: literal(e.value.origin) });
+        const fixedUnit = fixedUnits[e.value.unit];
+        if (fixedUnit) {
+            const size = fixedMilliseconds[e.value.unit]! * step;
+            const origin = epochMs(literal(e.value.origin) ?? 0) ?? 0;
+            // Foundry's fixed intervals start at the Unix epoch.
+            if (origin % size !== 0) unsupported("Foundry buckets fixed intervals from the Unix epoch only.");
+            return {
+                name: key.name,
+                property,
+                groupBy: { type: "duration", field: property, unit: fixedUnit, value: step },
+                decode: (raw) => (raw == null ? undefined : bucket(decodeAs(property)(raw))),
+            };
+        }
+        // Foundry's calendar intervals are UTC days, Monday weeks, months and years, one at a time.
+        if ((timeZone === "UTC" || kind === "date") && step === 1)
+            return {
+                name: key.name,
+                property,
+                groupBy: { type: "duration", field: property, unit: calendarUnits[e.value.unit]!, value: 1 },
+                decode: (raw) => (raw == null ? undefined : bucket(decodeAs(property)(raw))),
+            };
+        // Other calendars become one range per bucket, over the window the filter bounds.
+        const { from, to } = bounds(where, property);
+        if (from == null || to == null)
+            unsupported("Local calendar buckets need the query to bound their property on both sides.");
+        const advance = (start: unknown) =>
+            bucket(
+                kind === "date"
+                    ? Temporal.PlainDate.from(String(start as string)).add({ [`${e.value.unit}s`]: step })
+                    : Temporal.Instant.from(String(start as string))
+                          .toZonedDateTimeISO(timeZone)
+                          .add({ [`${e.value.unit}s`]: step })
+                          .toInstant()
+            );
+        const ranges: { start: unknown; end: unknown }[] = [];
+        const last = epochMs(to)!;
+        for (let start = bucket(from); epochMs(start)! < last; start = advance(start)) {
+            if (ranges.length >= MAX_RANGES)
+                unsupported("Too many calendar buckets for one Foundry request.");
+            ranges.push({ start, end: advance(start) });
+        }
+        const encode = (value: unknown) => String(value as string);
+        return {
+            name: key.name,
+            property,
+            groupBy: {
+                type: "ranges",
+                field: property,
+                ranges: ranges.map((range) => ({
+                    startValue: encode(range.start),
+                    endValue: encode(range.end),
+                })),
+            },
+            decode: (raw) => {
+                const startValue =
+                    typeof raw === "object" && raw !== null && "startValue" in raw ? raw.startValue : raw;
+                const at = epochMs(startValue);
+                return at === undefined
+                    ? undefined
+                    : ranges.find((range) => epochMs(range.start) === at)?.start;
+            },
+        };
+    });
+    if (new Set(groupings.map((g) => g.property)).size < groupings.length)
+        unsupported("Foundry groups by each property once per request.");
+
+    const metrics: Metric[] = subset.measures.map((measure) => {
+        const e = local(measure.expression);
+        const number = (raw: unknown) => (raw == null ? undefined : Number(raw));
+        switch (e.kind) {
+            case "count": {
+                if (e.value.distinct) {
+                    const property = propertyOf(e.value.expression, "distinct counts");
+                    return {
+                        name: measure.name,
+                        aggregation: { type: "exactDistinct", field: property, name: measure.name },
+                        filter: e.value.where,
+                        decode: number,
+                        empty: 0,
+                    };
+                }
+                // COUNT(expression) counts the rows where it is present.
+                const present = e.value.expression
+                    ? not(eq(storageField(propertyOf(e.value.expression, "counts")), undefined))
+                    : undefined;
+                const filter =
+                    present && e.value.where ? and(e.value.where, present) : (present ?? e.value.where);
+                return {
+                    name: measure.name,
+                    aggregation: { type: "count", name: measure.name },
+                    filter,
+                    decode: number,
+                    empty: 0,
+                };
+            }
+            case "sum":
+            case "avg":
+            case "min":
+            case "max": {
+                const property = propertyOf(e.value.expression, e.kind);
+                return {
+                    name: measure.name,
+                    aggregation: { type: e.kind, field: property, name: measure.name },
+                    filter: e.value.where,
+                    decode: e.kind === "min" || e.kind === "max" ? decodeAs(property) : number,
+                    empty: undefined,
+                };
+            }
+            case "percentile": {
+                if (exact) unsupported("Foundry computes percentiles only approximately.");
+                const property = propertyOf(e.value.expression, "percentiles");
+                return {
+                    name: measure.name,
+                    aggregation: {
+                        type: "approximatePercentile",
+                        field: property,
+                        name: measure.name,
+                        approximatePercentile: e.value.fraction * 100,
+                    },
+                    filter: e.value.where,
+                    decode: number,
+                    empty: undefined,
+                };
+            }
+            default:
+                return unsupported(`Unsupported aggregate ${e.kind}.`);
+        }
+    });
+
+    // One request per distinct filter; the unfiltered one always runs, to list every group.
+    const requests = new Map<string, { filter?: SearchJsonQueryV2; metrics: Metric[] }>([
+        ["", { metrics: [] }],
+    ]);
+    for (const metric of metrics) {
+        const id = metric.filter ? JSON.stringify(metric.filter) : "";
+        const request = requests.get(id) ?? { filter: translate(metric.filter).query, metrics: [] };
+        request.metrics.push(metric);
+        requests.set(id, request);
+    }
+    const groupsMetric = "__groups";
+    const run = async (request: { filter?: SearchJsonQueryV2; metrics: Metric[] }, primary: boolean) => {
+        const filters = [base, request.filter].filter((q): q is SearchJsonQueryV2 => q !== undefined);
+        const aggregation = [
+            ...request.metrics.map((m) => m.aggregation),
+            ...(primary ? [{ type: "count", name: groupsMetric } as const] : []),
+        ];
+        const body = (aggregations: AggregationV2[]): AggregateObjectsRequestV2 => ({
+            aggregation: aggregations,
+            ...(filters.length
+                ? { where: filters.length === 1 ? filters[0] : { type: "and", value: filters } }
+                : {}),
+            groupBy: groupings.map((g) => g.groupBy),
+            accuracy: exact ? "REQUIRE_ACCURATE" : "ALLOW_APPROXIMATE",
+        });
+        const send = (aggregations: AggregationV2[]) =>
+            OntologyObjectsV2.aggregate(
+                options.signal
+                    ? {
+                          ...options.client,
+                          fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+                              options.client.fetch(input, { ...init, signal: options.signal }),
+                      }
+                    : options.client,
+                options.client.ontologyRid,
+                definition.name,
+                body(aggregations)
+            );
+        try {
+            return { response: await send(aggregation), estimatedDistinct: false };
+        } catch (cause) {
+            // Some Foundry stores reject exact distinct counts; estimate them when allowed.
+            const distinct = aggregation.some((a) => a.type === "exactDistinct");
+            if (exact || !distinct || foundryErrorName(cause) === undefined) throw cause;
+            const estimated = aggregation.map((a) =>
+                a.type === "exactDistinct" ? ({ ...a, type: "approximateDistinct" } as AggregationV2) : a
+            );
+            return { response: await send(estimated), estimatedDistinct: true };
+        }
+    };
+    const entries = [...requests.values()];
+    const responses = await Promise.all(entries.map((request, i) => run(request, i === 0)));
+
+    const keyOf = (group: Record<string, unknown>) =>
+        JSON.stringify(groupings.map((g) => scalarKey(g.decode(group[g.property]))));
+    const rows = new Map<string, Record<string, unknown>>();
+    for (const item of responses[0]!.response.data) {
+        // Foundry's interval groupings include empty buckets; a group exists only if rows do.
+        if (Number(item.metrics.find((m) => m.name === groupsMetric)?.value ?? 1) === 0) continue;
+        const row: Record<string, unknown> = {};
+        for (const g of groupings) row[g.name] = g.decode(item.group[g.property]);
+        for (const metric of metrics) row[metric.name] = metric.empty;
+        rows.set(keyOf(item.group), row);
+    }
+    entries.forEach((request, i) => {
+        for (const item of responses[i]!.response.data) {
+            const row = rows.get(keyOf(item.group));
+            if (!row) continue;
+            for (const metric of request.metrics) {
+                const value = item.metrics.find((m) => m.name === metric.name)?.value;
+                row[metric.name] = value == null ? metric.empty : metric.decode(value);
+            }
+        }
+    });
+    // Without keys there is exactly one group, even when Foundry reports none.
+    if (!groupings.length && !rows.size)
+        rows.set("[]", Object.fromEntries(metrics.map((m) => [m.name, m.empty])));
+    const approximate = responses.some(
+        ({ response, estimatedDistinct }) =>
+            estimatedDistinct || (response as AggregateObjectsResponseV2).accuracy === "APPROXIMATE"
+    );
+    const truncated = responses.some(({ response }) => (response.excludedItems ?? 0) > 0);
+    return { rows: [...rows.values()], approximate, truncated };
+}

@@ -5,6 +5,7 @@ import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { fieldValues } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
+import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryAggregate.js";
 import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjects } from "./foundryObjectSearch.js";
 import { loadWindow, planWindow } from "./orderedWindow.js";
@@ -22,8 +23,8 @@ import type {
     SubsetWatchEvent,
 } from "@party-stack/ontology-backend";
 import type { BackendSnapshot } from "@party-stack/ontology-backend";
-import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
+import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query";
 import type { Query } from "@party-stack/ontology-storage";
 
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);
@@ -238,6 +239,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     attachments?: OntologyBackendService["attachments"];
     encrypted?: OntologyBackendService["encrypted"];
     decodeObject: (objectType: string, value: Record<string, unknown>) => Record<string, unknown>;
+    /** Decodes one Foundry property value, for aggregate group keys and MIN/MAX results. */
+    decodeValue?: (type: TypeDef, value: unknown) => unknown;
 }) {
     const watcher =
         options.watch === false
@@ -265,6 +268,40 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                   ),
         attachments: options.attachments,
         encrypted: options.encrypted,
+        aggregateSubset: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
+            const name = subset.from.source.objectType;
+            yield* Effect.annotateCurrentSpan("objectType", name);
+            const definition = options.ir.objectTypes.find((type) => type.name === name);
+            if (!definition || name === options.users?.objectType)
+                return yield* new BackendError({
+                    operation: "foundry.aggregateSubset",
+                    kind: "NotImplemented",
+                    message: "This object type cannot be aggregated in Foundry.",
+                    retryable: false,
+                });
+            return yield* Effect.tryPromise({
+                try: (signal) =>
+                    aggregateFoundryObjects(
+                        {
+                            client: options.client,
+                            ir: options.ir,
+                            definition,
+                            decodeValue: options.decodeValue ?? ((_type, value) => value),
+                            signal,
+                        },
+                        subset
+                    ),
+                catch: (cause) =>
+                    cause instanceof FoundryAggregateUnsupported
+                        ? new BackendError({
+                              operation: "foundry.aggregateSubset",
+                              kind: "NotImplemented",
+                              message: cause.message,
+                              retryable: false,
+                          })
+                        : classifyFoundryFailure("foundry.aggregateSubset", cause),
+            });
+        }),
         loadSubset: Effect.fn("Foundry.loadSubset")(function* (request: ObjectSubset) {
             const subset = yield* compileObjectSubset(options.ir, request, options.context);
             yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
