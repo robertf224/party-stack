@@ -23,7 +23,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
 const definition = (itemExtra: OntologyIR["objectTypes"][number]["properties"] = []): OntologyIR => ({
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [type("Item", itemExtra), type("Other")],
 });
@@ -54,7 +54,7 @@ test("after its parent reopens under a new definition, a child receives only the
                                 sourceId: "upstream",
                                 supportsIdempotency: false,
                                 applyAction: () => Effect.die("Unexpected action"),
-                                queryFunction: () => Effect.void,
+                                executeFunction: () => Effect.void,
                                 loadSubset: (request) =>
                                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                         complete: true,

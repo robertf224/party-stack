@@ -71,7 +71,7 @@ const ir: OntologyIR = {
             ],
         },
     ],
-    queryFunctionTypes: [
+    functionTypes: [
         {
             name: "publicSearch",
             displayName: "Public search",
@@ -464,7 +464,7 @@ describe("secured ontology projection", () => {
             allowedObjectTypeProperties: {
                 Note: ["id", "title", "ownerEmail"],
             },
-            visibleQueryFunctionTypes: ["publicSearch"],
+            visibleFunctionTypes: ["publicSearch"],
         });
 
         expect(projected.objectTypes.map((objectType) => objectType.name)).toEqual(["Note"]);
@@ -474,7 +474,7 @@ describe("secured ontology projection", () => {
             "ownerEmail",
         ]);
         expect(projected.linkTypes).toEqual([]);
-        expect(projected.queryFunctionTypes.map((query) => query.name)).toEqual(["publicSearch"]);
+        expect(projected.functionTypes.map((query) => query.name)).toEqual(["publicSearch"]);
         expect(projected.types.map((type) => type.name)).toEqual([]);
     });
 
@@ -485,7 +485,7 @@ describe("secured ontology projection", () => {
             filterSchemaByAuthorization: true,
             allowedObjectTypeProperties: {},
             visibleActionTypes: ["createNote"],
-            visibleQueryFunctionTypes: [],
+            visibleFunctionTypes: [],
         });
 
         expect(projected.objectTypes).toEqual([]);

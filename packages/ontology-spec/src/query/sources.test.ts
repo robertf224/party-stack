@@ -21,7 +21,7 @@ import type { OntologyIR, QueryDocument, QuerySource } from "../ir/generated/typ
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: ["Project", "Issue"].map((name) => ({
         name,
         displayName: name,

@@ -18,7 +18,7 @@ const ir: OntologyIR = {
     types: [],
     actionTypes: [{ name: "seed", displayName: "Seed", parameters: [], logic: [] }],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Note",
@@ -32,7 +32,7 @@ const ir: OntologyIR = {
         },
     ],
 };
-type Definition = { objectTypes: { Note: { id: string } }; actionTypes: {}; queryFunctionTypes: {} };
+type Definition = { objectTypes: { Note: { id: string } }; actionTypes: {}; functionTypes: {} };
 const backendScope = Effect.runSync(Scope.make());
 const backend = await Effect.runPromise(
     makeOwnedBackend({

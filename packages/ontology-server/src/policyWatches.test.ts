@@ -13,7 +13,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     context: {
         type: o.struct({ fields: [{ name: "userId", displayName: "User", type: o.string({}) }] }),
         partition: [["userId"]],
@@ -421,7 +421,7 @@ test("a projected watch validates its initial read only after every policy depen
                     sourceId: owned.sourceId,
                     supportsIdempotency: false,
                     applyAction: owned.applyAction,
-                    queryFunction: owned.queryFunction,
+                    executeFunction: owned.executeFunction,
                     loadSubset: (subset) =>
                         Effect.gen(function* () {
                             expect([...ready].sort()).toEqual(["Form", "Project"]);
@@ -490,7 +490,7 @@ test.each(["dependency", "preflight"] as const)(
                         sourceId: owned.sourceId,
                         supportsIdempotency: false,
                         applyAction: owned.applyAction,
-                        queryFunction: owned.queryFunction,
+                        executeFunction: owned.executeFunction,
                         loadSubset: (subset) =>
                             Effect.gen(function* () {
                                 preflightReads++;

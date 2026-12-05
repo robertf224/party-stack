@@ -48,7 +48,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [object],
 };
 interface Value {

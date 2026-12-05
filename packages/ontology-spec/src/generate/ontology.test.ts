@@ -16,7 +16,7 @@ describe("generateOntology", () => {
                     cardinality: "one",
                 },
             ],
-            queryFunctionTypes: [],
+            functionTypes: [],
             objectTypes: [
                 {
                     id: "provider-object-type",
@@ -90,7 +90,7 @@ describe("generateOntology", () => {
                     logic: [],
                 },
             ],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const output = generateOntology(ontology);
@@ -117,7 +117,7 @@ describe("generateOntology", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
             context: {
                 type: o.struct({
                     fields: [
@@ -189,7 +189,7 @@ describe("generateOntology", () => {
                     logic: [],
                 },
             ],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const output = generateOntology(ontology);

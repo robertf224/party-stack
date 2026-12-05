@@ -17,7 +17,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -52,7 +52,7 @@ it.live("windows of one filter and order due together make one fetch, the widest
                     sourceId: "upstream",
                     supportsIdempotency: false,
                     applyAction: () => Effect.die("Unexpected action"),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                     loadSubset: (request) =>
                         Effect.map(compileObjectSubset(ir, request), (subset) => {
                             requests.push(subset.query?.limit);

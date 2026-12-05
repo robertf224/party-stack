@@ -10,7 +10,7 @@ import type { Expression, OntologyIR, QueryDocument } from "../ir/generated/type
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Issue",

@@ -26,7 +26,7 @@ const v1: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [item()],
 };
 const v2: OntologyIR = {
@@ -96,7 +96,7 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                             name: "items",
                                             sourceId: "items",
                                             supportsIdempotency: true,
-                                            queryFunction: () => Effect.void,
+                                            executeFunction: () => Effect.void,
                                             loadSubset: (request) =>
                                                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                                     complete: true,

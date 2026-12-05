@@ -86,7 +86,7 @@ and its own R2 key prefix.
 
 Options may also be an Effect resolved during Alchemy initialization, for example to
 read `Config.Redacted` and construct the authorization function. `context`, `mutators`
-and `queryFunctions` pass through to the shared backend. Optional `gc` settings are
+and `functions` pass through to the shared backend. Optional `gc` settings are
 `intervalMs`, `orphanGraceMs` and `limit`; `gc: false` disables collection/scheduling.
 Supply `encryptionKeyring` to override the default key service. The generated 256-bit
 key is retained in Alchemy deployment state and Cloudflare Secrets Store; protect both.

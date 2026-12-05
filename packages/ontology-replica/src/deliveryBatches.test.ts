@@ -8,7 +8,7 @@ import { makeReplica } from "./testing.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Row",

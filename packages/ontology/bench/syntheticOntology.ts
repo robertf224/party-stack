@@ -6,7 +6,7 @@
  * At scale 1: 1,200 object types whose property counts have a long tail (a typical type has a
  * dozen or so, the largest a few hundred), a few thousand link types around a few hub types,
  * 1,900 action types whose parameter counts have a long tail (a few typically, the largest a few
- * hundred), a few hundred query functions and a few value types.
+ * hundred), a few hundred functions and a few value types.
  */
 import { o } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -30,7 +30,7 @@ export const FULL = {
     objectTypes: 1200,
     linkTypes: 2700,
     actionTypes: 1900,
-    queryFunctionTypes: 250,
+    functionTypes: 250,
     valueTypes: 20,
 };
 
@@ -77,7 +77,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         objectTypes: Math.round(FULL.objectTypes * scale),
         linkTypes: Math.round(FULL.linkTypes * scale),
         actionTypes: Math.round(FULL.actionTypes * scale),
-        queryFunctionTypes: Math.round(FULL.queryFunctionTypes * scale),
+        functionTypes: Math.round(FULL.functionTypes * scale),
         valueTypes: Math.max(1, Math.round(FULL.valueTypes * scale)),
     };
 
@@ -230,8 +230,8 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         };
     });
 
-    const queryFunctionTypes: OntologyIR["queryFunctionTypes"] = Array.from(
-        { length: counts.queryFunctionTypes },
+    const functionTypes: OntologyIR["functionTypes"] = Array.from(
+        { length: counts.functionTypes },
         (_, index) => ({
             name: `query${index}`,
             displayName: `Query ${index}`,
@@ -252,7 +252,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         objectTypes,
         linkTypes,
         actionTypes,
-        queryFunctionTypes,
+        functionTypes,
     };
 }
 
@@ -283,7 +283,7 @@ export function describeOntology(ir: OntologyIR) {
             ir.actionTypes.reduce((sum, action) => sum + (action.logic?.length ?? 0), 0) /
             ir.actionTypes.length
         ).toFixed(2),
-        queryFunctionTypes: stats(ir.queryFunctionTypes.map((query) => query.parameters.length)),
+        functionTypes: stats(ir.functionTypes.map((query) => query.parameters.length)),
         valueTypes: ir.types.length,
     };
 }

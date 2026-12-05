@@ -34,7 +34,7 @@ const holdDemand = Effect.fnUntraced(function* (stream: Stream.Stream<void, Back
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Counter",
@@ -848,7 +848,7 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                 const { source: parentSource } = yield* openParent(owned);
                 const backend = {
                     ...owned,
-                    queryFunction: (_name: string, parameters: Record<string, unknown>) =>
+                    executeFunction: (_name: string, parameters: Record<string, unknown>) =>
                         Effect.succeed(parameters),
                     validateAction: (
                         _name: string,
@@ -920,7 +920,7 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                     failure: { kind: "NotImplemented" },
                 });
                 const date = Temporal.PlainDate.from("2026-10-20");
-                expect(yield* client.operations.queryFunction("echo", { date })).toEqual({ date });
+                expect(yield* client.operations.executeFunction("echo", { date })).toEqual({ date });
                 expect(yield* client.operations.validate("action", {})).toEqual({
                     certain: true,
                     value: { kind: "ok", value: undefined },
@@ -1037,7 +1037,7 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                 );
                 expect(operations).toEqual(
                     expect.arrayContaining([
-                        "QueryFunction",
+                        "ExecuteFunction",
                         "ValidateAction",
                         "CreateAttachment",
                         "ReadAttachment",

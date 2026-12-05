@@ -12,7 +12,7 @@ import { executeTransactionMutator, withTransactionCollections } from "./transac
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: ["Counter", "Audit"].map((name) => ({
         name,
         displayName: name,
@@ -110,7 +110,7 @@ test("action null clears optional properties while omitted inputs preserve exist
     const nullableIR: OntologyIR = {
         types: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         objectTypes: [
             {
                 name: "Note",

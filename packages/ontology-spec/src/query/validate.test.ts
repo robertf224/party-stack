@@ -31,7 +31,7 @@ const property = (name: string, type: import("../ir/generated/types.js").TypeDef
 const definition = (): OntologyIR => ({
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     context: { type: o.struct({ fields: [property("user"), property("tenant")] }) },
     objectTypes: [
         {

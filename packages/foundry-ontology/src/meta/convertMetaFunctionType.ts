@@ -1,6 +1,6 @@
 import type { QueryDataType, QueryParameterV2, QueryTypeV2 } from "@osdk/foundry.ontologies";
-import type { QueryFunctionParameterDef, TypeDef } from "@party-stack/ontology-spec";
-import type { QueryFunctionType as MetaQueryFunctionType } from "@party-stack/ontology-spec/meta";
+import type { FunctionParameterDef, TypeDef } from "@party-stack/ontology-spec";
+import type { FunctionType as MetaFunctionType } from "@party-stack/ontology-spec/meta";
 
 function stringType(): TypeDef {
     return { kind: "string", value: {} };
@@ -112,7 +112,7 @@ function convertQueryDataType(type: QueryDataType): TypeDef {
     }
 }
 
-function convertQueryFunctionParameter(name: string, parameter: QueryParameterV2): QueryFunctionParameterDef {
+function convertFunctionParameter(name: string, parameter: QueryParameterV2): FunctionParameterDef {
     return {
         name,
         displayName: name,
@@ -121,14 +121,14 @@ function convertQueryFunctionParameter(name: string, parameter: QueryParameterV2
     };
 }
 
-export function convertFoundryMetaQueryFunctionType(query: QueryTypeV2): MetaQueryFunctionType {
+export function convertFoundryMetaFunctionType(query: QueryTypeV2): MetaFunctionType {
     return {
         id: query.rid,
         name: query.apiName,
         displayName: query.displayName ?? query.apiName,
         description: query.description,
         parameters: Object.entries(query.parameters).map(([name, parameter]) =>
-            convertQueryFunctionParameter(name, parameter)
+            convertFunctionParameter(name, parameter)
         ),
         returnType: convertQueryDataType(query.output),
     };

@@ -119,17 +119,17 @@ granting those properties to the caller.
 
 The binding removes `createdBy` from the public action parameters and supplies
 the authenticated value. An action without a successful rule is denied.
-Query functions need their own `queryFunctions` rules as well.
+Functions need their own `functions` rules as well.
 
 ### Additional implementation reads
 
-An action or query-function rule can grant its owned implementation extra rows
+An action or function rule can grant its owned implementation extra rows
 and properties for that invocation:
 
 ```ts
-queryFunctions: [
+functions: [
     {
-        queryFunctionType: "quote",
+        functionType: "quote",
         check: q.eq(q.context("role"), q.literal("buyer")),
         additionalObjects: {
             select: [

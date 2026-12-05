@@ -14,7 +14,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -55,7 +55,7 @@ it.effect("opening a replica drops persisted filters in the old predicate format
                 sourceId: namespace,
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 watchSubset: () => Effect.succeed(Stream.never),
                 loadSubset: (request) =>
                     Effect.gen(function* () {

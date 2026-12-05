@@ -328,7 +328,7 @@ export interface OntologyBackendService {
         options?: { readonly knownParameters?: readonly string[] }
     ) => Effect.Effect<import("./errors.js").ValidationReport, BackendError>;
     readonly applyAction: (invocation: ActionRequest) => Effect.Effect<ActionReceipt, BackendError>;
-    readonly queryFunction: (
+    readonly executeFunction: (
         name: string,
         parameters: Record<string, unknown>
     ) => Effect.Effect<unknown, BackendError>;

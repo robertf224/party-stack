@@ -27,7 +27,7 @@ const ir: OntologyIR = {
             logic: [],
         },
     ],
-    queryFunctionTypes: [],
+    functionTypes: [],
 };
 
 describe("uploadAllowanceMs", () => {

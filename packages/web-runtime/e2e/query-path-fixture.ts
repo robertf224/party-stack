@@ -13,7 +13,7 @@ export const properties = ["id", "title", "bodyMarkdown", "notebookId", "updated
 export const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Note",

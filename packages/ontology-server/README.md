@@ -188,7 +188,7 @@ Mount the endpoint so it accepts the trailing slash appended by Effect's HTTP
 client (`/rpc/` as well as `/rpc`). These typed RPC calls do not open a replication client session. Describe advertises
 whether incremental `PullChanges` and change hints are available; ordinary requests
 need no session acknowledgment/bookkeeping. The same transport supports full/draft
-validation, query functions and explicit attachment/decrypt operations.
+validation, functions and explicit attachment/decrypt operations.
 
 `makeOntologyServer` automatically installs finite hierarchical Query execution
 when an ontology definition is available (inferred for owned, cached-proxy and
@@ -224,7 +224,7 @@ report reconnect gaps/stream health. Neither currently exposes a resumable nativ
 Supply `authenticate(request)` to resolve the IR context on each HTTP request.
 The backend and HTTP owner are acquired once; request scopes own policy bindings,
 active requests and streamed responses. `ir.policy` remains the domain permission
-contract for objects, properties, actions and query functions.
+contract for objects, properties, actions and functions.
 
 ```ts
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -518,7 +518,7 @@ There is no separate RemoteOntologyError envelope or legacy JSON parser.
 
 ## Live view helpers
 
-Connections additionally expose `.operations`: query functions, full/draft action
+Connections additionally expose `.operations`: functions, full/draft action
 validation, attachment creation/metadata/bytes, owner outbox controls and trace
 subscriptions. Supplying a native `replica` enables its local operations; data/action
 capabilities come from `backend`. They use named, schema-validated RPCs and mandatory per-call

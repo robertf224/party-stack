@@ -19,7 +19,7 @@ export function useReplicaStatus(diagnostics?: Diagnostics) {
         noSnapshot
     ) as ReturnType<Diagnostics["replica"]["getSnapshot"]>;
 }
-export type Usage = Awaited<ReturnType<LiveOntology["system"]["queryFunctions"]["replicaUsage"]>>;
+export type Usage = Awaited<ReturnType<LiveOntology["system"]["functions"]["replicaUsage"]>>;
 /**
  * What a replica stores and has room for. `measure` runs when `source` changes and again on
  * `refresh`, never continuously: measuring reads sizes from storage.

@@ -48,7 +48,7 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
-export type LiveOntologyQueryFunction<
+export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
 > = (parameters: Parameters) => Promise<Return>;
@@ -69,13 +69,12 @@ export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTy
     >;
 };
 
-export type LiveOntologyQueryFunctions<QueryFunctionTypes extends OntologyDefinition["queryFunctionTypes"]> =
-    {
-        [QueryFunctionTypeName in keyof QueryFunctionTypes]: LiveOntologyQueryFunction<
-            QueryFunctionTypes[QueryFunctionTypeName]["parameters"],
-            QueryFunctionTypes[QueryFunctionTypeName]["returnType"]
-        >;
-    };
+export type LiveOntologyFunctions<FunctionTypes extends OntologyDefinition["functionTypes"]> = {
+    [FunctionTypeName in keyof FunctionTypes]: LiveOntologyFunction<
+        FunctionTypes[FunctionTypeName]["parameters"],
+        FunctionTypes[FunctionTypeName]["returnType"]
+    >;
+};
 
 export interface OntologyDiagnostics {
     readonly label?: string;
@@ -128,7 +127,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
-    queryFunctions: LiveOntologyQueryFunctions<Ontology["queryFunctionTypes"]>;
+    functions: LiveOntologyFunctions<Ontology["functionTypes"]>;
     attachments: LiveOntologyAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
      * A provider that only decrypts the property's current value may return a newer value than this

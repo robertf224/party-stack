@@ -17,7 +17,7 @@ const objectType = (name: string) => ({
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [objectType("Item"), objectType("Tag")],
 };
@@ -45,7 +45,7 @@ const fixture = Effect.fnUntraced(function* (options: { hold?: boolean }) {
             sourceId: "fixture",
             supportsIdempotency: false,
             refresh: () => ({ pollIntervalMs: false }),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             applyAction: (request) =>
                 Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
             loadSubset: (request) =>

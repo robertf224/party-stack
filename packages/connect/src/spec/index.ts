@@ -484,7 +484,7 @@ export const connectOntology = defineOntology({
             ],
         },
     ],
-    queryFunctionTypes: [],
+    functionTypes: [],
 });
 export type ConnectOntology = Infer<typeof connectOntology>;
 export type ServiceInstanceRecord = ConnectOntology["objectTypes"]["ServiceInstance"];

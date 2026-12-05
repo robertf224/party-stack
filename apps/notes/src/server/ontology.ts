@@ -36,7 +36,7 @@ const open = Effect.gen(function* () {
         tables: runtime.tables,
         blobs,
         encryptionKeyring: runtime.encryptionKeyring,
-        queryFunctions: {
+        functions: {
             sealSecret: (_tx, parameters) =>
                 values
                     .encrypt(Schema.String, parameters.value as string)

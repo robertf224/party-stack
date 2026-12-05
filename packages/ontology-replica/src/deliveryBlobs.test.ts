@@ -14,7 +14,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Document",
@@ -62,7 +62,7 @@ const fixture = Effect.fnUntraced(function* () {
             name: "empty",
             sourceId: "empty",
             supportsIdempotency: false,
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             loadSubset: () => Effect.succeed({ rows: [], complete: true }),
             applyAction: () => Effect.die("No action is expected."),
         }),

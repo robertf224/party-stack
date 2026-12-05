@@ -84,13 +84,13 @@ Effect.runFork(
                                 "The read baseline cannot submit writes; use the real source Accept capability.",
                         })
                     ),
-                queryFunction: () =>
+                executeFunction: () =>
                     Effect.fail(
                         new BackendError({
                             operation: "benchmark",
                             kind: "NotImplemented",
                             retryable: false,
-                            message: "No benchmark query function.",
+                            message: "No benchmark function.",
                         })
                     ),
             });

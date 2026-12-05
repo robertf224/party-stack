@@ -9,7 +9,7 @@ describe("generateTypes", () => {
         const ir: OntologyIR = {
             objectTypes: [],
             linkTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
             types: [
                 {
                     name: "Bundle",
@@ -220,7 +220,7 @@ describe("generateTypes", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const output = generateTypes(ontology, { outputTypeName: "TestOntology" });
@@ -275,7 +275,7 @@ describe("generateTypes", () => {
                     logic: [],
                 },
             ],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const output = generateTypes(ontology, { outputTypeName: "TestOntology" });
@@ -315,7 +315,7 @@ describe("generateTypes", () => {
                     logic: [],
                 },
             ],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const output = generateTypes(ontology, { outputTypeName: "TestOntology" });
@@ -345,7 +345,7 @@ describe("generateTypes", () => {
                     logic: [],
                 },
             ],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const output = generateTypes(ontology, { outputTypeName: "TestOntology" });
@@ -354,13 +354,13 @@ describe("generateTypes", () => {
         expect(output).toContain('"create-task": {');
     });
 
-    it("generates query function type parameter and return types", () => {
+    it("generates function type parameter and return types", () => {
         const ontology: OntologyIR = {
             types: [],
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [
+            functionTypes: [
                 {
                     name: "searchPosts",
                     displayName: "Search Posts",
@@ -383,7 +383,7 @@ describe("generateTypes", () => {
         expect(output).toContain("query: string;");
         expect(output).toContain("limit?: v.integer | undefined;");
         expect(output).toContain("export type SearchPostsReturn = Array<string>;");
-        expect(output).toContain("queryFunctionTypes: {");
+        expect(output).toContain("functionTypes: {");
         expect(output).toContain("searchPosts: {");
         expect(output).toContain("parameters: SearchPostsParameters;");
         expect(output).toContain("returnType: SearchPostsReturn;");

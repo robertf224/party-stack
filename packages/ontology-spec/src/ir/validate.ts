@@ -13,7 +13,7 @@ import type {
     OntologyIR,
     PropertyAssignment,
     PropertyDef,
-    QueryFunctionTypeDef,
+    FunctionTypeDef,
     TypeDef,
     InputReferenceExpression,
 } from "./generated/types.js";
@@ -638,8 +638,8 @@ function validateAction(
     return errors;
 }
 
-function validateQueryFunctionType(
-    queryFunctionType: QueryFunctionTypeDef,
+function validateFunctionType(
+    functionType: FunctionTypeDef,
     path: (string | number)[],
     valueTypeNames: Set<string>,
     objectTypeNames: Set<string>
@@ -647,13 +647,13 @@ function validateQueryFunctionType(
     const errors: ValidationIssue[] = [];
     const seenParameters = new Set<string>();
 
-    for (let index = 0; index < queryFunctionType.parameters.length; index++) {
-        const parameter = queryFunctionType.parameters[index]!;
+    for (let index = 0; index < functionType.parameters.length; index++) {
+        const parameter = functionType.parameters[index]!;
         const parameterPath = [...path, "parameters", index];
 
         if (seenParameters.has(parameter.name)) {
             errors.push({
-                message: `Duplicate query function parameter name: "${parameter.name}".`,
+                message: `Duplicate function parameter name: "${parameter.name}".`,
                 path: [...parameterPath, "name"],
             });
         }
@@ -665,12 +665,7 @@ function validateQueryFunctionType(
     }
 
     errors.push(
-        ...validateTypeDef(
-            queryFunctionType.returnType,
-            [...path, "returnType"],
-            valueTypeNames,
-            objectTypeNames
-        )
+        ...validateTypeDef(functionType.returnType, [...path, "returnType"], valueTypeNames, objectTypeNames)
     );
 
     return errors;
@@ -726,7 +721,7 @@ export function validate(ontology: OntologyIR): ValidationResult {
             objectTypes: [...objectTypes.values()],
             linkTypes: [...ontology.linkTypes],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
             context: ontology.context?.type ? { type: ontology.context.type } : undefined,
         },
     };
@@ -846,27 +841,20 @@ export function validate(ontology: OntologyIR): ValidationResult {
         errors.push(...validateAction(action, actionPath, actionScope));
     }
 
-    const queryFunctionTypeNames = new Set<string>();
-    for (let i = 0; i < ontology.queryFunctionTypes.length; i++) {
-        const queryFunctionType = ontology.queryFunctionTypes[i]!;
-        const queryFunctionTypePath = ["queryFunctionTypes", i] as (string | number)[];
+    const functionTypeNames = new Set<string>();
+    for (let i = 0; i < ontology.functionTypes.length; i++) {
+        const functionType = ontology.functionTypes[i]!;
+        const functionTypePath = ["functionTypes", i] as (string | number)[];
 
-        if (queryFunctionTypeNames.has(queryFunctionType.name)) {
+        if (functionTypeNames.has(functionType.name)) {
             errors.push({
-                message: `Duplicate query function type name: "${queryFunctionType.name}".`,
-                path: [...queryFunctionTypePath, "name"],
+                message: `Duplicate function type name: "${functionType.name}".`,
+                path: [...functionTypePath, "name"],
             });
         }
-        queryFunctionTypeNames.add(queryFunctionType.name);
+        functionTypeNames.add(functionType.name);
 
-        errors.push(
-            ...validateQueryFunctionType(
-                queryFunctionType,
-                queryFunctionTypePath,
-                valueTypeNames,
-                objectTypeNames
-            )
-        );
+        errors.push(...validateFunctionType(functionType, functionTypePath, valueTypeNames, objectTypeNames));
     }
 
     errors.push(...validatePolicy(ontology));

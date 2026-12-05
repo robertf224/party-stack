@@ -19,7 +19,7 @@ Client predictions and client-side validation are conveniences, not permission c
 | Objects and queries          | Applies `policy.objects` to rows and properties before client filtering, sorting, windows and aggregates. Hidden properties cannot be used to probe private values. Relations and nested queries use the same grants.                                                    |
 | Cache hits                   | Applies the caller's policy on the final read path of a cached proxy. Sharing upstream data does not share callers' grants. Local replica partitions separately isolate cached data by the declared context fields.                                                      |
 | Actions                      | Resolves bound parameters, validates parameters/references, and evaluates the action's rule. Native owned execution checks and mutates in the same transaction; a proxy checks before invoking its upstream backend.                                                     |
-| Query functions              | Requires the function's own successful `check`. Owned handlers receive base object grants plus that invocation's `additionalObjects`. Provider execution still uses the provider's own permissions.                                                                      |
+| Functions                    | Requires the function's own successful `check`. Owned handlers receive base object grants plus that invocation's `additionalObjects`. Provider execution still uses the provider's own permissions.                                                                      |
 | Defaults and validation      | Resolves defaults/prefills through authorized reads, omits bound parameters, and projects validation issues onto the public input contract. Final submission checks again.                                                                                               |
 | Attachments and decryption   | Re-reads the authorized source row/property and verifies the requested handle still belongs there. Knowing an attachment ID or ciphertext is not enough. Action uploads still pass through action authorization; standalone staging is not granted by object visibility. |
 | Receipts and returned values | Projects affected-object identifiers as described below. Action/function results follow their declared return contract; arbitrary returned structs are not automatically filtered by `policy.objects`.                                                                   |
@@ -85,7 +85,7 @@ grants never use the identity-only shortcut. It omits private journal cursors. A
 turn an already committed action into a failed submission. Write permission and
 `additionalObjects` alone do not grant permission to disclose those identifiers.
 
-Passing the action or query function's `check` authorizes its declared return value.
+Passing the action or function's `check` authorizes its declared return value.
 `policy.objects` does not filter that value again: a trusted handler may deliberately
 compute a public total from private rows. Define the return schema and construct the
 public value deliberately. There is no separate return-value selection policy yet.

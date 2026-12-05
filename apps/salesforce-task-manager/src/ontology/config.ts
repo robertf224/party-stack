@@ -18,7 +18,7 @@ export default createSalesforceOntologyPullConfig({
     objectTypeNames: SALESFORCE_TASK_MANAGER_OBJECT_TYPES,
     flowActionTypeNames: ["sales_sfa_flows__CreateSalesLead"],
     standardActionTypeNames: ["confirmSalesMeeting"],
-    standardQueryFunctionTypeNames: ["getAvailableMeetingTimes"],
+    standardFunctionTypeNames: ["getAvailableMeetingTimes"],
     crudActionTypes: [
         {
             objectType: "Task",

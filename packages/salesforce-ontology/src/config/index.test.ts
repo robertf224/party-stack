@@ -77,7 +77,7 @@ describe("makeSalesforcePullBackend", () => {
             objectTypeNames: ["Task", "User"],
             flowActionTypeNames: ["Create_Task"],
             standardActionTypeNames: ["confirmSalesMeeting"],
-            standardQueryFunctionTypeNames: ["getAvailableMeetingTimes"],
+            standardFunctionTypeNames: ["getAvailableMeetingTimes"],
             crudActionTypes: [
                 {
                     objectType: "Task",
@@ -99,7 +99,7 @@ describe("makeSalesforcePullBackend", () => {
             "updateTask",
             "deleteTask",
         ]);
-        expect(config.queryFunctionTypeNames).toEqual(["getAvailableMeetingTimes"]);
+        expect(config.functionTypeNames).toEqual(["getAvailableMeetingTimes"]);
     });
 
     it("requires CRUD object types to be pulled", () => {
@@ -170,7 +170,7 @@ describe("makeSalesforcePullBackend", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         const config = createSalesforceOntologyPullConfig({

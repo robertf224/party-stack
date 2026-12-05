@@ -4,14 +4,11 @@ import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
 import { Effect } from "effect";
 import { executeTransactionMutator, withTransactionCollections } from "../runtime/transactions.js";
 import { createReadTx } from "./mutators/createReadTx.js";
-import type { OntologyMutatorRegistry, OntologyQueryFunctionRegistry } from "./mutators/types.js";
+import type { OntologyMutatorRegistry, OntologyFunctionRegistry } from "./mutators/types.js";
 import type { StorageBackendOptions } from "@party-stack/ontology-backend/storage";
-export interface StorageOntologyBackendOptions extends Omit<
-    StorageBackendOptions,
-    "mutators" | "queryFunctions"
-> {
+export interface StorageOntologyBackendOptions extends Omit<StorageBackendOptions, "mutators" | "functions"> {
     readonly mutators?: OntologyMutatorRegistry;
-    readonly queryFunctions?: OntologyQueryFunctionRegistry;
+    readonly functions?: OntologyFunctionRegistry;
 }
 const promise = <A>(body: () => Promise<A>) =>
     Effect.tryPromise({
@@ -20,9 +17,9 @@ const promise = <A>(body: () => Promise<A>) =>
             cause instanceof BackendError
                 ? cause
                 : new BackendError({
-                      operation: "queryFunction",
+                      operation: "executeFunction",
                       kind: "Internal",
-                      message: "Query function failed.",
+                      message: "Function failed.",
                       retryable: false,
                       cause,
                   }),
@@ -53,8 +50,8 @@ export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(func
                         ),
                 ])
         ),
-        queryFunctions: Object.fromEntries(
-            Object.entries(options.queryFunctions ?? {}).map(([name, handler]) => [
+        functions: Object.fromEntries(
+            Object.entries(options.functions ?? {}).map(([name, handler]) => [
                 name,
                 (tx, parameters) =>
                     Effect.flatMap(CurrentExecutionContext, (context) =>

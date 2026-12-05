@@ -29,7 +29,7 @@ const holdDemand = Effect.fnUntraced(function* (stream: Stream.Stream<void, Back
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Counter",

@@ -18,7 +18,7 @@ export interface AlchemyOntologyOptions {
     readonly encryptionKeyring?: EncryptionKeyringService;
     readonly context?: Record<string, unknown>;
     readonly mutators?: StorageBackendOptions["mutators"];
-    readonly queryFunctions?: StorageBackendOptions["queryFunctions"];
+    readonly functions?: StorageBackendOptions["functions"];
 }
 const failure = (cause: unknown) =>
     cause instanceof BackendError

@@ -24,7 +24,7 @@ export function makeSalesforceBackend(options: {
         parameters: Record<string, unknown>,
         client: SalesforceClient
     ) => Promise<Pick<ActionReceipt, "affected" | "affectedComplete">>;
-    readonly runQueryFunction: (
+    readonly runFunction: (
         name: string,
         parameters: Record<string, unknown>,
         client: SalesforceClient
@@ -132,13 +132,13 @@ export function makeSalesforceBackend(options: {
                 ...targets,
             } satisfies ActionReceipt;
         }),
-        queryFunction: Effect.fn("Salesforce.queryFunction")(function* (
+        executeFunction: Effect.fn("Salesforce.executeFunction")(function* (
             name: string,
             parameters: Record<string, unknown>
         ) {
             return yield* Effect.tryPromise({
-                try: (signal) => options.runQueryFunction(name, parameters, clientFor(signal)),
-                catch: (cause) => failure("salesforce.queryFunction", cause),
+                try: (signal) => options.runFunction(name, parameters, clientFor(signal)),
+                catch: (cause) => failure("salesforce.executeFunction", cause),
             });
         }),
         // The client's CDC API cannot yet report stream health/reconnect gaps.

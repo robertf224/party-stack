@@ -23,7 +23,7 @@ const shortestWait = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Counter",

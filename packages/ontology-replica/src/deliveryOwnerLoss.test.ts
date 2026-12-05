@@ -10,7 +10,7 @@ import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Counter",

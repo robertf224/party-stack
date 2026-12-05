@@ -217,7 +217,7 @@ test("only confirmed transaction aborts retry; caught SQL failures still roll ba
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Counter",

@@ -316,22 +316,22 @@ function addOntologyAggregateType(
     });
 
     properties.push({
-        name: "queryFunctionTypes",
+        name: "functionTypes",
         type:
-            ir.queryFunctionTypes.length === 0
+            ir.functionTypes.length === 0
                 ? "Record<never, never>"
                 : Writers.objectType({
-                      properties: ir.queryFunctionTypes.map((queryFunctionType) => ({
-                          name: renderPropertyName(queryFunctionType.name),
+                      properties: ir.functionTypes.map((functionType) => ({
+                          name: renderPropertyName(functionType.name),
                           type: Writers.objectType({
                               properties: [
                                   {
                                       name: "parameters",
-                                      type: `${pascalCase(queryFunctionType.name)}Parameters`,
+                                      type: `${pascalCase(functionType.name)}Parameters`,
                                   },
                                   {
                                       name: "returnType",
-                                      type: `${pascalCase(queryFunctionType.name)}Return`,
+                                      type: `${pascalCase(functionType.name)}Return`,
                                   },
                               ],
                           }),
@@ -421,15 +421,15 @@ function addActionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: 
     }
 }
 
-function addQueryParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: OntologyIR): void {
+function addFunctionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: OntologyIR): void {
     const objectTypes = new Map(ir.objectTypes.map((objectType) => [objectType.name, objectType]));
-    for (const queryFunctionType of ir.queryFunctionTypes) {
+    for (const functionType of ir.functionTypes) {
         sourceFile.addTypeAlias({
-            name: `${pascalCase(queryFunctionType.name)}Parameters`,
+            name: `${pascalCase(functionType.name)}Parameters`,
             isExported: true,
             type: withWriter(
                 Writers.objectType({
-                    properties: queryFunctionType.parameters.map((parameter) => {
+                    properties: functionType.parameters.map((parameter) => {
                         const parameterType = parameter.type;
                         const isOptional = parameterType.kind === "optional";
                         const type = isOptional ? parameterType.value.type : parameterType;
@@ -444,12 +444,12 @@ function addQueryParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: O
             ),
         });
         sourceFile.addTypeAlias({
-            name: `${pascalCase(queryFunctionType.name)}Return`,
+            name: `${pascalCase(functionType.name)}Return`,
             isExported: true,
-            type: generateForTypeDef(queryFunctionType.returnType, { objectTypes }),
+            type: generateForTypeDef(functionType.returnType, { objectTypes }),
             docs: buildJsDocs({
-                description: queryFunctionType.description,
-                deprecated: queryFunctionType.deprecated,
+                description: functionType.description,
+                deprecated: functionType.deprecated,
             }),
         });
     }
@@ -474,7 +474,7 @@ export function generateTypes(ir: OntologyIR, opts: GenerateTypesOpts = {}): str
             });
     addOntologyContextType(aggregateFile, ir, outputTypeName);
     addActionParameterTypes(aggregateFile, ir);
-    addQueryParameterTypes(aggregateFile, ir);
+    addFunctionParameterTypes(aggregateFile, ir);
     addOntologyAggregateType(aggregateFile, ir, outputTypeName);
     return `${typeDefinitions}\n\n${aggregateFile.getFullText().trim()}`.trim();
 }

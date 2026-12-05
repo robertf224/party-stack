@@ -16,7 +16,7 @@ import type { OmittedDefinition, OntologyIR } from "@party-stack/ontology-spec";
 import type {
     ActionType,
     ObjectType,
-    QueryFunctionType,
+    FunctionType,
     TypeDef,
     Ontology as OntologyDescriptor,
 } from "@party-stack/ontology-spec/meta";
@@ -56,10 +56,10 @@ function getActionTypeValueTypes(actionType: ActionType): string[] {
     ];
 }
 
-function getQueryFunctionTypeValueTypes(queryFunctionType: QueryFunctionType): string[] {
+function getFunctionTypeValueTypes(functionType: FunctionType): string[] {
     return [
-        ...queryFunctionType.parameters.flatMap((parameter) => getValueTypes(parameter.type)),
-        ...getValueTypes(queryFunctionType.returnType),
+        ...functionType.parameters.flatMap((parameter) => getValueTypes(parameter.type)),
+        ...getValueTypes(functionType.returnType),
     ];
 }
 
@@ -67,7 +67,7 @@ export interface PullOptions {
     /** Omitted selects all definitions of this kind; an empty array selects none. */
     objectTypeNames?: string[];
     actionTypeNames?: string[];
-    queryFunctionTypeNames?: string[];
+    functionTypeNames?: string[];
     /** App-specific definition edits, applied before invalid definitions are omitted. */
     transform?: (ontology: OntologyIR) => OntologyIR | Promise<OntologyIR>;
     /** Resolve to `{ ontology, omitted }` instead of the IR alone. */
@@ -96,7 +96,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             .find((type) => type.name === objectType)!
             .properties.map((property) => q.selectField(property.name, q.field("row", property.name))),
     });
-    const { objectTypeNames, actionTypeNames, queryFunctionTypeNames } = options;
+    const { objectTypeNames, actionTypeNames, functionTypeNames } = options;
     const result = yield* backend.query({
         select: [
             q.sub(
@@ -123,9 +123,9 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
                 select("ActionType", { where: actionTypeNames && inArray(field("name"), actionTypeNames) })
             ),
             q.sub(
-                "queryFunctionTypes",
-                select("QueryFunctionType", {
-                    where: queryFunctionTypeNames && inArray(field("name"), queryFunctionTypeNames),
+                "functionTypes",
+                select("FunctionType", {
+                    where: functionTypeNames && inArray(field("name"), functionTypeNames),
                 })
             ),
             // Value types are referenced by name from inside other definitions' types, which a
@@ -143,7 +143,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     const descriptors = rows<OntologyDescriptor>(result.descriptors);
     const linkTypes = rows<OntologyIR["linkTypes"][number]>(result.linkTypes);
     const actionTypes = rows<ActionType>(result.actionTypes);
-    const queryFunctionTypes = rows<QueryFunctionType>(result.queryFunctionTypes);
+    const functionTypes = rows<FunctionType>(result.functionTypes);
     const valueTypes = new Map(
         rows<OntologyIR["types"][number]>(result.valueTypes).map((type) => [type.name, type])
     );
@@ -156,7 +156,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     for (const [kind, requested, definitions] of [
         ["object types", objectTypeNames, objectTypes],
         ["action types", actionTypeNames, actionTypes],
-        ["query function types", queryFunctionTypeNames, queryFunctionTypes],
+        ["function types", functionTypeNames, functionTypes],
     ] as const) {
         if (!requested) continue;
         const returned = new Set(definitions.map((definition) => definition.name));
@@ -169,14 +169,14 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
         new Set([
             ...objectTypes.flatMap(getObjectTypeValueTypes),
             ...actionTypes.flatMap(getActionTypeValueTypes),
-            ...queryFunctionTypes.flatMap(getQueryFunctionTypeValueTypes),
+            ...functionTypes.flatMap(getFunctionTypeValueTypes),
             ...(descriptor?.context?.type ? getValueTypes(descriptor.context.type) : []),
         ])
     );
 
     // Everything when nothing is selected, so a definition round-trips whole; otherwise the
     // value types the selection uses, and the ones those use.
-    const selected = objectTypeNames ?? actionTypeNames ?? queryFunctionTypeNames;
+    const selected = objectTypeNames ?? actionTypeNames ?? functionTypeNames;
     const types: OntologyIR["types"] = selected === undefined ? [...valueTypes.values()] : [];
     if (selected !== undefined) {
         const loaded = new Set<string>();
@@ -201,7 +201,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
         objectTypes,
         linkTypes,
         actionTypes,
-        queryFunctionTypes,
+        functionTypes,
         ...(descriptor?.displayName === undefined ? {} : { displayName: descriptor.displayName }),
         ...(descriptor?.description === undefined ? {} : { description: descriptor.description }),
         ...(descriptor?.context === undefined ? {} : { context: descriptor.context }),
@@ -342,7 +342,7 @@ export function makeMetadataBackend(
                         ValueType: ir.types,
                         LinkType: ir.linkTypes,
                         ActionType: ir.actionTypes,
-                        QueryFunctionType: ir.queryFunctionTypes,
+                        FunctionType: ir.functionTypes,
                     };
                     const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
                     if (!type)
@@ -378,19 +378,19 @@ export function makeMetadataBackend(
                     retryable: false,
                 })
             ),
-        queryFunction: () =>
+        executeFunction: () =>
             Effect.fail(
                 new BackendError({
-                    operation: "queryFunction",
+                    operation: "executeFunction",
                     kind: "NotImplemented",
-                    message: "Local metadata has no query functions.",
+                    message: "Local metadata has no functions.",
                     retryable: false,
                 })
             ),
     });
 }
 
-export interface OntologyPullConfig<R = never> extends Omit<PullOptions, "queryFunctionTypeNames"> {
-    readonly queryFunctionTypeNames?: string[];
+export interface OntologyPullConfig<R = never> extends Omit<PullOptions, "functionTypeNames"> {
+    readonly functionTypeNames?: string[];
     readonly backend: Effect.Effect<OntologyBackendService, BackendError, R | Scope.Scope>;
 }

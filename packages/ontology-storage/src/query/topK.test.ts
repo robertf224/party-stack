@@ -25,7 +25,7 @@ test("computed table Top K pages candidates and agrees with the full-sort oracle
                     objectTypes: [],
                     linkTypes: [],
                     actionTypes: [],
-                    queryFunctionTypes: [],
+                    functionTypes: [],
                 };
                 const scans: Query[] = [];
                 const reader = {

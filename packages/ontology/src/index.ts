@@ -10,7 +10,7 @@ export type {
     PropertyDef as MetaObjectProperty,
     ValueType as MetaValueType,
     ActionType as MetaActionType,
-    QueryFunctionType as MetaQueryFunctionType,
+    FunctionType as MetaFunctionType,
 } from "@party-stack/ontology-spec/meta";
 export { createMetaLiveOntology } from "./meta/generated/live.js";
 export * from "./runtime/index.js";

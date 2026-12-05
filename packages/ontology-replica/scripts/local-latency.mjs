@@ -9,7 +9,7 @@ import { makeReplicaKernel } from "../lib/engine.js";
 const ir = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",

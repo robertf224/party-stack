@@ -2,7 +2,7 @@ import { INCOMPATIBLE_DEFAULT, validate } from "./validate.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { OntologyIR } from "./generated/types.js";
 
-const sections = ["types", "objectTypes", "linkTypes", "actionTypes", "queryFunctionTypes"] as const;
+const sections = ["types", "objectTypes", "linkTypes", "actionTypes", "functionTypes"] as const;
 /** A top-level list of definitions in the IR. */
 export type OntologySection = (typeof sections)[number];
 
@@ -50,7 +50,7 @@ function append<K>(
  * Drop whatever `validate` rejects, so one bad definition does not make a whole Ontology unusable.
  *
  * A default whose type does not fit its parameter loses only the default. Any other issue drops
- * the definition it sits under (value type, object type, link type, action type or query function
+ * the definition it sits under (value type, object type, link type, action type or function
  * type). Validation then runs again, so definitions that depended on a dropped one (for example
  * links and actions referencing a dropped object type) are dropped in turn.
  *

@@ -122,7 +122,7 @@ const parameters: ParameterDef[] = [
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Task",
@@ -199,7 +199,7 @@ const backend = makeOntologyBackend({
     name: "data",
     sourceId: "data",
     supportsIdempotency: true,
-    queryFunction: () => Effect.void,
+    executeFunction: () => Effect.void,
     loadSubset: (request) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);

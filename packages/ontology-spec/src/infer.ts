@@ -7,8 +7,8 @@ import type {
     NamedTypes,
     ObjectTypeName,
     ObjectTypes,
-    QueryFunctionTypeName,
-    QueryFunctionTypes,
+    FunctionTypeName,
+    FunctionTypes,
 } from "./utils/typeNames.js";
 import type {
     attachment,
@@ -59,8 +59,8 @@ type ActionTypeByName<Ontology, Name extends PropertyKey> = Extract<
     { readonly name: Name }
 >;
 
-type QueryFunctionTypeByName<Ontology, Name extends PropertyKey> = Extract<
-    QueryFunctionTypes<Ontology>,
+type FunctionTypeByName<Ontology, Name extends PropertyKey> = Extract<
+    FunctionTypes<Ontology>,
     { readonly name: Name }
 >;
 
@@ -287,65 +287,65 @@ type InferActionParameters<Parameters, Ontology> =
               }
           >;
 
-type QueryParameters<QueryFunctionType> = QueryFunctionType extends { readonly parameters: infer Parameters }
+type FunctionParameters<FunctionType> = FunctionType extends { readonly parameters: infer Parameters }
     ? Parameters
     : never;
 
-type QueryReturnType<QueryFunctionType> = QueryFunctionType extends { readonly returnType: infer ReturnType }
+type FunctionReturnType<FunctionType> = FunctionType extends { readonly returnType: infer ReturnType }
     ? ReturnType
     : never;
 
-type QueryParameter<Parameters> = ArrayElement<Parameters>;
+type FunctionParameter<Parameters> = ArrayElement<Parameters>;
 
-type QueryParameterName<Parameter> = Parameter extends { readonly name: infer Name extends PropertyKey }
+type FunctionParameterName<Parameter> = Parameter extends { readonly name: infer Name extends PropertyKey }
     ? Name
     : never;
 
-type QueryParameterByName<Parameters, Name extends PropertyKey> = Extract<
-    QueryParameter<Parameters>,
+type FunctionParameterByName<Parameters, Name extends PropertyKey> = Extract<
+    FunctionParameter<Parameters>,
     { readonly name: Name }
 >;
 
-type QueryParameterType<Parameters, Name extends PropertyKey> =
-    QueryParameterByName<Parameters, Name> extends { readonly type: infer Type } ? Type : never;
+type FunctionParameterType<Parameters, Name extends PropertyKey> =
+    FunctionParameterByName<Parameters, Name> extends { readonly type: infer Type } ? Type : never;
 
-type RequiredQueryParameterNames<Parameters> =
-    QueryParameter<Parameters> extends infer Parameter
+type RequiredFunctionParameterNames<Parameters> =
+    FunctionParameter<Parameters> extends infer Parameter
         ? Parameter extends { readonly type: infer Type }
             ? Type extends { readonly kind: "optional" }
                 ? never
-                : QueryParameterName<Parameter>
+                : FunctionParameterName<Parameter>
             : never
         : never;
 
-type OptionalQueryParameterNames<Parameters> =
-    QueryParameter<Parameters> extends infer Parameter
+type OptionalFunctionParameterNames<Parameters> =
+    FunctionParameter<Parameters> extends infer Parameter
         ? Parameter extends { readonly type: infer Type }
             ? Type extends { readonly kind: "optional" }
-                ? QueryParameterName<Parameter>
+                ? FunctionParameterName<Parameter>
                 : never
             : never
         : never;
 
-type InferQueryParameter<Parameters, Name extends PropertyKey, Ontology> =
-    QueryParameterType<Parameters, Name> extends infer Type
+type InferFunctionParameter<Parameters, Name extends PropertyKey, Ontology> =
+    FunctionParameterType<Parameters, Name> extends infer Type
         ? Type extends { readonly kind: "optional"; readonly value: { readonly type: infer Inner } }
             ? InferType<Inner, Ontology>
             : InferType<Type, Ontology>
         : never;
 
-type InferQueryParameters<Parameters, Ontology> =
-    QueryParameter<Parameters> extends never
+type InferFunctionParameters<Parameters, Ontology> =
+    FunctionParameter<Parameters> extends never
         ? Record<never, never>
         : FlattenObject<
               {
-                  [Name in RequiredQueryParameterNames<Parameters>]: InferQueryParameter<
+                  [Name in RequiredFunctionParameterNames<Parameters>]: InferFunctionParameter<
                       Parameters,
                       Name,
                       Ontology
                   >;
               } & {
-                  [Name in OptionalQueryParameterNames<Parameters>]?: InferQueryParameter<
+                  [Name in OptionalFunctionParameterNames<Parameters>]?: InferFunctionParameter<
                       Parameters,
                       Name,
                       Ontology
@@ -368,13 +368,13 @@ export type InferOntology<Ontology> = {
                 : void;
         };
     };
-    queryFunctionTypes: {
-        [Name in QueryFunctionTypeName<Ontology>]: {
-            parameters: InferQueryParameters<
-                QueryParameters<QueryFunctionTypeByName<Ontology, Name>>,
+    functionTypes: {
+        [Name in FunctionTypeName<Ontology>]: {
+            parameters: InferFunctionParameters<
+                FunctionParameters<FunctionTypeByName<Ontology, Name>>,
                 Ontology
             >;
-            returnType: InferType<QueryReturnType<QueryFunctionTypeByName<Ontology, Name>>, Ontology>;
+            returnType: InferType<FunctionReturnType<FunctionTypeByName<Ontology, Name>>, Ontology>;
         };
     };
 } & OntologyDefinition;

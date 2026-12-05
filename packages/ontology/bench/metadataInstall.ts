@@ -97,7 +97,7 @@ const emptyData = (ir: OntologyIR) =>
         name: "data",
         sourceId: "data",
         supportsIdempotency: true,
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         loadSubset: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,

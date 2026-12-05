@@ -63,7 +63,7 @@ describe("createFoundryUsersIntegration", () => {
                 objectTypes: [createFoundryUserObjectType("User", lens)],
                 actionTypes: [],
                 linkTypes: [],
-                queryFunctionTypes: [],
+                functionTypes: [],
             },
             users: createFoundryUsersIntegration({ objectType: "User", lens }),
             watch: false,

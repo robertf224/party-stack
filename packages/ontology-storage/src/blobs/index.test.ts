@@ -355,7 +355,7 @@ it("attachment dependencies follow nested ontology unions, results, maps and lis
         types: [],
         objectTypes: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         actionTypes: [
             {
                 name: "upload",
