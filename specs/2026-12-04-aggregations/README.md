@@ -88,35 +88,42 @@ Validation rules:
       request lists the groups.
     - The response's `APPROXIMATE` accuracy and `excludedItems` set the flags.
 
-### Typed builder (`ontology-spec/query`)
+### Typed queries (`ontology-spec/query`)
 
-`queryBuilder<Ontology>()` builds documents from the generated ontology types and infers the
-result type. `LiveOntology.query` accepts its documents and resolves to that type.
+`query<Ontology>()` starts queries over the generated ontology types. Expressions and aggregates
+are plain functions from the same module. `LiveOntology.query` takes one query, resolving to its
+rows, or a record of queries run together.
 
 ```ts
-const q = queryBuilder<TrackerOntology>();
-const stats = q.document({
-    byStatus: q
-        .from("Task")
-        .groupBy((task) => ({ status: task.status }))
-        .orderBy(() => q.count(), "desc")
-        .select((group, task) => ({
-            status: group.status,
-            count: q.count(),
-            points: q.sum(task.estimate),
-        })),
-});
-// { byStatus: { status: string | undefined; count: number; points: number | undefined }[] }
+const { from } = query<TrackerOntology>();
+const byStatus = from({ task: "Task" })
+    .where(({ task }) => eq(task.projectId, input("projectId", o.string({}))))
+    .groupBy(({ task }) => ({ status: task.status }))
+    .orderBy(() => count(), "desc")
+    .select(({ group, task }) => ({ status: group.status, count: count(), points: sum(task.estimate) }));
+const rows = await ontology.query(byStatus, { inputs: { projectId } });
+// rows: { status: string | undefined; count: number; points: number | undefined }[]
 ```
 
-- Expressions carry their value type and scope (`row` or `group`). Scope errors are type errors:
-  a row read outside an aggregate, an aggregate in a filter, or an aggregate of an aggregate.
-- `aggregate` (no keys) returns exactly one row, `first()` returns a row or `undefined`, and
-  `approximate()` returns the `{ rows, approximate, truncated }` wrapper.
-- It compiles to the same IR as the low-level builders. Row bindings are named by nesting depth
-  (`r0`, `r1`, …, and `g0` for groups), so correlated subqueries read their ancestors' rows.
-- Not yet supported: following links by name, query inputs (plain values become literals),
-  struct paths below the top level, and explicit binding names.
+- **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
+  callback. Grouped queries also receive `group`, or the name given by `groupBy(keys, { as })`.
+  A nested query can't reuse a name its ancestors use.
+- **References.** Rows are proxies: each property read is a reference one level deeper, so
+  `project.site.city` reads a struct field. The expression underneath sits behind a symbol, so no
+  property name clashes with it.
+- **Links.** `from({ tasks: related(project, "tasks") })` follows a link by name. The type
+  generator now emits each type's links (`links: { Project: { tasks: { objectType, cardinality } } }`).
+  Use `first()` for a link that reaches one row: the builder has no runtime link definitions.
+- **Lists and structs.** `map({ label: task.labels }, ({ label }) => …)` names its element like
+  `from` names a row. A plain object in `select` becomes a struct.
+- **Inputs.** `input(name, type)` is a typed expression. The document declares every input its
+  queries use; two declarations of one name with different types fail.
+- **Scope.** Expressions carry their value type and scope (`row` or `group`). A row read outside
+  an aggregate, an aggregate in a filter, and an aggregate of an aggregate are type errors.
+- **Results.** `aggregate` (no keys) returns exactly one row, `first()` a row or `undefined`, and
+  `approximate()` the `{ rows, approximate, truncated }` wrapper. `QueryResult<typeof q>` names
+  the type.
+- The low-level builders, validation and evaluation helpers moved to `ontology-spec/query/ir`.
 
 ### Issue tracker
 
