@@ -5,7 +5,7 @@ import * as q from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
-import { expect, test } from "vite-plus/test";
+import { expect, expectTypeOf, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
 import { localClient } from "./local.js";
@@ -101,6 +101,24 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                     { status: "open", count: 2, points: 6, large: 1 },
                 ],
             });
+            const typed = q.queryBuilder<{
+                objectTypes: { Task: { id: string; status: string; points?: number } };
+                actionTypes: {};
+                queryFunctionTypes: {};
+            }>();
+            const totals = await live.query(
+                typed.document({
+                    totals: typed.from("Task").aggregate((task) => ({
+                        count: typed.count(),
+                        points: typed.sum(task.points),
+                        done: typed.count({ where: typed.eq(task.status, "done") }),
+                    })),
+                })
+            );
+            expectTypeOf(totals).toEqualTypeOf<{
+                totals: { count: number; points: number | undefined; done: number };
+            }>();
+            expect(totals).toEqual({ totals: { count: 4, points: 8, done: 2 } });
             // One-shot: the query installs nothing in the view's replica.
             const cached = await Effect.runPromise(
                 live.replica.readSubset({ from: { source: { objectType: "Task" }, binding: "t" } })

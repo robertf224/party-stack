@@ -24,6 +24,7 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { TypedQueryDocument } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
@@ -136,9 +137,13 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     /**
      * Run a Query IR document once against the source, resolving to its selected values. Nothing
      * is cached or kept live. Grouped queries are aggregated by the source where it can; a source
-     * that cannot aggregate a grouped query fails it rather than reading every row.
+     * that cannot aggregate a grouped query fails it rather than reading every row. A document
+     * from `queryBuilder` resolves to its result type.
      */
-    query: (document: QueryDocument, options?: LiveOntologyQueryOptions) => Promise<Record<string, unknown>>;
+    query: {
+        <R>(document: TypedQueryDocument<R>, options?: LiveOntologyQueryOptions): Promise<R>;
+        (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
+    };
     attachments: LiveOntologyAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
      * A provider that only decrypts the property's current value may return a newer value than this

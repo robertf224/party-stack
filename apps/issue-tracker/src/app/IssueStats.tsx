@@ -1,71 +1,34 @@
-import { o } from "@party-stack/ontology";
-import * as q from "@party-stack/ontology/query";
+import { queryBuilder } from "@party-stack/ontology/query";
 import { useEffect, useState } from "react";
+import type { IssueTrackerOntology } from "../ontology/generated/types";
 import type { LiveOntology } from "@party-stack/ontology";
-import type { QueryDocument } from "@party-stack/ontology-spec";
 
-interface Stats {
-    readonly byStatus: readonly { readonly status?: string; readonly count: number }[];
-    readonly totals: { readonly count: number; readonly completed: number; readonly projects: number };
-    readonly weeks: readonly { readonly week?: { toString(): string }; readonly completed: number }[];
-}
+const q = queryBuilder<IssueTrackerOntology>();
 /** One-shot aggregate queries: counts by status, overall totals, and completions per UTC week. */
-const statsQuery = (projectId: string | undefined): QueryDocument => {
-    const scope = projectId ? q.eq(q.field("i", "projectId"), q.input("projectId")) : undefined;
-    const from = { source: { objectType: "Issue" }, binding: "i" };
-    const completed = q.ne(q.field("i", "issueCompletedAt"), q.literal(undefined));
-    return {
-        inputs: projectId ? [{ name: "projectId", displayName: "projectId", type: o.string({}) }] : [],
-        select: [
-            q.sub("byStatus", {
-                from,
-                ...(scope ? { where: scope } : {}),
-                groupBy: {
-                    binding: "g",
-                    keys: [{ name: "status", expression: q.field("i", "issueStatus") }],
-                },
-                orderBy: [{ expression: q.count(), direction: "desc" }],
-                select: [q.selectField("status", q.field("g", "status")), q.selectField("count", q.count())],
-            }),
-            q.sub(
-                "totals",
-                {
-                    from,
-                    ...(scope ? { where: scope } : {}),
-                    groupBy: { binding: "g", keys: [] },
-                    select: [
-                        q.selectField("count", q.count()),
-                        q.selectField(
-                            "completed",
-                            q.count(undefined, {
-                                where: q.eq(q.field("i", "issueStatus"), q.literal("Completed")),
-                            })
-                        ),
-                        q.selectField("projects", q.count(q.field("i", "projectId"), { distinct: true })),
-                    ],
-                },
-                "one"
-            ),
-            q.sub("weeks", {
-                from,
-                // A missing value is not null: completed issues are those with a completion time.
-                where: scope ? q.and(scope, completed) : completed,
-                groupBy: {
-                    binding: "g",
-                    keys: [
-                        {
-                            name: "week",
-                            expression: q.timeBucket(q.field("i", "issueCompletedAt"), { unit: "week" }),
-                        },
-                    ],
-                },
-                orderBy: [{ expression: q.field("g", "week"), direction: "desc" }],
-                page: { limit: 4 },
-                select: [q.selectField("week", q.field("g", "week")), q.selectField("completed", q.count())],
-            }),
-        ],
-    };
+const statsQuery = (projectId: string | undefined) => {
+    const issues = projectId
+        ? q.from("Issue").where((issue) => q.eq(issue.projectId, projectId))
+        : q.from("Issue");
+    return q.document({
+        byStatus: issues
+            .groupBy((issue) => ({ status: issue.issueStatus }))
+            .orderBy(() => q.count(), "desc")
+            .select((group) => ({ status: group.status, count: q.count() })),
+        totals: issues.aggregate((issue) => ({
+            count: q.count(),
+            completed: q.count({ where: q.eq(issue.issueStatus, "Completed") }),
+            projects: q.count(issue.projectId, { distinct: true }),
+        })),
+        weeks: issues
+            // A missing value is not null: completed issues are those with a completion time.
+            .where((issue) => q.ne(issue.issueCompletedAt, undefined))
+            .groupBy((issue) => ({ week: q.timeBucket(issue.issueCompletedAt, { unit: "week" }) }))
+            .orderBy((group) => group.week, "desc")
+            .limit(4)
+            .select((group) => ({ week: group.week, completed: q.count() })),
+    });
 };
+type Stats = ReturnType<typeof statsQuery>["~result"];
 
 /** Aggregates computed by the source, not from synced rows: refreshes when `version` changes. */
 export function IssueStats({
@@ -82,21 +45,16 @@ export function IssueStats({
     const [refreshes, setRefreshes] = useState(0);
     useEffect(() => {
         const controller = new AbortController();
-        ontology
-            .query(statsQuery(projectId), {
-                inputs: projectId ? { projectId } : {},
-                signal: controller.signal,
-            })
-            .then(
-                (value) => {
-                    setStats(value as unknown as Stats);
-                    setError(undefined);
-                },
-                (cause: unknown) => {
-                    if (!controller.signal.aborted)
-                        setError(cause instanceof Error ? cause.message : "Could not load stats.");
-                }
-            );
+        ontology.query(statsQuery(projectId), { signal: controller.signal }).then(
+            (value) => {
+                setStats(value);
+                setError(undefined);
+            },
+            (cause: unknown) => {
+                if (!controller.signal.aborted)
+                    setError(cause instanceof Error ? cause.message : "Could not load stats.");
+            }
+        );
         return () => controller.abort();
     }, [ontology, projectId, version, refreshes]);
     return (

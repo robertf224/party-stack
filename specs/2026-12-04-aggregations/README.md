@@ -88,9 +88,40 @@ Validation rules:
       request lists the groups.
     - The response's `APPROXIMATE` accuracy and `excludedItems` set the flags.
 
+### Typed builder (`ontology-spec/query`)
+
+`queryBuilder<Ontology>()` builds documents from the generated ontology types and infers the
+result type. `LiveOntology.query` accepts its documents and resolves to that type.
+
+```ts
+const q = queryBuilder<TrackerOntology>();
+const stats = q.document({
+    byStatus: q
+        .from("Task")
+        .groupBy((task) => ({ status: task.status }))
+        .orderBy(() => q.count(), "desc")
+        .select((group, task) => ({
+            status: group.status,
+            count: q.count(),
+            points: q.sum(task.estimate),
+        })),
+});
+// { byStatus: { status: string | undefined; count: number; points: number | undefined }[] }
+```
+
+- Expressions carry their value type and scope (`row` or `group`). Scope errors are type errors:
+  a row read outside an aggregate, an aggregate in a filter, or an aggregate of an aggregate.
+- `aggregate` (no keys) returns exactly one row, `first()` returns a row or `undefined`, and
+  `approximate()` returns the `{ rows, approximate, truncated }` wrapper.
+- It compiles to the same IR as the low-level builders. Row bindings are named by nesting depth
+  (`r0`, `r1`, …, and `g0` for groups), so correlated subqueries read their ancestors' rows.
+- Not yet supported: following links by name, query inputs (plain values become literals),
+  struct paths below the top level, and explicit binding names.
+
 ### Issue tracker
 
-The sidebar's "Issue stats" panel runs three grouped queries through `LiveOntology.query`:
+The sidebar's "Issue stats" panel builds three grouped queries with the typed builder and runs
+them through `LiveOntology.query`:
 
 - counts by status;
 - totals, with a filtered count and a distinct count;
@@ -125,8 +156,7 @@ It refreshes when the issue list changes.
     - The backend is read-only.
 5. **Grammar deferred from v0.** `having`, `rangeBucket` with explicit boundaries, `distinct` on
    `sum`/`avg`, ordered aggregates, and aggregates over aggregates.
-6. **Developer experience.** There is no React hook (apps call `ontology.query` directly) and no
-   typed builder for grouped queries.
+6. **Developer experience.** There is no React hook: apps call `ontology.query` directly.
 
 ## Next
 

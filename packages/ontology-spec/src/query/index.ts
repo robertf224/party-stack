@@ -172,3 +172,19 @@ export { equalValues, compareValues, evaluateOperator, matchPattern, booleanValu
 export { validatePolicy } from "./policy.js";
 
 export { resolveQuerySource, resolveQuerySources } from "./sources.js";
+
+export { queryBuilder, isTypedQueryDocument } from "./typed.js";
+export type {
+    Cardinality,
+    Expr,
+    ExprScope,
+    From,
+    GroupKeys,
+    Grouped,
+    Operand,
+    QueryBuilder,
+    Row,
+    Selected,
+    TypedQuery,
+    TypedQueryDocument,
+} from "./typed.js";
