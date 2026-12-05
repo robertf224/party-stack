@@ -452,7 +452,7 @@ interface OntologyBackend {
 interface Support {
     readonly execute: "exact" | { readonly residual: Expression } | "unsupported";
     /** How the backend can keep this fragment's result fresh. Only asked of what it executes. */
-    readonly watch: "changes" | "invalidations" | "none";
+    readonly watch: "rows" | "stale" | "none";
 }
 interface ExecuteOptions {
     /** `entity`: whole rows with identity and versions, for the store. `result`: the selected values. */
@@ -500,29 +500,72 @@ Executing and watching are separate abilities. DuckDB runs any query and watches
 Foundry runs a grouped query, but can only subscribe to an object set. So one `supports` call
 answers both for a fragment, and the planner reads whichever it needs:
 
-- `watch: "changes"`: row changes, for entity reads.
-- `watch: "invalidations"`: only that the result is stale.
+- `watch: "rows"`: the rows that entered, changed or left the fragment, as `watchSubset`'s
+  `put`, `exit` and `delete` do today. For entity reads.
+- `watch: "stale"`: only that the result is out of date.
 - `watch: "none"`: the planner falls back to polling the fragment, or to one-shot reads.
 
-### Feeds are not a fragment capability
+### Watches and feeds
 
-Full replication through a change feed doesn't fit `supports`. A feed covers whole object types,
-from a position, across many reads, and its batches can span several types in one transaction.
-It stays where section 1 puts it: `describe` lists each feed and the types it carries.
+Both can carry row changes. What separates them is scope and durability:
+
+|               | Watch                                                                            | Feed                                          |
+| ------------- | -------------------------------------------------------------------------------- | --------------------------------------------- |
+| Covers        | One fragment, while the subscription is open                                     | Whole object types, for as long as it retains |
+| Resumes       | No: after a reconnect it sends `reset`, and the replica reads the fragment again | Yes: from a position the replica persists     |
+| Order         | Within the subscription                                                          | One order per feed, across its types          |
+| Asked through | `supports(fragment).watch`, then `watch`                                         | `describe`, then `feeds[i].pull`              |
+
+A backend reports feeds in `describe` (section 1): each feed's id and object types, and for each
+type, `freshness: { kind: "feed", feed }`. The replica consumes a feed with `pull(position)`
+and `watch` wake-ups, and persists one position per feed.
 
 Feeds take precedence over `watch`. For each object type a fragment reads, the planner checks:
 
 1. **The replica consumes a feed for the type.** The store has every row and stays current, so
    the fragment runs locally and is maintained incrementally. Neither `execute` nor `watch` is
    called. If a type's feed has expired, the replica takes a snapshot first.
-2. **No feed, `watch` answers `changes`.** The replica runs the fragment in entity mode, records
+2. **No feed, `watch` answers `rows`.** The replica runs the fragment in entity mode, records
    coverage, and applies the changes. This is today's demand sync with `watchSubset`.
-3. **`watch` answers `invalidations`.** The replica runs the fragment in result mode, and again on
-   each invalidation.
+3. **`watch` answers `stale`.** The replica runs the fragment in result mode, and again each time
+   it is stale.
 4. **`watch` answers `none`.** It polls at the type's `maxAgeMs`, or serves one-shot reads only.
 
 A fragment over types with different answers splits at those types, and each part takes its own
 row in this list.
+
+### Example: a feed from Foundry's edits history
+
+Foundry keeps an edits history per object type (`getEditsHistory`, a preview endpoint). Each
+entry has the object's primary key, the action's `operationId`, a timestamp, and a create,
+modify or delete edit with property values. An earlier collection adapter read it with a
+timestamp cursor; it was retired because nothing guaranteed the history was complete or
+retained (see [ontology composition](../2026-10-19-effect-tables-replica/ontology-composition-future-work.md)).
+
+For an edits-only object type (an `ObjectTypeEditsOnlyDatasource`, whose properties only actions
+write), the history is every change, which is what a feed needs:
+
+- **Eligibility.** The adapter reads each type's datasource from Foundry's metadata. Only
+  edits-only types get a feed. A type backed by a dataset can change through a build, which
+  leaves no edit, so it keeps its object-set watch.
+- **One feed per type.** The endpoint is per type, so each feed carries one type, and positions
+  across types are not ordered. Links stored as foreign keys arrive as property edits. The
+  history leaves out other link edits, so a type linked through a join table can't use a feed.
+- **Position.** The history has no sequence number, only timestamps. The position is the last
+  timestamp plus the entries already applied at it, as the old cursor was. Each pull rereads a
+  short window before the position and drops entries it has applied, in case entries become
+  visible late.
+- **Batches.** Entries are grouped by `operationId` into one `ChangeBatch` each. That id is the
+  action's RID, so the batch correlates with the action's receipt.
+- **Partial rows.** A modify edit carries only the changed properties. A feed consumer holds every
+  row of the type, so `ObjectChange` gains a `patch` kind that is valid in feeds only.
+- **Snapshots.** A new or expired consumer loads the type with `loadObjects`, then pulls from the
+  time the load started. Replaying an edit the snapshot already contains is harmless, because
+  edits apply in order and creates and deletes are idempotent.
+- **Expiry.** If the history is unavailable or no longer reaches the position, `pull` reports
+  `expired` and the replica takes a snapshot. How long Foundry retains history needs verifying.
+- **Wake-ups.** The object-set subscription the adapter already opens becomes the feed's
+  `watch`: a hint to pull.
 
 ### Strategies for a live query
 

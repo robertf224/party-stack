@@ -21,7 +21,7 @@ import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from 
 import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR, OntologyObject, QueryDocument } from "@party-stack/ontology-spec";
-import type { TypedQuery } from "@party-stack/ontology-spec/query";
+import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { TraceStore } from "@party-stack/runtime/tracing";
 import type { Collection } from "@tanstack/db";
 const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry => ({
@@ -343,7 +343,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
         query: (async (
-            query: QueryDocument | TypedQuery<unknown> | Record<string, TypedQuery<unknown>>,
+            query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,
             settings?: LiveOntologyQueryOptions
         ) => {
             const typed = isTypedQuery(query) ? compileQuery(query) : undefined;

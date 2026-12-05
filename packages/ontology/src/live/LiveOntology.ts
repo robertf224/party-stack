@@ -24,7 +24,7 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
-import type { QueryResult, TypedQuery } from "@party-stack/ontology-spec/query";
+import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
@@ -114,6 +114,10 @@ export interface LiveOntologyQueryOptions {
     readonly inputs?: Record<string, unknown>;
     readonly signal?: AbortSignal;
 }
+/** A typed query's options: its inputs are required, and typed, when it reads any. */
+export type LiveOntologyTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
+    ? [options?: Omit<LiveOntologyQueryOptions, "inputs">]
+    : [options: Omit<LiveOntologyQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 export type LiveOntologyDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
 export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefinition> {
@@ -140,12 +144,13 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
      * it rather than reading every row.
      *
      * Pass a typed query from `query<Ontology>()`, or a record of them to run together, and it
-     * resolves to their result type. A Query IR document resolves to its selected values.
+     * resolves to their result type, requiring the inputs they read. A Query IR document resolves
+     * to its selected values.
      */
     query: {
-        <const Q extends TypedQuery<unknown> | Readonly<Record<string, TypedQuery<unknown>>>>(
+        <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
             query: Q,
-            options?: LiveOntologyQueryOptions
+            ...options: LiveOntologyTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
     };

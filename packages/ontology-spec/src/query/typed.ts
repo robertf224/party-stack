@@ -26,15 +26,32 @@ const exprInputs: unique symbol = Symbol("party-stack.query.inputs");
 /** Phantom keys: they exist only in types. */
 export declare const exprType: unique symbol;
 export declare const exprScope: unique symbol;
+export declare const exprInputType: unique symbol;
 export declare const queryResult: unique symbol;
+export declare const queryInputType: unique symbol;
 export declare const rowOf: unique symbol;
 
-/** A query expression whose value has type `T`. */
-export interface Expr<T, S extends ExprScope = never> {
+/**
+ * A query expression whose value has type `T`. `I` is the inputs it reads, as a union of
+ * `{ name: value }` objects, so a query knows which inputs it needs and of what types.
+ */
+export interface Expr<T, S extends ExprScope = never, I = never> {
     readonly [exprIr]: Expression;
     readonly [exprType]?: [T];
     readonly [exprScope]?: [S];
+    readonly [exprInputType]?: [I];
 }
+/** The inputs an expression reads; none for a plain value. */
+type InputsOf<V> = V extends { readonly [exprIr]: Expression; readonly [exprInputType]?: [infer I] }
+    ? I
+    : never;
+/** An expression's scope; none for a plain value. */
+type ScopeOf<V> = V extends {
+    readonly [exprIr]: Expression;
+    readonly [exprScope]?: [infer S extends ExprScope];
+}
+    ? S
+    : never;
 
 type Inputs = ReadonlyMap<string, FieldDef>;
 class TypedExpr {
@@ -61,14 +78,16 @@ const inputsOf = (...parts: unknown[]): Map<string, FieldDef> => {
     return merged;
 };
 /** An expression built from parts: it carries every input they declare. */
-const expr = <T, S extends ExprScope>(ir: Expression, ...parts: unknown[]): Expr<T, S> =>
+const expr = <T, S extends ExprScope, I>(ir: Expression, ...parts: unknown[]): Expr<T, S, I> =>
     new TypedExpr(ir, inputsOf(...parts)) as never;
 
 /** An expression, or a plain value used as a literal. */
-export type Operand<T, S extends ExprScope = never> = Expr<T, S> | T;
+export type Operand<T, S extends ExprScope = never, I = never> = Expr<T, S, I> | T;
+/** An operand of any scope, reading any inputs. Results combine its scope and inputs. */
+type AnyOperand<T> = Operand<T, ExprScope, unknown>;
 const lower = (value: unknown): Expression =>
     isExpr(value) ? value[exprIr] : o.Expression.literal({ value });
-const irOf = (value: Expr<unknown, ExprScope>): Expression => value[exprIr];
+const irOf = (value: Expr<unknown, ExprScope, unknown>): Expression => value[exprIr];
 
 // References: a row, a group's keys, a list element, or one of their struct fields.
 
@@ -118,18 +137,24 @@ const single = <V>(record: Record<string, V>, where: string): [string, V] => {
 
 const binary =
     (kind: "eq" | "ne" | "lt" | "lte" | "gt" | "gte") =>
-    <T, S extends ExprScope = never>(
-        left: Expr<T, S>,
-        right: Operand<NoInfer<T> | Nullish, S>
-    ): Expr<boolean, S> =>
+    <T, S extends ExprScope = never, I = never, const R extends AnyOperand<NoInfer<T> | Nullish> = never>(
+        left: Expr<T, S, I>,
+        right: R
+    ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
         expr(o.Expression[kind]({ left: irOf(left), right: lower(right) }), left, right);
 const arithmetic =
     (kind: "add" | "subtract" | "multiply" | "divide") =>
-    <S extends ExprScope = never>(
-        left: Operand<number | Nullish, S>,
-        right: Operand<number | Nullish, S>
-    ): Expr<number | undefined, S> =>
+    <const L extends AnyOperand<number | Nullish>, const R extends AnyOperand<number | Nullish>>(
+        left: L,
+        right: R
+    ): Expr<number | undefined, ScopeOf<L> | ScopeOf<R>, InputsOf<L> | InputsOf<R>> =>
         expr(o.Expression[kind]({ left: lower(left), right: lower(right) }), left, right);
+const variadic =
+    (kind: "and" | "or") =>
+    <const E extends readonly AnyOperand<boolean | Nullish>[]>(
+        ...expressions: E
+    ): Expr<boolean, ScopeOf<E[number]>, InputsOf<E[number]>> =>
+        expr(o.Expression[kind]({ expressions: expressions.map(lower) }), ...expressions);
 
 /** Equality. A missing value is not equal to `null`: compare with `undefined` for presence. */
 export const eq = binary("eq");
@@ -142,90 +167,112 @@ export const add = arithmetic("add");
 export const subtract = arithmetic("subtract");
 export const multiply = arithmetic("multiply");
 export const divide = arithmetic("divide");
-export const and = <S extends ExprScope = never>(
-    ...expressions: Operand<boolean | Nullish, S>[]
-): Expr<boolean, S> => expr(o.Expression.and({ expressions: expressions.map(lower) }), ...expressions);
-export const or = <S extends ExprScope = never>(
-    ...expressions: Operand<boolean | Nullish, S>[]
-): Expr<boolean, S> => expr(o.Expression.or({ expressions: expressions.map(lower) }), ...expressions);
-export const not = <S extends ExprScope = never>(
-    expression: Operand<boolean | Nullish, S>
-): Expr<boolean, S> => expr(o.Expression.not({ expression: lower(expression) }), expression);
+export const and = variadic("and");
+export const or = variadic("or");
+export const not = <const E extends AnyOperand<boolean | Nullish>>(
+    expression: E
+): Expr<boolean, ScopeOf<E>, InputsOf<E>> =>
+    expr(o.Expression.not({ expression: lower(expression) }), expression);
 /** Whether `value` is one of `values`. */
-export const inArray = <T, S extends ExprScope = never>(
-    value: Expr<T, S>,
-    values: Operand<readonly NoInfer<NonNullable<T>>[], S>
-): Expr<boolean, S> => expr(o.Expression.in({ left: irOf(value), right: lower(values) }), value, values);
+export const inArray = <
+    T,
+    S extends ExprScope = never,
+    I = never,
+    const R extends AnyOperand<readonly NoInfer<NonNullable<T>>[]> = never,
+>(
+    value: Expr<T, S, I>,
+    values: R
+): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
+    expr(o.Expression.in({ left: irOf(value), right: lower(values) }), value, values);
 /** Whether a list contains an item. */
-export const contains = <T, S extends ExprScope = never>(
-    list: Expr<readonly T[] | Nullish, S>,
-    item: Operand<NoInfer<T>, S>
-): Expr<boolean, S> => expr(o.Expression.contains({ left: irOf(list), right: lower(item) }), list, item);
-export const like = <S extends ExprScope = never>(
-    value: Expr<string | Nullish, S>,
-    pattern: Operand<string, S>
-): Expr<boolean, S> => expr(o.Expression.like({ left: irOf(value), right: lower(pattern) }), value, pattern);
-export const ilike = <S extends ExprScope = never>(
-    value: Expr<string | Nullish, S>,
-    pattern: Operand<string, S>
-): Expr<boolean, S> => expr(o.Expression.ilike({ left: irOf(value), right: lower(pattern) }), value, pattern);
-export const concat = <S extends ExprScope = never>(
-    ...values: Operand<string | Nullish, S>[]
-): Expr<string, S> => expr(o.Expression.concat({ expressions: values.map(lower) }), ...values);
+export const contains = <
+    T,
+    S extends ExprScope = never,
+    I = never,
+    const R extends AnyOperand<NoInfer<T>> = never,
+>(
+    list: Expr<readonly T[] | Nullish, S, I>,
+    item: R
+): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
+    expr(o.Expression.contains({ left: irOf(list), right: lower(item) }), list, item);
+const pattern =
+    (kind: "like" | "ilike") =>
+    <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
+        value: Expr<string | Nullish, S, I>,
+        pattern: R
+    ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
+        expr(o.Expression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
+export const like = pattern("like");
+export const ilike = pattern("ilike");
+export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
+    ...values: E
+): Expr<string, ScopeOf<E[number]>, InputsOf<E[number]>> =>
+    expr(o.Expression.concat({ expressions: values.map(lower) }), ...values);
 /** The first present value. */
-export const coalesce = <T, S extends ExprScope = never>(
-    value: Expr<T, S>,
-    ...fallbacks: Operand<NoInfer<T>, S>[]
-): Expr<T, S> =>
+export const coalesce = <
+    T,
+    S extends ExprScope = never,
+    I = never,
+    const E extends readonly AnyOperand<NoInfer<T>>[] = [],
+>(
+    value: Expr<T, S, I>,
+    ...fallbacks: E
+): Expr<T, S | ScopeOf<E[number]>, I | InputsOf<E[number]>> =>
     expr(o.Expression.coalesce({ expressions: [irOf(value), ...fallbacks.map(lower)] }), value, ...fallbacks);
 /** Elements in a list or code units in a string. */
-export const length = <S extends ExprScope = never>(
-    value: Expr<string | readonly unknown[] | Nullish, S>
-): Expr<number | undefined, S> => expr(o.Expression.length({ expression: irOf(value) }), value);
+export const length = <S extends ExprScope = never, I = never>(
+    value: Expr<string | readonly unknown[] | Nullish, S, I>
+): Expr<number | undefined, S, I> => expr(o.Expression.length({ expression: irOf(value) }), value);
 /** A literal value, for when a plain value would be ambiguous. */
 export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal({ value }));
 /**
  * A value supplied when the query runs: `ontology.query(query, { inputs: { projectId } })`. The
- * query stays the same document for every value, so it can be cached, pooled and compared.
+ * query stays the same document for every value, so it can be cached, pooled and compared. Its
+ * type requires the value.
  */
-export const input = <const Type extends ConstTypeDef>(
-    name: string,
+export const input = <const Name extends string, const Type extends ConstTypeDef>(
+    name: Name,
     type: Type
-): Expr<InferType<MutableDeep<Type>>> =>
+): Expr<InferType<MutableDeep<Type>>, never, { readonly [K in Name]: InferType<MutableDeep<Type>> }> =>
     new TypedExpr(
         o.Expression.inputReference({ name }),
         new Map([[name, { name, displayName: name, type: type as FieldDef["type"] }]])
     ) as never;
 
 /** The start of the bucket containing a timestamp or date; see the IR's `timeBucket`. */
-export const timeBucket = <T extends timestamp | date | Nullish, S extends ExprScope = never>(
-    value: Expr<T, S>,
+export const timeBucket = <T extends timestamp | date | Nullish, S extends ExprScope = never, I = never>(
+    value: Expr<T, S, I>,
     options: Omit<TimeBucketExpression, "expression">
-): Expr<T, S> => expr(o.Expression.timeBucket({ expression: irOf(value), ...options }), value);
+): Expr<T, S, I> => expr(o.Expression.timeBucket({ expression: irOf(value), ...options }), value);
 
 type ElementOf<L> =
-    L extends Expr<infer List, ExprScope>
+    L extends Expr<infer List, ExprScope, unknown>
         ? NonNullable<List> extends readonly (infer E)[]
             ? E
             : never
         : never;
-type ScopeOf<L> = L extends Expr<unknown, infer S> ? S : never;
-type MissingOf<L> = L extends Expr<infer List, ExprScope> ? Extract<List, Nullish> : never;
+type MissingOf<L> = L extends Expr<infer List, ExprScope, unknown> ? Extract<List, Nullish> : never;
 /**
  * Each element of a list, transformed. The key names the element, as `from` names a row:
  * `map({ label: issue.labels }, ({ label }) => concat("#", label))`.
  */
 export const map = <
-    const Source extends Record<string, Expr<readonly unknown[] | Nullish, ExprScope>>,
+    const Source extends Record<string, Expr<readonly unknown[] | Nullish, ExprScope, unknown>>,
     T,
     S extends ExprScope = never,
+    I = never,
 >(
     source: Source,
     body: (refs: { readonly [K in keyof Source]: Ref<ElementOf<Source[K]>, ScopeOf<Source[K]>> }) => Expr<
         T,
-        S
+        S,
+        I
     >
-): Expr<T[] | MissingOf<Source[keyof Source]>, S | ScopeOf<Source[keyof Source]>> => {
+): Expr<
+    T[] | MissingOf<Source[keyof Source]>,
+    S | ScopeOf<Source[keyof Source]>,
+    I | InputsOf<Source[keyof Source]>
+> => {
     const [binding, list] = single(source, "map");
     const value = body({ [binding]: refOf(local(binding)) } as never);
     return expr(o.Expression.map({ source: irOf(list), binding, body: irOf(value) }), list, value);
@@ -233,15 +280,25 @@ export const map = <
 
 // Aggregates: they read rows and produce a group's value.
 
-type Where = { readonly where?: Expr<boolean, "row"> };
-const filter = (options: Where | undefined) => (options?.where ? { where: irOf(options.where) } : {});
-type CountOptions = Where & { readonly distinct?: boolean };
+/** A filter on the rows one aggregate reads: SQL's `FILTER (WHERE …)`. */
+type RowFilter = Expr<boolean, "row", unknown>;
+type Where<W extends RowFilter> = { readonly where?: W };
+const filter = (options: Where<RowFilter> | undefined) =>
+    options?.where ? { where: irOf(options.where) } : {};
 /** Rows (`count()`, `count({ where })`), or a value's non-null values (`count(value, { distinct })`). */
-export function count(options?: Where): Expr<number, "group">;
-export function count(value: Expr<unknown, "row">, options?: CountOptions): Expr<number, "group">;
-export function count(value?: Expr<unknown, "row"> | Where, options?: CountOptions): Expr<number, "group"> {
+export function count<const W extends RowFilter = never>(
+    options?: Where<W>
+): Expr<number, "group", InputsOf<W>>;
+export function count<V extends Expr<unknown, "row", unknown>, const W extends RowFilter = never>(
+    value: V,
+    options?: Where<W> & { readonly distinct?: boolean }
+): Expr<number, "group", InputsOf<V> | InputsOf<W>>;
+export function count(
+    value?: Expr<unknown, "row", unknown> | Where<RowFilter>,
+    options?: Where<RowFilter> & { readonly distinct?: boolean }
+): Expr<number, "group", unknown> {
     if (!isExpr(value)) {
-        const rows = value as Where | undefined;
+        const rows = value as Where<RowFilter> | undefined;
         return expr(o.Expression.count({ ...filter(rows) }), rows?.where);
     }
     return expr(
@@ -256,22 +313,31 @@ export function count(value?: Expr<unknown, "row"> | Where, options?: CountOptio
 }
 const numeric =
     (kind: "sum" | "avg") =>
-    (value: Expr<number | Nullish, "row">, options?: Where): Expr<number | undefined, "group"> =>
+    <V extends Expr<number | Nullish, "row", unknown>, const W extends RowFilter = never>(
+        value: V,
+        options?: Where<W>
+    ): Expr<number | undefined, "group", InputsOf<V> | InputsOf<W>> =>
         expr(o.Expression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
 const ordered =
     (kind: "min" | "max") =>
-    <T>(value: Expr<T, "row">, options?: Where): Expr<NonNullable<T> | undefined, "group"> =>
+    <T, I = never, const W extends RowFilter = never>(
+        value: Expr<T, "row", I>,
+        options?: Where<W>
+    ): Expr<NonNullable<T> | undefined, "group", I | InputsOf<W>> =>
         expr(o.Expression[kind]({ expression: irOf(value), ...filter(options) }), value, options?.where);
 export const sum = numeric("sum");
 export const avg = numeric("avg");
 export const min = ordered("min");
 export const max = ordered("max");
 /** The continuous percentile: `fraction` 0.95 is p95. */
-export const percentile = (
-    value: Expr<number | Nullish, "row">,
+export const percentile = <
+    V extends Expr<number | Nullish, "row", unknown>,
+    const W extends RowFilter = never,
+>(
+    value: V,
     fraction: number,
-    options?: Where
-): Expr<number | undefined, "group"> =>
+    options?: Where<W>
+): Expr<number | undefined, "group", InputsOf<V> | InputsOf<W>> =>
     expr(
         o.Expression.percentile({ expression: irOf(value), fraction, ...filter(options) }),
         value,
@@ -311,22 +377,36 @@ export const related = <R extends { readonly [rowOf]?: unknown }, const L extend
 
 /** Rows of a query: any number, at most one, or exactly one (aggregates without keys). */
 export type Cardinality = "many" | "one" | "exactlyOne";
-/** A query whose result has type `R`. Run it with `ontology.query`, or select it in another query. */
-export interface TypedQuery<R> {
+/**
+ * A query whose result has type `R` and that reads the inputs `I`. Run it with
+ * `ontology.query`, or select it in another query.
+ */
+export interface TypedQuery<R, I = never> {
     readonly [queryResult]?: [R];
+    readonly [queryInputType]?: [I];
 }
+/** Any typed query, whatever its result and inputs. */
+export type AnyTypedQuery = TypedQuery<unknown, unknown>;
 type SelectionValue<S extends ExprScope> =
-    | Expr<unknown, S>
-    | TypedQuery<unknown>
-    | { readonly [key: string]: Expr<unknown, S> | { readonly [key: string]: unknown } };
+    | Expr<unknown, S, unknown>
+    | AnyTypedQuery
+    | { readonly [key: string]: Expr<unknown, S, unknown> | { readonly [key: string]: unknown } };
 type Selection<S extends ExprScope> = Record<string, SelectionValue<S>>;
 type ResultOf<Sel> = {
-    -readonly [K in keyof Sel]: Sel[K] extends Expr<infer T, ExprScope>
+    -readonly [K in keyof Sel]: Sel[K] extends Expr<infer T, ExprScope, unknown>
         ? T
-        : Sel[K] extends TypedQuery<infer R>
+        : Sel[K] extends TypedQuery<infer R, unknown>
           ? R
           : ResultOf<Sel[K]>;
 };
+/** The inputs a selection reads, from its expressions and its nested queries. */
+type SelectionInputs<Sel> = {
+    [K in keyof Sel]-?: Sel[K] extends Expr<unknown, ExprScope, unknown>
+        ? InputsOf<Sel[K]>
+        : Sel[K] extends TypedQuery<unknown, infer I>
+          ? I
+          : SelectionInputs<Sel[K]>;
+}[keyof Sel];
 type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate extends true
     ? C extends "many"
         ? { rows: R[]; approximate: boolean; truncated: boolean }
@@ -340,9 +420,24 @@ type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate e
 /** The result of a query, of a record of queries run together, or of a function returning either. */
 export type QueryResult<Q> = Q extends (...args: never[]) => infer Returned
     ? QueryResult<Returned>
-    : Q extends TypedQuery<infer R>
+    : Q extends TypedQuery<infer R, unknown>
       ? R
       : { -readonly [K in keyof Q]: QueryResult<Q[K]> };
+type InputUnion<Q> = Q extends (...args: never[]) => infer Returned
+    ? InputUnion<Returned>
+    : Q extends TypedQuery<unknown, infer I>
+      ? I
+      : { [K in keyof Q]-?: InputUnion<Q[K]> }[keyof Q];
+type Intersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void
+    ? I
+    : never;
+/**
+ * The inputs a query, or a record of queries, needs when it runs: `{ projectId: string }`.
+ * `never` when it reads none.
+ */
+export type QueryInputs<Q> = [InputUnion<Q>] extends [never]
+    ? never
+    : { -readonly [K in keyof Intersection<InputUnion<Q>>]: Intersection<InputUnion<Q>>[K] };
 
 type Callback<Result> = (refs: never) => Result;
 interface State {
@@ -460,29 +555,42 @@ type GroupRefs<
     readonly [K in G]: { readonly [Key in keyof Keys & string]: Ref<Keys[Key], "group"> };
 };
 
-/** A query over one object type's rows, before its result is selected. */
-export interface From<O extends OntologyDefinition, A extends string, N extends string> {
-    where(predicate: (refs: RowRefs<O, A, N>) => Expr<boolean | Nullish, "row">): From<O, A, N>;
-    orderBy(
-        by: (refs: RowRefs<O, A, N>) => Expr<unknown, "row">,
+/** A query over one object type's rows, before its result is selected. `I` is the inputs it reads. */
+export interface From<O extends OntologyDefinition, A extends string, N extends string, I = never> {
+    where<const P extends Expr<boolean | Nullish, "row", unknown>>(
+        predicate: (refs: RowRefs<O, A, N>) => P
+    ): From<O, A, N, I | InputsOf<P>>;
+    orderBy<const B extends Expr<unknown, "row", unknown>>(
+        by: (refs: RowRefs<O, A, N>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): From<O, A, N>;
-    limit(limit: number): From<O, A, N>;
-    offset(offset: number): From<O, A, N>;
+    ): From<O, A, N, I | InputsOf<B>>;
+    limit(limit: number): From<O, A, N, I>;
+    offset(offset: number): From<O, A, N, I>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N>) => Sel
-    ): Selected<ResultOf<Sel>, "many">;
+    ): Selected<ResultOf<Sel>, "many", false, I | SelectionInputs<Sel>>;
     /** Groups of rows that share these keys. `select` and `orderBy` read them as `group`, or as `as`. */
-    groupBy<const Keys extends Record<string, Expr<unknown, "row">>, const G extends string = "group">(
+    groupBy<
+        const Keys extends Record<string, Expr<unknown, "row", unknown>>,
+        const G extends string = "group",
+    >(
         keys: (refs: RowRefs<O, A, N>) => Keys,
         options?: { readonly as?: G }
-    ): Grouped<O, A, N, { [K in keyof Keys]: Keys[K] extends Expr<infer T, "row"> ? T : never }, G, false>;
+    ): Grouped<
+        O,
+        A,
+        N,
+        { [K in keyof Keys]: Keys[K] extends Expr<infer T, "row", unknown> ? T : never },
+        G,
+        false,
+        I | InputsOf<Keys[keyof Keys]>
+    >;
     /** Aggregates over every matching row: one row, even when none match. */
     aggregate<const Sel extends Selection<"group">>(
         select: (refs: RowRefs<O, A, N>) => Sel
-    ): Selected<ResultOf<Sel>, "exactlyOne">;
+    ): Selected<ResultOf<Sel>, "exactlyOne", false, I | SelectionInputs<Sel>>;
 }
 
 /** A grouped query, before its result is selected. Rows are readable only inside aggregates. */
@@ -493,28 +601,32 @@ export interface Grouped<
     Keys,
     G extends string,
     Approximate extends boolean,
+    I = never,
 > {
-    orderBy(
-        by: (refs: GroupRefs<O, A, N, G, Keys>) => Expr<unknown, "group">,
+    orderBy<const B extends Expr<unknown, "group", unknown>>(
+        by: (refs: GroupRefs<O, A, N, G, Keys>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): Grouped<O, A, N, Keys, G, Approximate>;
-    limit(limit: number): Grouped<O, A, N, Keys, G, Approximate>;
-    offset(offset: number): Grouped<O, A, N, Keys, G, Approximate>;
+    ): Grouped<O, A, N, Keys, G, Approximate, I | InputsOf<B>>;
+    limit(limit: number): Grouped<O, A, N, Keys, G, Approximate, I>;
+    offset(offset: number): Grouped<O, A, N, Keys, G, Approximate, I>;
     /** Allow estimates and dropped groups; the result says whether either happened. */
-    approximate(): Grouped<O, A, N, Keys, G, true>;
+    approximate(): Grouped<O, A, N, Keys, G, true, I>;
     /** One row per group. */
     select<const Sel extends Selection<"group">>(
         select: (refs: GroupRefs<O, A, N, G, Keys>) => Sel
-    ): Selected<ResultOf<Sel>, "many", Approximate>;
+    ): Selected<ResultOf<Sel>, "many", Approximate, I | SelectionInputs<Sel>>;
 }
 
 /** A query whose result is selected. */
-export interface Selected<R, C extends Cardinality, Approximate extends boolean = false> extends TypedQuery<
-    Rows<R, C, Approximate>
-> {
+export interface Selected<
+    R,
+    C extends Cardinality,
+    Approximate extends boolean = false,
+    I = never,
+> extends TypedQuery<Rows<R, C, Approximate>, I> {
     /** At most one row: the first. */
-    first(): Selected<R, C extends "many" ? "one" : C, Approximate>;
+    first(): Selected<R, C extends "many" ? "one" : C, Approximate, I>;
     /** The query's IR. */
     readonly ir: Query;
 }
@@ -577,9 +689,7 @@ class Builder {
 }
 
 /** Whether a value is a typed query, or a record of them, rather than a plain `QueryDocument`. */
-export const isTypedQuery = (
-    value: unknown
-): value is TypedQuery<unknown> | Record<string, TypedQuery<unknown>> =>
+export const isTypedQuery = (value: unknown): value is AnyTypedQuery | Record<string, AnyTypedQuery> =>
     value instanceof Builder ||
     (typeof value === "object" &&
         value !== null &&
@@ -593,7 +703,7 @@ const resultName = "result";
  * `unwrap` turns the document's result into the query's.
  */
 export const compileQuery = (
-    query: TypedQuery<unknown> | Record<string, TypedQuery<unknown>>
+    query: AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>
 ): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
     const single = query instanceof Builder;
     const inputs = new Map<string, FieldDef>();

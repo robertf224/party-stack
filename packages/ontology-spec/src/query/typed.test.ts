@@ -18,6 +18,7 @@ import {
     sum,
     timeBucket,
     type Expr,
+    type QueryInputs,
     type QueryResult,
 } from "./index.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
@@ -252,7 +253,7 @@ describe("typed queries", () => {
 
     it("declare the inputs they use in their document", () => {
         const status = input("status", o.string({}));
-        expectTypeOf(status).toEqualTypeOf<Expr<string>>();
+        expectTypeOf(status).toEqualTypeOf<Expr<string, never, { readonly status: string }>>();
         const open = from({ task: "Task" })
             .where(({ task }) => eq(task.status, status))
             .select(({ task }) => ({
@@ -261,6 +262,19 @@ describe("typed queries", () => {
                     count: count({ where: gt(other.estimate, input("minimum", o.double({}))) }),
                 })),
             }));
+        const site = from({ project: "Project" }).select(({ project }) => ({
+            near: eq(project.site.city, input("city", o.optional({ type: o.string({}) }))),
+        }));
+        // Inputs are tracked through filters, aggregates, nested queries and selections.
+        expectTypeOf<QueryInputs<typeof open>>().toEqualTypeOf<{ status: string; minimum: number }>();
+        expectTypeOf<QueryInputs<{ open: typeof open; site: typeof site }>>().toEqualTypeOf<{
+            status: string;
+            minimum: number;
+            city: string | undefined;
+        }>();
+        expectTypeOf<QueryInputs<typeof site.first>>().toEqualTypeOf<{ city: string | undefined }>();
+        const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
+        expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
         const { document } = compileQuery({ open });
         expect(document.inputs).toEqual([
             { name: "status", displayName: "status", type: o.string({}) },

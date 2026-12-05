@@ -40,12 +40,14 @@ export {
     timeBucket,
 } from "./typed.js";
 export type {
+    AnyTypedQuery,
     Cardinality,
     Expr,
     ExprScope,
     From,
     Grouped,
     Operand,
+    QueryInputs,
     QueryResult,
     QueryStart,
     Ref,

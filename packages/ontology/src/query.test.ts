@@ -179,19 +179,21 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                 ],
             });
             // A single query resolves to its rows; its inputs are declared by the document it runs as.
-            const open = await live.query(
-                from({ task: "Task" })
-                    .where(({ task }) => eq(task.status, input("status", o.string({}))))
-                    .orderBy(({ task }) => task.id)
-                    .select(({ task }) => ({
-                        id: task.id,
-                        tags: map({ label: task.labels }, ({ label }) => concat("#", label)),
-                        project: from({ project: related(task, "project") })
-                            .select(({ project }) => ({ id: project.id }))
-                            .first(),
-                    })),
-                { inputs: { status: "open" } }
-            );
+            const byStatus = from({ task: "Task" })
+                .where(({ task }) => eq(task.status, input("status", o.string({}))))
+                .orderBy(({ task }) => task.id)
+                .select(({ task }) => ({
+                    id: task.id,
+                    tags: map({ label: task.labels }, ({ label }) => concat("#", label)),
+                    project: from({ project: related(task, "project") })
+                        .select(({ project }) => ({ id: project.id }))
+                        .first(),
+                }));
+            const open = await live.query(byStatus, { inputs: { status: "open" } });
+            // @ts-expect-error The query reads an input, so its value is required.
+            await expect(live.query(byStatus)).rejects.toThrow();
+            // @ts-expect-error The input is a string.
+            void live.query(byStatus, { inputs: { status: 1 } }).catch(() => undefined);
             expectTypeOf(open).toEqualTypeOf<
                 { id: string; tags: string[] | undefined; project: { id: string } | undefined }[]
             >();
