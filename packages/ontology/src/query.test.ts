@@ -1,7 +1,7 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
-import { count, eq, input, map, concat, query, related, sum } from "@party-stack/ontology-spec/query";
+import { count, eq, map, concat, query, related, sum } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -180,7 +180,8 @@ test("LiveOntology.query runs a grouped query once through its server, without s
             });
             // A single query resolves to its rows; its inputs are declared by the document it runs as.
             const byStatus = from({ task: "Task" })
-                .where(({ task }) => eq(task.status, input("status", o.string({}))))
+                .inputs({ status: o.string({}) })
+                .where(({ task }, { status }) => eq(task.status, status))
                 .orderBy(({ task }) => task.id)
                 .select(({ task }) => ({
                     id: task.id,

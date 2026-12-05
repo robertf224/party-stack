@@ -3,7 +3,7 @@
 "@party-stack/ontology": minor
 ---
 
-Typed queries. `query<Ontology>().from({ task: "Task" })` builds Query IR from an ontology's generated types, with expressions and aggregates (`eq`, `count`, `related`, `map`, `input`, `inputs`, …) as plain functions. Aliases name the IR's bindings; rows are proxies, so struct fields read as `project.site.city`; links are followed by name with `related(row, "link")`. Result types are inferred (`QueryResult<typeof query>`), as are the inputs a query reads (`QueryInputs<typeof query>`), and reads outside their scope fail to compile. `LiveOntology.query` takes a typed query, or a record of them, requires the inputs it reads, and resolves to its result type.
+Typed queries. `query<Ontology>().from({ task: "Task" })` builds Query IR from an ontology's generated types, with expressions and aggregates (`eq`, `count`, `related`, `map`, `input`, …) as plain functions. Aliases name the IR's bindings; `.inputs({...})` declares a query's inputs, which its callbacks receive after the rows; rows are proxies, so struct fields read as `project.site.city`; links are followed by name with `related(row, "link")`. Result types are inferred (`QueryResult<typeof query>`), as are the inputs a query reads (`QueryInputs<typeof query>`), and reads outside their scope fail to compile. `LiveOntology.query` takes a typed query, or a record of them, requires the inputs it reads, and resolves to its result type.
 
 Generated ontology types now include each object type's `links`, with their target type and cardinality.
 

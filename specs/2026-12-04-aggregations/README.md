@@ -97,7 +97,8 @@ rows, or a record of queries run together.
 ```ts
 const { from } = query<TrackerOntology>();
 const byStatus = from({ task: "Task" })
-    .where(({ task }) => eq(task.projectId, input("projectId", o.string({}))))
+    .inputs({ projectId: o.string({}) })
+    .where(({ task }, { projectId }) => eq(task.projectId, projectId))
     .groupBy(({ task }) => ({ status: task.status }))
     .orderBy(() => count(), "desc")
     .select(({ group, task }) => ({ status: group.status, count: count(), points: sum(task.estimate) }));
@@ -116,11 +117,12 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   Use `first()` for a link that reaches one row: the builder has no runtime link definitions.
 - **Lists and structs.** `map({ label: task.labels }, ({ label }) => …)` names its element like
   `from` names a row. A plain object in `select` becomes a struct.
-- **Inputs.** `input(name, type)` is a typed expression; `inputs({ name: type, … })` declares
-  several at once, so each type is written in one place. Each expression's type carries the
-  inputs it reads. `QueryInputs<typeof q>` collects them, and `ontology.query` requires them,
-  typed, when a query reads any. The document declares every input its queries use; two
-  declarations of one name with different types fail.
+- **Inputs.** A query declares them with `.inputs({ projectId: o.string({}) })`, and its later
+  callbacks receive them after the rows: `.where(({ issue }, { projectId }) => …)`. Nested
+  queries use them through the closure. `input(name, type)` makes one inline. Each expression's
+  type carries the inputs it reads, and the query's type adds the ones it declares, so
+  `QueryInputs<typeof q>` names them and `ontology.query` requires them, typed. The document
+  declares every one; two declarations of one name with different types fail.
 - **Scope.** Expressions carry their value type and scope (`row` or `group`). A row read outside
   an aggregate, an aggregate in a filter, and an aggregate of an aggregate are type errors.
 - **Results.** `aggregate` (no keys) returns exactly one row, `first()` a row or `undefined`, and

@@ -635,6 +635,48 @@ For example, counting a project's issues per status:
 Capabilities that depend on a definition (whether a property is searchable, for example) come
 from `describe`.
 
+### The whole contract
+
+With all of this, a backend adapter implements:
+
+```ts
+interface OntologyBackend {
+    readonly sourceId: string;
+    /** Per-type freshness and the feeds, which may need metadata reads first. */
+    readonly describe: Effect<BackendDescription, BackendError>;
+
+    // reads
+    readonly supports: (query: Query) => Support; // pure: can it execute this, can it watch it
+    readonly execute: (query: Query, options: ExecuteOptions) => Effect<ExecuteResult, BackendError>;
+    readonly watch?: (query: Query, options: ExecuteOptions) => Effect<Stream<WatchEvent>, BackendError, Scope> | undefined;
+
+    // feeds, by the ids describe reports
+    readonly feed?: (id: string) => ChangeFeed; // pull(position) and wake-ups
+
+    // writes and the rest, unchanged
+    readonly applyAction?: (request: ActionRequest) => Effect<ActionReceipt, BackendError>;
+    readonly validateAction?: …;
+    readonly resolveActionParameters?: …;
+    readonly executeFunction?: …; // until functions are callable from queries
+    readonly attachments?: BackendAttachments;
+    readonly encrypted?: BackendEncryptedValues;
+}
+interface BackendDescription {
+    readonly types: Record<string, { readonly freshness: Freshness; readonly writes: boolean }>;
+    readonly feeds: readonly { readonly id: string; readonly objectTypes: readonly string[]; readonly filters?: boolean }[];
+}
+```
+
+- **Required:** `describe`, `supports`, and `execute` for single-subset queries in entity mode.
+  A read-only provider with nothing to watch implements only those three.
+- **`watch` and `feed`** are how a backend keeps reads fresh: `watch` per query, `feed` per
+  object type. A backend offers whichever its source has, or neither.
+- **Feeds are listed in `describe`** rather than as a fixed array on the backend, because finding
+  them can need I/O, as Foundry's datasource check does. `feed(id)` returns the pull and wake-up
+  hooks for one of them.
+- Section 1's interface is the step before this one: per-type freshness and feeds, still with
+  `loadSubset`, `aggregateSubset` and `watchSubset`.
+
 ### Migration
 
 1. Add `execute` and `supports`. Implement `loadSubset` and `aggregateSubset` as calls to it, so
