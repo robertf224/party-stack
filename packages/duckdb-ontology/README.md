@@ -17,4 +17,5 @@ const backend = makeDuckDbBackend({
 ```
 
 The executor is injected: run DuckDB in process, in a query service, or as WebAssembly. A
-relation can be an Effect, resolved per request, for file lists that change.
+relation can be an Effect, resolved per request, for file lists that change. The DuckDB SQL
+dialect is exported as `duckdb`.

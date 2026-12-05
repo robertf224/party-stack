@@ -1,15 +1,18 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { compileAggregate, compileSubset, duckdb, UnsupportedSql } from "@party-stack/ontology-sql";
+import { compileAggregate, compileSubset, UnsupportedSql } from "@party-stack/ontology-sql";
 import { rebindFilter, rowBinding } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
+import { duckdb } from "./dialect.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { AggregateSubset } from "@party-stack/ontology-spec/query";
 import type { SqlSource, SqlStatement } from "@party-stack/ontology-sql";
 import type { AggregateQuery } from "@party-stack/ontology-storage";
+
+export { duckdb } from "./dialect.js";
 
 /** Runs one parameterized statement and returns its rows as plain objects. */
 export interface DuckDbExecutor {

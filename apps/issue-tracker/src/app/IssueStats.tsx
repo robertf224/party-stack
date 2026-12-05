@@ -9,19 +9,21 @@ interface Stats {
     readonly totals: { readonly count: number; readonly completed: number; readonly projects: number };
     readonly weeks: readonly { readonly week?: { toString(): string }; readonly completed: number }[];
 }
-const issue = (property: string) => q.field("i", property);
 /** One-shot aggregate queries: counts by status, overall totals, and completions per UTC week. */
 const statsQuery = (projectId: string | undefined): QueryDocument => {
-    const scope = projectId ? q.eq(issue("projectId"), q.input("projectId")) : undefined;
+    const scope = projectId ? q.eq(q.field("i", "projectId"), q.input("projectId")) : undefined;
     const from = { source: { objectType: "Issue" }, binding: "i" };
-    const completed = q.ne(issue("issueCompletedAt"), q.literal(undefined));
+    const completed = q.ne(q.field("i", "issueCompletedAt"), q.literal(undefined));
     return {
         inputs: projectId ? [{ name: "projectId", displayName: "projectId", type: o.string({}) }] : [],
         select: [
             q.sub("byStatus", {
                 from,
                 ...(scope ? { where: scope } : {}),
-                groupBy: { binding: "g", keys: [{ name: "status", expression: issue("issueStatus") }] },
+                groupBy: {
+                    binding: "g",
+                    keys: [{ name: "status", expression: q.field("i", "issueStatus") }],
+                },
                 orderBy: [{ expression: q.count(), direction: "desc" }],
                 select: [q.selectField("status", q.field("g", "status")), q.selectField("count", q.count())],
             }),
@@ -35,9 +37,11 @@ const statsQuery = (projectId: string | undefined): QueryDocument => {
                         q.selectField("count", q.count()),
                         q.selectField(
                             "completed",
-                            q.count(undefined, { where: q.eq(issue("issueStatus"), q.literal("Completed")) })
+                            q.count(undefined, {
+                                where: q.eq(q.field("i", "issueStatus"), q.literal("Completed")),
+                            })
                         ),
-                        q.selectField("projects", q.count(issue("projectId"), { distinct: true })),
+                        q.selectField("projects", q.count(q.field("i", "projectId"), { distinct: true })),
                     ],
                 },
                 "one"
@@ -51,7 +55,7 @@ const statsQuery = (projectId: string | undefined): QueryDocument => {
                     keys: [
                         {
                             name: "week",
-                            expression: q.timeBucket(issue("issueCompletedAt"), { unit: "week" }),
+                            expression: q.timeBucket(q.field("i", "issueCompletedAt"), { unit: "week" }),
                         },
                     ],
                 },
