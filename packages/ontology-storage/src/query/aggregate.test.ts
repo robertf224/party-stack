@@ -275,6 +275,41 @@ describe("grouped query evaluation", () => {
         })
     );
 
+    it.effect("sends an aggregate repeated in select and orderBy as one measure", () =>
+        Effect.gen(function* () {
+            const requests: AggregateQuery[] = [];
+            const native = reader(tasks, {
+                aggregateSubset: (_type, query) =>
+                    Effect.sync(() => {
+                        requests.push(query);
+                        return {
+                            rows: [
+                                { status: "open", m0: 3 },
+                                { status: "done", m0: 2 },
+                            ],
+                            approximate: false,
+                            truncated: false,
+                        };
+                    }),
+            });
+            const value = yield* run(
+                groups({
+                    orderBy: [{ expression: q.count(), direction: "asc" }],
+                    select: [
+                        q.selectField("status", q.field("g", "status")),
+                        q.selectField("count", q.count()),
+                    ],
+                }),
+                { reader: native }
+            );
+            expect(requests[0]!.measures).toEqual([{ name: "m0", expression: q.count() }]);
+            expect(value.groups).toEqual([
+                { status: "done", count: 2 },
+                { status: "open", count: 3 },
+            ]);
+        })
+    );
+
     it.effect("requires native aggregation in pushdown mode instead of reading every row", () =>
         Effect.gen(function* () {
             const error = yield* run(groups({ select: [q.selectField("count", q.count())] }), {

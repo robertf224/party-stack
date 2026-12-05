@@ -878,8 +878,20 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             keys.push({ name: key.name, expression });
         }
         const nodes = aggregatesOf(q);
+        // Identical aggregates (one in select, one in orderBy) are one measure.
+        const measureOf = new Map<Aggregate, string>();
+        const named = new Map<string, string>();
         const measures: { name: string; expression: Expression }[] = [];
-        for (const [index, node] of nodes.entries()) {
+        for (const node of nodes) {
+            const identity = JSON.stringify(node);
+            const existing = named.get(identity);
+            if (existing) {
+                measureOf.set(node, existing);
+                continue;
+            }
+            const name = `m${measures.length}`;
+            named.set(identity, name);
+            measureOf.set(node, name);
             const expression = node.value.expression
                 ? yield* lowerScalar(node.value.expression, q.from, parent)
                 : undefined;
@@ -887,7 +899,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             const filter = node.value.where ? yield* lower(node.value.where, q.from, parent) : undefined;
             if (filter && (!filter.exact || !filter.where)) return undefined;
             measures.push({
-                name: `m${index}`,
+                name,
                 expression: {
                     kind: node.kind,
                     value: {
@@ -909,7 +921,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         const groups = result.rows.map((row) => {
             const scope: Scope = new Map(parent);
             scope.set(q.groupBy.binding, Object.fromEntries(keys.map((key) => [key.name, row[key.name]])));
-            groupValues.set(scope, new Map(nodes.map((node, index) => [node, row[`m${index}`]])));
+            groupValues.set(scope, new Map(nodes.map((node) => [node, row[measureOf.get(node)!]])));
             return scope;
         });
         return { groups, approximate: result.approximate, truncated: result.truncated };
