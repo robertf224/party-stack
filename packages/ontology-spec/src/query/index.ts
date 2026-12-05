@@ -19,6 +19,7 @@ export {
     ilike,
     inArray,
     input,
+    inputs,
     isTypedQuery,
     length,
     like,

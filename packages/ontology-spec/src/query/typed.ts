@@ -239,6 +239,26 @@ export const input = <const Name extends string, const Type extends ConstTypeDef
         new Map([[name, { name, displayName: name, type: type as FieldDef["type"] }]])
     ) as never;
 
+type InputValue<Type> = InferType<MutableDeep<Type>>;
+/**
+ * Several inputs, declared once by name and type. Each is an `input`, so a query still requires
+ * only the inputs it reads:
+ *
+ * ```ts
+ * const { projectId, since } = inputs({ projectId: o.string({}), since: o.timestamp({}) });
+ * from({ issue: "Issue" }).where(({ issue }) => and(eq(issue.projectId, projectId), gte(issue.createdAt, since)));
+ * ```
+ */
+export const inputs = <const Types extends Record<string, ConstTypeDef>>(
+    types: Types
+): {
+    readonly [K in keyof Types & string]: Expr<
+        InputValue<Types[K]>,
+        never,
+        { readonly [Name in K]: InputValue<Types[K]> }
+    >;
+} => Object.fromEntries(Object.entries(types).map(([name, type]) => [name, input(name, type)])) as never;
+
 /** The start of the bucket containing a timestamp or date; see the IR's `timeBucket`. */
 export const timeBucket = <T extends timestamp | date | Nullish, S extends ExprScope = never, I = never>(
     value: Expr<T, S, I>,

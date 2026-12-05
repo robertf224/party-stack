@@ -6,8 +6,11 @@ import {
     concat,
     count,
     eq,
+    exprIr,
     gt,
+    gte,
     input,
+    inputs,
     isTypedQuery,
     map,
     max,
@@ -273,6 +276,16 @@ describe("typed queries", () => {
             city: string | undefined;
         }>();
         expectTypeOf<QueryInputs<typeof site.first>>().toEqualTypeOf<{ city: string | undefined }>();
+        // Declared once: each is an input, and a query still needs only the ones it reads.
+        const declared = inputs({ status: o.string({}), since: o.timestamp({}) });
+        expect(declared.status[exprIr]).toEqual(raw.input("status"));
+        const recent = from({ task: "Task" })
+            .where(({ task }) => gte(task.createdAt, declared.since))
+            .select(({ task }) => ({ id: task.id }));
+        expectTypeOf<QueryInputs<typeof recent>>().toEqualTypeOf<{ since: timestamp }>();
+        expect(compileQuery(recent).document.inputs).toEqual([
+            { name: "since", displayName: "since", type: o.timestamp({}) },
+        ]);
         const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
         expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
         const { document } = compileQuery({ open });

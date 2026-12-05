@@ -116,7 +116,8 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   Use `first()` for a link that reaches one row: the builder has no runtime link definitions.
 - **Lists and structs.** `map({ label: task.labels }, ({ label }) => …)` names its element like
   `from` names a row. A plain object in `select` becomes a struct.
-- **Inputs.** `input(name, type)` is a typed expression, and each expression's type carries the
+- **Inputs.** `input(name, type)` is a typed expression; `inputs({ name: type, … })` declares
+  several at once, so each type is written in one place. Each expression's type carries the
   inputs it reads. `QueryInputs<typeof q>` collects them, and `ontology.query` requires them,
   typed, when a query reads any. The document declares every input its queries use; two
   declarations of one name with different types fail.

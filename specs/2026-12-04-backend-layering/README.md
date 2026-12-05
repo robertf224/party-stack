@@ -105,6 +105,17 @@ interface ChangeBatch {
 A replica persists one position per feed instead of one journal head. Positions for different
 feeds are not ordered relative to each other.
 
+Today there is no `describe` hook on the backend. The server's `Describe` RPC builds an
+`OntologyDescription` with global booleans (`changes`, `watchSubset`, `queries`, …) from which
+optional hooks the backend implements. Global booleans can't say that one type has a feed and
+another doesn't, so the target adds `describe` to the backend:
+
+- It is an `Effect`, because an adapter may need to read metadata first. Foundry, for example,
+  needs each object type's datasource to know whether its edits history is complete.
+- It reports only what the hooks can't show: per-type freshness and the feeds. Whether the
+  backend can execute or watch a query comes from `supports`.
+- The server's `Describe` RPC forwards it to clients, minus any types the caller's policy hides.
+
 ## 2. The store
 
 A store is what a database provides. It is today's `OntologyStorage`
@@ -452,7 +463,7 @@ interface OntologyBackend {
 interface Support {
     readonly execute: "exact" | { readonly residual: Expression } | "unsupported";
     /** How the backend can keep this fragment's result fresh. Only asked of what it executes. */
-    readonly watch: "rows" | "stale" | "none";
+    readonly watch: "objects" | "invalidations" | "none";
 }
 interface ExecuteOptions {
     /** `entity`: whole rows with identity and versions, for the store. `result`: the selected values. */
@@ -500,9 +511,10 @@ Executing and watching are separate abilities. DuckDB runs any query and watches
 Foundry runs a grouped query, but can only subscribe to an object set. So one `supports` call
 answers both for a fragment, and the planner reads whichever it needs:
 
-- `watch: "rows"`: the rows that entered, changed or left the fragment, as `watchSubset`'s
-  `put`, `exit` and `delete` do today. For entity reads.
-- `watch: "stale"`: only that the result is out of date.
+- `watch: "objects"`: the objects that entered, changed or left the fragment, as
+  `watchSubset`'s `put`, `exit` and `delete` do today. For entity reads.
+- `watch: "invalidations"`: only that the result may be out of date, like `watchSubset`'s
+  `void` hint today. The replica reads the fragment again.
 - `watch: "none"`: the planner falls back to polling the fragment, or to one-shot reads.
 
 ### Watches and feeds
@@ -525,14 +537,27 @@ Feeds take precedence over `watch`. For each object type a fragment reads, the p
 1. **The replica consumes a feed for the type.** The store has every row and stays current, so
    the fragment runs locally and is maintained incrementally. Neither `execute` nor `watch` is
    called. If a type's feed has expired, the replica takes a snapshot first.
-2. **No feed, `watch` answers `rows`.** The replica runs the fragment in entity mode, records
+2. **No feed, `watch` answers `objects`.** The replica runs the fragment in entity mode, records
    coverage, and applies the changes. This is today's demand sync with `watchSubset`.
-3. **`watch` answers `stale`.** The replica runs the fragment in result mode, and again each time
-   it is stale.
+3. **`watch` answers `invalidations`.** The replica runs the fragment in result mode, and again
+   after each invalidation.
 4. **`watch` answers `none`.** It polls at the type's `maxAgeMs`, or serves one-shot reads only.
 
 A fragment over types with different answers splits at those types, and each part takes its own
 row in this list.
+
+### Filtered feeds
+
+A feed is whole object types by default. Some sources can filter one: Postgres publications take
+a row filter, and turn an update that moves a row out of the filter into a delete. A filtered
+feed is a durable, resumable watch of one subset:
+
+- `describe` would say which feeds accept a filter, and `pull` would take it.
+- The replica then holds only that subset of the type, so its coverage is the subset, not the
+  type. Queries outside it fall back to `watch` or one-shot reads.
+- The source must report objects that leave the filter, as `exit`, or the replica keeps them.
+  A source that can't (Foundry's edits history filters only by key, time and kind of edit) can't
+  offer filtered feeds.
 
 ### Example: a feed from Foundry's edits history
 
