@@ -35,6 +35,14 @@ const objectType = (name: string, properties: ReturnType<typeof property>[]) => 
 });
 const ir: OntologyIR = {
     types: [],
+    context: {
+        type: o.struct({
+            fields: [
+                property("userId", o.string({})),
+                property("team", o.optional({ type: o.struct({ fields: [property("id", o.string({}))] }) })),
+            ],
+        }),
+    },
     linkTypes: [
         {
             source: { objectType: "Task", name: "tasks", displayName: "Tasks" },
@@ -72,6 +80,7 @@ const ir: OntologyIR = {
     ],
 };
 type TrackerOntology = {
+    context: { userId: string; team?: { id: string } } & Record<string, unknown>;
     objectTypes: {
         Task: {
             id: string;
@@ -90,7 +99,7 @@ type TrackerOntology = {
     actionTypes: {};
     queryFunctionTypes: {};
 };
-const { from } = query<TrackerOntology>();
+const { from, context } = query<TrackerOntology>();
 const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
@@ -307,6 +316,21 @@ describe("typed queries", () => {
         expect(() => compileQuery({ open, clash })).toThrow(
             'Input "status" is declared with two different types.'
         );
+    });
+
+    it("read the session's context as typed references, without requiring it as an input", () => {
+        const mine = from({ task: "Task" })
+            .where(({ task }) => eq(task.projectId, context.team.id))
+            .select(({ task }) => ({ id: task.id, me: context.userId }));
+        expect(mine.ir.where).toEqual(raw.eq(raw.field("task", "projectId"), raw.context("team", "id")));
+        expect(mine.ir.select[1]).toEqual(raw.selectField("me", raw.context("userId")));
+        valid(compileQuery(mine).document);
+        expectTypeOf<QueryResult<typeof mine>>().toEqualTypeOf<{ id: string; me: string }[]>();
+        expectTypeOf<QueryInputs<typeof mine>>().toBeNever();
+        // @ts-expect-error A context field the ontology doesn't declare.
+        void context.tenant;
+        // @ts-expect-error The context's userId is a string.
+        from({ task: "Task" }).where(() => eq(context.userId, 1));
     });
 
     it("reject names an enclosing query already uses", () => {

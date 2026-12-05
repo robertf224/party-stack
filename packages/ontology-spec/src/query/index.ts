@@ -42,6 +42,7 @@ export {
 export type {
     AnyTypedQuery,
     Cardinality,
+    ContextRefs,
     Expr,
     ExprScope,
     From,

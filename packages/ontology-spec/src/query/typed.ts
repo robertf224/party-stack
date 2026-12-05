@@ -770,8 +770,24 @@ type SourceName<O extends OntologyDefinition, Src> = Src extends keyof O["object
       ? N & keyof O["objectTypes"] & string
       : never;
 
+/** The keys a type spells out, without its index signature: the generated context is `{ userId: string } & Record<string, unknown>`. */
+type KnownKeys<T> = keyof { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] };
+/** The session's context, as references. It is constant within a query, so it fits any scope. */
+export type ContextRefs<O extends OntologyDefinition> = {
+    readonly [K in KnownKeys<NonNullable<O["context"]>> & string]-?: Ref<
+        Field<NonNullable<O["context"]>, K>,
+        never
+    >;
+};
+
 /** Starts queries over one ontology's object types. */
 export interface QueryStart<O extends OntologyDefinition> {
+    /**
+     * The context the server binds to the session, such as the signed-in user:
+     * `where(({ issue }) => eq(issue.assignee, context.userId))`. Unlike an input, the caller
+     * doesn't supply it, so queries don't require it.
+     */
+    readonly context: ContextRefs<O>;
     /**
      * Rows of one object type, or rows reached by a link. The key names the row in every callback
      * and in the IR: `from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open"))`.
@@ -799,6 +815,10 @@ export interface QueryStart<O extends OntologyDefinition> {
  */
 export function query<O extends OntologyDefinition>(): QueryStart<O> {
     return {
+        context: new Proxy({} as ContextRefs<O>, {
+            get: (_, key) =>
+                typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
+        }),
         from: (sources) => {
             const [alias, source] = single(sources as Record<string, string | Related<string>>, "from");
             return new Builder({

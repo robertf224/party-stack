@@ -123,6 +123,9 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   type carries the inputs it reads, and the query's type adds the ones it declares, so
   `QueryInputs<typeof q>` names them and `ontology.query` requires them, typed. The document
   declares every one; two declarations of one name with different types fail.
+- **Context.** `const { from, context } = query<Ontology>()`: `context.userId` reads the context
+  the server binds to the session, typed by the ontology's context. The caller doesn't supply it,
+  so queries don't require it. It is constant within a query, so it fits any scope.
 - **Scope.** Expressions carry their value type and scope (`row` or `group`). A row read outside
   an aggregate, an aggregate in a filter, and an aggregate of an aggregate are type errors.
 - **Results.** `aggregate` (no keys) returns exactly one row, `first()` a row or `undefined`, and
@@ -184,6 +187,11 @@ It refreshes when the issue list changes.
     - Fragments (`defineFragment` over typed queries) are not built. A fragment would be a
       function from a row reference to a selection, included in a parent as a nested query keyed
       by the row. Delivering its data apart from the parent's needs our own live queries.
+    - Fragment arguments can start in user space: a fragment is a function, so its arguments are
+      parameters. Passing an expression or one of the parent's inputs keeps the document the same
+      for every value; passing a plain value bakes in a literal. `defineFragment` could later
+      declare typed arguments, like `.inputs`, accepting either. The IR needs nothing new, since
+      arguments are substituted into the parent's query.
     - The website's docs still show the IR builders, not typed queries.
 
 ## Next
