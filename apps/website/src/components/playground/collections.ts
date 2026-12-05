@@ -4,5 +4,5 @@ export type Todo = { id: string; title: string; done: boolean };
 export const { objects } = ontologyCollections<{
     objectTypes: { Todo: Todo };
     actionTypes: {};
-    queryFunctionTypes: {};
+    functionTypes: {};
 }>({ Todo: "id" });

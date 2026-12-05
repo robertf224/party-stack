@@ -15,7 +15,7 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
     objectTypes: [
         {
@@ -38,7 +38,7 @@ const quietBackend: OntologyBackendService = makeOntologyBackend({
     supportsIdempotency: false,
     loadSubset: () => Effect.succeed({ rows: [], complete: true }),
     applyAction: () => Effect.die("Unexpected action"),
-    queryFunction: () => Effect.void,
+    executeFunction: () => Effect.void,
     refresh: () => ({ pollIntervalMs: false }),
 });
 const subsetFor = (key: string) => objectSubset("Item", { where: eq(field("id"), key) });
@@ -212,7 +212,7 @@ test("cached proxy never promotes an incomplete source snapshot to complete cove
                             complete: false,
                         }),
                     applyAction: () => Effect.die("unused"),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                 });
                 const replica = yield* makeReplica({
                     namespace: "partial",

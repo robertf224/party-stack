@@ -10,7 +10,7 @@ describe("unwrapValueType", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
         const type = o.optional({
             type: o.list({
@@ -40,7 +40,7 @@ describe("unwrapValueType", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(unwrapValueType(ir, o.ref({ name: "AttachmentList" }))).toEqual(o.attachment({}));
@@ -52,7 +52,7 @@ describe("unwrapValueType", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(() => unwrapValueType(ir, o.ref({ name: "MissingType" }))).toThrow(
@@ -71,7 +71,7 @@ describe("resolveType", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(resolveType(ir, o.ref({ name: "AttachmentAlias" }))).toEqual(o.attachment({}));
@@ -83,7 +83,7 @@ describe("resolveType", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(() => resolveType(ir, o.ref({ name: "MissingType" }))).toThrow(
@@ -125,7 +125,7 @@ describe("getTargetValueType", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(
@@ -143,7 +143,7 @@ describe("getTargetValueType", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(() =>
@@ -169,7 +169,7 @@ describe("getTargetValueType", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         };
 
         expect(() =>

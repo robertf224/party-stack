@@ -14,7 +14,7 @@ import type { TablesService, Transaction } from "@party-stack/ontology-storage/t
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -60,7 +60,7 @@ test("bounded snapshot repair protects later optimistic windows from stale rows 
                         sourceId: "snapshot",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected dispatch"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: (request) =>
                             compileObjectSubset(ir, request).pipe(
                                 Effect.map((subset) => {
@@ -147,7 +147,7 @@ test("a window reads back only the cached rows it displaces, keeps the other row
                         sourceId: "snapshot",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected dispatch"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);

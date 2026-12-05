@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { convertSalesforceMetaStandardQueryFunctionType } from "./convertMetaQueryFunctionType.js";
+import { convertSalesforceMetaStandardFunctionType } from "./convertMetaFunctionType.js";
 
-describe("convertSalesforceMetaStandardQueryFunctionType", () => {
+describe("convertSalesforceMetaStandardFunctionType", () => {
     it("maps inputs and outputs, including repeated parameters", () => {
-        const query = convertSalesforceMetaStandardQueryFunctionType({
+        const query = convertSalesforceMetaStandardFunctionType({
             name: "getAvailableMeetingTimes",
             label: "Get Available Meeting Times",
             inputs: [

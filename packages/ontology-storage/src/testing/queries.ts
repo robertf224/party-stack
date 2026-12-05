@@ -15,7 +15,7 @@ const property = (name: string, type: TypeDef = o.string({})) => ({ name, displa
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     linkTypes: [],
     context: { type: o.struct({ fields: [property("viewer")] }) },
     objectTypes: [

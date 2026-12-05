@@ -21,7 +21,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Task",
@@ -55,7 +55,7 @@ const open = async () => {
         name: "counting",
         sourceId: "counting",
         supportsIdempotency: true,
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
         // Answers a window with only that window, as an adapter that pushes order and limit down.
         loadSubset: (request) =>

@@ -3,7 +3,7 @@ import {
     o,
     type OntologyIR,
     type OntologyMutatorRegistry,
-    type OntologyQueryFunctionRegistry,
+    type OntologyFunctionRegistry,
 } from "@party-stack/ontology";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import { eq, queryOnce, type Collection } from "@tanstack/db";
@@ -148,7 +148,7 @@ const conformanceIR: OntologyIR = {
             ],
         },
     ],
-    queryFunctionTypes: [
+    functionTypes: [
         {
             name: "noteTitle",
             displayName: "Note title",
@@ -203,7 +203,7 @@ const mutators = {
     },
 } satisfies OntologyMutatorRegistry;
 
-const queryFunctions = {
+const functions = {
     noteTitle: async ({ tx, args }) => {
         const note = await tx.query<{ title: unknown } | undefined>((query, objects) =>
             query
@@ -215,7 +215,7 @@ const queryFunctions = {
         return note?.title;
     },
     currentUser: ({ context }) => context.user,
-} satisfies OntologyQueryFunctionRegistry;
+} satisfies OntologyFunctionRegistry;
 
 async function runSchemaCreation(database: SQLiteDatabase): Promise<void> {
     const open = (name: string) =>
@@ -271,7 +271,7 @@ async function runHandlers(database: SQLiteDatabase): Promise<void> {
             database,
             name: "sqlite",
             mutators,
-            queryFunctions,
+            functions,
             context: { user: "alice" },
         }),
         context: { user: "alice" },
@@ -286,14 +286,14 @@ async function runHandlers(database: SQLiteDatabase): Promise<void> {
             title: "After",
         });
         assertEqual(
-            await ontology.queryFunctions.noteTitle!({ note: "note-1" }),
+            await ontology.functions.noteTitle!({ note: "note-1" }),
             "After",
-            "Registered mutator or query function failed."
+            "Registered mutator or function failed."
         );
         assertEqual(
-            await ontology.queryFunctions.currentUser!({}),
+            await ontology.functions.currentUser!({}),
             "alice",
-            "Query function did not receive context.user."
+            "Function did not receive context.user."
         );
     } finally {
         await ontology.cleanup();
@@ -497,7 +497,7 @@ export const sqliteOntologyConformanceCases = [
     },
     {
         id: "handlers",
-        name: "runs registered mutators and query functions",
+        name: "runs registered mutators and functions",
         run: runHandlers,
     },
     {

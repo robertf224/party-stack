@@ -13,7 +13,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const definition = (extra: OntologyIR["objectTypes"][number]["properties"] = []): OntologyIR => ({
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -68,7 +68,7 @@ test("a replica binding serves the definition and backend its replica is open un
                         name: "follow",
                         sourceId: "follow",
                         supportsIdempotency: true,
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                         applyAction: (request) =>
                             Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
@@ -123,7 +123,7 @@ test("a managed route can follow a definition and build its backend for each one
                                         name: "follow",
                                         sourceId: "follow",
                                         supportsIdempotency: true,
-                                        queryFunction: () => Effect.void,
+                                        executeFunction: () => Effect.void,
                                         loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                                         applyAction: (request) =>
                                             Effect.succeed({
@@ -168,7 +168,7 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                                         name: "fence",
                                         sourceId: "fence",
                                         supportsIdempotency: true,
-                                        queryFunction: () => Effect.void,
+                                        executeFunction: () => Effect.void,
                                         loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                                         applyAction: (request) =>
                                             Effect.succeed({
@@ -221,7 +221,7 @@ const itemsRoute = (meta: OntologyBackendService) => ({
                 name: "items",
                 sourceId: "items",
                 supportsIdempotency: true,
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                 applyAction: (request) =>
                     Effect.succeed({ operationId: request.id, outcome: "committed" as const }),

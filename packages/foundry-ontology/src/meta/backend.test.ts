@@ -30,7 +30,7 @@ test("pull declares the known Foundry current-user context without an app transf
         pull(backend(), {
             objectTypeNames: [],
             actionTypeNames: [],
-            queryFunctionTypeNames: [],
+            functionTypeNames: [],
         })
     );
     expect(result.context).toEqual({

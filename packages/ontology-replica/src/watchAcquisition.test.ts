@@ -15,7 +15,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -56,7 +56,7 @@ const fixture = Effect.fnUntraced(function* (
             sourceId: "watch-test",
             supportsIdempotency: false,
             applyAction: settings?.applyAction ?? (() => Effect.die("Unexpected action")),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             watchSubset,
             loadSubset: (request) =>
                 Effect.gen(function* () {

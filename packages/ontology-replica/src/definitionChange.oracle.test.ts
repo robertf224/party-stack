@@ -35,7 +35,7 @@ const initial: Shape = { label: "integer", note: false, tag: true, title: "A" };
 const definition = (shape: Shape): OntologyIR => ({
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -224,7 +224,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     name: "definition-oracle",
                     sourceId: "definition-oracle",
                     supportsIdempotency: true,
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                     loadSubset: (request) =>
                         Effect.gen(function* () {
                             // The source answers with its own definition, whatever the replica runs.

@@ -13,7 +13,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Note",
@@ -47,7 +47,7 @@ test("pin collections use ordinary optimistic replica writes before the owner co
                     loadSubset: () =>
                         Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
                     applyAction: () => Effect.die("Unexpected application action"),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                 });
                 const owner = yield* makeReplica({
                     definition: { kind: "static", ir },
@@ -115,7 +115,7 @@ test("applications can join typed pin inputs to objects and command the family w
         supportsIdempotency: true,
         loadSubset: () => Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
         applyAction: () => Effect.die("Unexpected application action"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
     });
     const ontology = await createLiveOntology({ ir, backend });
     const definition = definePin<{ noteId: string }>("notes", {

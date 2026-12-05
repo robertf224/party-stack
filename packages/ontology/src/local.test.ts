@@ -17,7 +17,7 @@ const ir = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -232,15 +232,15 @@ test("a view reads its serving replica's status from the server's system ontolog
                 throw new Error(`The Replica row never reported reachable: ${reachable}.`);
             };
             expect(await replicaRow(true)).toMatchObject([{ id: "replica", reachable: true }]);
-            // Usage of the replica the view syncs through is a query function there, measured
+            // Usage of the replica the view syncs through is a function there, measured
             // when called: the server's replica holds the one item this view has loaded.
             await queryOnce((q) => q.from({ item: live.objects.Item! }));
-            const usage = await live.system.queryFunctions.replicaUsage();
+            const usage = await live.system.functions.replicaUsage();
             expect(usage.cache.objects.bytes).toBeGreaterThan(0);
             expect(usage.cache.objects.byObjectType).toEqual([
                 { objectType: "Item", bytes: usage.cache.objects.bytes },
             ]);
-            expect(usage).toEqual(await live.system.queryFunctions.replicaUsage());
+            expect(usage).toEqual(await live.system.functions.replicaUsage());
             await Effect.runPromise(setLinks([wifi(false)]));
             expect(await replicaRow(false)).toMatchObject([{ id: "replica", reachable: false }]);
         } finally {

@@ -69,7 +69,7 @@ const property = (name: string, type: TypeDef) => ({ name, displayName: name, ty
 export const pinOntology: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Pin",
@@ -201,14 +201,14 @@ const capacityEstimate = o.struct({
     ],
 });
 const cacheBudget = [optional("maxBytes", bytes), optional("targetBytes", bytes)];
-/** The name of the system ontology's usage query function. */
+/** The name of the system ontology's usage function. */
 export const REPLICA_USAGE_QUERY = "replicaUsage";
 /**
  * `replicaUsage()`: what the replica stores and has room for (`ReplicaUsage`), measured when it
- * is called. A query function rather than properties of the `Replica` row, because measuring
+ * is called. A function rather than properties of the `Replica` row, because measuring
  * reads sizes from storage and nothing needs it kept current.
  */
-const replicaUsageQuery: OntologyIR["queryFunctionTypes"][number] = {
+const replicaUsageQuery: OntologyIR["functionTypes"][number] = {
     name: REPLICA_USAGE_QUERY,
     displayName: "Replica usage",
     description: "What the replica stores and has room for, measured now.",
@@ -263,7 +263,7 @@ const replicaUsageQuery: OntologyIR["queryFunctionTypes"][number] = {
 export const systemOntology: OntologyIR = {
     ...pinOntology,
     objectTypes: [...pinOntology.objectTypes, replicaStatusObjectType],
-    queryFunctionTypes: [replicaUsageQuery],
+    functionTypes: [replicaUsageQuery],
 };
 
 export interface ReplicaStatusRecord {

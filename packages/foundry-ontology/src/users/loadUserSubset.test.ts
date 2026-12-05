@@ -190,7 +190,7 @@ async function loadUserSubset(client: Client, lens: Lens, query: Query, signal: 
         types: [],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         objectTypes: [createFoundryUserObjectType("User", lens)],
     };
     return (await Effect.runPromise(resolveSubsetSnapshot(ir, objectSubset("User", query), snapshot)))

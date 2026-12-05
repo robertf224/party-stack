@@ -78,7 +78,7 @@ function Workspace() {
                 `"use strict"; return (${code});`
             )(objects, eq, and, or, ilike);
             if (typeof query !== "function")
-                throw new Error("Enter a query function, such as q => q.from({ todo: objects.Todo }).");
+                throw new Error("Enter a function, such as q => q.from({ todo: objects.Todo }).");
             setRun({ query, revision: run.revision + 1 });
             setError(undefined);
         } catch (cause) {

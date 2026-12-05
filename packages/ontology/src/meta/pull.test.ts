@@ -31,7 +31,7 @@ test("metadata pull preserves the descriptor contract and transitive context/val
         ],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         policy: {
             objects: {
                 select: [
@@ -49,7 +49,7 @@ test("metadata pull preserves the descriptor contract and transitive context/val
         includeOmitted: true,
         objectTypeNames: ["Item"],
         actionTypeNames: [],
-        queryFunctionTypeNames: [],
+        functionTypeNames: [],
     });
     expect(omitted).toEqual([]);
     expect(result.displayName).toBe(ir.displayName);
@@ -58,6 +58,6 @@ test("metadata pull preserves the descriptor contract and transitive context/val
     expect(result.policy).toEqual(ir.policy);
     expect(new Set(result.types.map((t) => t.name))).toEqual(new Set(["Alias", "Identity", "Context"]));
     await expect(
-        pull(backend, { objectTypeNames: [], actionTypeNames: [], queryFunctionTypeNames: [] })
+        pull(backend, { objectTypeNames: [], actionTypeNames: [], functionTypeNames: [] })
     ).rejects.toThrow(/incomplete|invalid/);
 });

@@ -1,4 +1,4 @@
-export type SalesforceStandardActionKind = "action" | "queryFunction";
+export type SalesforceStandardActionKind = "action" | "executeFunction";
 
 /**
  * Standard actions have Salesforce-owned, versioned semantics. Keep this list
@@ -20,5 +20,5 @@ const QUERY_FUNCTIONS = new Set([
 ]);
 
 export function classifySalesforceStandardAction(name: string): SalesforceStandardActionKind {
-    return QUERY_FUNCTIONS.has(name) ? "queryFunction" : "action";
+    return QUERY_FUNCTIONS.has(name) ? "executeFunction" : "action";
 }

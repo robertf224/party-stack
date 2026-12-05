@@ -28,7 +28,7 @@ test("source decoration follows nested schema paths and never mutates shared inp
         types: [],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         objectTypes: [objectType],
     };
     const handle = { id: "shared" };
@@ -66,7 +66,7 @@ test("encrypted sources use entity keys, remain opaque, and omit private device 
         types: [],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         objectTypes: [objectType],
     };
     const cached = { ciphertext: "opaque", localCache: { ciphertext: "device" } };

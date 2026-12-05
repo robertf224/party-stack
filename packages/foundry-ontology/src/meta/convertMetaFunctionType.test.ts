@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { convertFoundryMetaQueryFunctionType } from "./convertMetaQueryFunctionType.js";
+import { convertFoundryMetaFunctionType } from "./convertMetaFunctionType.js";
 import type { QueryTypeV2 } from "@osdk/foundry.ontologies";
 
 function queryType(parameters: QueryTypeV2["parameters"], output: QueryTypeV2["output"]): QueryTypeV2 {
@@ -14,9 +14,9 @@ function queryType(parameters: QueryTypeV2["parameters"], output: QueryTypeV2["o
     };
 }
 
-describe("convertFoundryMetaQueryFunctionType", () => {
+describe("convertFoundryMetaFunctionType", () => {
     it("collapses nullable optional parameters without double wrapping", () => {
-        const result = convertFoundryMetaQueryFunctionType(
+        const result = convertFoundryMetaFunctionType(
             queryType(
                 {
                     apiKey: {
@@ -56,7 +56,7 @@ describe("convertFoundryMetaQueryFunctionType", () => {
     });
 
     it("collapses nullable struct fields recursively", () => {
-        const result = convertFoundryMetaQueryFunctionType(
+        const result = convertFoundryMetaFunctionType(
             queryType(
                 {},
                 {
@@ -127,7 +127,7 @@ describe("convertFoundryMetaQueryFunctionType", () => {
     });
 
     it("preserves unions with multiple non-null variants", () => {
-        const result = convertFoundryMetaQueryFunctionType(
+        const result = convertFoundryMetaFunctionType(
             queryType(
                 {},
                 {

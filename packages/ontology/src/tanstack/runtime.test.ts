@@ -18,7 +18,7 @@ test("an initial replica demand failure rejects the TanStack query instead of re
     const failure = new Error("Issue access was denied.");
     const scope = Effect.runSync(Scope.make());
     const replica = {
-        ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], queryFunctionTypes: [] },
+        ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], functionTypes: [] },
         readSubset: () => Effect.succeed([]),
         observeSubset: () => Stream.make({ revision: 0, reset: true, rows: [], removed: [] }),
         demand: { acquire: () => Effect.fail(failure) },
@@ -173,7 +173,7 @@ test("persisted inspection queries never acquire remote demand", async () => {
     const { runtime } = runtimeFixtureContext(adapter);
     let demands = 0;
     const replica = {
-        ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], queryFunctionTypes: [] },
+        ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], functionTypes: [] },
         readSubset: () => Effect.succeed([{ key: "one", value: { id: "one" } }]),
         observeSubset: () =>
             Stream.make({

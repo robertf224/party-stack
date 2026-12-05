@@ -10,7 +10,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Task",
@@ -55,7 +55,7 @@ function looseProvider() {
                 })
             ),
         applyAction: () => Effect.die("unused"),
-        queryFunction: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
     });
     return { backend, requests };
 }

@@ -4,7 +4,7 @@ import {
     o,
     type OntologyIR,
     type OntologyMutatorRegistry,
-    type OntologyQueryFunctionRegistry,
+    type OntologyFunctionRegistry,
 } from "@party-stack/ontology";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { eq, inArray, queryOnce, type Collection } from "@tanstack/db";
@@ -251,7 +251,7 @@ const ir: OntologyIR = {
             logic: [],
         },
     ],
-    queryFunctionTypes: [
+    functionTypes: [
         {
             name: "noteTitle",
             displayName: "Note title",
@@ -430,7 +430,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         expect(note?.updatedAt).toHaveProperty("epochMilliseconds");
     });
 
-    it("executes shared mutators and query function handlers authoritatively", async () => {
+    it("executes shared mutators and function handlers authoritatively", async () => {
         const database = createDatabase();
         const mutators = {
             renameNote: async ({ tx, args }) => {
@@ -439,7 +439,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
                 });
             },
         } satisfies OntologyMutatorRegistry;
-        const queryFunctions = {
+        const functions = {
             noteTitle: async ({ tx, args }) => {
                 const note = await tx.query<
                     | {
@@ -459,7 +459,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
                 );
                 return note?.title;
             },
-        } satisfies OntologyQueryFunctionRegistry;
+        } satisfies OntologyFunctionRegistry;
         const ontology = await createLiveOntology({
             ir,
             backend: makeSQLiteTestBackend({
@@ -467,7 +467,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
                 database,
                 name: "handlers",
                 mutators,
-                queryFunctions,
+                functions,
             }),
         });
 
@@ -486,7 +486,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         });
 
         await expect(
-            ontology.queryFunctions.noteTitle!({
+            ontology.functions.noteTitle!({
                 note: "note-1",
             })
         ).resolves.toBe("After");

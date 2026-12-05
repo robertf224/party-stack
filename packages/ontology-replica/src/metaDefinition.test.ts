@@ -24,7 +24,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
 const v1: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [type("Item"), type("Other")],
 };
@@ -85,7 +85,7 @@ const dataBackend = (ir: OntologyIR) =>
         name: "data",
         sourceId: "data",
         supportsIdempotency: true,
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         loadSubset: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,

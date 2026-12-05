@@ -42,7 +42,7 @@ test("a failure during cancellation remains failed in load and sync diagnostics"
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -98,7 +98,7 @@ test("network and connection state remain independent and either can pause remot
                         sourceId: "fixture",
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.gen(function* () {
                                 loads++;
@@ -279,7 +279,7 @@ test("inspection streams do not acquire demand, and record live loads, failures,
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.gen(function* () {
                                 requests++;
@@ -401,7 +401,7 @@ test("watch-maintained whole-collection coverage explains search reuse without a
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         watchSubset: () => Effect.succeed(Stream.never),
                         loadSubset: (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
@@ -466,7 +466,7 @@ test.each([true, false])(
                             sourceId: "fixture",
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected invocation"),
-                            queryFunction: () => Effect.void,
+                            executeFunction: () => Effect.void,
                             watchSubset: () => Effect.succeed(Stream.never),
                             loadSubset: (request) =>
                                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
@@ -535,7 +535,7 @@ test("configured subset polling invalidates coverage on its interval and stops w
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: 1000 }),
                         loadSubset: () =>
                             Effect.sync(() => {
@@ -588,7 +588,7 @@ test("disabled polling revalidates expired coverage on demand without claiming a
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: false }),
                         loadSubset: () =>
                             Effect.sync(() => {
@@ -629,7 +629,7 @@ test("load history stays bounded and cancellation does not leave running diagnos
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.gen(function* () {
                                 if (hang) {
@@ -726,7 +726,7 @@ test("an explicit checkpoint fails for a signed-out connection without contactin
                         sourceId: "fixture",
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.sync(() => {
                                 loads++;

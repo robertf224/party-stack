@@ -157,5 +157,5 @@ export type IssueTrackerOntology = {
             returnType: void;
         };
     };
-    queryFunctionTypes: Record<never, never>;
+    functionTypes: Record<never, never>;
 };

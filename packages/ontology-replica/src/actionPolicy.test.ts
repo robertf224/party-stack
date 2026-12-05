@@ -13,7 +13,7 @@ import { makeReplica, replicaStateSource } from "./testing.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [],
     actionTypes: [
         {
@@ -43,7 +43,7 @@ const backend = (
         supportsIdempotency: idempotent,
         applyAction,
         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
     });
 
 test("retry deadline and budget survive reopening; explicit retry resets budget, not total attempts", async () => {

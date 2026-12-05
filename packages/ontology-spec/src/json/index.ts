@@ -6,8 +6,8 @@ import type { OntologyObject } from "../model.js";
 import type {
     OntologyActionParametersTarget,
     OntologyObjectTarget,
-    OntologyQueryFunctionParametersTarget,
-    OntologyQueryFunctionReturnTarget,
+    OntologyFunctionParametersTarget,
+    OntologyFunctionReturnTarget,
     OntologyTypeTarget,
 } from "../utils/targets.js";
 
@@ -15,8 +15,8 @@ export type JsonTarget<IR extends OntologyIR> =
     | OntologyTypeTarget<IR>
     | OntologyObjectTarget<IR>
     | OntologyActionParametersTarget<IR>
-    | OntologyQueryFunctionParametersTarget<IR>
-    | OntologyQueryFunctionReturnTarget<IR>;
+    | OntologyFunctionParametersTarget<IR>
+    | OntologyFunctionReturnTarget<IR>;
 
 function assertRecord(value: unknown): asserts value is OntologyObject {
     invariant(typeof value === "object" && value !== null && !Array.isArray(value), "Expected JSON object.");
@@ -44,10 +44,10 @@ function getActionType(ir: OntologyIR, name: string): OntologyIR["actionTypes"][
     return actionType;
 }
 
-function getQueryFunctionType(ir: OntologyIR, name: string): OntologyIR["queryFunctionTypes"][number] {
-    const queryFunctionType = ir.queryFunctionTypes.find((candidate) => candidate.name === name);
-    invariant(queryFunctionType, `Unknown query function type "${name}".`);
-    return queryFunctionType;
+function getFunctionType(ir: OntologyIR, name: string): OntologyIR["functionTypes"][number] {
+    const functionType = ir.functionTypes.find((candidate) => candidate.name === name);
+    invariant(functionType, `Unknown function type "${name}".`);
+    return functionType;
 }
 
 function resolveTargetType<IR extends OntologyIR>(ir: IR, target: JsonTarget<IR>): TypeDef | undefined {
@@ -56,10 +56,10 @@ function resolveTargetType<IR extends OntologyIR>(ir: IR, target: JsonTarget<IR>
             return getNamedType(ir, target.name);
         case "object":
         case "actionParameters":
-        case "queryFunctionParameters":
+        case "functionParameters":
             return undefined;
-        case "queryFunctionReturn":
-            return getQueryFunctionType(ir, target.queryFunctionType).returnType;
+        case "functionReturn":
+            return getFunctionType(ir, target.functionType).returnType;
     }
 }
 
@@ -320,10 +320,10 @@ export function decode<IR extends OntologyIR>(opts: {
             opts.value
         );
     }
-    if (opts.target.kind === "queryFunctionParameters") {
+    if (opts.target.kind === "functionParameters") {
         return decodeParameters(
             opts.ir,
-            getQueryFunctionType(opts.ir, opts.target.queryFunctionType).parameters,
+            getFunctionType(opts.ir, opts.target.functionType).parameters,
             opts.value
         );
     }
@@ -331,7 +331,7 @@ export function decode<IR extends OntologyIR>(opts: {
         opts.ir,
         resolveTargetType(opts.ir, opts.target)!,
         opts.value,
-        opts.target.kind === "queryFunctionReturn"
+        opts.target.kind === "functionReturn"
     );
 }
 
@@ -350,10 +350,10 @@ export function encode<IR extends OntologyIR>(opts: {
             opts.value
         );
     }
-    if (opts.target.kind === "queryFunctionParameters") {
+    if (opts.target.kind === "functionParameters") {
         return encodeParameters(
             opts.ir,
-            getQueryFunctionType(opts.ir, opts.target.queryFunctionType).parameters,
+            getFunctionType(opts.ir, opts.target.functionType).parameters,
             opts.value
         );
     }

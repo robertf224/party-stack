@@ -5627,7 +5627,7 @@ export default defineOntology({
             ],
         },
     ],
-    queryFunctionTypes: [
+    functionTypes: [
         {
             name: "getAvailableMeetingTimes",
             displayName: "Get Available Meeting Times",

@@ -58,8 +58,8 @@ export const serverOntology: OntologyIR = {
                 select: [selectField("id", field("principal", "id"))],
             }),
         })),
-        queryFunctions: (ontology as OntologyIR).queryFunctionTypes.map((query) => ({
-            queryFunctionType: query.name,
+        functions: (ontology as OntologyIR).functionTypes.map((query) => ({
+            functionType: query.name,
             check: literal(true),
         })),
     },

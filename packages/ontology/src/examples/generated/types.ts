@@ -71,7 +71,7 @@ export type BlogOntology = {
             parameters: CreatePostParameters;
         };
     };
-    queryFunctionTypes: {
+    functionTypes: {
         searchPosts: {
             parameters: SearchPostsParameters;
             returnType: SearchPostsReturn;

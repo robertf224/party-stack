@@ -112,7 +112,7 @@ const emptyDefinition: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
 };
 const isDefinition = (value: unknown): value is OntologyIR =>
     typeof value === "object" &&
@@ -148,7 +148,7 @@ export function changedIdTypes(previous: OntologyIR, next: OntologyIR): Readonly
 /**
  * Compare a stored definition with a new one object type by object type. Only rows are cached
  * per type, so a type's rows survive unless its own contract (properties, primary key,
- * constraints) changed or it was removed. Actions, links and query functions hold no cached
+ * constraints) changed or it was removed. Actions, links and functions hold no cached
  * rows. Named value types, context and policy are shared by every type (policy decides which
  * rows a reader may see), so a change to them invalidates everything, as does a stored
  * definition that can no longer be read.

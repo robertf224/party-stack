@@ -13,7 +13,7 @@ const ir: OntologyIR = {
     types: [],
     objectTypes: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [
         {
             name: "upload",
@@ -56,7 +56,7 @@ test("staged outbox bytes survive upload, lost receipts and reopen until reconci
                 const backend: OntologyBackendService = makeOntologyBackend({
                     ir,
                     name: "test",
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                     sourceId: "test",
                     supportsIdempotency: true,
                     loadSubset: () => Effect.succeed({ rows: [], complete: true }),
@@ -146,7 +146,7 @@ test("editing and removing pending actions atomically replace and release attach
                     backend: makeOntologyBackend({
                         ir,
                         name: "offline",
-                        queryFunction: () => Effect.succeed(undefined),
+                        executeFunction: () => Effect.succeed(undefined),
                         sourceId: "offline",
                         supportsIdempotency: false,
                         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
@@ -211,7 +211,7 @@ test("a mapping race preserves the receipt and recovers without another remote i
                     sourceId: "mapping",
                     supportsIdempotency: false,
                     loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                     applyAction: (invocation) =>
                         Effect.sync(() => {
                             calls++;
@@ -311,7 +311,7 @@ test("replica snapshots and optimistic rows retain attachment identities and rel
                         sourceId: "rows",
                         supportsIdempotency: false,
                         loadSubset: () => Effect.succeed({ rows, complete: true }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("offline"),
                     }),
                     execute: (tx, invocation) =>
@@ -384,7 +384,7 @@ test("a speculative child owns byte retention and saves a terminal receipt befor
                     name: "provider",
                     sourceId: "provider",
                     supportsIdempotency: true,
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                     loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                     applyAction: (request) =>
                         Effect.sync(() => {
@@ -505,7 +505,7 @@ test("staged-copy validation and parent acceptance are atomic, while duplicate s
                     name: "required",
                     sourceId: "required",
                     supportsIdempotency: true,
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                     loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                     applyAction: (invocation) =>
                         Effect.sync(() => {
@@ -602,7 +602,7 @@ test("plain replica reads and observations attach source locators without changi
                         supportsIdempotency: false,
                         loadSubset: () => Effect.succeed({ rows: [{ key: "item", value }], complete: true }),
                         applyAction: () => Effect.die("No writes expected"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                     }),
                 });
                 yield* replica.demand({ objectType: "Item" });

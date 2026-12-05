@@ -23,7 +23,7 @@ const ir: OntologyIR = {
     ],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
 };
 
 describe("runFoundryOntologyMutator", () => {

@@ -32,7 +32,7 @@ const other = {
 const v1: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
     objectTypes: [item(), other],
 };
@@ -56,7 +56,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                         name: "follow",
                         sourceId: "follow",
                         supportsIdempotency: true,
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
@@ -169,7 +169,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                                   name: "failing",
                                   sourceId: "failing",
                                   supportsIdempotency: true,
-                                  queryFunction: () => Effect.void,
+                                  executeFunction: () => Effect.void,
                                   loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                                   applyAction: (request) =>
                                       Effect.succeed({

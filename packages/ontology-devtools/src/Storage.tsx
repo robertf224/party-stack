@@ -35,7 +35,7 @@ export function Storage({ ontology }: { ontology: LiveOntology }) {
     const snapshot = useReplicaUsage(target?.value, () =>
         target === targets[0]
             ? Effect.runPromise(ontology.replica.usage)
-            : ontology.system.queryFunctions.replicaUsage()
+            : ontology.system.functions.replicaUsage()
     );
     const [view, setView] = useState<StorageView>("total");
     const choices = views(snapshot.usage);

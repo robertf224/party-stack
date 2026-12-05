@@ -41,7 +41,7 @@ describe("resolveRelatedLink", () => {
                 },
             ],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
         });
 
         const hop = resolveRelatedLink(ir, "Post", "author");
@@ -78,7 +78,7 @@ describe("resolveRelatedLink", () => {
         const ir = defineOntology({
             types: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functionTypes: [],
             objectTypes: [objectType("Employee", ["id", "managerId"])],
             linkTypes: [
                 {

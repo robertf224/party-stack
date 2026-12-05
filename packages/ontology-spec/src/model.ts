@@ -12,7 +12,7 @@ export interface OntologyDefinition {
             returnType?: unknown;
         }
     >;
-    queryFunctionTypes: Record<
+    functionTypes: Record<
         string,
         {
             parameters: Record<string, unknown>;

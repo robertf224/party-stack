@@ -230,7 +230,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         result: Awaited<ReturnType<typeof Actions.applyWithOverrides>> & { operationId?: string };
         attachmentIdMappings: readonly { localId: string; remoteId: string }[];
     }>;
-    queryFunction?: (
+    executeFunction?: (
         name: string,
         parameters: Record<string, unknown>,
         signal: AbortSignal
@@ -249,17 +249,17 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         name: "foundry",
         sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
         supportsIdempotency: false,
-        queryFunction: (name: string, parameters: Record<string, unknown>) =>
-            options.queryFunction
+        executeFunction: (name: string, parameters: Record<string, unknown>) =>
+            options.executeFunction
                 ? Effect.tryPromise({
-                      try: (signal) => options.queryFunction!(name, parameters, signal),
+                      try: (signal) => options.executeFunction!(name, parameters, signal),
                       catch: unavailable,
                   })
                 : Effect.fail(
                       new BackendError({
-                          operation: "queryFunction",
+                          operation: "executeFunction",
                           kind: "NotImplemented",
-                          message: "No Foundry query function implementation.",
+                          message: "No Foundry function implementation.",
                           retryable: false,
                       })
                   ),

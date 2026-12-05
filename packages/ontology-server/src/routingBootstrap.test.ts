@@ -18,7 +18,7 @@ const ir = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     context: { type: o.struct({ fields: [property("userId")] }), partition: [["userId"]] },
     objectTypes: [
         {

@@ -76,7 +76,7 @@ export interface ReplicaConfiguration {
      * replica opens, inside its startup transaction so a failed open rolls it back. It clears
      * only object types whose own contract (properties, primary key, constraints) changed or
      * that were removed. Other types keep their rows and coverage; action, link and
-     * query-function changes clear nothing. A change to named value types, context or policy,
+     * function changes clear nothing. A change to named value types, context or policy,
      * or an unreadable stored definition, clears everything. A replica fed by another server
      * resumes its delivery stream, and its parent sends only the cleared types again.
      * Every download keeps its desired query; one that lost rows reinstalls. Queued actions stay
@@ -199,7 +199,7 @@ export interface ReplicaService extends ReplicaReads {
         options?: { readonly cache?: boolean }
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
-    readonly queryFunction: OntologyBackendService["queryFunction"];
+    readonly executeFunction: OntologyBackendService["executeFunction"];
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -692,15 +692,15 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
-        queryFunction: (name, parameters) =>
+        executeFunction: (name, parameters) =>
             options.backend
-                ? options.backend.queryFunction(name, parameters)
+                ? options.backend.executeFunction(name, parameters)
                 : Effect.fail(
                       new BackendError({
-                          operation: "queryFunction",
+                          operation: "executeFunction",
                           kind: "NotImplemented",
                           retryable: false,
-                          message: "This replica has no query-function backend.",
+                          message: "This replica has no function backend.",
                       })
                   ),
         confirmed: reads(true),

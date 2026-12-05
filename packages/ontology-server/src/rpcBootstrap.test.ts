@@ -23,7 +23,7 @@ const ir: OntologyIR = {
             parameters: [{ name: "file", displayName: "File", type: o.attachment({}) }],
         },
     ],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",
@@ -60,7 +60,7 @@ const setup = Effect.fnUntraced(function* (readError?: BackendError) {
         supportsIdempotency: true,
         loadSubset: loads,
         applyAction: actions,
-        queryFunction: () => Effect.succeed("ok"),
+        executeFunction: () => Effect.succeed("ok"),
         watchSubset: watches,
     });
     const backend = {

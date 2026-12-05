@@ -1224,15 +1224,15 @@ export default {
             }),
         },
         {
-            name: "QueryFunctionParameterDef",
-            description: "A parameter accepted by a query function type.",
+            name: "FunctionParameterDef",
+            description: "A parameter accepted by a function type.",
             type: o.struct({
                 fields: [
                     {
                         name: "name",
                         displayName: "Name",
                         type: o.string({}),
-                        description: "The query function parameter's programmatic name.",
+                        description: "The function parameter's programmatic name.",
                     },
                     {
                         name: "displayName",
@@ -1260,8 +1260,8 @@ export default {
             }),
         },
         {
-            name: "QueryFunctionTypeDef",
-            description: "A runnable query function type in the ontology.",
+            name: "FunctionTypeDef",
+            description: "A runnable function type in the ontology.",
             type: o.struct({
                 fields: [
                     {
@@ -1269,13 +1269,13 @@ export default {
                         displayName: "ID",
                         type: o.optional({ type: o.string({}) }),
                         description:
-                            "A stable identifier for this query function type, assigned by its provider: it survives renames. Defaults to its name.",
+                            "A stable identifier for this function type, assigned by its provider: it survives renames. Defaults to its name.",
                     },
                     {
                         name: "name",
                         displayName: "Name",
                         type: o.string({}),
-                        description: "The query function type's programmatic name.",
+                        description: "The function type's programmatic name.",
                     },
                     {
                         name: "displayName",
@@ -1286,14 +1286,14 @@ export default {
                     {
                         name: "parameters",
                         displayName: "Parameters",
-                        type: o.list({ elementType: o.ref({ name: "QueryFunctionParameterDef" }) }),
-                        description: "The query function type's parameters.",
+                        type: o.list({ elementType: o.ref({ name: "FunctionParameterDef" }) }),
+                        description: "The function type's parameters.",
                     },
                     {
                         name: "returnType",
                         displayName: "Return type",
                         type: o.ref({ name: "TypeDef" }),
-                        description: "The query function type's return type.",
+                        description: "The function type's return type.",
                     },
                     {
                         name: "description",
@@ -1393,10 +1393,10 @@ export default {
                         description: "Action type definitions.",
                     },
                     {
-                        name: "queryFunctionTypes",
-                        displayName: "Query function types",
-                        type: o.list({ elementType: o.ref({ name: "QueryFunctionTypeDef" }) }),
-                        description: "Query function type definitions.",
+                        name: "functionTypes",
+                        displayName: "Function types",
+                        type: o.list({ elementType: o.ref({ name: "FunctionTypeDef" }) }),
+                        description: "Function type definitions.",
                     },
                     {
                         name: "displayName",
@@ -1426,5 +1426,5 @@ export default {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
 } satisfies OntologyIR;

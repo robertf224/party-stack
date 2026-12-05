@@ -25,7 +25,7 @@ test("action checks look up typed project references without exposing administra
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         context: {
             type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
         },
@@ -91,7 +91,7 @@ test("action checks look up typed project references without exposing administra
         name: "test",
         sourceId: "projects",
         supportsIdempotency: false,
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         applyAction,
         loadSubset: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
@@ -141,7 +141,7 @@ const watchIR: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     context: { type: o.struct({ fields: [] }) },
     objectTypes: [
         {
@@ -177,7 +177,7 @@ test("projection preserves unsupported subset watches and provider polling defau
                 supportsIdempotency: false,
                 loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 watchSubset: () => undefined,
                 refresh: () => ({ pollIntervalMs: 60_000 }),
             }),
@@ -212,7 +212,7 @@ test.each(["watchSubset", "changes"] as const)(
                         supportsIdempotency: false,
                         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                         applyAction: () => Effect.die("Unexpected action"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         ...(origin === "watchSubset"
                             ? { watchSubset: () => Effect.succeed(watched) }
                             : {
@@ -262,7 +262,7 @@ test("attachment reads re-find the handle in an authorized source row and declar
         types: [],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         objectTypes: [
             {
                 name: "Item",
@@ -296,7 +296,7 @@ test("attachment reads re-find the handle in an authorized source row and declar
         sourceId: "test",
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         attachments: { read, metadata, stage },
         loadSubset: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
@@ -401,7 +401,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         actionTypes: [
             {
                 name: "save",
@@ -455,7 +455,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
                     affected: [{ objectType: "Private", keys: ["secret"] }],
                 };
             }),
-        queryFunction: () => Effect.succeed(undefined),
+        executeFunction: () => Effect.succeed(undefined),
     });
     ir.context = { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) };
     ir.policy = {
@@ -511,7 +511,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         objectTypes: [
             {
                 name: "Item",
@@ -595,7 +595,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
                 invoked = true;
                 return { operationId: invocation.id, outcome: "committed" as const };
             }),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
     });
     ir.policy = {
         objects: {
@@ -641,7 +641,7 @@ test.each([
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
         objectTypes: [
             {
@@ -673,7 +673,7 @@ test.each([
         name: "receipt",
         sourceId: "receipt",
         supportsIdempotency: true,
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         applyAction: (request) =>
             Effect.sync(() => {
                 committed = true;
@@ -761,7 +761,7 @@ test.each([
         actionTypes: [
             { name: "touch", displayName: "Touch", parameters: [], logic: [], returnType: o.string({}) },
         ],
-        queryFunctionTypes: [
+        functionTypes: [
             { name: "summary", displayName: "Summary", parameters: [], returnType: o.string({}) },
         ],
         policy: {
@@ -775,7 +775,7 @@ test.each([
                 ],
             },
             actions: [{ actionType: "touch", check: literal(true) }],
-            queryFunctions: [{ queryFunctionType: "summary", check: literal(true) }],
+            functions: [{ functionType: "summary", check: literal(true) }],
         },
     };
     const loads = vi.fn((request: Parameters<OntologyBackendService["loadSubset"]>[0]) =>
@@ -796,7 +796,7 @@ test.each([
         sourceId: "receipt-proof",
         supportsIdempotency: true,
         loadSubset: loads,
-        queryFunction: () => Effect.succeed("Public summary computed from private data"),
+        executeFunction: () => Effect.succeed("Public summary computed from private data"),
         applyAction: (request) =>
             Effect.succeed({
                 operationId: request.id,
@@ -813,7 +813,7 @@ test.each([
     expect(receipt.affected).toEqual([{ objectType: "Item", ...(exposed ? { keys } : {}) }]);
     expect(loads).toHaveBeenCalledTimes(reads);
     expect(receipt.result).toBe("Public confirmation");
-    expect(await Effect.runPromise(view.backend.queryFunction("summary", {}))).toBe(
+    expect(await Effect.runPromise(view.backend.executeFunction("summary", {}))).toBe(
         "Public summary computed from private data"
     );
 });

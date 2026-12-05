@@ -49,7 +49,7 @@ vi.mock("@party-stack/ontology-storage", async (importOriginal) => {
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [
         {

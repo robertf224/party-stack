@@ -14,7 +14,7 @@ import { BackendError } from "./index.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: ["Counter", "Other"].map((name) => ({
         name,
         displayName: name,
@@ -412,7 +412,7 @@ test("unknown names are invalid requests, while declared capabilities without ha
                 tables: yield* Memory.make(),
                 ir: {
                     ...ir,
-                    queryFunctionTypes: [
+                    functionTypes: [
                         {
                             name: "declared",
                             displayName: "Declared",
@@ -432,8 +432,8 @@ test("unknown names are invalid requests, while declared capabilities without ha
                         parameters: { id: "one", amount: 1 },
                     }),
                     backend.validateAction!("unknown", {}),
-                    backend.queryFunction("unknown", {}),
-                    backend.queryFunction("declared", {}),
+                    backend.executeFunction("unknown", {}),
+                    backend.executeFunction("declared", {}),
                 ].map(Effect.result)
             );
             expect(

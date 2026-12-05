@@ -147,9 +147,9 @@ export type ActionPolicy = {
     additionalObjects?: QueryDocument;
 };
 
-/** Authorizes one query function and optional additional trusted implementation reads. */
-export type QueryFunctionPolicy = {
-    queryFunctionType: string;
+/** Authorizes one function and optional additional trusted implementation reads. */
+export type FunctionPolicy = {
+    functionType: string;
     check: Expression;
     additionalObjects?: QueryDocument;
 };
@@ -158,7 +158,7 @@ export type QueryFunctionPolicy = {
 export type PolicyDef = {
     objects: QueryDocument;
     actions?: Array<ActionPolicy>;
-    queryFunctions?: Array<QueryFunctionPolicy>;
+    functions?: Array<FunctionPolicy>;
 };
 
 /** A renderer-independent icon name from @party-stack/icons. */
@@ -659,9 +659,9 @@ export type ActionLogicStep = v.Union<{
     deleteObject: DeleteObjectActionLogicStep;
 }>;
 
-/** A parameter accepted by a query function type. */
-export type QueryFunctionParameterDef = {
-    /** The query function parameter's programmatic name. */
+/** A parameter accepted by a function type. */
+export type FunctionParameterDef = {
+    /** The function parameter's programmatic name. */
     name: string;
     /** Human-readable name. */
     displayName: string;
@@ -776,17 +776,17 @@ export type ActionType = {
     deprecated?: Deprecation;
 };
 
-/** A runnable query function type in the ontology. */
-export type QueryFunctionType = {
-    /** A stable identifier for this query function type, assigned by its provider: it survives renames. Defaults to its name. */
+/** A runnable function type in the ontology. */
+export type FunctionType = {
+    /** A stable identifier for this function type, assigned by its provider: it survives renames. Defaults to its name. */
     id: string;
-    /** The query function type's programmatic name. */
+    /** The function type's programmatic name. */
     name: string;
     /** Human-readable name. */
     displayName: string;
-    /** The query function type's parameters. */
-    parameters: Array<QueryFunctionParameterDef>;
-    /** The query function type's return type. */
+    /** The function type's parameters. */
+    parameters: Array<FunctionParameterDef>;
+    /** The function type's return type. */
     returnType: TypeDef;
     /** Optional description. */
     description?: string;
@@ -802,8 +802,8 @@ export type MetaOntology = {
         ObjectType: ObjectType;
         LinkType: LinkType;
         ActionType: ActionType;
-        QueryFunctionType: QueryFunctionType;
+        FunctionType: FunctionType;
     };
     actionTypes: Record<never, never>;
-    queryFunctionTypes: Record<never, never>;
+    functionTypes: Record<never, never>;
 };

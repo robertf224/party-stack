@@ -15,13 +15,13 @@ const objectType = (name: string) => ({
     properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
 });
 const definitions = [
-    { types: [], objectTypes: [objectType("Item")], linkTypes: [], actionTypes: [], queryFunctionTypes: [] },
+    { types: [], objectTypes: [objectType("Item")], linkTypes: [], actionTypes: [], functionTypes: [] },
     {
         types: [],
         objectTypes: [objectType("Item"), objectType("Other")],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
     },
 ];
 const events: string[] = [];
@@ -44,7 +44,7 @@ const client: OntologyServerClient = {
                     supportsIdempotency: true,
                     loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                     query: () => Effect.succeed({}),
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                     applyAction: (action: { id: string }) =>
                         Effect.succeed({
                             operationId: action.id,

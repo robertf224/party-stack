@@ -34,7 +34,7 @@ const ir: OntologyIR = {
             cardinality: "many",
         },
     ],
-    queryFunctionTypes: [],
+    functionTypes: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -91,7 +91,7 @@ const fixture = Effect.fnUntraced(function* () {
         sourceId: "fixture",
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         loadSubset: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => {

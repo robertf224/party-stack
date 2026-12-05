@@ -14,7 +14,7 @@ import type { DurableObjectSQLiteStorage } from "../src/index.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     objectTypes: [
         {
             name: "Item",

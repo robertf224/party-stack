@@ -11,7 +11,7 @@ import type {
     ObjectTypeDef,
     PropertyAssignment,
     PropertyDef,
-    QueryFunctionTypeDef,
+    FunctionTypeDef,
     StringConstraint,
     TypeDef,
     VariantDef,
@@ -417,16 +417,16 @@ function renderActionType(actionType: ActionTypeDef, ctx?: RenderContext): strin
     ]);
 }
 
-function renderQueryFunctionType(queryFunctionType: QueryFunctionTypeDef): string {
+function renderFunctionType(functionType: FunctionTypeDef): string {
     return renderObject([
-        { name: "name", value: renderPlainValue(queryFunctionType.name) },
-        { name: "displayName", value: renderPlainValue(queryFunctionType.displayName) },
+        { name: "name", value: renderPlainValue(functionType.name) },
+        { name: "displayName", value: renderPlainValue(functionType.displayName) },
         {
             name: "parameters",
             value: withWriter((writer) =>
                 writeArray(
                     writer,
-                    queryFunctionType.parameters.map((parameter) =>
+                    functionType.parameters.map((parameter) =>
                         renderObject([
                             { name: "name", value: renderPlainValue(parameter.name) },
                             { name: "displayName", value: renderPlainValue(parameter.displayName) },
@@ -443,14 +443,12 @@ function renderQueryFunctionType(queryFunctionType: QueryFunctionTypeDef): strin
                 )
             ),
         },
-        { name: "returnType", value: renderType(queryFunctionType.returnType) },
+        { name: "returnType", value: renderType(functionType.returnType) },
         {
             name: "description",
-            value: queryFunctionType.description
-                ? renderPlainValue(queryFunctionType.description)
-                : undefined,
+            value: functionType.description ? renderPlainValue(functionType.description) : undefined,
         },
-        { name: "deprecated", value: renderDeprecation(queryFunctionType.deprecated) },
+        { name: "deprecated", value: renderDeprecation(functionType.deprecated) },
     ]);
 }
 
@@ -465,7 +463,7 @@ const withoutProviderIds = (ir: OntologyIR): OntologyIR => ({
     })),
     linkTypes: ir.linkTypes.map(({ id: _, ...linkType }) => linkType),
     actionTypes: ir.actionTypes.map(({ id: _, ...actionType }) => actionType),
-    queryFunctionTypes: ir.queryFunctionTypes.map(({ id: _, ...queryFunctionType }) => queryFunctionType),
+    functionTypes: ir.functionTypes.map(({ id: _, ...functionType }) => functionType),
 });
 
 export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}): string {
@@ -530,13 +528,11 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
                 value: withWriter((arrayWriter) => writeArray(arrayWriter, renderedActionTypes)),
             },
             {
-                name: "queryFunctionTypes",
+                name: "functionTypes",
                 value: withWriter((arrayWriter) =>
                     writeArray(
                         arrayWriter,
-                        ir.queryFunctionTypes.map((queryFunctionType) =>
-                            renderQueryFunctionType(queryFunctionType)
-                        )
+                        ir.functionTypes.map((functionType) => renderFunctionType(functionType))
                     )
                 ),
             },

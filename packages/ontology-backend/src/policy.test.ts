@@ -33,7 +33,7 @@ const definition = (): OntologyIR => ({
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
     context: { type: o.struct({ fields: [property("user")] }) },
     objectTypes: [
         {
@@ -414,7 +414,7 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
         types: [],
         linkTypes: [],
         actionTypes: [],
-        queryFunctionTypes: [],
+        functionTypes: [],
         context: { type: o.struct({ fields: [property("approvalId")] }) },
         objectTypes: [
             {

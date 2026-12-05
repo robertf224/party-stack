@@ -67,7 +67,7 @@ function SecretEditorContent({ value: note }: { value: FragmentData<typeof secre
     async function commit() {
         setBusy(true);
         try {
-            const sealed = await ontology.queryFunctions.sealSecret({ value });
+            const sealed = await ontology.functions.sealSecret({ value });
             await ontology.actions.updateNote({ note: note.id, secret: sealed });
             setChanged(false);
         } catch (error) {

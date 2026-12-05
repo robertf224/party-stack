@@ -32,7 +32,7 @@ export const foundryPlatformOntology = defineOntology({
     ],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functionTypes: [],
 });
 
 export type FoundryPlatformOntology = Infer<typeof foundryPlatformOntology>;
@@ -71,7 +71,7 @@ export const makeFoundryPlatformBackend = Effect.fnUntraced(function* (options: 
         supportsIdempotency: false,
         refresh: () => ({ pollIntervalMs: false }),
         applyAction: () => unsupported("foundry.platform.applyAction"),
-        queryFunction: () => unsupported("foundry.platform.queryFunction"),
+        executeFunction: () => unsupported("foundry.platform.executeFunction"),
         loadSubset: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
             yield* compileObjectSubset(foundryPlatformOntology, request);
             const response = yield* Effect.tryPromise({
