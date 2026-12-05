@@ -447,7 +447,12 @@ interface OntologyBackend {
     /** Entity reads: changes to what the read covered. Result reads: invalidations. */
     readonly watch?: (fragment: Query, options: ExecuteOptions) => Effect<Stream<WatchEvent>, BackendError, Scope> | undefined;
     /** Pure and synchronous, so the planner can try alternatives cheaply. */
-    readonly supports: (fragment: Query) => "exact" | { readonly residual: Expression } | "unsupported";
+    readonly supports: (fragment: Query) => Support;
+}
+interface Support {
+    readonly execute: "exact" | { readonly residual: Expression } | "unsupported";
+    /** How the backend can keep this fragment's result fresh. Only asked of what it executes. */
+    readonly watch: "changes" | "invalidations" | "none";
 }
 interface ExecuteOptions {
     /** `entity`: whole rows with identity and versions, for the store. `result`: the selected values. */
@@ -488,6 +493,36 @@ Not every read yields a useful subset:
 
 Every backend must accept single-subset fragments in entity mode. That is the baseline
 capability. Everything larger is negotiated.
+
+### One `supports`, two answers
+
+Executing and watching are separate abilities. DuckDB runs any query and watches none.
+Foundry runs a grouped query, but can only subscribe to an object set. So one `supports` call
+answers both for a fragment, and the planner reads whichever it needs:
+
+- `watch: "changes"`: row changes, for entity reads.
+- `watch: "invalidations"`: only that the result is stale.
+- `watch: "none"`: the planner falls back to polling the fragment, or to one-shot reads.
+
+### Feeds are not a fragment capability
+
+Full replication through a change feed doesn't fit `supports`. A feed covers whole object types,
+from a position, across many reads, and its batches can span several types in one transaction.
+It stays where section 1 puts it: `describe` lists each feed and the types it carries.
+
+Feeds take precedence over `watch`. For each object type a fragment reads, the planner checks:
+
+1. **The replica consumes a feed for the type.** The store has every row and stays current, so
+   the fragment runs locally and is maintained incrementally. Neither `execute` nor `watch` is
+   called. If a type's feed has expired, the replica takes a snapshot first.
+2. **No feed, `watch` answers `changes`.** The replica runs the fragment in entity mode, records
+   coverage, and applies the changes. This is today's demand sync with `watchSubset`.
+3. **`watch` answers `invalidations`.** The replica runs the fragment in result mode, and again on
+   each invalidation.
+4. **`watch` answers `none`.** It polls at the type's `maxAgeMs`, or serves one-shot reads only.
+
+A fragment over types with different answers splits at those types, and each part takes its own
+row in this list.
 
 ### Strategies for a live query
 

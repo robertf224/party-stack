@@ -163,11 +163,30 @@ It refreshes when the issue list changes.
     - The backend is read-only.
 5. **Grammar deferred from v0.** `having`, `rangeBucket` with explicit boundaries, `distinct` on
    `sum`/`avg`, ordered aggregates, and aggregates over aggregates.
-6. **Developer experience.** There is no React hook: apps call `ontology.query` directly.
+6. **Top-N groups on Foundry.** Foundry's aggregate endpoint can't order or limit groups, only
+   cap them (`maxGroupCount`). Ordering by an aggregate with a limit (the 10 projects with the
+   most issues) fetches every group and sorts it in the executor. SQL backends could take the order
+   and limit in `aggregateSubset`; that's a small addition.
+    - When the group key is a link to an object type, `loadObjects` with a `withProperties`
+      derived count over the link, ordered by it, with a page size, answers top-N in Foundry. That
+      needs a planner rewrite from "group issues by project" to "projects, with a count of their
+      issues". Whether `orderBy` accepts a derived property is unverified.
+    - It doesn't help for property or time-bucket keys.
+7. **Developer experience.**
+    - There is no React hook: apps call `ontology.query` directly.
+    - Input values aren't type-checked: `ontology.query(q, { inputs })` takes a plain record.
+    - `related` can't tell at runtime that a link reaches one row, so to-one links need `first()`.
+      Generated link definitions at runtime would let it pick the cardinality itself.
+    - Fragments (`defineFragment` over typed queries) are not built. A fragment would be a
+      function from a row reference to a selection, included in a parent as a nested query keyed
+      by the row. Delivering its data apart from the parent's needs our own live queries.
+    - The website's docs still show the IR builders, not typed queries.
 
 ## Next
 
 - Move Studio's observability dashboards onto `LiveOntology.query` and delete the Foundry REST
   query module. Pair it with verifying gap 3.
+- Apps that import the IR builders from `…/query` move to `…/query/ir` when they upgrade.
+- [Functions in queries](../2026-12-05-functions-in-queries/README.md) is a design draft.
 - Then take up the storage layering (B1 onward in the layering spec). B1 gives owned SQL storage
   native `GROUP BY` through `ontology-sql`.
