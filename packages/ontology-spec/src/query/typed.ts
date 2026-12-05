@@ -750,9 +750,11 @@ export interface QueryStart<O extends OntologyDefinition> {
      * Rows of one object type, or rows reached by a link. The key names the row in every callback
      * and in the IR: `from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open"))`.
      */
-    from<const Sources extends Record<string, (keyof O["objectTypes"] & string) | Related<string>>>(
+    readonly from: <
+        const Sources extends Record<string, (keyof O["objectTypes"] & string) | Related<string>>,
+    >(
         sources: Sources
-    ): From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>>;
+    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>>;
 }
 
 /**
