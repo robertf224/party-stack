@@ -1,5 +1,5 @@
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Cause, Fiber } from "effect";
 import { describe, expect, it, vi, test } from "vite-plus/test";

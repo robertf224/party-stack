@@ -307,6 +307,36 @@ export function QueryExpression({
                     <QueryView query={expression.value.query} ir={ir} scope={scope} showFields={showFields} />
                 </div>
             );
+        case "count":
+        case "sum":
+        case "avg":
+        case "min":
+        case "max":
+        case "percentile":
+            return (
+                <span>
+                    <span className="ps-query-keyword">{expression.kind}</span>(
+                    {expression.kind === "count" && expression.value.distinct ? (
+                        <span className="ps-query-keyword">distinct </span>
+                    ) : null}
+                    {expression.value.expression ? child(expression.value.expression) : "*"}
+                    {expression.kind === "percentile" ? `, ${expression.value.fraction}` : null})
+                    {expression.value.where ? (
+                        <>
+                            {" "}
+                            <span className="ps-query-keyword">where</span> {child(expression.value.where)}
+                        </>
+                    ) : null}
+                </span>
+            );
+        case "timeBucket":
+            return (
+                <span>
+                    <span className="ps-query-keyword">time_bucket</span>(
+                    {`${expression.value.step ?? 1} ${expression.value.unit}`},{" "}
+                    {child(expression.value.expression)})
+                </span>
+            );
         default: {
             const exhaustive: never = expression;
             return exhaustive;

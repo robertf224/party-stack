@@ -1,4 +1,4 @@
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { connectOntology } from "./spec/index.js";
 import type { ConnectManagerService } from "./makeConnectManager.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";

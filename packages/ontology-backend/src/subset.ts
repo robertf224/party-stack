@@ -1,11 +1,11 @@
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { QuerySchema, fieldExpression, rebindFilter } from "@party-stack/ontology-storage";
 import { Effect, Predicate as EffectPredicate, Schema } from "effect";
 import { BackendError } from "./errors.js";
 import { queryExecutor } from "./query.js";
 import type { OntologyIR, Expression } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
 
 export interface CompiledSubset {

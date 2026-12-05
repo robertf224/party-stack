@@ -1,7 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query";
+import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query/ir";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
 import { DbClient, queryOnce, eq } from "@tanstack/db";
 import { Deferred, Effect } from "effect";

@@ -1,5 +1,5 @@
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import * as oq from "@party-stack/ontology-spec/query";
+import * as oq from "@party-stack/ontology-spec/query/ir";
 import {
     and as storageAnd,
     contains as storageContains,
@@ -17,7 +17,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { makeReplicatedCollection, persistedCollectionOptions, scopedCollection } from "./collections.js";
 import { analyzeOntologySubset, storageSubset, ontologySubset } from "./subset.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 // ReplicaService values in this file are structural test doubles, not native
 // owners. Keep all real infrastructure exports; their revision fence is fixed.

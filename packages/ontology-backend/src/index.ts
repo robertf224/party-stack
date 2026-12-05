@@ -1,7 +1,7 @@
 import { Context, Schema } from "effect";
 import { ObjectSubsetSchema } from "./subsetSchema.js";
 import type { AttachmentTypeDef, QueryDocument } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSnapshot, AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";
@@ -289,6 +289,11 @@ export interface OntologyBackendService {
         document: QueryDocument,
         options?: { readonly inputs?: Record<string, unknown> }
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
+    /** Optional native aggregation of one object type: filter, group by keys, reduce measures.
+     * It answers exactly what it is asked, or fails NotImplemented; it never scans rows to
+     * fake an answer. Under exact accuracy it never returns an estimate or drops groups.
+     * Grouped queries reach it through `query`'s planner. */
+    readonly aggregateSubset?: (subset: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
     /** Optional selected committed rows. Closing the Scope releases demand; delivery state expires by policy. */
     readonly subscribeSelection?: (
         selection: ObjectSelection,

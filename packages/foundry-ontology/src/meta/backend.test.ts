@@ -71,7 +71,7 @@ test("malformed metadata identities are nonretryable response failures", async (
     });
 });
 
-function loadSubset(subset: import("@party-stack/ontology-spec/query").ObjectSubset) {
+function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset) {
     return backend()
         .loadSubset(subset)
         .pipe(

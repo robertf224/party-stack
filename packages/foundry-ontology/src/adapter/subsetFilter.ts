@@ -226,6 +226,21 @@ export const subsetFilter = (
     return filter ? queryOf(recurse(filter)) : undefined;
 };
 
+/** The Foundry filter for exactly the rows `filter` matches, or `undefined` when Foundry can
+ * only answer a superset. `{}` means no filter is needed. Aggregates need an exact filter:
+ * extra rows cannot be removed after counting. */
+export const exactSubsetFilter = (
+    filter: Filter | undefined,
+    arrays: ArrayProperties = new Map(),
+    nullFree: ReadonlySet<string> = new Set()
+): { readonly query?: SearchJsonQueryV2 } | undefined => {
+    if (!filter) return {};
+    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, recurse);
+    const translated = recurse(filter);
+    if (translated === always) return {};
+    return translated?.exact ? { query: translated.query } : undefined;
+};
+
 /** Report effective placement, including supported OR branches that could not safely be sent. */
 export function analyzeSubsetFilter(
     predicate: Filter | undefined,

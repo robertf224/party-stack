@@ -1,0 +1,27 @@
+{
+    "name": "@party-stack/ontology-sql",
+    "version": "0.0.0",
+    "description": "Compiles party-stack storage queries and aggregates to parameterized SQL.",
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        }
+    },
+    "dependencies": {
+        "@party-stack/ontology-spec": "workspace:*",
+        "@party-stack/ontology-storage": "workspace:*",
+        "temporal-polyfill": "^0.3.0"
+    },
+    "devDependencies": {
+        "@party-stack/build-config": "workspace:*",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:",
+        "vitest": "catalog:"
+    }
+}

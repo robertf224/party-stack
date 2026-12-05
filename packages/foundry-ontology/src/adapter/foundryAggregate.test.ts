@@ -1,0 +1,267 @@
+import { o } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
+import { Temporal } from "temporal-polyfill";
+import { beforeEach, expect, test, vi } from "vite-plus/test";
+import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryAggregate.js";
+import { createFoundryCodec } from "./foundryCodec.js";
+import type { OntologyClient } from "@party-stack/foundry-client";
+import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
+
+const mocks = vi.hoisted(() => ({ aggregate: vi.fn() }));
+vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectsV2: { aggregate: mocks.aggregate } }));
+const client = { baseUrl: "https://foundry.example/", ontologyRid: "ontology" } as OntologyClient;
+const ir: OntologyIR = {
+    types: [],
+    linkTypes: [],
+    actionTypes: [],
+    queryFunctionTypes: [],
+    objectTypes: [
+        {
+            name: "Visit",
+            displayName: "Visit",
+            pluralDisplayName: "Visits",
+            primaryKey: "id",
+            properties: [
+                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "outcome", displayName: "Outcome", type: o.optional({ type: o.string({}) }) },
+                { name: "sessionId", displayName: "Session", type: o.string({}) },
+                { name: "durationMs", displayName: "Duration", type: o.optional({ type: o.double({}) }) },
+                { name: "endTime", displayName: "End", type: o.timestamp({}) },
+            ],
+        },
+    ],
+};
+const codec = createFoundryCodec(ir);
+const options = {
+    client,
+    ir,
+    definition: ir.objectTypes[0]!,
+    decodeValue: codec.decodeValue,
+};
+const row = (path: string) => q.field("row", path);
+const subset = (parts: Partial<AggregateSubset>): AggregateSubset => ({
+    from: { source: { objectType: "Visit" }, binding: "row" },
+    keys: [],
+    measures: [],
+    accuracy: "exact",
+    ...parts,
+});
+beforeEach(() => {
+    mocks.aggregate.mockReset();
+});
+
+test("groups by exact values and UTC days, fanning filtered measures into their own request", async () => {
+    mocks.aggregate.mockImplementation(async (_client, _ontology, _type, body: { where?: unknown }) => ({
+        accuracy: "ACCURATE",
+        data: body.where
+            ? [
+                  {
+                      group: { outcome: "committed", endTime: "2026-03-08T00:00:00Z" },
+                      metrics: [{ name: "m1", value: 3 }],
+                  },
+              ]
+            : [
+                  {
+                      group: { outcome: "committed", endTime: "2026-03-08T00:00:00Z" },
+                      metrics: [
+                          { name: "m0", value: 4 },
+                          { name: "m2", value: 120.5 },
+                          { name: "m3", value: 1772928000000 },
+                      ],
+                  },
+                  {
+                      group: { outcome: null, endTime: "2026-03-08T00:00:00Z" },
+                      metrics: [
+                          { name: "m0", value: 1 },
+                          { name: "m3", value: "2026-03-08T01:00:00Z" },
+                      ],
+                  },
+              ],
+    }));
+    const result = await aggregateFoundryObjects(
+        options,
+        subset({
+            keys: [
+                { name: "outcome", expression: row("outcome") },
+                { name: "day", expression: q.timeBucket(row("endTime"), { unit: "day" }) },
+            ],
+            measures: [
+                { name: "m0", expression: q.count() },
+                {
+                    name: "m1",
+                    expression: q.count(undefined, { where: q.gt(row("durationMs"), q.literal(100)) }),
+                },
+                { name: "m2", expression: q.avg(row("durationMs")) },
+                { name: "m3", expression: q.max(row("endTime")) },
+            ],
+        })
+    );
+    expect(mocks.aggregate).toHaveBeenCalledTimes(2);
+    const [base, filtered] = mocks.aggregate.mock.calls.map((call) => call[3]);
+    expect(base).toMatchObject({
+        groupBy: [
+            { type: "exact", field: "outcome", includeNullValues: true },
+            { type: "duration", field: "endTime", unit: "DAYS", value: 1 },
+        ],
+        accuracy: "REQUIRE_ACCURATE",
+    });
+    expect(base.where).toBeUndefined();
+    expect(filtered.aggregation).toEqual([{ type: "count", name: "m1" }]);
+    expect(filtered.where).toMatchObject({ type: "gt", field: "durationMs", value: 100 });
+    const day = Temporal.Instant.from("2026-03-08T00:00:00Z");
+    expect(result).toEqual({
+        rows: [
+            {
+                outcome: "committed",
+                day,
+                m0: 4,
+                m1: 3,
+                m2: 120.5,
+                m3: Temporal.Instant.fromEpochMilliseconds(1772928000000),
+            },
+            {
+                outcome: undefined,
+                day,
+                m0: 1,
+                m1: 0,
+                m2: undefined,
+                m3: Temporal.Instant.from("2026-03-08T01:00:00Z"),
+            },
+        ],
+        approximate: false,
+        truncated: false,
+    });
+});
+
+test("buckets local days as ranges over the filter's bounds and maps them back", async () => {
+    mocks.aggregate.mockResolvedValue({
+        accuracy: "ACCURATE",
+        data: [
+            {
+                group: { endTime: { startValue: "2026-03-08T05:00:00Z", endValue: "2026-03-09T04:00:00Z" } },
+                metrics: [{ name: "m0", value: 2 }],
+            },
+        ],
+    });
+    const result = await aggregateFoundryObjects(
+        options,
+        subset({
+            where: q.and(
+                q.gte(row("endTime"), q.literal(Temporal.Instant.from("2026-03-07T12:00:00Z"))),
+                q.lt(row("endTime"), q.literal(Temporal.Instant.from("2026-03-09T12:00:00Z")))
+            ),
+            keys: [
+                {
+                    name: "day",
+                    expression: q.timeBucket(row("endTime"), {
+                        unit: "day",
+                        timeZone: q.literal("America/New_York"),
+                    }),
+                },
+            ],
+            measures: [{ name: "m0", expression: q.count() }],
+        })
+    );
+    const body = mocks.aggregate.mock.calls[0]![3];
+    // New York's daylight time starts on 2026-03-08, so that day is 23 hours long.
+    expect(body.groupBy[0].ranges).toEqual([
+        { startValue: "2026-03-07T05:00:00Z", endValue: "2026-03-08T05:00:00Z" },
+        { startValue: "2026-03-08T05:00:00Z", endValue: "2026-03-09T04:00:00Z" },
+        { startValue: "2026-03-09T04:00:00Z", endValue: "2026-03-10T04:00:00Z" },
+    ]);
+    expect(result.rows).toEqual([{ day: Temporal.Instant.from("2026-03-08T05:00:00Z"), m0: 2 }]);
+});
+
+test("reports estimates and excluded groups, and estimates distinct counts when Foundry rejects exact ones", async () => {
+    mocks.aggregate
+        .mockRejectedValueOnce(Object.assign(new Error("rejected"), { errorName: "InvalidAggregationRange" }))
+        .mockResolvedValueOnce({
+            accuracy: "APPROXIMATE",
+            excludedItems: 3,
+            data: [
+                {
+                    group: {},
+                    metrics: [
+                        { name: "m0", value: 7 },
+                        { name: "m1", value: 812 },
+                    ],
+                },
+            ],
+        });
+    const result = await aggregateFoundryObjects(
+        options,
+        subset({
+            accuracy: "approximate",
+            measures: [
+                { name: "m0", expression: q.count(row("sessionId"), { distinct: true }) },
+                { name: "m1", expression: q.percentile(row("durationMs"), 0.95) },
+            ],
+        })
+    );
+    expect(mocks.aggregate.mock.calls[1]![3].aggregation).toEqual([
+        { type: "approximateDistinct", field: "sessionId", name: "m0" },
+        { type: "approximatePercentile", field: "durationMs", name: "m1", approximatePercentile: 95 },
+        { type: "count", name: "__groups" },
+    ]);
+    expect(result).toEqual({ rows: [{ m0: 7, m1: 812 }], approximate: true, truncated: true });
+});
+
+test("refuses what it cannot answer exactly instead of approximating", async () => {
+    await expect(
+        aggregateFoundryObjects(
+            options,
+            subset({ measures: [{ name: "p", expression: q.percentile(row("durationMs"), 0.5) }] })
+        )
+    ).rejects.toBeInstanceOf(FoundryAggregateUnsupported);
+    await expect(
+        aggregateFoundryObjects(
+            options,
+            subset({
+                keys: [
+                    {
+                        name: "day",
+                        expression: q.timeBucket(row("endTime"), {
+                            unit: "day",
+                            timeZone: q.literal("Asia/Tokyo"),
+                        }),
+                    },
+                ],
+            })
+        )
+    ).rejects.toThrow("Local calendar buckets need the query to bound their property on both sides.");
+    await expect(
+        aggregateFoundryObjects(options, subset({ where: q.like(row("outcome"), q.literal("%mit%")) }))
+    ).rejects.toThrow("Foundry cannot filter these rows exactly for an aggregate.");
+    expect(mocks.aggregate).not.toHaveBeenCalled();
+});
+
+test("leaves out the empty buckets Foundry's interval groupings return", async () => {
+    mocks.aggregate.mockResolvedValue({
+        accuracy: "ACCURATE",
+        data: [
+            {
+                group: { endTime: "2026-11-09T00:00:00Z" },
+                metrics: [
+                    { name: "m0", value: 3 },
+                    { name: "__groups", value: 3 },
+                ],
+            },
+            {
+                group: { endTime: "2026-11-02T00:00:00Z" },
+                metrics: [
+                    { name: "m0", value: 0 },
+                    { name: "__groups", value: 0 },
+                ],
+            },
+        ],
+    });
+    const result = await aggregateFoundryObjects(
+        options,
+        subset({
+            keys: [{ name: "week", expression: q.timeBucket(row("endTime"), { unit: "week" }) }],
+            measures: [{ name: "m0", expression: q.count() }],
+        })
+    );
+    expect(result.rows).toEqual([{ week: Temporal.Instant.from("2026-11-09T00:00:00Z"), m0: 3 }]);
+});

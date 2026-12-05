@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { makeOAuthAuthorizationClient } from "./authorization.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";

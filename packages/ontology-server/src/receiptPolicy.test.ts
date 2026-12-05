@@ -1,5 +1,5 @@
 import { o } from "@party-stack/ontology-spec";
-import { context, eq, field, literal, sub } from "@party-stack/ontology-spec/query";
+import { context, eq, field, literal, sub } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { receiptPolicyProof } from "./receiptPolicy.js";

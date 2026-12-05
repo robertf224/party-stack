@@ -17,7 +17,7 @@ import {
     selectField,
     sub,
     validatePolicy,
-} from "@party-stack/ontology-spec/query";
+} from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";

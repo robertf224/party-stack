@@ -14,7 +14,7 @@ import type {
     TypeDef,
 } from "../ir/generated/types.js";
 import type { ValidationIssue } from "../utils/validation.js";
-import type { ObjectQuerySource } from "./index.js";
+import type { ObjectQuerySource } from "./ir.js";
 
 type Path = (string | number)[];
 type Scope = Map<string, TypeDef>;
@@ -140,6 +140,9 @@ export function analyzeQueryDocument(
     const expect = (type: TypeDef, kind: string, path: Path) => {
         if (![kind, "unknown"].includes(resolve(type).kind)) issue(`Expected a ${kind} expression.`, path);
     };
+    const orderedKinds = ["string", "boolean", "integer", "float", "double", "date", "timestamp", "unknown"];
+    /** While validating a grouped query's select and orderBy: the scope its aggregates read rows in. */
+    let aggregation: Scope | undefined;
     function expression(e: Expression, scope: Scope, path: Path): TypeDef {
         if (!admit(path)) return unknown;
         const type = inferExpression(e, scope, path);
@@ -270,6 +273,8 @@ export function analyzeQueryDocument(
                     issue("EXISTS is not supported in action expressions yet.", path);
                     return boolean;
                 }
+                if (e.value.query.groupBy)
+                    issue("EXISTS over a grouped query is not supported.", [...path, "value", "query"]);
                 query(e.value.query, scope, [...path, "value", "query"]);
                 return boolean;
             case "not":
@@ -313,6 +318,65 @@ export function analyzeQueryDocument(
                 return e.kind === "concat"
                     ? o.string({})
                     : (values.find((t) => resolve(t).kind !== "unknown") ?? unknown);
+            }
+            case "count":
+            case "sum":
+            case "avg":
+            case "min":
+            case "max":
+            case "percentile": {
+                const rows = aggregation;
+                if (!rows) {
+                    issue("Aggregates are allowed only in a grouped query's select and orderBy.", path);
+                    return e.kind === "count" ? o.integer({}) : unknown;
+                }
+                // Aggregate arguments read the group's input rows, and cannot nest aggregates.
+                aggregation = undefined;
+                try {
+                    const argument = (value: Expression, key: string) =>
+                        expression(value, rows, [...path, "value", key]);
+                    if (e.value.where) expect(argument(e.value.where, "where"), "boolean", path);
+                    if (e.kind === "count") {
+                        if (e.value.expression) {
+                            const value = identity(argument(e.value.expression, "expression"));
+                            if (!orderedKinds.includes(value.kind))
+                                issue("COUNT of an expression requires scalar values.", path);
+                        } else if (e.value.distinct) issue("A distinct count requires an expression.", path);
+                        return o.integer({});
+                    }
+                    const value = resolve(argument(e.value.expression, "expression"));
+                    if (e.kind === "min" || e.kind === "max") {
+                        if (!orderedKinds.includes(identity(value).kind))
+                            issue("MIN and MAX require ordered scalar values.", path);
+                        return value;
+                    }
+                    if (!isNumeric(value)) issue("SUM, AVG and PERCENTILE require numeric values.", path);
+                    if (e.kind === "percentile" && !(e.value.fraction >= 0 && e.value.fraction <= 1))
+                        issue("A percentile fraction must be between 0 and 1.", path);
+                    return o.double({});
+                } finally {
+                    aggregation = rows;
+                }
+            }
+            case "timeBucket": {
+                const value = identity(child(e.value.expression, "expression"));
+                const calendar = ["day", "week", "month", "year"].includes(e.value.unit);
+                if (!["timestamp", "date", "unknown"].includes(value.kind))
+                    issue("TIME_BUCKET requires a timestamp or date.", path);
+                if (value.kind === "date" && !calendar)
+                    issue("Date buckets require a unit of a day or longer.", path);
+                if (e.value.step !== undefined && (!Number.isSafeInteger(e.value.step) || e.value.step < 1))
+                    issue("A bucket step must be a positive integer.", path);
+                if (e.value.timeZone) {
+                    expect(child(e.value.timeZone, "timeZone"), "string", path);
+                    if (!calendar) issue("A time zone applies only to units of a day or longer.", path);
+                }
+                if (e.value.origin) {
+                    if (!["timestamp", "unknown"].includes(identity(child(e.value.origin, "origin")).kind))
+                        issue("A bucket origin must be a timestamp.", path);
+                    if (calendar) issue("An origin applies only to units of an hour or shorter.", path);
+                }
+                return value.kind === "date" ? o.date({}) : o.timestamp({});
             }
             default: {
                 const left = resolve(child(e.value.left, "left"));
@@ -430,8 +494,61 @@ export function analyzeQueryDocument(
                 issue("Cursor key must be a source primary key.", [...path, "page", "after", "key"]);
         }
     }
+    /** A grouped query: where reads rows; keys define groups; select and orderBy read groups. */
+    function grouped(
+        value: Query & { groupBy: NonNullable<Query["groupBy"]> },
+        rows: Scope,
+        parent: Scope,
+        path: Path
+    ) {
+        if (options.mode === "entity") issue("Grouped queries return no entities.", [...path, "groupBy"]);
+        if (value.where) expect(expression(value.where, rows, [...path, "where"]), "boolean", path);
+        const names = new Set<string>();
+        const fields = value.groupBy.keys.map((key, i) => {
+            const p = [...path, "groupBy", "keys", i];
+            if (
+                !key.name ||
+                ["__proto__", "constructor", "prototype"].includes(key.name) ||
+                names.has(key.name)
+            )
+                issue("Group keys need unique, valid names.", p);
+            names.add(key.name);
+            const type = expression(key.expression, rows, [...p, "expression"]);
+            if (!orderedKinds.includes(identity(type).kind)) issue("Group keys must be scalar values.", p);
+            return { name: key.name, displayName: key.name, type };
+        });
+        const binding = value.groupBy.binding;
+        if (!binding || rows.has(binding))
+            issue("Group binding is empty or shadows another binding.", [...path, "groupBy", "binding"]);
+        const groups: Scope = new Map(parent);
+        groups.set(binding, o.struct({ fields }));
+        const lookupScope = lookupScopes.get(parent);
+        if (lookupScope) lookupScopes.set(groups, lookupScope);
+        if (value.page?.after)
+            issue("Cursor windows are not supported on grouped queries.", [...path, "page", "after"]);
+        aggregation = rows;
+        try {
+            subset(
+                { orderBy: value.orderBy, page: value.page && { ...value.page, after: undefined } },
+                groups,
+                path
+            );
+            selections(value.select, groups, [...path, "select"]);
+        } finally {
+            aggregation = undefined;
+        }
+    }
     const querySources = new Map<string, ObjectQuerySource>();
     function query(value: Query, parent: Scope, path: Path) {
+        const outer = aggregation;
+        aggregation = undefined;
+        try {
+            checkedQuery(value, parent, path);
+        } finally {
+            aggregation = outer;
+        }
+    }
+    function checkedQuery(value: Query, parent: Scope, path: Path) {
         if (!admit(path)) return;
         let resolved: ObjectQuerySource;
         try {
@@ -465,8 +582,12 @@ export function analyzeQueryDocument(
         }
         const previous = querySources.get(value.from.binding);
         querySources.set(value.from.binding, resolved);
-        subset(value, scope, path);
-        selections(value.select, scope, [...path, "select"]);
+        if (value.groupBy) grouped({ ...value, groupBy: value.groupBy }, scope, parent, path);
+        else {
+            if (value.accuracy) issue("Accuracy applies only to grouped queries.", [...path, "accuracy"]);
+            subset(value, scope, path);
+            selections(value.select, scope, [...path, "select"]);
+        }
         if (previous) querySources.set(value.from.binding, previous);
         else querySources.delete(value.from.binding);
     }

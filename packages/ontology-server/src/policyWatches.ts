@@ -2,7 +2,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Predicate, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Policy predicates can depend on objects outside the requested type. Observe
  * whole dependency types: the caller's filter is not a filter on access changes.

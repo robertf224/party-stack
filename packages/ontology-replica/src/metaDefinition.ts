@@ -10,7 +10,7 @@ import type { ReplicaService } from "./service.js";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
 import type { QueryReader } from "@party-stack/ontology-backend/query";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Row } from "@party-stack/ontology-storage";
 
 /** Rows in a form that compares equal exactly when they are the same rows. */

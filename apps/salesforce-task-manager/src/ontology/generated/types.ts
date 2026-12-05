@@ -1141,6 +1141,12 @@ export type SalesforceTaskManagerOntology = {
         Task: Task;
         User: User;
     };
+    links: {
+        Task: {
+            CreatedBy: { objectType: "User"; cardinality: "one" };
+            LastModifiedBy: { objectType: "User"; cardinality: "one" };
+        };
+    };
     actionTypes: {
         confirmSalesMeeting: {
             parameters: ConfirmSalesMeetingParameters;

@@ -18,8 +18,8 @@ import {
     selectCase,
     selectField,
     sub,
-} from "./index.js";
-import type { Query, QueryDocument, Subset } from "./index.js";
+} from "./ir.js";
+import type { Query, QueryDocument, Subset } from "./ir.js";
 
 const codecs = compileEffectSchemas(irSchema);
 const codec = codecs.namedSchemas.QueryDocument!;

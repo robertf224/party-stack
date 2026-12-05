@@ -33,6 +33,9 @@ export const guardBackend = (backend: OntologyBackendService): OntologyBackendSe
     ...(backend.maintenance && { maintenance: guard("maintenance", () => backend.maintenance!) }),
     loadSubset: (subset) => guard("loadSubset", () => backend.loadSubset(subset)),
     query: (document, options) => guard("query", () => backend.query(document, options)),
+    ...(backend.aggregateSubset && {
+        aggregateSubset: (subset) => guard("aggregateSubset", () => backend.aggregateSubset!(subset)),
+    }),
     ...(backend.acknowledgeDelivery && {
         acknowledgeDelivery: (position) =>
             guard("acknowledgeDelivery", () => backend.acknowledgeDelivery!(position)),

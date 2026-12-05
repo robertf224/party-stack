@@ -53,7 +53,7 @@ Closing the acquisition Scope releases the subscription.
 ```ts
 import { Effect } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 // Runs in the caller's Scope, which owns the subscription.
 export const readAndWatch = Effect.fn("App.readAndWatch")(function* (

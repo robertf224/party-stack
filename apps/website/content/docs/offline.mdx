@@ -14,7 +14,7 @@ constructed at runtime from a dynamic ontology.
 
 ```ts
 import { definePin, o } from "@party-stack/ontology";
-import { eq, field, input, related, local, sub } from "@party-stack/ontology/query";
+import { eq, field, input, related, local, sub } from "@party-stack/ontology/query/ir";
 
 export const downloadProject = definePin<{ projectId: string }>("downloadProject", {
     attachments: "all",

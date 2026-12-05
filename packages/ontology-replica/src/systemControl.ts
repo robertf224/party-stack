@@ -2,7 +2,7 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { equalValues } from "@party-stack/ontology-spec/query";
+import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";

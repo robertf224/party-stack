@@ -1,7 +1,7 @@
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { IR } from "@tanstack/db";
 import type { Expression, Subset, QueryOrder, OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Field, Query } from "@party-stack/ontology-storage";
 const field = (...path: string[]): Expression => q.field("row", ...path);
 const isField = (value: Expression) => value.kind === "getAt";

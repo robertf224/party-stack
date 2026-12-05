@@ -1,6 +1,6 @@
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { Predicate as EffectPredicate, Schema } from "effect";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Portable provider input. Full selections are rejected instead of silently discarded. */
 export const ObjectSubsetSchema = Schema.declare<ObjectSubset>(
