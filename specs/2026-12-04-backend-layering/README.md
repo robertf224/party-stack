@@ -428,6 +428,99 @@ The store interface doesn't exist yet, so v0 ships a temporary read-only factory
 policy land, the factory becomes `makeOwnedBackend({ store: duckDbStore(…) })`. Callers change
 one line, and the compiler, dialect and relation mapping carry over unchanged.
 
+## 7. One read surface: `execute` and `watch`
+
+Today a backend has one read method per fragment shape it accepts:
+
+- `loadSubset`: one type, a filter, an order and a window, with every property;
+- `aggregateSubset`: the same filter, grouped and aggregated;
+- `query`: a whole document;
+- `watchSubset`: changes to one subset.
+
+Each is a fixed point on one axis: how much of a query a backend runs. The target replaces
+them with two methods over query fragments, and capabilities that say which fragments a
+backend accepts.
+
+```ts
+interface OntologyBackend {
+    /** A fragment is a Query. The mode says whether rows keep identity and versions. */
+    readonly execute: (fragment: Query, options: { mode: "entity" | "result"; inputs?: Inputs }) => Effect<FragmentResult, BackendError>;
+    /** Entity fragments: row changes, registered before the snapshot is read. Result fragments: invalidations. */
+    readonly watch?: (fragment: Query, options: WatchOptions) => Effect<Stream<WatchEvent>, BackendError, Scope> | undefined;
+    /** Pure and synchronous, so the planner can try alternatives cheaply. */
+    readonly supports: (fragment: Query) => "exact" | { readonly residual: Expression } | "unsupported";
+}
+```
+
+### Subsets stay; their methods go
+
+The subset stays as the unit of sync, but stops being a method. An entity subset is the
+fragment `{ from: T, where, orderBy, page }` executed in entity mode. `loadSubset` becomes
+`execute(subset, { mode: "entity" })`, and `watchSubset` becomes `watch(subset)`.
+
+Sync keeps thinking in subsets because coverage needs them. The replica can only say "every row
+of `Task` matching this filter, in this window, is here as of this position" about an entity
+subset. That statement is what the demand cache, pins, retention and offline reads rely on. The
+rows of a grouped or projected result can't be merged into the store row by row, so they cover
+nothing.
+
+Every backend must accept entity subsets in entity mode. That is the baseline capability. Larger
+fragments (joins, links, groups, whole documents) are optional.
+
+### Decomposing a query into subsets
+
+Pins already decompose queries this way. A pin's document runs through the shared executor with
+a reader whose `loadSubset` acquires coverage for each subset the executor asks for. The rows
+reached become retained roots. Live queries over synced types work the same way: they are
+evaluated locally over covered subsets.
+
+A planner generalizes that. For each part of a live query it chooses one of two strategies:
+
+1. **Sync and evaluate locally.** Acquire the entity subsets that part reads and maintain the
+   result incrementally. This works offline and costs storage. It is today's path.
+2. **Execute remotely.** Send the largest fragment the backend accepts, and run it again when
+   `watch` reports an invalidation or a poll is due. Nothing is covered. This is today's path
+   for grouped queries, and the only path for types whose freshness is `none`.
+
+One-shot queries (`LiveOntology.query`) use strategy 2, except where the replica already covers
+what the query reads.
+
+### Negotiation
+
+Planning is bottom-up over the query tree, like DataFusion's `supports_filters_pushdown`,
+Spark's DSv2 pushdown interfaces and Calcite's rules:
+
+- Each operator is offered to the backend together with the operators below it that the backend
+  has already accepted.
+- `exact`: the backend runs the operator.
+- `residual`: the backend runs a weaker filter, and the executor applies the rest. For
+  example, a backend that matches prefixes but not general patterns runs `like 'ab%c'` as a
+  prefix match on `ab`.
+- `unsupported`: the executor runs that operator over the accepted fragment below it.
+
+`supports` is synchronous and has no I/O, so planning never blocks and is the same on every
+call. Capabilities that depend on a definition (whether a property is searchable, for example)
+come from `describe`.
+
+### Migration
+
+1. Add `execute` with entity subsets and grouped fragments. Implement `loadSubset` and
+   `aggregateSubset` as calls to it, so adapters can move one at a time.
+2. Add `supports`, and move the executor's lowering checks (today's `pushGrouped` exactness
+   test) behind it.
+3. Add `watch`. Entity subsets keep `watchSubset`'s ordering guarantee. Result fragments start
+   with invalidation only. Backends with incremental views (Materialize, Postgres IVM) can add
+   result diffs later.
+4. Remove the old methods.
+
+### Open questions
+
+- Is the backend's `query` (a whole document) just the largest fragment, or does authorization
+  need it as a separate entry point?
+- How do coverage positions work for a fragment that joins types fed by different change feeds?
+- Should `supports` answer per object type, so a backend can accept a fragment for one type and
+  refuse it for another?
+
 ## Sequencing
 
 Two tracks. Track A unblocks the observability work; track B is the storage layering. Sizes
@@ -458,6 +551,7 @@ the gaps found while building them. A5 remains.
 | B6   | Postgres logical replication capture, with `NativeCapture.tag`                                                                                                                                                                                                                          | M    | B4, B5 |
 | B7   | DuckDB store write half, then DuckLake connection, capture and retention                                                                                                                                                                                                                | L    | B2, B4 |
 | B8   | `ReplicaParent` layering: shared committed ingest, speculative extension                                                                                                                                                                                                                | M–L  | B3     |
+| B9   | `execute` and `watch` over query fragments, with `supports` negotiation (section 7). Design pass first.                                                                                                                                                                                 | L    | B3     |
 
 B3 and B8 touch replica scheduling. They follow `packages/ontology-replica/AGENTS.md`: oracle
 tests, and a progress property paired with each safety property.
@@ -471,3 +565,4 @@ tests, and a progress property paired with each safety property.
 4. B4, then B5. With B2, these unlock a telemetry ontology that writes and reads through
    DuckDB (B7).
 5. B6 and B8 as needed.
+6. B9 once B3 has settled capabilities. Step 1 of its migration can start earlier.
