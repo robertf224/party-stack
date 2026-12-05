@@ -1,4 +1,4 @@
-import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query";
+import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
 import {
     getAtPath,
     setAtPath,

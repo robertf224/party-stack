@@ -5,7 +5,7 @@ import {
     withoutDefaultIds,
 } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { and, inArray, field, evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Stream } from "effect";
 import { makeOntologyBackend } from "./query.js";

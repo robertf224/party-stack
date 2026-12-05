@@ -3,4 +3,8 @@
 "@party-stack/ontology": minor
 ---
 
-A typed query builder. `queryBuilder<Ontology>()` builds Query IR from an ontology's generated types: `from`, `where`, `groupBy`, `aggregate`, `orderBy`, `limit`, `select` and nested queries, with the expressions and aggregates as its methods. The result type is inferred, and row reads outside an aggregate in a grouped query fail to compile. `LiveOntology.query` accepts its documents and resolves to their result type.
+Typed queries. `query<Ontology>().from({ task: "Task" })` builds Query IR from an ontology's generated types, with expressions and aggregates (`eq`, `count`, `related`, `map`, `input`, …) as plain functions. Aliases name the IR's bindings; rows are proxies, so struct fields read as `project.site.city`; links are followed by name with `related(row, "link")`. Result types are inferred (`QueryResult<typeof query>`), and reads outside their scope fail to compile. `LiveOntology.query` takes a typed query, or a record of them, and resolves to its result type.
+
+Generated ontology types now include each object type's `links`, with their target type and cardinality.
+
+Breaking: the low-level IR builders and query helpers moved from `@party-stack/ontology-spec/query` and `@party-stack/ontology/query` to `…/query/ir`. Update imports of `field`, `sub`, `selectField`, `ObjectSubset`, `validateQueryDocument` and the other helpers to the new path.

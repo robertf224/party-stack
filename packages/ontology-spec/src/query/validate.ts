@@ -14,7 +14,7 @@ import type {
     TypeDef,
 } from "../ir/generated/types.js";
 import type { ValidationIssue } from "../utils/validation.js";
-import type { ObjectQuerySource } from "./index.js";
+import type { ObjectQuerySource } from "./ir.js";
 
 type Path = (string | number)[];
 type Scope = Map<string, TypeDef>;

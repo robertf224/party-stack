@@ -1,12 +1,12 @@
 import { o } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Temporal } from "temporal-polyfill";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryAggregate.js";
 import { createFoundryCodec } from "./foundryCodec.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { AggregateSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 
 const mocks = vi.hoisted(() => ({ aggregate: vi.fn() }));
 vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectsV2: { aggregate: mocks.aggregate } }));

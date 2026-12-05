@@ -90,7 +90,7 @@ computed fields, conditional selections and pagination:
 
 ```ts
 import { o } from "@party-stack/ontology-spec";
-import { eq, field, input, selectField, sub } from "@party-stack/ontology-spec/query";
+import { eq, field, input, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { OntologyStorage } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 

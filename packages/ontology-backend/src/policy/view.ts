@@ -3,7 +3,7 @@ import {
     validatePolicy,
     selectedProperty,
     validateQueryDocument,
-} from "@party-stack/ontology-spec/query";
+} from "@party-stack/ontology-spec/query/ir";
 import { field as ref, eq, evaluateQuery, filterField } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { BackendError } from "../index.js";

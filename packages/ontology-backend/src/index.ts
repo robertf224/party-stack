@@ -1,7 +1,7 @@
 import { Context, Schema } from "effect";
 import { ObjectSubsetSchema } from "./subsetSchema.js";
 import type { AttachmentTypeDef, QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSnapshot, AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSnapshot, AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";

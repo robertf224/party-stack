@@ -8,7 +8,7 @@ import type {
     QueryFrom,
     QuerySelection,
 } from "../ir/generated/types.js";
-import type { ObjectQuerySource } from "./index.js";
+import type { ObjectQuerySource } from "./ir.js";
 
 /** Resolve link traversal into the same source and predicate used by explicit joins. */
 export function resolveQuerySource(

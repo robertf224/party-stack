@@ -4,7 +4,7 @@ import { compileEffectSchemas } from "../codecs/compiler.js";
 import { o } from "../ir/generated/builders.js";
 import irSchema from "../ir/schema.js";
 import { certain } from "../utils/uncertain.js";
-import { eq, evaluateOperator, field, length, literal, validateQueryDocument } from "./index.js";
+import { eq, evaluateOperator, field, length, literal, validateQueryDocument } from "./ir.js";
 import type { Expression, OntologyIR, QueryDocument } from "../ir/generated/types.js";
 
 const ir: OntologyIR = {

@@ -430,88 +430,119 @@ one line, and the compiler, dialect and relation mapping carry over unchanged.
 
 ## 7. One read surface: `execute` and `watch`
 
-Today a backend has one read method per fragment shape it accepts:
+Today a backend has one read method per shape of work it accepts:
 
 - `loadSubset`: one type, a filter, an order and a window, with every property;
 - `aggregateSubset`: the same filter, grouped and aggregated;
 - `query`: a whole document;
 - `watchSubset`: changes to one subset.
 
-Each is a fixed point on one axis: how much of a query a backend runs. The target replaces
-them with two methods over query fragments, and capabilities that say which fragments a
-backend accepts.
+The target replaces them with two methods that take query IR. Subsets stop being an input
+shape and become what an entity read reports it covered.
 
 ```ts
 interface OntologyBackend {
-    /** A fragment is a Query. The mode says whether rows keep identity and versions. */
-    readonly execute: (fragment: Query, options: { mode: "entity" | "result"; inputs?: Inputs }) => Effect<FragmentResult, BackendError>;
-    /** Entity fragments: row changes, registered before the snapshot is read. Result fragments: invalidations. */
-    readonly watch?: (fragment: Query, options: WatchOptions) => Effect<Stream<WatchEvent>, BackendError, Scope> | undefined;
+    /** A fragment is a Query: one type's rows, a join, a link traversal, a group, a whole document. */
+    readonly execute: (fragment: Query, options: ExecuteOptions) => Effect<ExecuteResult, BackendError>;
+    /** Entity reads: changes to what the read covered. Result reads: invalidations. */
+    readonly watch?: (fragment: Query, options: ExecuteOptions) => Effect<Stream<WatchEvent>, BackendError, Scope> | undefined;
     /** Pure and synchronous, so the planner can try alternatives cheaply. */
     readonly supports: (fragment: Query) => "exact" | { readonly residual: Expression } | "unsupported";
 }
+interface ExecuteOptions {
+    /** `entity`: whole rows with identity and versions, for the store. `result`: the selected values. */
+    readonly mode: "entity" | "result";
+    readonly inputs?: Inputs;
+}
+interface ExecuteResult {
+    readonly rows: unknown;
+    /** Entity mode: the subsets these rows are complete for, and as of which position. */
+    readonly covered?: readonly { readonly subset: ObjectSubset; readonly position?: FeedPosition }[];
+}
 ```
 
-### Subsets stay; their methods go
+### Coverage comes out of a read, not into it
 
-The subset stays as the unit of sync, but stops being a method. An entity subset is the
-fragment `{ from: T, where, orderBy, page }` executed in entity mode. `loadSubset` becomes
-`execute(subset, { mode: "entity" })`, and `watchSubset` becomes `watch(subset)`.
+Sync needs subsets because of coverage. The replica can only say "every row of `Task` matching
+this filter, in this window, is here as of this position" about a subset. The demand cache,
+pins, retention and offline reads rely on that statement.
 
-Sync keeps thinking in subsets because coverage needs them. The replica can only say "every row
-of `Task` matching this filter, in this window, is here as of this position" about an entity
-subset. That statement is what the demand cache, pins, retention and offline reads rely on. The
-rows of a grouped or projected result can't be merged into the store row by row, so they cover
-nothing.
+Today the subset is also the request, so a query that reads several types becomes a waterfall.
+A pin over projects and their issues loads the projects, then the issues of those projects.
+In the target, the replica sends the whole query in entity mode, and the backend returns every
+row it read together with the subsets those rows complete:
 
-Every backend must accept entity subsets in entity mode. That is the baseline capability. Larger
-fragments (joins, links, groups, whole documents) are optional.
+- `Project where owner = me`;
+- `Issue where projectId in (the returned ids)`.
 
-### Decomposing a query into subsets
+`loadSubset` is the case where the fragment is already one subset, and `covered` repeats it.
 
-Pins already decompose queries this way. A pin's document runs through the shared executor with
-a reader whose `loadSubset` acquires coverage for each subset the executor asks for. The rows
-reached become retained roots. Live queries over synced types work the same way: they are
-evaluated locally over covered subsets.
+Not every read yields a useful subset:
 
-A planner generalizes that. For each part of a live query it chooses one of two strategies:
+- **Grouped or projected results** can't be merged into the store row by row, so a result-mode
+  read covers nothing.
+- **Windows per parent** (each project's 5 newest issues) cover one window per parent. The
+  replica can record them as one partitioned window, or not cover them.
+- **Positions.** A backend with snapshots returns one position for the whole read. Without them
+  (Foundry), each subset is covered as of the time it was read, and freshness comes from polling.
 
-1. **Sync and evaluate locally.** Acquire the entity subsets that part reads and maintain the
-   result incrementally. This works offline and costs storage. It is today's path.
-2. **Execute remotely.** Send the largest fragment the backend accepts, and run it again when
-   `watch` reports an invalidation or a poll is due. Nothing is covered. This is today's path
-   for grouped queries, and the only path for types whose freshness is `none`.
+Every backend must accept single-subset fragments in entity mode. That is the baseline
+capability. Everything larger is negotiated.
+
+### Strategies for a live query
+
+A planner chooses one of two strategies for each part of a live query:
+
+1. **Sync and evaluate locally.** Execute in entity mode, record the coverage, and maintain the
+   result incrementally from the store. This works offline and costs storage. It is today's path,
+   without the waterfall.
+2. **Execute remotely.** Execute in result mode, and run it again when `watch` reports an
+   invalidation or a poll is due. Nothing is covered. This is today's path for grouped queries,
+   and the only path for types whose freshness is `none`.
 
 One-shot queries (`LiveOntology.query`) use strategy 2, except where the replica already covers
 what the query reads.
 
 ### Negotiation
 
-Planning is bottom-up over the query tree, like DataFusion's `supports_filters_pushdown`,
-Spark's DSv2 pushdown interfaces and Calcite's rules:
+The planner never calls `execute` to find out what a backend can do. It asks `supports`, which is
+pure, bottom-up over the query tree, like DataFusion's `supports_filters_pushdown`, Spark's DSv2
+pushdown interfaces and Calcite's rules:
 
-- Each operator is offered to the backend together with the operators below it that the backend
-  has already accepted.
-- `exact`: the backend runs the operator.
-- `residual`: the backend runs a weaker filter, and the executor applies the rest. For
-  example, a backend that matches prefixes but not general patterns runs `like 'ab%c'` as a
-  prefix match on `ab`.
-- `unsupported`: the executor runs that operator over the accepted fragment below it.
+- It offers each operator together with the operators below it that the backend has already
+  accepted.
+- `exact`: the backend runs the operator, and the fragment grows.
+- `residual`: the backend runs a weaker filter, and the executor applies the rest. For example,
+  a backend that matches prefixes but not general patterns runs `like 'ab%c'` as a prefix match
+  on `ab`.
+- `unsupported`: the fragment stops growing, and the executor runs that operator over its result.
 
-`supports` is synchronous and has no I/O, so planning never blocks and is the same on every
-call. Capabilities that depend on a definition (whether a property is searchable, for example)
-come from `describe`.
+The plan is then the largest accepted fragments, each executed once, with the shared executor
+running whatever the backend refused. A round trip per parent row happens only where a backend
+refused a correlated operator.
+
+For example, counting a project's issues per status:
+
+- DuckDB or Postgres accept the whole query: one `execute`.
+- Foundry accepts the issue filter and the grouping: one `execute`, as today's `aggregateSubset`.
+- A backend that can filter but not group: one entity-mode `execute` for the issues, grouped by
+  the executor.
+
+`supports` has no I/O, so planning never blocks and gives the same plan every time.
+Capabilities that depend on a definition (whether a property is searchable, for example) come
+from `describe`.
 
 ### Migration
 
-1. Add `execute` with entity subsets and grouped fragments. Implement `loadSubset` and
-   `aggregateSubset` as calls to it, so adapters can move one at a time.
-2. Add `supports`, and move the executor's lowering checks (today's `pushGrouped` exactness
-   test) behind it.
-3. Add `watch`. Entity subsets keep `watchSubset`'s ordering guarantee. Result fragments start
-   with invalidation only. Backends with incremental views (Materialize, Postgres IVM) can add
-   result diffs later.
-4. Remove the old methods.
+1. Add `execute` and `supports`. Implement `loadSubset` and `aggregateSubset` as calls to it, so
+   adapters can move one at a time. Move the executor's lowering checks (today's `pushGrouped`
+   exactness test) behind `supports`.
+2. Return `covered` from entity-mode reads, and let pins and the demand cache send a whole query
+   instead of one subset at a time.
+3. Add `watch`. Entity reads keep `watchSubset`'s guarantee: changes are registered before the
+   snapshot is read. Result reads start with invalidations; backends with incremental views
+   (Materialize, Postgres IVM) could later send result diffs.
+4. Remove `loadSubset`, `aggregateSubset`, `watchSubset` and the backend's `query`.
 
 ### Open questions
 
@@ -551,7 +582,7 @@ the gaps found while building them. A5 remains.
 | B6   | Postgres logical replication capture, with `NativeCapture.tag`                                                                                                                                                                                                                          | M    | B4, B5 |
 | B7   | DuckDB store write half, then DuckLake connection, capture and retention                                                                                                                                                                                                                | L    | B2, B4 |
 | B8   | `ReplicaParent` layering: shared committed ingest, speculative extension                                                                                                                                                                                                                | M–L  | B3     |
-| B9   | `execute` and `watch` over query fragments, with `supports` negotiation (section 7). Design pass first.                                                                                                                                                                                 | L    | B3     |
+| B9   | `execute` and `watch` over query IR, with coverage returned from entity reads and `supports` negotiation (section 7). Design pass first.                                                                                                                                                | L    | B3     |
 
 B3 and B8 touch replica scheduling. They follow `packages/ontology-replica/AGENTS.md`: oracle
 tests, and a progress property paired with each safety property.

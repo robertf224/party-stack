@@ -1,5 +1,5 @@
 import { definePin, o } from "@party-stack/ontology";
-import { eq, field, input, literal, related, local, sub } from "@party-stack/ontology/query";
+import { eq, field, input, literal, related, local, sub } from "@party-stack/ontology/query/ir";
 
 export const downloadFolder = definePin<{ folderId: string }>("downloadFolder", {
     attachments: "all",

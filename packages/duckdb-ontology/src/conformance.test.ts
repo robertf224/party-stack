@@ -2,7 +2,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
 import { o } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { executeQuery } from "@party-stack/ontology-storage/query";
 import { Effect, Schema } from "effect";

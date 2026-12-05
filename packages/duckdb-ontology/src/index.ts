@@ -8,7 +8,7 @@ import { Temporal } from "temporal-polyfill";
 import { duckdb } from "./dialect.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { AggregateSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 import type { SqlSource, SqlStatement } from "@party-stack/ontology-sql";
 import type { AggregateQuery } from "@party-stack/ontology-storage";
 

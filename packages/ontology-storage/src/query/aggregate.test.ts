@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { o } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, test } from "vite-plus/test";

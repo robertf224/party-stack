@@ -1,7 +1,8 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import { count, eq, input, map, concat, query, related, sum } from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
@@ -13,7 +14,14 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
     types: [],
-    linkTypes: [],
+    linkTypes: [
+        {
+            source: { objectType: "Task", name: "tasks", displayName: "Tasks" },
+            target: { objectType: "Project", name: "project", displayName: "Project" },
+            foreignKey: "projectId",
+            cardinality: "many",
+        },
+    ],
     actionTypes: [],
     queryFunctionTypes: [],
     objectTypes: [
@@ -26,9 +34,45 @@ const ir: OntologyIR = {
                 { name: "id", displayName: "ID", type: o.string({}) },
                 { name: "status", displayName: "Status", type: o.string({}) },
                 { name: "points", displayName: "Points", type: o.optional({ type: o.double({}) }) },
+                { name: "projectId", displayName: "Project", type: o.optional({ type: o.string({}) }) },
+                {
+                    name: "labels",
+                    displayName: "Labels",
+                    type: o.optional({ type: o.list({ elementType: o.string({}) }) }),
+                },
+            ],
+        },
+        {
+            name: "Project",
+            displayName: "Project",
+            pluralDisplayName: "Projects",
+            primaryKey: "id",
+            properties: [
+                { name: "id", displayName: "ID", type: o.string({}) },
+                {
+                    name: "site",
+                    displayName: "Site",
+                    type: o.optional({
+                        type: o.struct({
+                            fields: [{ name: "city", displayName: "City", type: o.string({}) }],
+                        }),
+                    }),
+                },
             ],
         },
     ],
+};
+type TasksOntology = {
+    objectTypes: {
+        Task: { id: string; status: string; points?: number; projectId?: string; labels?: string[] };
+        Project: { id: string; site?: { city: string } };
+    };
+    links: {
+        Task: { project: { objectType: "Project"; cardinality: "one" } };
+        Project: { tasks: { objectType: "Task"; cardinality: "many" } };
+    };
+    actionTypes: {};
+    queryFunctionTypes: {};
 };
 
 test("LiveOntology.query runs a grouped query once through its server, without syncing rows", async () => {
@@ -43,12 +87,17 @@ test("LiveOntology.query runs a grouped query once through its server, without s
         yield* backend.storage.transaction((tx) =>
             Effect.forEach(
                 [
-                    { id: "a", status: "open", points: 1 },
-                    { id: "b", status: "open", points: 5 },
-                    { id: "c", status: "done", points: 2 },
+                    { id: "a", status: "open", points: 1, projectId: "p", labels: ["ui", "bug"] },
+                    { id: "b", status: "open", points: 5, projectId: "p" },
+                    { id: "c", status: "done", points: 2, projectId: "q" },
                     { id: "d", status: "done" },
                 ],
                 (task) => tx.put("Task", task)
+            )
+        );
+        yield* backend.storage.transaction((tx) =>
+            Effect.forEach([{ id: "p", site: { city: "Oslo" } }, { id: "q" }], (project) =>
+                tx.put("Project", project)
             )
         );
         return yield* makeOntologyServer({
@@ -101,24 +150,55 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                     { status: "open", count: 2, points: 6, large: 1 },
                 ],
             });
-            const typed = q.queryBuilder<{
-                objectTypes: { Task: { id: string; status: string; points?: number } };
-                actionTypes: {};
-                queryFunctionTypes: {};
-            }>();
-            const totals = await live.query(
-                typed.document({
-                    totals: typed.from("Task").aggregate((task) => ({
-                        count: typed.count(),
-                        points: typed.sum(task.points),
-                        done: typed.count({ where: typed.eq(task.status, "done") }),
+            const { from } = query<TasksOntology>();
+            const totals = await live.query({
+                totals: from({ task: "Task" }).aggregate(({ task }) => ({
+                    count: count(),
+                    points: sum(task.points),
+                    done: count({ where: eq(task.status, "done") }),
+                })),
+                projects: from({ project: "Project" })
+                    .orderBy(({ project }) => project.id)
+                    .select(({ project }) => ({
+                        id: project.id,
+                        city: project.site.city,
+                        tasks: from({ task: related(project, "tasks") }).aggregate(() => ({
+                            count: count(),
+                        })),
                     })),
-                })
-            );
+            });
             expectTypeOf(totals).toEqualTypeOf<{
                 totals: { count: number; points: number | undefined; done: number };
+                projects: { id: string; city: string | undefined; tasks: { count: number } }[];
             }>();
-            expect(totals).toEqual({ totals: { count: 4, points: 8, done: 2 } });
+            expect(totals).toEqual({
+                totals: { count: 4, points: 8, done: 2 },
+                projects: [
+                    { id: "p", city: "Oslo", tasks: { count: 2 } },
+                    { id: "q", city: undefined, tasks: { count: 1 } },
+                ],
+            });
+            // A single query resolves to its rows; its inputs are declared by the document it runs as.
+            const open = await live.query(
+                from({ task: "Task" })
+                    .where(({ task }) => eq(task.status, input("status", o.string({}))))
+                    .orderBy(({ task }) => task.id)
+                    .select(({ task }) => ({
+                        id: task.id,
+                        tags: map({ label: task.labels }, ({ label }) => concat("#", label)),
+                        project: from({ project: related(task, "project") })
+                            .select(({ project }) => ({ id: project.id }))
+                            .first(),
+                    })),
+                { inputs: { status: "open" } }
+            );
+            expectTypeOf(open).toEqualTypeOf<
+                { id: string; tags: string[] | undefined; project: { id: string } | undefined }[]
+            >();
+            expect(open).toEqual([
+                { id: "a", tags: ["#ui", "#bug"], project: { id: "p" } },
+                { id: "b", tags: undefined, project: { id: "p" } },
+            ]);
             // One-shot: the query installs nothing in the view's replica.
             const cached = await Effect.runPromise(
                 live.replica.readSubset({ from: { source: { objectType: "Task" }, binding: "t" } })

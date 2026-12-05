@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";

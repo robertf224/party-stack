@@ -15,7 +15,7 @@ import type {
 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { Expression, ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { AggregateSnapshot, AggregateSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSnapshot, AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Filter } from "@party-stack/ontology-storage";
 
 /** A grouped query part Foundry's aggregate endpoint cannot answer exactly as asked. */

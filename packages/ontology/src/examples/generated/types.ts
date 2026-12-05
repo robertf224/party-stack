@@ -66,6 +66,20 @@ export type BlogOntology = {
         Post: Post;
         Comment: Comment;
     };
+    links: {
+        Post: {
+            author: { objectType: "Author"; cardinality: "one" };
+            comments: { objectType: "Comment"; cardinality: "many" };
+        };
+        Author: {
+            posts: { objectType: "Post"; cardinality: "many" };
+            comment: { objectType: "Comment"; cardinality: "one" };
+        };
+        Comment: {
+            post: { objectType: "Post"; cardinality: "one" };
+            author: { objectType: "Author"; cardinality: "one" };
+        };
+    };
     actionTypes: {
         createPost: {
             parameters: CreatePostParameters;

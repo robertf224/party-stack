@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -11,7 +11,7 @@ import { TestClock } from "effect/testing";
 import { makeReplicaPartitionCatalog } from "./registry.js";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 // Oracle: the source's own state and the definition each side runs. The source changes
 // its definition (a property changes type, a property or object type comes or goes, or

@@ -24,7 +24,7 @@ import type {
 } from "@party-stack/ontology-backend";
 import type { BackendSnapshot } from "@party-stack/ontology-backend";
 import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
-import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
 
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);

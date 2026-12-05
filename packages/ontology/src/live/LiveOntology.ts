@@ -24,7 +24,7 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
-import type { TypedQueryDocument } from "@party-stack/ontology-spec/query";
+import type { QueryResult, TypedQuery } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
@@ -135,13 +135,18 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
     queryFunctions: LiveOntologyQueryFunctions<Ontology["queryFunctionTypes"]>;
     /**
-     * Run a Query IR document once against the source, resolving to its selected values. Nothing
-     * is cached or kept live. Grouped queries are aggregated by the source where it can; a source
-     * that cannot aggregate a grouped query fails it rather than reading every row. A document
-     * from `queryBuilder` resolves to its result type.
+     * Run a query once against the source. Nothing is cached or kept live. Grouped queries are
+     * aggregated by the source where it can; a source that cannot aggregate a grouped query fails
+     * it rather than reading every row.
+     *
+     * Pass a typed query from `query<Ontology>()`, or a record of them to run together, and it
+     * resolves to their result type. A Query IR document resolves to its selected values.
      */
     query: {
-        <R>(document: TypedQueryDocument<R>, options?: LiveOntologyQueryOptions): Promise<R>;
+        <const Q extends TypedQuery<unknown> | Readonly<Record<string, TypedQuery<unknown>>>>(
+            query: Q,
+            options?: LiveOntologyQueryOptions
+        ): Promise<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
     };
     attachments: LiveOntologyAttachments<Ontology>;

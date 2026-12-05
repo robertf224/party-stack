@@ -1,4 +1,4 @@
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import * as Memory from "../memory/tables.js";

@@ -1,6 +1,6 @@
 import { BackendError, EncryptedValueSchema } from "@party-stack/ontology-backend";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Effect, Schema } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 

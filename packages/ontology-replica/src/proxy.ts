@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import type { ReplicaService } from "./engine.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Scope } from "effect";
 
 /** Read cache only: upstream writes never enter this replica's outbox. Each

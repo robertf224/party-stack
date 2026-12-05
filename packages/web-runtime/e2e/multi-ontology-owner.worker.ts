@@ -12,7 +12,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer, type OntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { o } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { TraceRecording } from "@party-stack/runtime/tracing";

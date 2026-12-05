@@ -8,7 +8,7 @@ import { searchSalesforceObjects } from "./salesforceObjectSearch.js";
 import { quoteSoqlIdentifier, serializeSoqlLiteral } from "./soql.js";
 import type { ActionRequest, ActionReceipt, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { SalesforceClient } from "@party-stack/salesforce-client";
 
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);

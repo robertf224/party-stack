@@ -14,7 +14,7 @@ import {
     sum,
     timeBucket,
     validateQueryDocument,
-} from "./index.js";
+} from "./ir.js";
 import type { OntologyIR, Query, QueryDocument } from "../ir/generated/types.js";
 
 const property = (name: string, type: import("../ir/generated/types.js").TypeDef) => ({

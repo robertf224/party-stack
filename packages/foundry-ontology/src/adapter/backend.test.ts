@@ -548,7 +548,7 @@ test("malformed snapshot keys fail before publishing complete coverage", async (
 
 function loadSubset(
     backend: import("@party-stack/ontology-backend").OntologyBackendService,
-    subset: import("@party-stack/ontology-spec/query").ObjectSubset
+    subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset
 ) {
     return backend.loadSubset(subset).pipe(
         Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, subset, snapshot)),

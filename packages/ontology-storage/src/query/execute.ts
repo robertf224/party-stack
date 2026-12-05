@@ -5,7 +5,7 @@ import {
     evaluateOperator,
     validateQueryDocument,
     selectedProperty,
-} from "@party-stack/ontology-spec/query";
+} from "@party-stack/ontology-spec/query/ir";
 import {
     bindLookupScope,
     certain,

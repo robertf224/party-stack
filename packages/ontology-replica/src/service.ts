@@ -34,7 +34,7 @@ import type { ClientPolicy } from "@party-stack/ontology-backend/clients";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
 import type { OntologySource, PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Encrypted, attachment } from "@party-stack/ontology-spec/values";
 import type { Key, Row, Query } from "@party-stack/ontology-storage";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";

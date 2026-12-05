@@ -1,7 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { isTypedQueryDocument } from "@party-stack/ontology-spec/query";
+import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
@@ -21,7 +21,7 @@ import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from 
 import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR, OntologyObject, QueryDocument } from "@party-stack/ontology-spec";
-import type { TypedQueryDocument } from "@party-stack/ontology-spec/query";
+import type { TypedQuery } from "@party-stack/ontology-spec/query";
 import type { TraceStore } from "@party-stack/runtime/tracing";
 import type { Collection } from "@tanstack/db";
 const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry => ({
@@ -342,16 +342,19 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
-        query: ((
-            document: QueryDocument | TypedQueryDocument<unknown>,
+        query: (async (
+            query: QueryDocument | TypedQuery<unknown> | Record<string, TypedQuery<unknown>>,
             settings?: LiveOntologyQueryOptions
-        ) =>
-            run(
-                replica.query(isTypedQueryDocument(document) ? document.ir : document, {
+        ) => {
+            const typed = isTypedQuery(query) ? compileQuery(query) : undefined;
+            const result = await run(
+                replica.query(typed ? typed.document : (query as QueryDocument), {
                     inputs: settings?.inputs,
                 }),
                 settings?.signal
-            )) as LiveOntology["query"],
+            );
+            return typed ? typed.unwrap(result) : result;
+        }) as LiveOntology["query"],
         queryFunctions: Object.fromEntries(
             ir.queryFunctionTypes.map((query) => [
                 query.name,

@@ -1,12 +1,12 @@
 import { it } from "@effect/vitest";
 import { o } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { describe, expect } from "vite-plus/test";
 import { makeOntologyBackend } from "./query.js";
 import type { OntologyBackendService } from "./index.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 
 const ir: OntologyIR = {
     types: [],

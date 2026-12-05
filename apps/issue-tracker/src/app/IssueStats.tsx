@@ -1,34 +1,34 @@
-import { queryBuilder } from "@party-stack/ontology/query";
+import { count, eq, ne, query, timeBucket, type QueryResult } from "@party-stack/ontology/query";
 import { useEffect, useState } from "react";
 import type { IssueTrackerOntology } from "../ontology/generated/types";
 import type { LiveOntology } from "@party-stack/ontology";
 
-const q = queryBuilder<IssueTrackerOntology>();
+const { from } = query<IssueTrackerOntology>();
 /** One-shot aggregate queries: counts by status, overall totals, and completions per UTC week. */
 const statsQuery = (projectId: string | undefined) => {
     const issues = projectId
-        ? q.from("Issue").where((issue) => q.eq(issue.projectId, projectId))
-        : q.from("Issue");
-    return q.document({
+        ? from({ issue: "Issue" }).where(({ issue }) => eq(issue.projectId, projectId))
+        : from({ issue: "Issue" });
+    return {
         byStatus: issues
-            .groupBy((issue) => ({ status: issue.issueStatus }))
-            .orderBy(() => q.count(), "desc")
-            .select((group) => ({ status: group.status, count: q.count() })),
-        totals: issues.aggregate((issue) => ({
-            count: q.count(),
-            completed: q.count({ where: q.eq(issue.issueStatus, "Completed") }),
-            projects: q.count(issue.projectId, { distinct: true }),
+            .groupBy(({ issue }) => ({ status: issue.issueStatus }))
+            .orderBy(() => count(), "desc")
+            .select(({ group }) => ({ status: group.status, count: count() })),
+        totals: issues.aggregate(({ issue }) => ({
+            count: count(),
+            completed: count({ where: eq(issue.issueStatus, "Completed") }),
+            projects: count(issue.projectId, { distinct: true }),
         })),
         weeks: issues
             // A missing value is not null: completed issues are those with a completion time.
-            .where((issue) => q.ne(issue.issueCompletedAt, undefined))
-            .groupBy((issue) => ({ week: q.timeBucket(issue.issueCompletedAt, { unit: "week" }) }))
-            .orderBy((group) => group.week, "desc")
+            .where(({ issue }) => ne(issue.issueCompletedAt, undefined))
+            .groupBy(({ issue }) => ({ week: timeBucket(issue.issueCompletedAt, { unit: "week" }) }))
+            .orderBy(({ group }) => group.week, "desc")
             .limit(4)
-            .select((group) => ({ week: group.week, completed: q.count() })),
-    });
+            .select(({ group }) => ({ week: group.week, completed: count() })),
+    };
 };
-type Stats = ReturnType<typeof statsQuery>["~result"];
+type Stats = QueryResult<typeof statsQuery>;
 
 /** Aggregates computed by the source, not from synced rows: refreshes when `version` changes. */
 export function IssueStats({

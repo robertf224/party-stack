@@ -7,7 +7,7 @@ import { BackendSnapshotSchema } from "./index.js";
 import type { BackendSnapshot } from "./index.js";
 import type { CompiledSubset } from "./subset.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Filter, Query } from "@party-stack/ontology-storage";
 
 const codec = Table.make<unknown>({ name: "subset-fulfillment" });

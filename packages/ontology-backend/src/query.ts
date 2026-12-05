@@ -6,7 +6,7 @@ import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subs
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { AggregateQuery } from "@party-stack/ontology-storage";
 import type {
     QueryReader as Reader,

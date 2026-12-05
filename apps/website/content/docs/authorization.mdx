@@ -44,7 +44,7 @@ A read policy is a hierarchical query. Its selections grant the named properties
 on matching objects, even when the client queries those objects from another root.
 
 ```ts
-import * as q from "@party-stack/ontology/query";
+import * as q from "@party-stack/ontology/query/ir";
 
 const fields = (binding: string, ...names: string[]) =>
     names.map((name) => q.selectField(name, q.field(binding, name)));

@@ -848,6 +848,16 @@ export type MetaOntology = {
         ActionType: ActionType;
         QueryFunctionType: QueryFunctionType;
     };
+    links: {
+        LinkType: {
+            source: { objectType: "ObjectType"; cardinality: "one" };
+            target: { objectType: "ObjectType"; cardinality: "one" };
+        };
+        ObjectType: {
+            outgoingLinkTypes: { objectType: "LinkType"; cardinality: "many" };
+            incomingLinkTypes: { objectType: "LinkType"; cardinality: "many" };
+        };
+    };
     actionTypes: Record<never, never>;
     queryFunctionTypes: Record<never, never>;
 };
