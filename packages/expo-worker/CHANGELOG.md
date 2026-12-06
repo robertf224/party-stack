@@ -1,5 +1,11 @@
 # @party-stack/expo-worker
 
+## 0.1.1
+
+### Patch Changes
+
+- e9a0909: Pass the worker's abort signal to its source loader. `expoWorkerSource` forwards it to the development bundle download from Metro, so closing a worker before it starts cancels the download.
+
 ## 0.1.0
 
 ### Minor Changes

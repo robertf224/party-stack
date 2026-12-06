@@ -1,5 +1,12 @@
 # @party-stack/expo-runtime
 
+## 1.0.4
+
+### Patch Changes
+
+- Updated dependencies [e9a0909]
+    - @party-stack/expo-worker@0.1.1
+
 ## 1.0.3
 
 ### Patch Changes
