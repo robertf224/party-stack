@@ -16,7 +16,8 @@ jobs:
               uses: voidzero-dev/setup-vp@v1.21.1
               with:
                   cache: true
-            # https://viteplus.dev/guide/github-actions-cache
+            # Pull requests can't upload to the remote cache, so this keeps each pull request's own
+            # earlier results for its next push: https://viteplus.dev/guide/github-actions-cache
             - name: Restore Vite Task cache
               id: vite-task-cache
               uses: actions/cache/restore@v6

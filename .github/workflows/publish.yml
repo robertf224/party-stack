@@ -22,30 +22,16 @@ jobs:
               uses: voidzero-dev/setup-vp@v1.21.1
               with:
                   cache: true
-            # https://viteplus.dev/guide/github-actions-cache
-            - name: Restore Vite Task cache
-              id: vite-task-cache
-              uses: actions/cache/restore@v6
-              with:
-                  path: node_modules/.vite/task-cache
-                  key: vite-task-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-                  restore-keys: |
-                      vite-task-${{ runner.os }}-${{ runner.arch }}-
             - name: Install test browser
               working-directory: packages/ontology-react
               run: vp exec playwright install --with-deps chromium
             - name: Check, build, test, and deploy the website
               run: vp run deploy
               env:
-                  # Main is trusted: upload task results for later CI runs to replay.
+                  # Main is trusted: read and upload task results through the remote cache, which
+                  # replaces the GitHub Actions task cache here.
                   VP_REMOTE_CACHE: read-write
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-            - name: Save Vite Task cache
-              if: success()
-              uses: actions/cache/save@v6
-              with:
-                  path: node_modules/.vite/task-cache
-                  key: ${{ steps.vite-task-cache.outputs.cache-primary-key }}
             - name: Create publish PR
               id: changesets
               uses: changesets/action@v1
