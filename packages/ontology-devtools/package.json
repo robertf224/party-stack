@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology-devtools",
-    "version": "0.8.15",
+    "version": "0.9.0",
     "files": [
         "lib"
     ],
