@@ -29,6 +29,23 @@ A napi package gets `check`, plus:
 
 Task inputs are the crate's sources and the workspace's Cargo files, never `target/`.
 
+## Regular crates and napi-rs packages
+
+A regular crate builds with Cargo alone. Other crates depend on it, or it builds a program, and the
+`ci` task checks and tests it like any package.
+
+A napi-rs package is different because it ships compiled code to npm:
+
+- Its crate builds a `cdylib`: a shared library that Node loads through Node-API, Node's stable C
+  interface. `#[napi]` functions and classes become its JavaScript exports.
+- napi-rs generates the JavaScript loader and TypeScript declarations that pick the binary for the
+  current platform.
+- The binary only runs on the OS, CPU and C library it was built for. So every target is built on
+  a matching runner, or cross-compiled, and published as its own npm package. The main package
+  lists them as `optionalDependencies`, and npm installs the one that matches.
+- `cargo test` can't run its exports, because they need Node to load them. Test it from
+  JavaScript.
+
 ## Releasing
 
 `napi-release plan` runs at the workspace root and finds every package with a `napi` field. It

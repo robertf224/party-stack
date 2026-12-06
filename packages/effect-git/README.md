@@ -27,6 +27,40 @@ so a remote layer can provide the same service later. Anything that needs a chec
 a separate service: `LocalRepository` gives the `.git` directory and work tree, and only
 `LocalGit.layer` provides it.
 
+## Build context
+
+`GitBuildContext` describes the checkout being built: its commit, branch, pull request, and hosted
+repository. Code that publishes previews or tags releases reads it instead of CI environment
+variables. Layers decide where it comes from:
+
+- `LocalBuildContext.layer` reads HEAD through `Git`. There is no pull request outside CI.
+- `GitHubActions.layer` reads a GitHub Actions run's variables and event payload. It needs a
+  `FileSystem`, such as `NodeServices.layer`.
+
+Choose one where the program starts:
+
+```ts
+import { NodeServices } from "@effect/platform-node";
+import { GitBuildContext, GitHubActions, LocalBuildContext, LocalGit } from "@party-stack/effect-git";
+import { Config, Effect, Layer, Option } from "effect";
+
+const BuildContextLive = Layer.unwrap(
+    Effect.map(Config.Boolean("GITHUB_ACTIONS").pipe(Config.withDefault(false)), (onGitHub) =>
+        onGitHub
+            ? GitHubActions.layer.pipe(Layer.provide(NodeServices.layer))
+            : LocalBuildContext.layer.pipe(Layer.provide(LocalGit.layer()))
+    )
+);
+
+const previewName = Effect.gen(function* () {
+    const context = yield* GitBuildContext;
+    return Option.match(context.pullRequest, {
+        onNone: () => "local",
+        onSome: (pullRequest) => `pr-${pullRequest.number}`,
+    });
+}).pipe(Effect.provide(BuildContextLive));
+```
+
 ## Errors
 
 Every operation fails with one `GitError`, whose `reason` says how to recover. The reasons

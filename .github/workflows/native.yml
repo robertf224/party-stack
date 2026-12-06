@@ -1,6 +1,8 @@
 name: Native
 on:
-    # Build every napi-rs package on every platform when Rust changes.
+    # Packages that ship native binaries need one build per platform; today those are napi-rs
+    # packages. CI checks and tests every Rust crate on Linux. Any Rust change can affect a binary,
+    # so build them all on every platform.
     pull_request:
         branches:
             - main
