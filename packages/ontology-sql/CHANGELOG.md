@@ -1,0 +1,17 @@
+# @party-stack/ontology-sql
+
+## 0.1.0
+
+### Minor Changes
+
+- 404f0df: Grouped queries. A `Query` can group its rows by named keys (`groupBy`) and select aggregates: `count` (optionally distinct), `sum`, `avg`, `min`, `max` and `percentile`, each with its own `where` filter. `timeBucket` groups timestamps by fixed intervals or by calendar units in a time zone. Exact queries return plain rows; `accuracy: "approximate"` returns `{ rows, approximate, truncated }`.
+
+    `LiveOntology.query(document, { inputs, signal })` runs a document once against the source without syncing rows. Backends can aggregate natively through the new optional `aggregateSubset`; provider backends that cannot fail a grouped query instead of reading every row. Foundry aggregates through its objects aggregate endpoint. The new `@party-stack/ontology-sql` compiles queries and aggregates to SQL, and `@party-stack/duckdb-ontology` is a read-only backend over DuckDB relations.
+
+### Patch Changes
+
+- Updated dependencies [404f0df]
+- Updated dependencies [ff7d0b8]
+- Updated dependencies [db0983d]
+    - @party-stack/ontology-spec@0.7.0
+    - @party-stack/ontology-storage@0.5.0

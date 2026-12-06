@@ -1,5 +1,24 @@
 # @party-stack/remote-notes
 
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [404f0df]
+- Updated dependencies [ff7d0b8]
+- Updated dependencies [db0983d]
+    - @party-stack/ontology-spec@0.7.0
+    - @party-stack/ontology-storage@0.5.0
+    - @party-stack/ontology-backend@0.9.0
+    - @party-stack/ontology@0.27.0
+    - @party-stack/ontology-devtools@0.9.0
+    - @party-stack/ontology-server@0.16.0
+    - @party-stack/sql-ontology-storage@0.4.0
+    - @party-stack/ontology-react@0.4.7
+    - @party-stack/web-runtime@0.6.5
+    - @party-stack/node-runtime@0.4.11
+    - @party-stack/runtime@0.7.5
+
 ## 0.2.36
 
 ### Patch Changes

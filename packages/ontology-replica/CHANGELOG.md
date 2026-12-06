@@ -1,5 +1,35 @@
 # @party-stack/ontology-replica
 
+## 0.9.0
+
+### Minor Changes
+
+- 404f0df: Grouped queries. A `Query` can group its rows by named keys (`groupBy`) and select aggregates: `count` (optionally distinct), `sum`, `avg`, `min`, `max` and `percentile`, each with its own `where` filter. `timeBucket` groups timestamps by fixed intervals or by calendar units in a time zone. Exact queries return plain rows; `accuracy: "approximate"` returns `{ rows, approximate, truncated }`.
+
+    `LiveOntology.query(document, { inputs, signal })` runs a document once against the source without syncing rows. Backends can aggregate natively through the new optional `aggregateSubset`; provider backends that cannot fail a grouped query instead of reading every row. Foundry aggregates through its objects aggregate endpoint. The new `@party-stack/ontology-sql` compiles queries and aggregates to SQL, and `@party-stack/duckdb-ontology` is a read-only backend over DuckDB relations.
+
+- ff7d0b8: Rename query functions to functions, so they no longer read as part of the query language.
+
+    - The IR's `queryFunctionTypes` is now `functions`, and `QueryFunctionTypeDef` is `FunctionDef`. Regenerate generated ontology files.
+    - `LiveOntology.queryFunctions` is now `LiveOntology.functions`.
+    - The backend method `queryFunction` is now `executeFunction`, and the `QueryFunction` RPC is `ExecuteFunction`.
+    - Policy rules for functions are `policy.functions`, and each names its function as `function` (was `queryFunctionType`). Encrypted-value targets name it the same way.
+    - Generated ontology types list functions under `functions`, and helpers follow (`FunctionName`, `FunctionByName`).
+    - The meta ontology's `QueryFunctionType` object type is now `Function` (`meta.objects.Function`). Its generated type is `Function`, exported from `@party-stack/ontology` as `MetaFunction`.
+
+    Replicas keep their cached rows: the definition contract changes once, and the reset plan clears no object type. A meta replica refetches function definitions.
+
+### Patch Changes
+
+- Updated dependencies [404f0df]
+- Updated dependencies [ff7d0b8]
+- Updated dependencies [db0983d]
+    - @party-stack/ontology-spec@0.7.0
+    - @party-stack/ontology-storage@0.5.0
+    - @party-stack/ontology-backend@0.9.0
+    - @party-stack/connect@0.4.9
+    - @party-stack/runtime@0.7.5
+
 ## 0.8.4
 
 ### Patch Changes
