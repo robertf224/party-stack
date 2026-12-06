@@ -519,10 +519,9 @@ describe("typed queries", () => {
             )[]
         >();
         // A condition's inputs are required even when its arms select only plain values.
-        const flagged = query({ inputs: { flag: o.boolean({}) } })
-            .from({ task: "Task" })
-            .select(({ inputs }) => ({ ...selectCase([inputs.flag, { flagged: true }]) }));
-        expectTypeOf<QueryInputs<typeof flagged>>().toEqualTypeOf<{ flag: boolean }>();
+        const flagged = (flag: Expr<boolean, never, { readonly flag: boolean }>) =>
+            from({ task: "Task" }).select(() => ({ ...selectCase([flag, { flagged: true }]) }));
+        expectTypeOf<QueryInputs<ReturnType<typeof flagged>>>().toEqualTypeOf<{ flag: boolean }>();
         expect(
             () =>
                 from({ task: "Task" }).select(({ task }) => ({
