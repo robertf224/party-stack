@@ -62,7 +62,8 @@ async function checkGenerated(ir: OntologyIR, script: string) {
             ],
             { cwd }
         );
-        await execute(process.execPath, ["--import", require.resolve("tsx"), "consumer.ts"], { cwd });
+        const vpx = join(dirname(require.resolve("vite-plus/package.json")), "bin/vpx");
+        await execute(process.execPath, [vpx, "consumer.ts"], { cwd });
     } catch (error) {
         const output = error as Error & { stdout?: string; stderr?: string };
         throw new Error(`${output.message}\n${output.stdout ?? ""}\n${output.stderr ?? ""}`, {

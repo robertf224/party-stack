@@ -65,8 +65,8 @@
         }
     },
     "scripts": {
-        "bootstrap": "node --import tsx ./src/cli/index.ts generate --ontology ./src/ir/schema.ts --outDir ./src/ir/generated",
-        "generate:meta": "node --import tsx ./src/cli/index.ts generate --ontology ./src/meta/ontology.ts --outDir ./src/meta/generated --namespace Meta --no-live"
+        "bootstrap": "vpx ./src/cli/index.ts generate --ontology ./src/ir/schema.ts --outDir ./src/ir/generated",
+        "generate:meta": "vpx ./src/cli/index.ts generate --ontology ./src/meta/ontology.ts --outDir ./src/meta/generated --namespace Meta --no-live"
     },
     "dependencies": {
         "@bobbyfidz/panic": "^0.1.0",
@@ -82,7 +82,6 @@
         "@effect/vitest": "^4.0.5",
         "@party-stack/build-config": "workspace:*",
         "effect": "^4.0.5",
-        "tsx": "^4.20.6",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:",
