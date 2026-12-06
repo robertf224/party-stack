@@ -34,7 +34,7 @@ const ir: OntologyIR = {
             cardinality: "many",
         },
     ],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {

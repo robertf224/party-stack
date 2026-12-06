@@ -39,7 +39,7 @@ const p = (name: string, type: import("@party-stack/ontology-spec").TypeDef = te
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     linkTypes: [
         {
             id: "issueProject",

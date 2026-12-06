@@ -17,7 +17,7 @@ const ir = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

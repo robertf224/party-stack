@@ -873,9 +873,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                 storage.read((native) =>
                     Effect.gen(function* () {
                         const handler = options.functions?.[name];
-                        const definition = options.ir.functionTypes.find(
-                            (candidate) => candidate.name === name
-                        );
+                        const definition = options.ir.functions.find((candidate) => candidate.name === name);
                         if (!definition) return yield* fault("query", "InvalidRequest", "Unknown function.");
                         if (!handler)
                             return yield* fault(

@@ -1050,7 +1050,7 @@ describe("convertFoundryMetaActionType struct assignments", () => {
             ],
             linkTypes: [],
             actionTypes: [converted],
-            functionTypes: [],
+            functions: [],
         };
 
         expect(validate(ontology)).toEqual({ kind: "ok" });
@@ -1139,7 +1139,7 @@ describe("convertFoundryMetaActionType list-of-object property arguments", () =>
             ],
             linkTypes: [],
             actionTypes: [converted],
-            functionTypes: [],
+            functions: [],
         };
         expect(validate(ontology)).toEqual({ kind: "ok" });
     });

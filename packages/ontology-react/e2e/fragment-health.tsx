@@ -14,7 +14,7 @@ type Item = { id: string; title: string };
 const { objects } = ontologyCollections<{
     objectTypes: { Item: Item };
     actionTypes: {};
-    functionTypes: {};
+    functions: {};
 }>({ Item: "id" });
 const metrics = { starts: 0, loads: 0, releases: 0 };
 let reportError!: (error: unknown) => void;

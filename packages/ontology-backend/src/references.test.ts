@@ -8,7 +8,7 @@ import { objectSubset } from "./subset.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: ["Project", "Issue"].map((name) => ({
         name,
         displayName: name,

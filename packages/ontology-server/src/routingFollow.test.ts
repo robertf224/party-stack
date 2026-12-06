@@ -13,7 +13,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const definition = (extra: OntologyIR["objectTypes"][number]["properties"] = []): OntologyIR => ({
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {

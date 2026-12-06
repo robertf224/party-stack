@@ -28,7 +28,7 @@ test("server rendering construction props does not construct a replica", () => {
     expect(
         renderToStaticMarkup(
             <OntologyProvider
-                ir={{ types: [], objectTypes: [], linkTypes: [], actionTypes: [], functionTypes: [] }}
+                ir={{ types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] }}
                 backend={Effect.sync(() => {
                     throw new Error("Server rendering must not acquire browser resources.");
                 })}

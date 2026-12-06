@@ -42,7 +42,7 @@ test("a failure during cancellation remains failed in load and sync diagnostics"
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {

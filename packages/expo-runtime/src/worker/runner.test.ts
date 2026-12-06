@@ -62,7 +62,7 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
                     state.events.push("closed server");
                 })
             );
-            const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functionTypes: [] };
+            const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
             const backend = yield* makeOwnedBackend({
                 namespace: "worker-test",
                 ir,

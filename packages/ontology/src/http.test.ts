@@ -15,7 +15,7 @@ test("the SDK HTTP client retains fetch configuration for requests after acquisi
                     types: [],
                     linkTypes: [],
                     actionTypes: [],
-                    functionTypes: [],
+                    functions: [],
                     objectTypes: [
                         {
                             name: "Issue",

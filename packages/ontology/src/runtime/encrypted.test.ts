@@ -23,7 +23,7 @@ import type { Encrypted } from "@party-stack/ontology-spec/values";
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     linkTypes: [],
     objectTypes: [
         {

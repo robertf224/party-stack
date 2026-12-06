@@ -20,7 +20,7 @@ const property = (name: string) => ({ name, displayName: name, type: o.string({}
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

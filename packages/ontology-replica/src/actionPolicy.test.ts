@@ -13,7 +13,7 @@ import { makeReplica, replicaStateSource } from "./testing.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [],
     actionTypes: [
         {

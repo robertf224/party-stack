@@ -34,12 +34,12 @@ async function describeStandardActions(
 }
 
 export async function loadSalesforceFunctionTypes(
-    opts: { client: SalesforceClient; standardFunctionTypeNames?: string[] },
+    opts: { client: SalesforceClient; standardFunctionNames?: string[] },
     query: MetaNameQuery = { type: "list" },
     window?: Pick<Query, "offset" | "limit">
 ): Promise<MetaFunctionType[]> {
     let summaries: SalesforceInvocableActionSummary[] | undefined;
-    if (query.type !== "getBatch" && !opts.standardFunctionTypeNames) {
+    if (query.type !== "getBatch" && !opts.standardFunctionNames) {
         const response = await opts.client.listStandardActions();
         summaries = Array.isArray(response)
             ? response
@@ -49,13 +49,13 @@ export async function loadSalesforceFunctionTypes(
     }
     const requestedNames = query.type === "getBatch" ? new Set(query.names) : undefined;
     const candidates = (
-        opts.standardFunctionTypeNames ??
+        opts.standardFunctionNames ??
         (requestedNames ? [...requestedNames] : (summaries?.map((summary) => summary.name) ?? []))
     )
         .filter(
             (name) =>
                 (!requestedNames || requestedNames.has(name)) &&
-                (opts.standardFunctionTypeNames !== undefined ||
+                (opts.standardFunctionNames !== undefined ||
                     classifySalesforceStandardAction(name) === "executeFunction")
         )
         .map((name) => ({

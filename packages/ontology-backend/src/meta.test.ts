@@ -22,7 +22,7 @@ const ir: OntologyIR = {
     ],
     objectTypes: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [
         {
             name: "begin",
@@ -44,7 +44,7 @@ const named: OntologyIR = {
             properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
         },
     ],
-    functionTypes: [
+    functions: [
         {
             name: "echo",
             displayName: "Echo",
@@ -58,7 +58,7 @@ test("runtime definition loading includes all entity kinds and their type depend
     const actual = await Effect.runPromise(loadDefinition(makeMetadataBackend(named)));
     expect(actual.objectTypes.map((type) => type.name)).toEqual(["Item"]);
     expect(actual.actionTypes.map((type) => type.name)).toEqual(["begin"]);
-    expect(actual.functionTypes.map((type) => type.name)).toEqual(["echo"]);
+    expect(actual.functions.map((type) => type.name)).toEqual(["echo"]);
     expect(actual.types.map((type) => type.name).sort()).toEqual(["Identity", "Leaf", "Return"]);
     expect(actual.context).toEqual(named.context);
 });
@@ -66,7 +66,7 @@ test("runtime definition loading includes all entity kinds and their type depend
 test.each([
     ["objectTypeNames", "MissingObject", "object types"],
     ["actionTypeNames", "MissingAction", "action types"],
-    ["functionTypeNames", "MissingQuery", "function types"],
+    ["functionNames", "MissingQuery", "functions"],
 ] as const)(
     "pull rejects an omitted requested %s before dependencies or an app transform",
     async (option, name, kind) => {
@@ -76,7 +76,7 @@ test.each([
         const options = {
             objectTypeNames: ["Item"],
             actionTypeNames: ["begin"],
-            functionTypeNames: ["echo"],
+            functionNames: ["echo"],
         };
         options[option].push(name);
         const result = await Effect.runPromise(
@@ -115,12 +115,12 @@ test("pull accepts duplicate requested names without requiring duplicate definit
         pull(makeMetadataBackend(named), {
             objectTypeNames: ["Item", "Item"],
             actionTypeNames: ["begin", "begin"],
-            functionTypeNames: ["echo", "echo"],
+            functionNames: ["echo", "echo"],
         })
     );
     expect(result.objectTypes.map((type) => type.name)).toEqual(["Item"]);
     expect(result.actionTypes.map((type) => type.name)).toEqual(["begin"]);
-    expect(result.functionTypes.map((type) => type.name)).toEqual(["echo"]);
+    expect(result.functions.map((type) => type.name)).toEqual(["echo"]);
 });
 
 test("pull accepts a legitimate empty selection", async () => {
@@ -129,13 +129,13 @@ test("pull accepts a legitimate empty selection", async () => {
         objectTypes: [],
         linkTypes: [],
         actionTypes: [],
-        functionTypes: [],
+        functions: [],
     };
     const result = await Effect.runPromise(
         pull(makeMetadataBackend(empty), {
             objectTypeNames: [],
             actionTypeNames: [],
-            functionTypeNames: [],
+            functionNames: [],
         })
     );
     expect(result).toEqual(empty);
@@ -146,7 +146,7 @@ test("native pull needs no replica and includes transitive context and action re
         pull(makeMetadataBackend(ir), {
             objectTypeNames: [],
             actionTypeNames: ["begin"],
-            functionTypeNames: [],
+            functionNames: [],
         })
     );
     expect(result.context).toEqual(ir.context);
@@ -165,7 +165,7 @@ test("native pull rejects incomplete metadata and missing descriptors as typed e
             pull(makeOntologyBackend({ ...backend, ir: metaOntology, query: undefined, loadSubset }), {
                 objectTypeNames: [],
                 actionTypeNames: [],
-                functionTypeNames: [],
+                functionNames: [],
             }).pipe(Effect.result)
         );
         expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse" } });
@@ -185,7 +185,7 @@ test("pull validates after an app transform and rejects invalid transformed defi
             }),
         },
     });
-    const options = { objectTypeNames: [], actionTypeNames: [], functionTypeNames: [] };
+    const options = { objectTypeNames: [], actionTypeNames: [], functionNames: [] };
     const result = await Effect.runPromise(
         pull(backend, {
             ...options,
@@ -207,7 +207,7 @@ test("pull omits definitions the IR cannot represent and reports them, instead o
     const withPrefill: OntologyIR = {
         types: [],
         linkTypes: [],
-        functionTypes: [],
+        functions: [],
         objectTypes: [
             {
                 name: "Facility",

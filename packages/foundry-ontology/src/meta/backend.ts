@@ -19,7 +19,7 @@ import {
     loadFoundryMetaObjectTypes,
     loadFoundryMetaValueTypes,
 } from "./loadEntities.js";
-import { getFunctionTypes, listFunctionTypes } from "./loadFunctions.js";
+import { getFunctions, listFunctions } from "./loadFunctions.js";
 import { planMetaLookup } from "./planMetaLookup.js";
 import { actionTypeSearchQuery, planActionTypeWindow, searchActionTypeWindow } from "./searchActionTypes.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
@@ -134,8 +134,8 @@ export function makeFoundryMetadataBackend(options: {
                     }
                     if (subset.objectType === "FunctionType") {
                         const types = candidates
-                            ? await getFunctionTypes({ client }, candidates)
-                            : await listFunctionTypes({ client });
+                            ? await getFunctions({ client }, candidates)
+                            : await listFunctions({ client });
                         return { values: types.map(convertFoundryMetaFunctionType) };
                     }
                     return {

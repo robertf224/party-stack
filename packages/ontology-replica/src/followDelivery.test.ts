@@ -23,7 +23,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
 const definition = (itemExtra: OntologyIR["objectTypes"][number]["properties"] = []): OntologyIR => ({
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [type("Item", itemExtra), type("Other")],
 });

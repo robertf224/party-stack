@@ -9,7 +9,7 @@ describe("generateLive", () => {
                 objectTypes: [],
                 linkTypes: [],
                 actionTypes: [],
-                functionTypes: [],
+                functions: [],
             },
             {
                 ontologyImportPath: "../ontology.js",

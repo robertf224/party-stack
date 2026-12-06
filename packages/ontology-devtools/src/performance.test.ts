@@ -668,7 +668,7 @@ test("schema arrows describe referenced objects to dependents, preserving side l
     const ir: OntologyIR = {
         types: [],
         actionTypes: [],
-        functionTypes: [],
+        functions: [],
         linkTypes: [],
         objectTypes: [
             {

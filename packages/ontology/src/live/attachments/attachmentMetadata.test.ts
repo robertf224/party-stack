@@ -96,7 +96,7 @@ describe("attachment metadata", () => {
                 objectTypes: [],
                 linkTypes: [],
                 actionTypes: [],
-                functionTypes: [],
+                functions: [],
             } satisfies OntologyIR,
             blobManager: { metadata } as unknown as BlobManagerService,
         });

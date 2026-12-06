@@ -19,7 +19,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const definition = (text: boolean): OntologyIR => ({
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
     objectTypes: [
         {

@@ -24,7 +24,7 @@ const definition = (rank: TypeDef = o.timestamp({})): OntologyIR => ({
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",

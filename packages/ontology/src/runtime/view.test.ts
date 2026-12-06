@@ -26,7 +26,7 @@ const makeReplica = Effect.fnUntraced(function* (options: Parameters<typeof make
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",

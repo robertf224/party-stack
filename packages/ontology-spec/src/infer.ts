@@ -7,8 +7,8 @@ import type {
     NamedTypes,
     ObjectTypeName,
     ObjectTypes,
-    FunctionTypeName,
-    FunctionTypes,
+    FunctionName,
+    Functions,
 } from "./utils/typeNames.js";
 import type {
     attachment,
@@ -59,8 +59,8 @@ type ActionTypeByName<Ontology, Name extends PropertyKey> = Extract<
     { readonly name: Name }
 >;
 
-type FunctionTypeByName<Ontology, Name extends PropertyKey> = Extract<
-    FunctionTypes<Ontology>,
+type FunctionByName<Ontology, Name extends PropertyKey> = Extract<
+    Functions<Ontology>,
     { readonly name: Name }
 >;
 
@@ -368,13 +368,10 @@ export type InferOntology<Ontology> = {
                 : void;
         };
     };
-    functionTypes: {
-        [Name in FunctionTypeName<Ontology>]: {
-            parameters: InferFunctionParameters<
-                FunctionParameters<FunctionTypeByName<Ontology, Name>>,
-                Ontology
-            >;
-            returnType: InferType<FunctionReturnType<FunctionTypeByName<Ontology, Name>>, Ontology>;
+    functions: {
+        [Name in FunctionName<Ontology>]: {
+            parameters: InferFunctionParameters<FunctionParameters<FunctionByName<Ontology, Name>>, Ontology>;
+            returnType: InferType<FunctionReturnType<FunctionByName<Ontology, Name>>, Ontology>;
         };
     };
 } & OntologyDefinition;

@@ -369,22 +369,22 @@ function addOntologyAggregateType(
     });
 
     properties.push({
-        name: "functionTypes",
+        name: "functions",
         type:
-            ir.functionTypes.length === 0
+            ir.functions.length === 0
                 ? "Record<never, never>"
                 : Writers.objectType({
-                      properties: ir.functionTypes.map((functionType) => ({
-                          name: renderPropertyName(functionType.name),
+                      properties: ir.functions.map((fn) => ({
+                          name: renderPropertyName(fn.name),
                           type: Writers.objectType({
                               properties: [
                                   {
                                       name: "parameters",
-                                      type: `${pascalCase(functionType.name)}Parameters`,
+                                      type: `${pascalCase(fn.name)}Parameters`,
                                   },
                                   {
                                       name: "returnType",
-                                      type: `${pascalCase(functionType.name)}Return`,
+                                      type: `${pascalCase(fn.name)}Return`,
                                   },
                               ],
                           }),
@@ -476,13 +476,13 @@ function addActionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: 
 
 function addFunctionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: OntologyIR): void {
     const objectTypes = new Map(ir.objectTypes.map((objectType) => [objectType.name, objectType]));
-    for (const functionType of ir.functionTypes) {
+    for (const fn of ir.functions) {
         sourceFile.addTypeAlias({
-            name: `${pascalCase(functionType.name)}Parameters`,
+            name: `${pascalCase(fn.name)}Parameters`,
             isExported: true,
             type: withWriter(
                 Writers.objectType({
-                    properties: functionType.parameters.map((parameter) => {
+                    properties: fn.parameters.map((parameter) => {
                         const parameterType = parameter.type;
                         const isOptional = parameterType.kind === "optional";
                         const type = isOptional ? parameterType.value.type : parameterType;
@@ -497,12 +497,12 @@ function addFunctionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir
             ),
         });
         sourceFile.addTypeAlias({
-            name: `${pascalCase(functionType.name)}Return`,
+            name: `${pascalCase(fn.name)}Return`,
             isExported: true,
-            type: generateForTypeDef(functionType.returnType, { objectTypes }),
+            type: generateForTypeDef(fn.returnType, { objectTypes }),
             docs: buildJsDocs({
-                description: functionType.description,
-                deprecated: functionType.deprecated,
+                description: fn.description,
+                deprecated: fn.deprecated,
             }),
         });
     }

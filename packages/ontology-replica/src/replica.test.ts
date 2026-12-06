@@ -16,7 +16,7 @@ import type { Transaction } from "@party-stack/ontology-storage/tables";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",

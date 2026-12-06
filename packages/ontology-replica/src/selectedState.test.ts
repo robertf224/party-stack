@@ -12,7 +12,7 @@ import type { TablesService } from "@party-stack/ontology-storage/tables";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

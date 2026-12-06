@@ -15,13 +15,13 @@ const objectType = (name: string) => ({
     properties: [{ name: "id", displayName: "Id", type: o.string({}) }],
 });
 const definitions = [
-    { types: [], objectTypes: [objectType("Item")], linkTypes: [], actionTypes: [], functionTypes: [] },
+    { types: [], objectTypes: [objectType("Item")], linkTypes: [], actionTypes: [], functions: [] },
     {
         types: [],
         objectTypes: [objectType("Item"), objectType("Other")],
         linkTypes: [],
         actionTypes: [],
-        functionTypes: [],
+        functions: [],
     },
 ];
 const events: string[] = [];

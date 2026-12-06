@@ -19,9 +19,11 @@
 
 Rename query functions to functions, so they no longer read as part of the query language.
 
-- The IR's `queryFunctionTypes` is now `functionTypes`, and `QueryFunctionTypeDef` is `FunctionTypeDef`. Regenerate generated ontology files.
+- The IR's `queryFunctionTypes` is now `functions`, and `QueryFunctionTypeDef` is `FunctionDef`. Regenerate generated ontology files.
 - `LiveOntology.queryFunctions` is now `LiveOntology.functions`.
 - The backend method `queryFunction` is now `executeFunction`, and the `QueryFunction` RPC is `ExecuteFunction`.
-- The meta ontology's `QueryFunctionType` object type is now `FunctionType`.
+- Policy rules for functions are `policy.functions`, and each names its function as `function` (was `queryFunctionType`). Encrypted-value targets name it the same way.
+- Generated ontology types list functions under `functions`, and helpers follow (`FunctionName`, `FunctionByName`).
+- The meta ontology's `QueryFunctionType` object type is now `FunctionType`: its rows describe functions, and a `Function` type would shadow TypeScript's global.
 
 Replicas keep their cached rows: the definition contract changes once, and the reset plan clears no object type. A meta replica refetches function definitions.

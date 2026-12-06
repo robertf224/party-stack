@@ -148,7 +148,7 @@ const conformanceIR: OntologyIR = {
             ],
         },
     ],
-    functionTypes: [
+    functions: [
         {
             name: "noteTitle",
             displayName: "Note title",

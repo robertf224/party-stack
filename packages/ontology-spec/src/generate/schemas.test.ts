@@ -24,7 +24,7 @@ const empty: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 
 // Execute and typecheck the emitted files as a consumer would, including recursive annotations.
@@ -158,7 +158,7 @@ describe("Effect schema generation", () => {
                     ],
                 },
             ],
-            functionTypes: [
+            functions: [
                 {
                     name: "search",
                     displayName: "Search",

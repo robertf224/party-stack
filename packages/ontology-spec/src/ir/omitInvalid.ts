@@ -2,7 +2,7 @@ import { INCOMPATIBLE_DEFAULT, validate } from "./validate.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { OntologyIR } from "./generated/types.js";
 
-const sections = ["types", "objectTypes", "linkTypes", "actionTypes", "functionTypes"] as const;
+const sections = ["types", "objectTypes", "linkTypes", "actionTypes", "functions"] as const;
 /** A top-level list of definitions in the IR. */
 export type OntologySection = (typeof sections)[number];
 

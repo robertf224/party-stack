@@ -20,7 +20,7 @@ type Item = { id: string; title: string; group: string };
 type Definition = {
     objectTypes: { Item: Item };
     actionTypes: { put: { parameters: Item } };
-    functionTypes: {};
+    functions: {};
 };
 const params = new URLSearchParams(location.search);
 const native = params.has("native");
@@ -67,7 +67,7 @@ const property = (name: string) => ({ name, displayName: name, type: o.string({}
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

@@ -26,7 +26,7 @@ const v1: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [item()],
 };
 const v2: OntologyIR = {

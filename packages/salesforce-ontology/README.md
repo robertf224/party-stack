@@ -81,7 +81,7 @@ export default createSalesforceOntologyPullConfig({
     objectTypeNames: ["Task", "User"],
     flowActionTypeNames: ["Create_Task_Flow"],
     standardActionTypeNames: ["confirmSalesMeeting"],
-    standardFunctionTypeNames: ["getAvailableMeetingTimes"],
+    standardFunctionNames: ["getAvailableMeetingTimes"],
     crudActionTypes: [
         {
             objectType: "Task",

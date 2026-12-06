@@ -165,7 +165,7 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
         projectFixedActionParameterValuesInDefaults: true,
         filterSchemaByAuthorization: true,
         visibleActionTypes: actions.map((a) => a.actionType),
-        visibleFunctionTypes: queries.map((q) => q.functionType),
+        visibleFunctions: queries.map((q) => q.function),
     });
     visible.objectTypes = visible.objectTypes.map((object) => ({
         ...object,

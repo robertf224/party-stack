@@ -30,7 +30,7 @@ export const FULL = {
     objectTypes: 1200,
     linkTypes: 2700,
     actionTypes: 1900,
-    functionTypes: 250,
+    functions: 250,
     valueTypes: 20,
 };
 
@@ -77,7 +77,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         objectTypes: Math.round(FULL.objectTypes * scale),
         linkTypes: Math.round(FULL.linkTypes * scale),
         actionTypes: Math.round(FULL.actionTypes * scale),
-        functionTypes: Math.round(FULL.functionTypes * scale),
+        functions: Math.round(FULL.functions * scale),
         valueTypes: Math.max(1, Math.round(FULL.valueTypes * scale)),
     };
 
@@ -230,20 +230,17 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         };
     });
 
-    const functionTypes: OntologyIR["functionTypes"] = Array.from(
-        { length: counts.functionTypes },
-        (_, index) => ({
-            name: `query${index}`,
-            displayName: `Query ${index}`,
-            description: `Finds ${sentence(next, 4)}.`,
-            parameters: Array.from({ length: logNormal(3, 3.5, 40) }, (_, p) => ({
-                name: `param${p}`,
-                displayName: `Param ${p}`,
-                type: o.string({}),
-            })),
-            returnType: o.list({ elementType: o.string({}) }),
-        })
-    );
+    const functions: OntologyIR["functions"] = Array.from({ length: counts.functions }, (_, index) => ({
+        name: `query${index}`,
+        displayName: `Query ${index}`,
+        description: `Finds ${sentence(next, 4)}.`,
+        parameters: Array.from({ length: logNormal(3, 3.5, 40) }, (_, p) => ({
+            name: `param${p}`,
+            displayName: `Param ${p}`,
+            type: o.string({}),
+        })),
+        returnType: o.list({ elementType: o.string({}) }),
+    }));
 
     return {
         displayName: "Synthetic",
@@ -252,7 +249,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         objectTypes,
         linkTypes,
         actionTypes,
-        functionTypes,
+        functions,
     };
 }
 
@@ -283,7 +280,7 @@ export function describeOntology(ir: OntologyIR) {
             ir.actionTypes.reduce((sum, action) => sum + (action.logic?.length ?? 0), 0) /
             ir.actionTypes.length
         ).toFixed(2),
-        functionTypes: stats(ir.functionTypes.map((query) => query.parameters.length)),
+        functions: stats(ir.functions.map((query) => query.parameters.length)),
         valueTypes: ir.types.length,
     };
 }

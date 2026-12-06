@@ -135,12 +135,12 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
     const functions = new Set<string>();
     for (const [index, rule] of (policy.functions ?? []).entries()) {
         const path = ["policy", "functions", index];
-        const query = ir.functionTypes.find((q) => q.name === rule.functionType);
-        if (!query || functions.has(rule.functionType)) {
+        const query = ir.functions.find((q) => q.name === rule.function);
+        if (!query || functions.has(rule.function)) {
             add("Query-function policy references an unknown or duplicate function.", path);
             continue;
         }
-        functions.add(rule.functionType);
+        functions.add(rule.function);
         validate(
             {
                 select: [

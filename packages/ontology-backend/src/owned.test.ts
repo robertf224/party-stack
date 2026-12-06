@@ -14,7 +14,7 @@ import { BackendError } from "./index.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: ["Counter", "Other"].map((name) => ({
         name,
         displayName: name,
@@ -412,7 +412,7 @@ test("unknown names are invalid requests, while declared capabilities without ha
                 tables: yield* Memory.make(),
                 ir: {
                     ...ir,
-                    functionTypes: [
+                    functions: [
                         {
                             name: "declared",
                             displayName: "Declared",

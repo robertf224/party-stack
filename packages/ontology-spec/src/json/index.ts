@@ -44,10 +44,10 @@ function getActionType(ir: OntologyIR, name: string): OntologyIR["actionTypes"][
     return actionType;
 }
 
-function getFunctionType(ir: OntologyIR, name: string): OntologyIR["functionTypes"][number] {
-    const functionType = ir.functionTypes.find((candidate) => candidate.name === name);
-    invariant(functionType, `Unknown function type "${name}".`);
-    return functionType;
+function getFunction(ir: OntologyIR, name: string): OntologyIR["functions"][number] {
+    const fn = ir.functions.find((candidate) => candidate.name === name);
+    invariant(fn, `Unknown function "${name}".`);
+    return fn;
 }
 
 function resolveTargetType<IR extends OntologyIR>(ir: IR, target: JsonTarget<IR>): TypeDef | undefined {
@@ -59,7 +59,7 @@ function resolveTargetType<IR extends OntologyIR>(ir: IR, target: JsonTarget<IR>
         case "functionParameters":
             return undefined;
         case "functionReturn":
-            return getFunctionType(ir, target.functionType).returnType;
+            return getFunction(ir, target.function).returnType;
     }
 }
 
@@ -321,11 +321,7 @@ export function decode<IR extends OntologyIR>(opts: {
         );
     }
     if (opts.target.kind === "functionParameters") {
-        return decodeParameters(
-            opts.ir,
-            getFunctionType(opts.ir, opts.target.functionType).parameters,
-            opts.value
-        );
+        return decodeParameters(opts.ir, getFunction(opts.ir, opts.target.function).parameters, opts.value);
     }
     return decodeValue(
         opts.ir,
@@ -351,11 +347,7 @@ export function encode<IR extends OntologyIR>(opts: {
         );
     }
     if (opts.target.kind === "functionParameters") {
-        return encodeParameters(
-            opts.ir,
-            getFunctionType(opts.ir, opts.target.functionType).parameters,
-            opts.value
-        );
+        return encodeParameters(opts.ir, getFunction(opts.ir, opts.target.function).parameters, opts.value);
     }
     return encodeValue(opts.ir, resolveTargetType(opts.ir, opts.target)!, opts.value);
 }

@@ -25,7 +25,7 @@ test("action checks look up typed project references without exposing administra
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        functionTypes: [],
+        functions: [],
         context: {
             type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
         },
@@ -141,7 +141,7 @@ const watchIR: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     context: { type: o.struct({ fields: [] }) },
     objectTypes: [
         {
@@ -262,7 +262,7 @@ test("attachment reads re-find the handle in an authorized source row and declar
         types: [],
         linkTypes: [],
         actionTypes: [],
-        functionTypes: [],
+        functions: [],
         objectTypes: [
             {
                 name: "Item",
@@ -401,7 +401,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        functionTypes: [],
+        functions: [],
         actionTypes: [
             {
                 name: "save",
@@ -511,7 +511,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        functionTypes: [],
+        functions: [],
         objectTypes: [
             {
                 name: "Item",
@@ -641,7 +641,7 @@ test.each([
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        functionTypes: [],
+        functions: [],
         context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
         objectTypes: [
             {
@@ -761,9 +761,7 @@ test.each([
         actionTypes: [
             { name: "touch", displayName: "Touch", parameters: [], logic: [], returnType: o.string({}) },
         ],
-        functionTypes: [
-            { name: "summary", displayName: "Summary", parameters: [], returnType: o.string({}) },
-        ],
+        functions: [{ name: "summary", displayName: "Summary", parameters: [], returnType: o.string({}) }],
         policy: {
             objects: {
                 select: [
@@ -775,7 +773,7 @@ test.each([
                 ],
             },
             actions: [{ actionType: "touch", check: literal(true) }],
-            functions: [{ functionType: "summary", check: literal(true) }],
+            functions: [{ function: "summary", check: literal(true) }],
         },
     };
     const loads = vi.fn((request: Parameters<OntologyBackendService["loadSubset"]>[0]) =>

@@ -13,7 +13,7 @@ import type {
     OntologyIR,
     PropertyAssignment,
     PropertyDef,
-    FunctionTypeDef,
+    FunctionDef,
     TypeDef,
     InputReferenceExpression,
 } from "./generated/types.js";
@@ -638,8 +638,8 @@ function validateAction(
     return errors;
 }
 
-function validateFunctionType(
-    functionType: FunctionTypeDef,
+function validateFunction(
+    fn: FunctionDef,
     path: (string | number)[],
     valueTypeNames: Set<string>,
     objectTypeNames: Set<string>
@@ -647,8 +647,8 @@ function validateFunctionType(
     const errors: ValidationIssue[] = [];
     const seenParameters = new Set<string>();
 
-    for (let index = 0; index < functionType.parameters.length; index++) {
-        const parameter = functionType.parameters[index]!;
+    for (let index = 0; index < fn.parameters.length; index++) {
+        const parameter = fn.parameters[index]!;
         const parameterPath = [...path, "parameters", index];
 
         if (seenParameters.has(parameter.name)) {
@@ -664,9 +664,7 @@ function validateFunctionType(
         );
     }
 
-    errors.push(
-        ...validateTypeDef(functionType.returnType, [...path, "returnType"], valueTypeNames, objectTypeNames)
-    );
+    errors.push(...validateTypeDef(fn.returnType, [...path, "returnType"], valueTypeNames, objectTypeNames));
 
     return errors;
 }
@@ -721,7 +719,7 @@ export function validate(ontology: OntologyIR): ValidationResult {
             objectTypes: [...objectTypes.values()],
             linkTypes: [...ontology.linkTypes],
             actionTypes: [],
-            functionTypes: [],
+            functions: [],
             context: ontology.context?.type ? { type: ontology.context.type } : undefined,
         },
     };
@@ -841,20 +839,20 @@ export function validate(ontology: OntologyIR): ValidationResult {
         errors.push(...validateAction(action, actionPath, actionScope));
     }
 
-    const functionTypeNames = new Set<string>();
-    for (let i = 0; i < ontology.functionTypes.length; i++) {
-        const functionType = ontology.functionTypes[i]!;
-        const functionTypePath = ["functionTypes", i] as (string | number)[];
+    const functionNames = new Set<string>();
+    for (let i = 0; i < ontology.functions.length; i++) {
+        const fn = ontology.functions[i]!;
+        const functionPath = ["functions", i] as (string | number)[];
 
-        if (functionTypeNames.has(functionType.name)) {
+        if (functionNames.has(fn.name)) {
             errors.push({
-                message: `Duplicate function type name: "${functionType.name}".`,
-                path: [...functionTypePath, "name"],
+                message: `Duplicate function name: "${fn.name}".`,
+                path: [...functionPath, "name"],
             });
         }
-        functionTypeNames.add(functionType.name);
+        functionNames.add(fn.name);
 
-        errors.push(...validateFunctionType(functionType, functionTypePath, valueTypeNames, objectTypeNames));
+        errors.push(...validateFunction(fn, functionPath, valueTypeNames, objectTypeNames));
     }
 
     errors.push(...validatePolicy(ontology));

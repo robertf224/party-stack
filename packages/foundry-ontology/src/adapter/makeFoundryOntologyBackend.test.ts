@@ -95,7 +95,7 @@ it("delivers action 404 reference details through native apply and validation", 
             types: [],
             objectTypes: [],
             linkTypes: [],
-            functionTypes: [],
+            functions: [],
             actionTypes: [
                 {
                     name: "create",
@@ -157,7 +157,7 @@ describe("Foundry action execution time overrides", () => {
                     logic: [],
                 },
             ],
-            functionTypes: [],
+            functions: [],
         },
     });
     const isoInstant = "2026-09-17T20:21:00Z";
@@ -229,7 +229,7 @@ describe("Foundry action API names", () => {
                         logic: [],
                     },
                 ],
-                functionTypes: [],
+                functions: [],
             },
             watch: false,
         });
@@ -267,7 +267,7 @@ describe("Foundry live behavior", () => {
                 logic: [],
             },
         ],
-        functionTypes: [],
+        functions: [],
     };
 
     beforeEach(() => {
@@ -421,7 +421,7 @@ describe("Foundry attachments", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            functionTypes: [],
+            functions: [],
         },
     });
     const materializeAttachment = (
@@ -445,7 +445,7 @@ describe("Foundry attachments", () => {
                 types: [],
                 objectTypes: [],
                 linkTypes: [],
-                functionTypes: [],
+                functions: [],
                 actionTypes: [
                     {
                         name: "save",
@@ -626,7 +626,7 @@ describe("Foundry media attachments", () => {
                     logic: [],
                 },
             ],
-            functionTypes: [],
+            functions: [],
         },
     };
     const adapter = makeFoundryOntologyBackend(mediaBackendOptions);
@@ -1079,7 +1079,7 @@ describe("native Foundry failure boundaries", () => {
         types: [],
         objectTypes: [],
         linkTypes: [],
-        functionTypes: [],
+        functions: [],
         actionTypes: [{ name: "edit", displayName: "Edit", parameters: [], logic: [] }],
     };
 
@@ -1201,7 +1201,7 @@ it("keeps Foundry download cancellation alive after headers and before body cons
     const adapter = makeFoundryOntologyBackend({
         client: { fetch, ontologyRid: "ontology" } as unknown as OntologyClient,
         watch: false,
-        ir: { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functionTypes: [] },
+        ir: { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] },
     });
     await Effect.runPromise(
         Effect.scoped(

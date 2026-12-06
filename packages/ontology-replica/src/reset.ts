@@ -112,7 +112,7 @@ const emptyDefinition: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 const isDefinition = (value: unknown): value is OntologyIR =>
     typeof value === "object" &&

@@ -5,7 +5,7 @@ import type {
     ObjectTypeDef,
     OntologyIR,
     PropertyDef,
-    FunctionTypeDef,
+    FunctionDef,
 } from "./generated/types.js";
 
 /**
@@ -17,7 +17,7 @@ import type {
 export const objectTypeId = (type: Pick<ObjectTypeDef, "id" | "name">) => type.id ?? type.name;
 export const propertyId = (property: Pick<PropertyDef, "id" | "name">) => property.id ?? property.name;
 export const actionTypeId = (type: Pick<ActionTypeDef, "id" | "name">) => type.id ?? type.name;
-export const functionTypeId = (type: Pick<FunctionTypeDef, "id" | "name">) => type.id ?? type.name;
+export const functionId = (type: Pick<FunctionDef, "id" | "name">) => type.id ?? type.name;
 export const valueTypeId = (type: Pick<NamedTypeDef, "id" | "name">) => type.id ?? type.name;
 export const linkTypeId = (link: Pick<LinkTypeDef, "id" | "source" | "target">) =>
     link.id ?? `${link.source.objectType}.${link.target.name}`;
@@ -45,7 +45,7 @@ const mapIds = (
     })),
     linkTypes: ir.linkTypes.map((link) => set(link, linkTypeId({ ...link, id: undefined }))),
     actionTypes: ir.actionTypes.map((type) => set(type, actionTypeId({ ...type, id: undefined }))),
-    functionTypes: ir.functionTypes.map((type) => set(type, functionTypeId({ ...type, id: undefined }))),
+    functions: ir.functions.map((type) => set(type, functionId({ ...type, id: undefined }))),
 });
 
 /** Give every definition its id, filling in defaults: the form a definition takes as meta rows. */

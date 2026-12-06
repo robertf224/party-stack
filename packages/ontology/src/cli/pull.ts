@@ -26,9 +26,9 @@ function isOntologyPullConfig(value: unknown): value is OntologyPullConfig {
         value.objectTypeNames.every((entry) => typeof entry === "string") &&
         Array.isArray(value.actionTypeNames) &&
         value.actionTypeNames.every((entry) => typeof entry === "string") &&
-        (value.functionTypeNames === undefined ||
-            (Array.isArray(value.functionTypeNames) &&
-                value.functionTypeNames.every((entry) => typeof entry === "string")))
+        (value.functionNames === undefined ||
+            (Array.isArray(value.functionNames) &&
+                value.functionNames.every((entry) => typeof entry === "string")))
     );
 }
 
@@ -65,7 +65,7 @@ export async function writePulledOntology(
                     includeOmitted: true,
                     objectTypeNames: config.objectTypeNames,
                     actionTypeNames: config.actionTypeNames,
-                    functionTypeNames: config.functionTypeNames ?? [],
+                    functionNames: config.functionNames ?? [],
                     transform: config.transform,
                 });
             })

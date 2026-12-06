@@ -70,10 +70,10 @@ export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTy
     >;
 };
 
-export type LiveOntologyFunctions<FunctionTypes extends OntologyDefinition["functionTypes"]> = {
-    [FunctionTypeName in keyof FunctionTypes]: LiveOntologyFunction<
-        FunctionTypes[FunctionTypeName]["parameters"],
-        FunctionTypes[FunctionTypeName]["returnType"]
+export type LiveOntologyFunctions<Functions extends OntologyDefinition["functions"]> = {
+    [FunctionName in keyof Functions]: LiveOntologyFunction<
+        Functions[FunctionName]["parameters"],
+        Functions[FunctionName]["returnType"]
     >;
 };
 
@@ -136,7 +136,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
-    functions: LiveOntologyFunctions<Ontology["functionTypes"]>;
+    functions: LiveOntologyFunctions<Ontology["functions"]>;
     /**
      * Run a query once against the source. Nothing is cached or kept live. Grouped queries are
      * aggregated by the source where it can; a source that cannot aggregate a grouped query fails

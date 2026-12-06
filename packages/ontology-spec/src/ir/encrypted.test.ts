@@ -67,11 +67,11 @@ function originalNestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
             visit(parameter.type, ["actionTypes", index, "parameters", parameterIndex, "type"])
         );
     });
-    ir.functionTypes.forEach((query, index) => {
+    ir.functions.forEach((query, index) => {
         query.parameters.forEach((parameter, parameterIndex) =>
-            visit(parameter.type, ["functionTypes", index, "parameters", parameterIndex, "type"])
+            visit(parameter.type, ["functions", index, "parameters", parameterIndex, "type"])
         );
-        visit(query.returnType, ["functionTypes", index, "returnType"]);
+        visit(query.returnType, ["functions", index, "returnType"]);
     });
     return issues;
 }
@@ -81,7 +81,7 @@ const empty = (): OntologyIR => ({
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 });
 const field = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 const nested = () => o.encrypted({ type: o.encrypted({ type: o.string({}) }) });
@@ -130,10 +130,10 @@ const rootCases: { name: string; path: (string | number)[]; ir: OntologyIR }[] =
     },
     {
         name: "query parameter",
-        path: ["functionTypes", 0, "parameters", 0, "type"],
+        path: ["functions", 0, "parameters", 0, "type"],
         ir: {
             ...empty(),
-            functionTypes: [
+            functions: [
                 {
                     name: "query",
                     displayName: "Query",
@@ -145,10 +145,10 @@ const rootCases: { name: string; path: (string | number)[]; ir: OntologyIR }[] =
     },
     {
         name: "query return",
-        path: ["functionTypes", 0, "returnType"],
+        path: ["functions", 0, "returnType"],
         ir: {
             ...empty(),
-            functionTypes: [{ name: "query", displayName: "Query", parameters: [], returnType: nested() }],
+            functions: [{ name: "query", displayName: "Query", parameters: [], returnType: nested() }],
         },
     },
 ];
@@ -318,7 +318,7 @@ it.effect.prop(
                     returnType: type,
                     logic: [],
                 })),
-                functionTypes: roots.map((type, index) => ({
+                functions: roots.map((type, index) => ({
                     name: `query${index}`,
                     displayName: "Query",
                     parameters: [field("value", type)],

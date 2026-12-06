@@ -12,7 +12,7 @@ import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Row",

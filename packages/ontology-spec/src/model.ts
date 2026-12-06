@@ -14,7 +14,7 @@ export interface OntologyDefinition {
             returnType?: unknown;
         }
     >;
-    functionTypes: Record<
+    functions: Record<
         string,
         {
             parameters: Record<string, unknown>;

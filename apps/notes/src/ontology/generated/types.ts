@@ -147,7 +147,7 @@ export type NotesOntology = {
             returnType: void;
         };
     };
-    functionTypes: {
+    functions: {
         sealSecret: {
             parameters: SealSecretParameters;
             returnType: SealSecretReturn;

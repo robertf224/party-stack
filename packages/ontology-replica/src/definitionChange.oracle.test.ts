@@ -35,7 +35,7 @@ const initial: Shape = { label: "integer", note: false, tag: true, title: "A" };
 const definition = (shape: Shape): OntologyIR => ({
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

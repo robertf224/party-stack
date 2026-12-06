@@ -1,6 +1,6 @@
 import { QueryTypes } from "@osdk/foundry.ontologies";
 import { expect, test, vi } from "vite-plus/test";
-import { getFunctionTypes } from "./loadFunctions.js";
+import { getFunctions } from "./loadFunctions.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
 vi.mock("@osdk/foundry.ontologies", () => ({ QueryTypes: { get: vi.fn() } }));
@@ -11,12 +11,12 @@ test("a function Foundry does not know finds nothing", async () => {
         if (name === "missing") throw { statusCode: 404, errorName: "QueryNotFound" };
         return { apiName: name } as never;
     });
-    expect(await getFunctionTypes({ client }, ["present", "missing"])).toEqual([{ apiName: "present" }]);
+    expect(await getFunctions({ client }, ["present", "missing"])).toEqual([{ apiName: "present" }]);
 });
 
 test("other failures still fail", async () => {
     vi.mocked(QueryTypes.get).mockRejectedValue({ statusCode: 404, errorName: "OntologyNotFound" });
-    await expect(getFunctionTypes({ client }, ["present"])).rejects.toMatchObject({
+    await expect(getFunctions({ client }, ["present"])).rejects.toMatchObject({
         errorName: "OntologyNotFound",
     });
 });

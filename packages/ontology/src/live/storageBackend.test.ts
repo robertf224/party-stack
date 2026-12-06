@@ -251,7 +251,7 @@ const ir: OntologyIR = {
             logic: [],
         },
     ],
-    functionTypes: [
+    functions: [
         {
             name: "noteTitle",
             displayName: "Note title",

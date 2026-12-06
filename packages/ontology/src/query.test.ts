@@ -23,7 +23,7 @@ const ir: OntologyIR = {
         },
     ],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Task",
@@ -72,7 +72,7 @@ type TasksOntology = {
         Project: { tasks: { objectType: "Task"; cardinality: "many" } };
     };
     actionTypes: {};
-    functionTypes: {};
+    functions: {};
 };
 
 test("LiveOntology.query runs a grouped query once through its server, without syncing rows", async () => {

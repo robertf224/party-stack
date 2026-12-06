@@ -11,7 +11,7 @@ import type {
     ObjectTypeDef,
     PropertyAssignment,
     PropertyDef,
-    FunctionTypeDef,
+    FunctionDef,
     StringConstraint,
     TypeDef,
     VariantDef,
@@ -417,16 +417,16 @@ function renderActionType(actionType: ActionTypeDef, ctx?: RenderContext): strin
     ]);
 }
 
-function renderFunctionType(functionType: FunctionTypeDef): string {
+function renderFunction(fn: FunctionDef): string {
     return renderObject([
-        { name: "name", value: renderPlainValue(functionType.name) },
-        { name: "displayName", value: renderPlainValue(functionType.displayName) },
+        { name: "name", value: renderPlainValue(fn.name) },
+        { name: "displayName", value: renderPlainValue(fn.displayName) },
         {
             name: "parameters",
             value: withWriter((writer) =>
                 writeArray(
                     writer,
-                    functionType.parameters.map((parameter) =>
+                    fn.parameters.map((parameter) =>
                         renderObject([
                             { name: "name", value: renderPlainValue(parameter.name) },
                             { name: "displayName", value: renderPlainValue(parameter.displayName) },
@@ -443,12 +443,12 @@ function renderFunctionType(functionType: FunctionTypeDef): string {
                 )
             ),
         },
-        { name: "returnType", value: renderType(functionType.returnType) },
+        { name: "returnType", value: renderType(fn.returnType) },
         {
             name: "description",
-            value: functionType.description ? renderPlainValue(functionType.description) : undefined,
+            value: fn.description ? renderPlainValue(fn.description) : undefined,
         },
-        { name: "deprecated", value: renderDeprecation(functionType.deprecated) },
+        { name: "deprecated", value: renderDeprecation(fn.deprecated) },
     ]);
 }
 
@@ -463,7 +463,7 @@ const withoutProviderIds = (ir: OntologyIR): OntologyIR => ({
     })),
     linkTypes: ir.linkTypes.map(({ id: _, ...linkType }) => linkType),
     actionTypes: ir.actionTypes.map(({ id: _, ...actionType }) => actionType),
-    functionTypes: ir.functionTypes.map(({ id: _, ...functionType }) => functionType),
+    functions: ir.functions.map(({ id: _, ...fn }) => fn),
 });
 
 export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}): string {
@@ -528,11 +528,11 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
                 value: withWriter((arrayWriter) => writeArray(arrayWriter, renderedActionTypes)),
             },
             {
-                name: "functionTypes",
+                name: "functions",
                 value: withWriter((arrayWriter) =>
                     writeArray(
                         arrayWriter,
-                        ir.functionTypes.map((functionType) => renderFunctionType(functionType))
+                        ir.functions.map((fn) => renderFunction(fn))
                     )
                 ),
             },

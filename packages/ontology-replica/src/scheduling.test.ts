@@ -16,7 +16,7 @@ import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

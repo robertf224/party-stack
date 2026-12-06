@@ -18,7 +18,7 @@ const names = (source: Expression) =>
 function model(defaultValue: Expression, type: TypeDef): OntologyIR {
     return {
         types: [],
-        functionTypes: [],
+        functions: [],
         objectTypes: [
             {
                 name: "Person",

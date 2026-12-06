@@ -81,7 +81,7 @@ function definition(): OntologyIR {
                 logic: [],
             },
         ],
-        functionTypes: ["peek", "privileged"].map((name) => ({
+        functions: ["peek", "privileged"].map((name) => ({
             name,
             displayName: name,
             parameters: [property("item", o.objectReference({ objectType: "Item" }))],
@@ -123,9 +123,9 @@ function definition(): OntologyIR {
                 },
             ],
             functions: [
-                { functionType: "peek", check: exists(target) },
+                { function: "peek", check: exists(target) },
                 {
-                    functionType: "privileged",
+                    function: "privileged",
                     check: exists(target),
                     additionalObjects: {
                         select: [
@@ -475,13 +475,13 @@ test("a shared native backend uses each invocation's trusted context without ret
                     ],
                 }),
             ];
-            ir.functionTypes.push({
+            ir.functions.push({
                 name: "actor",
                 displayName: "Actor",
                 parameters: [],
                 returnType: o.string({}),
             });
-            ir.policy!.functions!.push({ functionType: "actor", check: literal(true) });
+            ir.policy!.functions!.push({ function: "actor", check: literal(true) });
             const tables = yield* Memory.make();
             const blobs = yield* makeBlobStorage({
                 namespace: "shared-context",
@@ -737,7 +737,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                 const sourceIR: OntologyIR = {
                     types: [],
                     linkTypes: [],
-                    functionTypes: [],
+                    functions: [],
                     context: { type: o.struct({ fields: [property("user")] }) },
                     objectTypes: [
                         object("PostApproval", ["person"]),

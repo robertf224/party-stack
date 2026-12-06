@@ -13,7 +13,7 @@ const legacyConnectOntology = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Installation",

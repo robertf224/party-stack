@@ -165,7 +165,7 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
     for (const action of ir.actionTypes) {
         if (action.returnType) add(`${pascalCase(action.name)}Return`, render(action.returnType));
     }
-    for (const query of ir.functionTypes) {
+    for (const query of ir.functions) {
         add(
             `${pascalCase(query.name)}Parameters`,
             render({ kind: "struct", value: { fields: query.parameters } })
@@ -205,14 +205,14 @@ export function generateEffectSchemas(ir: OntologyIR, opts: GenerateEffectSchema
         ),
         registry(
             "functionParameterSchemas",
-            ir.functionTypes.map((query) => ({
+            ir.functions.map((query) => ({
                 name: query.name,
                 type: `${pascalCase(query.name)}Parameters`,
             }))
         ),
         registry(
             "functionReturnSchemas",
-            ir.functionTypes.map((query) => ({
+            ir.functions.map((query) => ({
                 name: query.name,
                 type: `${pascalCase(query.name)}Return`,
             }))

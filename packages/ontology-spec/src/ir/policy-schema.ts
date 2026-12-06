@@ -33,7 +33,7 @@ export const policyTypes: NamedTypeDef[] = [
         "FunctionPolicy",
         "Authorizes one function and optional additional trusted implementation reads.",
         [
-            field("functionType", o.string({})),
+            field("function", o.string({})),
             field("check", ref("Expression")),
             field("additionalObjects", optional(ref("QueryDocument"))),
         ]

@@ -14,7 +14,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
     objectTypes: [
         {

@@ -22,7 +22,7 @@ test.each([false, true])(
             types: [],
             linkTypes: [],
             actionTypes: [],
-            functionTypes: [],
+            functions: [],
             objectTypes: [
                 {
                     name: "Issue",
@@ -135,9 +135,7 @@ test.each(["predicate", "flag"] as const)(
         const ir = {
             types: [],
             linkTypes: [],
-            functionTypes: [
-                { name: "actor", displayName: "Actor", parameters: [], returnType: o.string({}) },
-            ],
+            functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: o.string({}) }],
             context: {
                 type: o.struct({
                     fields: [
@@ -172,7 +170,7 @@ test.each(["predicate", "flag"] as const)(
                 },
             ],
             policy: {
-                functions: [{ functionType: "actor", check: q.literal(true) }],
+                functions: [{ function: "actor", check: q.literal(true) }],
                 objects: {
                     select: [
                         q.sub("notes", {
@@ -396,7 +394,7 @@ test("disposing the HTTP owner cancels authentication still waiting before respo
                         objectTypes: [],
                         linkTypes: [],
                         actionTypes: [],
-                        functionTypes: [],
+                        functions: [],
                     },
                     tables: yield* make(),
                     mutators: {},
@@ -447,7 +445,7 @@ test.each(["missing-context", "async-internal-access", "auth-defect"] as const)(
                         objectTypes: [],
                         linkTypes: [],
                         actionTypes: [],
-                        functionTypes: [],
+                        functions: [],
                         context: { type: o.struct({ fields: [] }) },
                         policy: { objects: { select: [] } },
                     };

@@ -17,7 +17,7 @@ import { makeReplicaPartitionCatalog, makeReplicaRegistry } from "./registry.js"
 import type { StoredReplicaPartition } from "./registry.js";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 
-const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functionTypes: [] };
+const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
 test("registry shares scoped replicas and can forget a stored partition after credentials expire", async () => {
     const resolved = vi.fn();
     const destroyed: string[] = [];

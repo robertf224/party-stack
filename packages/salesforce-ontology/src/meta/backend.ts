@@ -27,7 +27,7 @@ export interface SalesforceMetadataBackendOptions {
     /** Standard Salesforce operations modeled as mutating actions. */
     standardActionTypeNames?: string[];
     /** Standard Salesforce operations modeled as functions. */
-    standardFunctionTypeNames?: string[];
+    standardFunctionNames?: string[];
     /** Explicit CRUD actions to synthesize from sObject describe metadata. */
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
 }

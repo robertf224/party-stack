@@ -25,7 +25,7 @@ const objectType = (name: string) => ({
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [objectType("Item"), objectType("Tag")],
     actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
 };

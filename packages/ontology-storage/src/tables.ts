@@ -55,7 +55,7 @@ const untypedIR: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 export interface TableKeysOptions {
     /** Exclusive cursor in the table's portable primary-key order. */

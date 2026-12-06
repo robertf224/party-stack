@@ -14,7 +14,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",
@@ -112,7 +112,7 @@ test("pins take typed queries, with the inputs they require", () => {
     const query = queryBuilder<{
         objectTypes: { Note: { id: string } };
         actionTypes: {};
-        functionTypes: {};
+        functions: {};
     }>();
     const notes = definePin("note", {
         attachments: "all",

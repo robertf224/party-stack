@@ -15,7 +15,7 @@ const empty: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 afterEach(async () => {
     await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })));

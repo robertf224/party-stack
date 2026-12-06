@@ -13,7 +13,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     context: {
         type: o.struct({ fields: [{ name: "userId", displayName: "User", type: o.string({}) }] }),
         partition: [["userId"]],

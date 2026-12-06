@@ -17,7 +17,7 @@ const setups = Object.fromEntries(
     ["alice", "bob", "carol"].map((userId) => [
         userId,
         {
-            ir: { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functionTypes: [] },
+            ir: { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] },
             context: { user: userId },
             backend: Effect.gen(function* () {
                 let request: (typeof requests)[number];

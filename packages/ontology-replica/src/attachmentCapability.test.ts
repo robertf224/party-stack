@@ -20,7 +20,7 @@ function ir(objects: Record<string, TypeDef>, definitions: Record<string, TypeDe
         })),
         linkTypes: [],
         actionTypes: [],
-        functionTypes: [],
+        functions: [],
     };
 }
 

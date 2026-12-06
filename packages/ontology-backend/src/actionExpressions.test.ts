@@ -19,7 +19,7 @@ const definition = (): OntologyIR => ({
     types: [],
     objectTypes: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [{ name: "test", displayName: "Test", logic: [], parameters: [...inputs] }],
 });
 const noIO: OwnedTransaction = {

@@ -240,9 +240,9 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         name: string,
         parameters: Record<string, unknown>
     ) {
-        const rule = boundIr.policy?.functions?.find((q) => q.functionType === name);
-        const query = boundIr.functionTypes.find((q) => q.name === name);
-        if (!rule || !query || !ir.functionTypes.some((q) => q.name === name))
+        const rule = boundIr.policy?.functions?.find((q) => q.function === name);
+        const query = boundIr.functions.find((q) => q.name === name);
+        if (!rule || !query || !ir.functions.some((q) => q.name === name))
             return yield* unavailable("executeFunction");
         const check = yield* queryExecutor({
             reader: source,
@@ -438,7 +438,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                                 ir.objectTypes.map((t) => [t.name, t.properties.map((p) => p.name)])
                             ),
                             visibleActionTypes: ir.actionTypes.map((a) => a.name),
-                            visibleFunctionTypes: [],
+                            visibleFunctions: [],
                             fixedActionParameterValues: definition.fixed,
                             projectFixedActionParameterValuesInDefaults: true,
                             filterSchemaByAuthorization: true,

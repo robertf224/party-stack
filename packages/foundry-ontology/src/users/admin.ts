@@ -16,7 +16,7 @@ export const foundryAdminOntology = defineOntology({
     objectTypes: [foundryUserObjectType],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     context: {
         type: o.struct({
             fields: [

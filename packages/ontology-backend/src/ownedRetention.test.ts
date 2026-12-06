@@ -12,7 +12,7 @@ import type { ActionRequest } from "./index.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",

@@ -56,10 +56,10 @@ function getActionTypeValueTypes(actionType: ActionType): string[] {
     ];
 }
 
-function getFunctionTypeValueTypes(functionType: FunctionType): string[] {
+function getFunctionValueTypes(fn: FunctionType): string[] {
     return [
-        ...functionType.parameters.flatMap((parameter) => getValueTypes(parameter.type)),
-        ...getValueTypes(functionType.returnType),
+        ...fn.parameters.flatMap((parameter) => getValueTypes(parameter.type)),
+        ...getValueTypes(fn.returnType),
     ];
 }
 
@@ -67,7 +67,7 @@ export interface PullOptions {
     /** Omitted selects all definitions of this kind; an empty array selects none. */
     objectTypeNames?: string[];
     actionTypeNames?: string[];
-    functionTypeNames?: string[];
+    functionNames?: string[];
     /** App-specific definition edits, applied before invalid definitions are omitted. */
     transform?: (ontology: OntologyIR) => OntologyIR | Promise<OntologyIR>;
     /** Resolve to `{ ontology, omitted }` instead of the IR alone. */
@@ -96,7 +96,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             .find((type) => type.name === objectType)!
             .properties.map((property) => q.selectField(property.name, q.field("row", property.name))),
     });
-    const { objectTypeNames, actionTypeNames, functionTypeNames } = options;
+    const { objectTypeNames, actionTypeNames, functionNames } = options;
     const result = yield* backend.query({
         select: [
             q.sub(
@@ -123,9 +123,9 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
                 select("ActionType", { where: actionTypeNames && inArray(field("name"), actionTypeNames) })
             ),
             q.sub(
-                "functionTypes",
+                "functions",
                 select("FunctionType", {
-                    where: functionTypeNames && inArray(field("name"), functionTypeNames),
+                    where: functionNames && inArray(field("name"), functionNames),
                 })
             ),
             // Value types are referenced by name from inside other definitions' types, which a
@@ -143,7 +143,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     const descriptors = rows<OntologyDescriptor>(result.descriptors);
     const linkTypes = rows<OntologyIR["linkTypes"][number]>(result.linkTypes);
     const actionTypes = rows<ActionType>(result.actionTypes);
-    const functionTypes = rows<FunctionType>(result.functionTypes);
+    const functions = rows<FunctionType>(result.functions);
     const valueTypes = new Map(
         rows<OntologyIR["types"][number]>(result.valueTypes).map((type) => [type.name, type])
     );
@@ -156,7 +156,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     for (const [kind, requested, definitions] of [
         ["object types", objectTypeNames, objectTypes],
         ["action types", actionTypeNames, actionTypes],
-        ["function types", functionTypeNames, functionTypes],
+        ["functions", functionNames, functions],
     ] as const) {
         if (!requested) continue;
         const returned = new Set(definitions.map((definition) => definition.name));
@@ -169,14 +169,14 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
         new Set([
             ...objectTypes.flatMap(getObjectTypeValueTypes),
             ...actionTypes.flatMap(getActionTypeValueTypes),
-            ...functionTypes.flatMap(getFunctionTypeValueTypes),
+            ...functions.flatMap(getFunctionValueTypes),
             ...(descriptor?.context?.type ? getValueTypes(descriptor.context.type) : []),
         ])
     );
 
     // Everything when nothing is selected, so a definition round-trips whole; otherwise the
     // value types the selection uses, and the ones those use.
-    const selected = objectTypeNames ?? actionTypeNames ?? functionTypeNames;
+    const selected = objectTypeNames ?? actionTypeNames ?? functionNames;
     const types: OntologyIR["types"] = selected === undefined ? [...valueTypes.values()] : [];
     if (selected !== undefined) {
         const loaded = new Set<string>();
@@ -201,7 +201,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
         objectTypes,
         linkTypes,
         actionTypes,
-        functionTypes,
+        functions,
         ...(descriptor?.displayName === undefined ? {} : { displayName: descriptor.displayName }),
         ...(descriptor?.description === undefined ? {} : { description: descriptor.description }),
         ...(descriptor?.context === undefined ? {} : { context: descriptor.context }),
@@ -342,7 +342,7 @@ export function makeMetadataBackend(
                         ValueType: ir.types,
                         LinkType: ir.linkTypes,
                         ActionType: ir.actionTypes,
-                        FunctionType: ir.functionTypes,
+                        FunctionType: ir.functions,
                     };
                     const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
                     if (!type)
@@ -390,7 +390,7 @@ export function makeMetadataBackend(
     });
 }
 
-export interface OntologyPullConfig<R = never> extends Omit<PullOptions, "functionTypeNames"> {
-    readonly functionTypeNames?: string[];
+export interface OntologyPullConfig<R = never> extends Omit<PullOptions, "functionNames"> {
+    readonly functionNames?: string[];
     readonly backend: Effect.Effect<OntologyBackendService, BackendError, R | Scope.Scope>;
 }

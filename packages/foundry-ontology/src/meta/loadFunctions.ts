@@ -2,7 +2,7 @@ import { QueryTypes, type QueryTypeV2 } from "@osdk/foundry.ontologies";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
-export async function listFunctionTypes(opts: { client: OntologyClient }): Promise<QueryTypeV2[]> {
+export async function listFunctions(opts: { client: OntologyClient }): Promise<QueryTypeV2[]> {
     return AsyncIterable.toArray(
         AsyncIterable.fromPagination(
             (pageSize, pageToken: string | undefined) =>
@@ -17,9 +17,9 @@ export async function listFunctionTypes(opts: { client: OntologyClient }): Promi
     );
 }
 
-/** The named function types that exist: a name Foundry does not know (`QueryNotFound`) finds
+/** The named functions that exist: a name Foundry does not know (`QueryNotFound`) finds
  * nothing, as a lookup of a missing object or action type does. */
-export async function getFunctionTypes(
+export async function getFunctions(
     opts: { client: OntologyClient },
     names: string[]
 ): Promise<QueryTypeV2[]> {

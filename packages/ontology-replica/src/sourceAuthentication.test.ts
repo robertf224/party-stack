@@ -14,7 +14,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

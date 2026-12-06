@@ -16,7 +16,7 @@ import { makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     linkTypes: [],
     objectTypes: [
         {

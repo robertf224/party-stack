@@ -84,7 +84,7 @@ function isTypeOnlyOntology(ontology: OntologyIR): boolean {
         ontology.objectTypes.length === 0 &&
         ontology.linkTypes.length === 0 &&
         ontology.actionTypes.length === 0 &&
-        ontology.functionTypes.length === 0
+        ontology.functions.length === 0
     );
 }
 

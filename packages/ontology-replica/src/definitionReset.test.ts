@@ -19,7 +19,7 @@ const definition = (parts: Partial<OntologyIR>): OntologyIR => ({
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [],
     ...parts,
 });

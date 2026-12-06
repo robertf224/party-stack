@@ -56,7 +56,7 @@ describe("standalone spec codegen", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            functionTypes: [],
+            functions: [],
         };
         await writeFile(join(cwd, "ontology.ts"), `export default ${JSON.stringify(schema)};`);
         await execute(

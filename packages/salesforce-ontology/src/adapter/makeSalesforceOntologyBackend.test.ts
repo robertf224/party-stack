@@ -130,7 +130,7 @@ describe("makeSalesforceOntologyBackend", () => {
                 logic: [],
             },
         ],
-        functionTypes: [
+        functions: [
             {
                 name: "getAvailableMeetingTimes",
                 displayName: "Get Available Meeting Times",

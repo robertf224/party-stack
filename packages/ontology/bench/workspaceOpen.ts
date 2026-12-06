@@ -122,7 +122,7 @@ const parameters: ParameterDef[] = [
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Task",

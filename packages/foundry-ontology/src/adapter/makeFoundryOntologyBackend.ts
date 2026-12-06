@@ -508,19 +508,17 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
     };
 
     const runFunction = async (name: string, parameters: Record<string, unknown>, client = opts.client) => {
-        const functionType = opts.ir.functionTypes.find((candidate) => candidate.name === name);
-        if (!functionType) {
+        const fn = opts.ir.functions.find((candidate) => candidate.name === name);
+        if (!fn) {
             throw new BackendError({
                 operation: "foundry.executeFunction",
                 kind: "InvalidRequest",
                 retryable: false,
-                message: `Unknown Foundry function type "${name}".`,
+                message: `Unknown Foundry function "${name}".`,
             });
         }
 
-        const parameterTypes = new Map(
-            functionType.parameters.map((parameter) => [parameter.name, parameter.type])
-        );
+        const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         const requestParameters: Record<string, unknown> = {};
         for (const [parameterName, value] of Object.entries(parameters)) {
             if (value === undefined) continue;
@@ -535,7 +533,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         });
 
         try {
-            return codec.decodeValue(functionType.returnType, result.value);
+            return codec.decodeValue(fn.returnType, result.value);
         } catch (cause) {
             throw new BackendError({
                 operation: "foundry.executeFunction",

@@ -20,7 +20,7 @@ const ir: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
-    functionTypes: [
+    functions: [
         { name: "currentUser", displayName: "Current user", parameters: [], returnType: o.string({}) },
     ],
 };
@@ -51,7 +51,7 @@ describe("native LiveOntology construction", () => {
     it("typed action calls accept File inputs and providers receive handles with staged uploads", async () => {
         type UploadDefinition = {
             objectTypes: {};
-            functionTypes: {};
+            functions: {};
             actionTypes: {
                 upload: {
                     parameters: { file: attachment };
@@ -201,7 +201,7 @@ describe("native LiveOntology construction", () => {
         const live = await createLiveOntology({
             ir: {
                 ...ir,
-                functionTypes: [{ ...ir.functionTypes[0]!, returnType: o.timestamp({}) }],
+                functions: [{ ...ir.functions[0]!, returnType: o.timestamp({}) }],
             },
             runtime: asRuntimeLayer(() => platform()),
             backend: adapter(native({ executeFunction })),

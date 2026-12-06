@@ -14,7 +14,7 @@ import type { TablesService, Transaction } from "@party-stack/ontology-storage/t
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

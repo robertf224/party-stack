@@ -23,7 +23,7 @@ import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

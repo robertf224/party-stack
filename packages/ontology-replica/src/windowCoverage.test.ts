@@ -21,7 +21,7 @@ import type { Query } from "@party-stack/ontology-storage";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {

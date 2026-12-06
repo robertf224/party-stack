@@ -5,7 +5,7 @@ import { executeQuery } from "./execute.js";
 import type { Query, Row } from "../model.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
-const ir: OntologyIR = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functionTypes: [] };
+const ir: OntologyIR = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
 const sub = (name: string, objectType: string) =>
     q.sub(name, {
         from: { source: { objectType }, binding: "row" },

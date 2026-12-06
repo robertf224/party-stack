@@ -1,5 +1,5 @@
 import type { OntologyIR } from "../ir/generated/types.js";
-import type { ActionTypeName, ObjectTypeName, FunctionTypeName, TypeName } from "./typeNames.js";
+import type { ActionTypeName, ObjectTypeName, FunctionName, TypeName } from "./typeNames.js";
 
 // TODO: allow more nested targets
 
@@ -39,10 +39,10 @@ export type OntologyAttachmentCreateTarget<IR extends OntologyIR = OntologyIR> =
 
 export type OntologyFunctionParametersTarget<IR extends OntologyIR = OntologyIR> = {
     kind: "functionParameters";
-    functionType: FunctionTypeName<IR>;
+    function: FunctionName<IR>;
 };
 
 export type OntologyFunctionReturnTarget<IR extends OntologyIR = OntologyIR> = {
     kind: "functionReturn";
-    functionType: FunctionTypeName<IR>;
+    function: FunctionName<IR>;
 };

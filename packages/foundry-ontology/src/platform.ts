@@ -32,7 +32,7 @@ export const foundryPlatformOntology = defineOntology({
     ],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 });
 
 export type FoundryPlatformOntology = Infer<typeof foundryPlatformOntology>;

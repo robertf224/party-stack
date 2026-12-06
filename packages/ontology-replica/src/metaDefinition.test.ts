@@ -24,7 +24,7 @@ const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties
 const v1: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [type("Item"), type("Other")],
 };

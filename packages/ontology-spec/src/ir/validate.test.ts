@@ -24,7 +24,7 @@ const emptyOntology: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 
 const minimalObjectType = (overrides?: Partial<OntologyIR["objectTypes"][number]>) => ({
@@ -197,10 +197,10 @@ describe("Ontology Validation", () => {
             expect(getErrors(result)).toContain('Duplicate property name: "id".');
         });
 
-        it("should detect duplicate function type names and parameters", () => {
+        it("should detect duplicate function names and parameters", () => {
             const ontology: OntologyIR = {
                 ...emptyOntology,
-                functionTypes: [
+                functions: [
                     {
                         name: "search",
                         displayName: "Search",
@@ -222,7 +222,7 @@ describe("Ontology Validation", () => {
             const result = validate(ontology);
             expectErr(result, 2);
             expect(getErrors(result)).toContain('Duplicate function parameter name: "query".');
-            expect(getErrors(result)).toContain('Duplicate function type name: "search".');
+            expect(getErrors(result)).toContain('Duplicate function name: "search".');
         });
     });
 
@@ -386,10 +386,10 @@ describe("Ontology Validation", () => {
             expect(getErrors(result)).toContain('Unknown value type reference: "UnknownType".');
         });
 
-        it("should detect unknown value type references in function types", () => {
+        it("should detect unknown value type references in functions", () => {
             const ontology: OntologyIR = {
                 ...emptyOntology,
-                functionTypes: [
+                functions: [
                     {
                         name: "lookup",
                         displayName: "Lookup",

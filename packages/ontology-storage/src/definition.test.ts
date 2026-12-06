@@ -11,7 +11,7 @@ const definition: OntologyIR = {
     objectTypes: [],
     actionTypes: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     types: [],
 };
 
@@ -85,7 +85,7 @@ test("definition identity ignores the order of action and function parameters", 
     const withParameters = (names: string[]): OntologyIR => ({
         ...definition,
         actionTypes: [{ name: "submit", displayName: "Submit", parameters: parameters(names), logic: [] }],
-        functionTypes: [
+        functions: [
             {
                 name: "lookup",
                 displayName: "Lookup",
@@ -133,7 +133,7 @@ test("definition identity ignores the order of struct fields wherever a definiti
                 returnType: struct(names),
             },
         ],
-        functionTypes: [
+        functions: [
             {
                 name: "lookup",
                 displayName: "Lookup",
@@ -268,7 +268,7 @@ const decorated = (label: string): OntologyIR => ({
             returnType: o.struct({ fields: [{ name: "result", displayName: label, type: o.boolean({}) }] }),
         },
     ],
-    functionTypes: [
+    functions: [
         {
             name: "read",
             displayName: label,

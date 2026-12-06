@@ -11,7 +11,7 @@ const identified = new Set([
     "PropertyDef",
     "LinkTypeDef",
     "ActionTypeDef",
-    "FunctionTypeDef",
+    "FunctionDef",
     "NamedTypeDef",
 ]);
 const requireId = (type: NamedTypeDef): NamedTypeDef => {
@@ -83,11 +83,11 @@ export default {
                 displayName: "Action type",
                 pluralDisplayName: "Action types",
             },
-            FunctionTypeDef: {
+            FunctionDef: {
                 name: "FunctionType",
                 primaryKey: "name",
-                displayName: "Function type",
-                pluralDisplayName: "Function types",
+                displayName: "Function",
+                pluralDisplayName: "Functions",
             },
             NamedTypeDef: {
                 name: "ValueType",
@@ -118,5 +118,5 @@ export default {
         },
     ],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 } satisfies OntologyIR;

@@ -27,7 +27,7 @@ const definition: OntologyIR = {
         },
     ],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 
 describe("definition ids", () => {

@@ -20,7 +20,7 @@ import type { OntologyClient, OntologyDescription } from "@party-stack/ontology-
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",
@@ -101,7 +101,7 @@ test("framework composition retains platform/transport after acquisition, confir
         context: { user: string };
         objectTypes: { Counter: { id: string; count: number } };
         actionTypes: { increment: { parameters: Record<string, never> } };
-        functionTypes: {};
+        functions: {};
     }>({
         runtime: Runtimes.layer(runtime),
         client,

@@ -31,7 +31,7 @@ const ir: ReplicaService["ir"] = {
     types: [{ name: "Rank", type: { kind: "integer", value: {} } }],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",

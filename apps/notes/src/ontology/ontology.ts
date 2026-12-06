@@ -245,7 +245,7 @@ const definition = {
     ],
     // App-only experiment: encrypt before enqueueing a write. Compare with
     // encrypted outbox storage before promoting this into any shared API.
-    functionTypes: [
+    functions: [
         {
             name: "sealSecret",
             displayName: "Encrypt secret",
@@ -285,7 +285,7 @@ export const notesOntology: OntologyIR = {
                               ? exists(owned("NoteAttachment", "attachment", input("attachment")))
                               : exists(owned("Note", "note", input("note"))),
         })),
-        functions: [{ functionType: "sealSecret", check: literal(true) }],
+        functions: [{ function: "sealSecret", check: literal(true) }],
     },
 };
 export default notesOntology;

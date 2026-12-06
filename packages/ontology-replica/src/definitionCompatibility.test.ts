@@ -12,7 +12,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const definition = (label: string, countType = o.integer({})): OntologyIR => ({
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

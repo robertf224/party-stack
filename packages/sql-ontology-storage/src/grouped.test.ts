@@ -16,7 +16,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     context: { type: o.struct({ fields: [property("allowed", o.boolean({}))] }) },
     objectTypes: [
         {

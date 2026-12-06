@@ -186,7 +186,7 @@ export type ActionPolicy = {
 
 /** Authorizes one function and optional additional trusted implementation reads. */
 export type FunctionPolicy = {
-    functionType: string;
+    function: string;
     check: Expression;
     additionalObjects?: QueryDocument;
 };
@@ -786,7 +786,7 @@ export type ActionTypeDef = {
     deprecated?: Deprecation;
 };
 
-/** A parameter accepted by a function type. */
+/** A parameter accepted by a function. */
 export type FunctionParameterDef = {
     /** The function parameter's programmatic name. */
     name: string;
@@ -798,17 +798,17 @@ export type FunctionParameterDef = {
     deprecated?: Deprecation;
 };
 
-/** A runnable function type in the ontology. */
-export type FunctionTypeDef = {
-    /** A stable identifier for this function type, assigned by its provider: it survives renames. Defaults to its name. */
+/** A runnable function in the ontology. */
+export type FunctionDef = {
+    /** A stable identifier for this function, assigned by its provider: it survives renames. Defaults to its name. */
     id?: string;
-    /** The function type's programmatic name. */
+    /** The function's programmatic name. */
     name: string;
     /** Human-readable name. */
     displayName: string;
-    /** The function type's parameters. */
+    /** The function's parameters. */
     parameters: Array<FunctionParameterDef>;
-    /** The function type's return type. */
+    /** The function's return type. */
     returnType: TypeDef;
     /** Optional description. */
     description?: string;
@@ -847,8 +847,8 @@ export type OntologyIR = {
     linkTypes: Array<LinkTypeDef>;
     /** Action type definitions. */
     actionTypes: Array<ActionTypeDef>;
-    /** Function type definitions. */
-    functionTypes: Array<FunctionTypeDef>;
+    /** Function definitions. */
+    functions: Array<FunctionDef>;
     displayName?: string;
     description?: string;
     policy?: PolicyDef;

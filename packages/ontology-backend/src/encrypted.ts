@@ -42,7 +42,7 @@ export function encryptedPropertyCodec(ir: OntologyIR, handle: Encrypted) {
     const plaintext = type.value.type;
     const schemaIr = {
         ...ir,
-        functionTypes: [
+        functions: [
             {
                 name: "plaintext",
                 displayName: "Plaintext",
@@ -55,7 +55,7 @@ export function encryptedPropertyCodec(ir: OntologyIR, handle: Encrypted) {
         Schema.toCodecJson(compileEffectSchemas(schemaIr).functionReturnSchemas.plaintext!)
     );
     const validate = Schema.decodeUnknownSync(schema);
-    const target = { kind: "functionReturn" as const, functionType: "plaintext" };
+    const target = { kind: "functionReturn" as const, function: "plaintext" };
     return {
         type: plaintext,
         encode: (value: unknown) => validate(encode({ ir: schemaIr, target, value })),

@@ -25,7 +25,7 @@ import type { BackendError } from "@party-stack/ontology-backend";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",

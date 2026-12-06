@@ -13,7 +13,7 @@ const ir: OntologyIR = {
     types: [],
     objectTypes: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [
         {
             name: "upload",

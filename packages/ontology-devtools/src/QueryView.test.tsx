@@ -11,7 +11,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: ["Folder", "Note", "Attachment"].map((name) => ({
         name,
         displayName: name,

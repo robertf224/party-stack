@@ -1169,7 +1169,7 @@ export type SalesforceTaskManagerOntology = {
             returnType: void;
         };
     };
-    functionTypes: {
+    functions: {
         getAvailableMeetingTimes: {
             parameters: GetAvailableMeetingTimesParameters;
             returnType: GetAvailableMeetingTimesReturn;

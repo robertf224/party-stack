@@ -15,7 +15,7 @@ import type { ReadTransaction, TablesService } from "@party-stack/ontology-stora
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {

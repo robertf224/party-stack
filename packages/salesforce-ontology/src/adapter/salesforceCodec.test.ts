@@ -31,7 +31,7 @@ describe("createSalesforceCodec", () => {
         ],
         linkTypes: [],
         actionTypes: [],
-        functionTypes: [],
+        functions: [],
     });
 
     it("strips Salesforce attributes and decodes temporal/multipicklist values", () => {

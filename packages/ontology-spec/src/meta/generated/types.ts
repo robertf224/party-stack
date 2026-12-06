@@ -186,7 +186,7 @@ export type ActionPolicy = {
 
 /** Authorizes one function and optional additional trusted implementation reads. */
 export type FunctionPolicy = {
-    functionType: string;
+    function: string;
     check: Expression;
     additionalObjects?: QueryDocument;
 };
@@ -703,7 +703,7 @@ export type ActionLogicStep = v.Union<{
     deleteObject: DeleteObjectActionLogicStep;
 }>;
 
-/** A parameter accepted by a function type. */
+/** A parameter accepted by a function. */
 export type FunctionParameterDef = {
     /** The function parameter's programmatic name. */
     name: string;
@@ -820,17 +820,17 @@ export type ActionType = {
     deprecated?: Deprecation;
 };
 
-/** A runnable function type in the ontology. */
+/** A runnable function in the ontology. */
 export type FunctionType = {
-    /** A stable identifier for this function type, assigned by its provider: it survives renames. Defaults to its name. */
+    /** A stable identifier for this function, assigned by its provider: it survives renames. Defaults to its name. */
     id: string;
-    /** The function type's programmatic name. */
+    /** The function's programmatic name. */
     name: string;
     /** Human-readable name. */
     displayName: string;
-    /** The function type's parameters. */
+    /** The function's parameters. */
     parameters: Array<FunctionParameterDef>;
-    /** The function type's return type. */
+    /** The function's return type. */
     returnType: TypeDef;
     /** Optional description. */
     description?: string;
@@ -859,5 +859,5 @@ export type MetaOntology = {
         };
     };
     actionTypes: Record<never, never>;
-    functionTypes: Record<never, never>;
+    functions: Record<never, never>;
 };

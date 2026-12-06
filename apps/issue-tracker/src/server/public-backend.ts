@@ -56,7 +56,7 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
             ),
         executeFunction: (name, parameters) =>
             call(
-                ir.functionTypes.some((query) => query.name === name),
+                ir.functions.some((query) => query.name === name),
                 backend.executeFunction(name, parameters)
             ),
         changes: backend.changes && {

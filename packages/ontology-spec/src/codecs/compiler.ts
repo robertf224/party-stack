@@ -217,10 +217,10 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
                 .map((action) => [action.name, render(action.returnType!)] as const)
         ),
         functionParameterSchemas: uniqueRegistry(
-            ir.functionTypes.map((query) => [query.name, struct(query.parameters)] as const)
+            ir.functions.map((query) => [query.name, struct(query.parameters)] as const)
         ),
         functionReturnSchemas: uniqueRegistry(
-            ir.functionTypes.map((query) => [query.name, render(query.returnType)] as const)
+            ir.functions.map((query) => [query.name, render(query.returnType)] as const)
         ),
     });
 }

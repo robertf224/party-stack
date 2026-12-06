@@ -69,7 +69,7 @@ const property = (name: string, type: TypeDef) => ({ name, displayName: name, ty
 export const pinOntology: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Pin",
@@ -208,7 +208,7 @@ export const REPLICA_USAGE_QUERY = "replicaUsage";
  * is called. A function rather than properties of the `Replica` row, because measuring
  * reads sizes from storage and nothing needs it kept current.
  */
-const replicaUsageQuery: OntologyIR["functionTypes"][number] = {
+const replicaUsageQuery: OntologyIR["functions"][number] = {
     name: REPLICA_USAGE_QUERY,
     displayName: "Replica usage",
     description: "What the replica stores and has room for, measured now.",
@@ -263,7 +263,7 @@ const replicaUsageQuery: OntologyIR["functionTypes"][number] = {
 export const systemOntology: OntologyIR = {
     ...pinOntology,
     objectTypes: [...pinOntology.objectTypes, replicaStatusObjectType],
-    functionTypes: [replicaUsageQuery],
+    functions: [replicaUsageQuery],
 };
 
 export interface ReplicaStatusRecord {

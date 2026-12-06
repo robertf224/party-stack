@@ -17,7 +17,7 @@ const fields = Array.from({ length: 12 }, (_, index) => `field${index}`);
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Task",

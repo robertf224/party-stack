@@ -32,7 +32,7 @@ const other = {
 const v1: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
     objectTypes: [item(), other],
 };

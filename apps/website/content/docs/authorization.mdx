@@ -134,7 +134,7 @@ and properties for that invocation:
 ```ts
 functions: [
     {
-        functionType: "quote",
+        function: "quote",
         check: q.eq(q.context("role"), q.literal("buyer")),
         additionalObjects: {
             select: [

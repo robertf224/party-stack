@@ -11,7 +11,7 @@ const empty: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
 };
 const definition = (): OntologyIR => ({
     ...empty,
@@ -54,7 +54,7 @@ const definition = (): OntologyIR => ({
             ],
         },
     ],
-    functionTypes: [
+    functions: [
         {
             name: "search",
             displayName: "Search",

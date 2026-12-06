@@ -15,7 +15,7 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
     objectTypes: [
         {

@@ -220,17 +220,11 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
         parameters: Record<string, unknown>,
         client: SalesforceClient = opts.client
     ): Promise<unknown> {
-        const functionType = opts.ir.functionTypes.find((candidate) => candidate.name === name);
-        if (!functionType) {
-            throw rejected(
-                "salesforce.functionType",
-                "InvalidRequest",
-                `Unknown Salesforce function type "${name}".`
-            );
+        const fn = opts.ir.functions.find((candidate) => candidate.name === name);
+        if (!fn) {
+            throw rejected("salesforce.function", "InvalidRequest", `Unknown Salesforce function "${name}".`);
         }
-        const parameterTypes = new Map(
-            functionType.parameters.map((parameter) => [parameter.name, parameter.type])
-        );
+        const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         const requestParameters: Record<string, unknown> = {};
         for (const [parameterName, value] of Object.entries(parameters)) {
             if (value === undefined) continue;
@@ -240,9 +234,9 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
                 : value;
         }
         const results = await client.invokeStandardAction(name, [requestParameters]);
-        const result = invocableResult(results, "salesforce.functionType");
+        const result = invocableResult(results, "salesforce.function");
         try {
-            return codec.decodeValue(functionType.returnType, result.outputValues ?? {});
+            return codec.decodeValue(fn.returnType, result.outputValues ?? {});
         } catch (cause) {
             throw invalidResponse("salesforce.executeFunction", cause);
         }

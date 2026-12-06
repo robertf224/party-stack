@@ -23,7 +23,7 @@ export interface SalesforcePullBackendOptions {
     objectTypeNames: string[];
     flowActionTypeNames?: string[];
     standardActionTypeNames?: string[];
-    standardFunctionTypeNames?: string[];
+    standardFunctionNames?: string[];
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
     connection: SalesforceOntologyPullConnectionOptions;
 }
@@ -117,13 +117,13 @@ function scopePulledOntology(ontology: OntologyIR): OntologyIR {
                 type: scope(parameter.type),
             })),
         })),
-        functionTypes: ontology.functionTypes.map((functionType) => ({
-            ...functionType,
-            parameters: functionType.parameters.map((parameter) => ({
+        functions: ontology.functions.map((fn) => ({
+            ...fn,
+            parameters: fn.parameters.map((parameter) => ({
                 ...parameter,
                 type: scope(parameter.type),
             })),
-            returnType: scope(functionType.returnType),
+            returnType: scope(fn.returnType),
         })),
         context: ontology.context
             ? { ...ontology.context, type: ontology.context.type ? scope(ontology.context.type) : undefined }
@@ -184,7 +184,7 @@ export type SalesforceOntologyPullConfig = OntologyPullConfig<Runtimes>;
 
 export interface CreateSalesforceOntologyPullConfigOptions extends SalesforcePullBackendOptions {
     flowActionTypeNames: string[];
-    functionTypeNames?: string[];
+    functionNames?: string[];
     transform?: (ontology: OntologyIR) => OntologyIR | Promise<OntologyIR>;
 }
 
@@ -214,9 +214,6 @@ export function createSalesforceOntologyPullConfig(
             ...(options.standardActionTypeNames ?? []),
             ...crudActionTypeNames,
         ],
-        functionTypeNames: [
-            ...(options.functionTypeNames ?? []),
-            ...(options.standardFunctionTypeNames ?? []),
-        ],
+        functionNames: [...(options.functionNames ?? []), ...(options.standardFunctionNames ?? [])],
     };
 }

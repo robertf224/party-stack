@@ -25,7 +25,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    functionTypes: [],
+    functions: [],
     objectTypes: [type("Secret"), type("Open")],
 };
 const secret: CompiledSubset = { objectType: "Secret", query: {} };

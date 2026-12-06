@@ -135,7 +135,7 @@ const ir = {
             logic: [],
         },
     ],
-    functionTypes: [
+    functions: [
         {
             name: "getPost",
             displayName: "Get post",
@@ -245,14 +245,14 @@ describe("ontology JSON codec", () => {
         expect(
             decode({
                 ir,
-                target: { kind: "functionReturn", functionType: "getPost" },
+                target: { kind: "functionReturn", function: "getPost" },
                 value: encoded,
             })
         ).toEqual(value);
         expect(
             decode({
                 ir,
-                target: { kind: "functionReturn", functionType: "getPost" },
+                target: { kind: "functionReturn", function: "getPost" },
                 value: null,
             })
         ).toBeUndefined();

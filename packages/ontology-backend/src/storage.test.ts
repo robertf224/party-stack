@@ -15,7 +15,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    functionTypes: [],
+    functions: [],
     context: {
         type: o.struct({ fields: [{ name: "tenant", displayName: "Tenant", type: o.string({}) }] }),
         partition: [["tenant"]],

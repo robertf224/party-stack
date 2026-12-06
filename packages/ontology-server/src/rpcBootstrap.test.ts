@@ -23,7 +23,7 @@ const ir: OntologyIR = {
             parameters: [{ name: "file", displayName: "File", type: o.attachment({}) }],
         },
     ],
-    functionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
