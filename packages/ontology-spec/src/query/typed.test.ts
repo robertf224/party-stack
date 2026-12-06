@@ -1,3 +1,4 @@
+import { Temporal } from "temporal-polyfill";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { o } from "../ir/index.js";
 import * as raw from "./ir.js";
@@ -9,13 +10,12 @@ import {
     eq,
     gt,
     isTypedQuery,
-    literal,
     lt,
     map,
     max,
     ne,
     percentile,
-    query,
+    queryBuilder,
     related,
     selectCase,
     sum,
@@ -25,7 +25,7 @@ import {
     type QueryResult,
 } from "./index.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
-import type { timestamp } from "../utils/values.js";
+import type { date, timestamp } from "../utils/values.js";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 const objectType = (name: string, properties: ReturnType<typeof property>[]) => ({
@@ -101,7 +101,8 @@ type TrackerOntology = {
     actionTypes: {};
     queryFunctionTypes: {};
 };
-const { from, context } = query<TrackerOntology>();
+const query = queryBuilder<TrackerOntology>();
+const { from } = query;
 const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
@@ -262,22 +263,23 @@ describe("typed queries", () => {
     });
 
     it("declare their inputs up front, in their document", () => {
-        const tasks = query<TrackerOntology>().inputs({ status: o.string({}), minimum: o.double({}) });
-        expectTypeOf(tasks.inputs.status).toEqualTypeOf<Expr<string, never, { readonly status: string }>>();
+        const tasks = query({ inputs: { status: o.string({}), minimum: o.double({}) } });
         const open = tasks
             .from({ task: "Task" })
-            .where(({ task }) => eq(task.status, tasks.inputs.status))
-            .select(({ task }) => ({
+            .where(({ task, inputs }) => {
+                expectTypeOf(inputs.status).toEqualTypeOf<Expr<string, never, { readonly status: string }>>();
+                return eq(task.status, inputs.status);
+            })
+            .select(({ task, inputs }) => ({
                 id: task.id,
                 // A nested query reads them through the closure.
                 big: from({ other: "Task" }).aggregate(({ other }) => ({
-                    count: count({ where: gt(other.estimate, tasks.inputs.minimum) }),
+                    count: count({ where: gt(other.estimate, inputs.minimum) }),
                 })),
             }));
-        const sites = query<TrackerOntology>().inputs({ city: o.optional({ type: o.string({}) }) });
-        const site = sites.from({ project: "Project" }).select(({ project }) => ({
-            near: eq(project.site.city, sites.inputs.city),
-        }));
+        const site = query({ inputs: { city: o.optional({ type: o.string({}) }) } })
+            .from({ project: "Project" })
+            .select(({ project, inputs }) => ({ near: eq(project.site.city, inputs.city) }));
         expectTypeOf<QueryInputs<typeof open>>().toEqualTypeOf<{ status: string; minimum: number }>();
         // A record of queries requires every query's inputs.
         expectTypeOf<QueryInputs<{ open: typeof open; site: typeof site }>>().toEqualTypeOf<{
@@ -291,8 +293,10 @@ describe("typed queries", () => {
         expectTypeOf<QueryInputs<typeof unread>>().toEqualTypeOf<{ status: string; minimum: number }>();
         const outer = from({ owner: "Project" }).select(() => ({ sites: site }));
         expectTypeOf<QueryInputs<typeof outer>>().toEqualTypeOf<{ city: string | undefined }>();
-        // @ts-expect-error The start without inputs has none to read.
-        void query<TrackerOntology>().inputs.status;
+        from({ task: "Task" }).where(({ task, inputs }) =>
+            // @ts-expect-error A query without declared inputs has none to read.
+            eq(task.status, inputs.status)
+        );
         const declared = [
             { name: "status", displayName: "status", type: o.string({}) },
             { name: "minimum", displayName: "minimum", type: o.double({}) },
@@ -307,8 +311,9 @@ describe("typed queries", () => {
         valid(document);
         const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
         expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
-        const other = query<TrackerOntology>().inputs({ status: o.double({}) });
-        const clash = other.from({ task: "Task" }).select(() => ({}));
+        const clash = query({ inputs: { status: o.double({}) } })
+            .from({ task: "Task" })
+            .select(() => ({}));
         expect(() => compileQuery({ open, clash })).toThrow(
             'Input "status" is declared with two different types.'
         );
@@ -316,17 +321,58 @@ describe("typed queries", () => {
 
     it("read the session's context as typed references, without requiring it as an input", () => {
         const mine = from({ task: "Task" })
-            .where(({ task }) => eq(task.projectId, context.team.id))
-            .select(({ task }) => ({ id: task.id, me: context.userId }));
+            .where(({ task, context }) => eq(task.projectId, context.team.id))
+            .select(({ task, context }) => ({ id: task.id, me: context.userId }));
         expect(mine.ir.where).toEqual(raw.eq(raw.field("task", "projectId"), raw.context("team", "id")));
         expect(mine.ir.select[1]).toEqual(raw.selectField("me", raw.context("userId")));
         valid(compileQuery(mine).document);
         expectTypeOf<QueryResult<typeof mine>>().toEqualTypeOf<{ id: string; me: string }[]>();
         expectTypeOf<QueryInputs<typeof mine>>().toBeNever();
-        // @ts-expect-error A context field the ontology doesn't declare.
-        void context.tenant;
+        from({ task: "Task" }).select(({ context }) => ({
+            // @ts-expect-error A context field the ontology doesn't declare.
+            tenant: context.tenant,
+        }));
         // @ts-expect-error The context's userId is a string.
-        from({ task: "Task" }).where(() => eq(context.userId, 1));
+        from({ task: "Task" }).where(({ context }) => eq(context.userId, 1));
+    });
+
+    it("select plain values as literals", () => {
+        const since = Temporal.Instant.from("2026-01-01T00:00:00Z");
+        const day = Temporal.PlainDate.from("2026-01-01");
+        const plain = from({ task: "Task" }).select(() => ({
+            label: "task",
+            weight: 2,
+            on: true,
+            none: null,
+            since,
+            meta: { day, kind: "x" },
+        }));
+        expect(plain.ir.select).toEqual([
+            raw.selectField("label", raw.literal("task")),
+            raw.selectField("weight", raw.literal(2)),
+            raw.selectField("on", raw.literal(true)),
+            raw.selectField("none", raw.literal(null)),
+            raw.selectField("since", raw.literal(since)),
+            raw.selectField(
+                "meta",
+                o.Expression.struct({
+                    fields: [
+                        { name: "day", value: raw.literal(day) },
+                        { name: "kind", value: raw.literal("x") },
+                    ],
+                })
+            ),
+        ]);
+        expectTypeOf<QueryResult<typeof plain>>().toEqualTypeOf<
+            {
+                label: "task";
+                weight: 2;
+                on: true;
+                none: null;
+                since: timestamp;
+                meta: { day: date; kind: "x" };
+            }[]
+        >();
     });
 
     it("reject names an enclosing query already uses", () => {
@@ -345,6 +391,13 @@ describe("typed queries", () => {
         }));
         expect(() => clash.ir).toThrow('The name "taskGroup" is already used by an enclosing query.');
         expect(() => from({ a: "Task", b: "Task" })).toThrow("from takes one named source");
+        // @ts-expect-error Callbacks read inputs and context by these names.
+        expect(() => from({ inputs: "Task" })).toThrow('A row can\'t be named "inputs".');
+        const contextKey = from({ task: "Task" })
+            // @ts-expect-error A key can't take a name callbacks read.
+            .groupBy(({ task }) => ({ context: task.status }))
+            .select(() => ({ count: count() }));
+        expect(() => contextKey.ir).toThrow('A key can\'t be named "context".');
     });
 
     it("pick a value by condition with caseWhen", () => {
@@ -399,13 +452,13 @@ describe("typed queries", () => {
     });
 
     it("include fields by condition with selectCase", () => {
-        const tasks = query<TrackerOntology>().inputs({ expanded: o.boolean({}) });
-        const projects = tasks.from({ project: "Project" }).select(({ project }) => ({
+        const tasks = query({ inputs: { expanded: o.boolean({}) } });
+        const projects = tasks.from({ project: "Project" }).select(({ project, inputs }) => ({
             id: project.id,
             ...selectCase(
-                [eq(project.title, undefined), { untitled: literal(true) }],
+                [eq(project.title, undefined), { untitled: true }],
                 [
-                    tasks.inputs.expanded,
+                    inputs.expanded,
                     {
                         title: project.title,
                         // A nested query runs only when its branch holds.
@@ -446,30 +499,48 @@ describe("typed queries", () => {
             },
         });
         valid(compileQuery(projects).document);
-        // Two spread cases both compile.
+        // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({
-            ...selectCase([eq(task.status, "Done"), { done: literal(true) }]),
+            id: task.id,
+            ...selectCase([eq(task.status, "Done"), { done: true }]),
             ...selectCase([ne(task.estimate, undefined), { estimate: task.estimate }]),
         }));
-        expect(two.ir.select.map((selection) => selection.kind)).toEqual(["selectCase", "selectCase"]);
+        expect(two.ir.select.map((selection) => selection.kind)).toEqual([
+            "field",
+            "selectCase",
+            "selectCase",
+        ]);
+        expectTypeOf<QueryResult<typeof two>>().toEqualTypeOf<
+            (
+                | { id: string; done: true; estimate: number | undefined }
+                | { id: string; done: true; estimate?: undefined }
+                | { id: string; done?: undefined; estimate: number | undefined }
+                | { id: string; done?: undefined; estimate?: undefined }
+            )[]
+        >();
+        // A condition's inputs are required even when its arms select only plain values.
+        const flagged = query({ inputs: { flag: o.boolean({}) } })
+            .from({ task: "Task" })
+            .select(({ inputs }) => ({ ...selectCase([inputs.flag, { flagged: true }]) }));
+        expectTypeOf<QueryInputs<typeof flagged>>().toEqualTypeOf<{ flag: boolean }>();
         expect(
             () =>
                 from({ task: "Task" }).select(({ task }) => ({
-                    nested: { ...selectCase([eq(task.status, "Done"), { done: literal(true) }]) },
+                    // @ts-expect-error A struct can't hold a selectCase.
+                    nested: { ...selectCase([eq(task.status, "Done"), { done: true }]) },
                 })).ir
         ).toThrow("selectCase goes in a query's selection, not in a struct.");
         from({ task: "Task" })
             .groupBy(({ task }) => ({ status: task.status }))
             // @ts-expect-error A row read in a grouped selection's case.
-            .select(({ task }) => ({ ...selectCase([eq(task.status, "Done"), { done: literal(true) }]) }));
+            .select(({ task }) => ({ ...selectCase([eq(task.status, "Done"), { done: true }]) }));
     });
 
     it("bucket time in a time zone that can be an input", () => {
-        const zoned = query<TrackerOntology>().inputs({ zone: o.string({}) });
-        const days = zoned
+        const days = query({ inputs: { zone: o.string({}) } })
             .from({ task: "Task" })
-            .groupBy(({ task }) => ({
-                day: timeBucket(task.createdAt, { unit: "day", timeZone: zoned.inputs.zone }),
+            .groupBy(({ task, inputs }) => ({
+                day: timeBucket(task.createdAt, { unit: "day", timeZone: inputs.zone }),
             }))
             .select(({ day }) => ({ day, count: count() }));
         expectTypeOf<QueryInputs<typeof days>>().toEqualTypeOf<{ zone: string }>();

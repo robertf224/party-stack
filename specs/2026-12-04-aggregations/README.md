@@ -90,14 +90,16 @@ Validation rules:
 
 ### Typed queries (`ontology-spec/query`)
 
-`query<Ontology>()` starts queries over the generated ontology types. Expressions and aggregates
-are plain functions from the same module. `LiveOntology.query` takes one query, resolving to its
-rows, or a record of queries run together.
+Codegen emits `generated/query.ts`, exporting `query = queryBuilder<Ontology>()` for the
+ontology's generated types. Expressions and aggregates are plain functions from
+`@party-stack/ontology/query`. `LiveOntology.query` takes one query, resolving to its rows, or a
+record of queries run together.
 
 ```ts
-const { from, inputs } = query<TrackerOntology>().inputs({ projectId: o.string({}) });
-const byStatus = from({ task: "Task" })
-    .where(({ task }) => eq(task.projectId, inputs.projectId))
+import { query } from "./ontology/generated/query";
+const byStatus = query({ inputs: { projectId: o.string({}) } })
+    .from({ task: "Task" })
+    .where(({ task, inputs }) => eq(task.projectId, inputs.projectId))
     .groupBy(({ task }) => ({ status: task.status }))
     .orderBy(() => count(), "desc")
     .select(({ status, task }) => ({ status, count: count(), points: sum(task.estimate) }));
@@ -107,14 +109,16 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
 
 - **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
   callback. A grouped query's callbacks read each key by its name, next to the rows; the IR
-  binds the group as `<rows>Group` (`taskGroup`). A key can't take the rows' name, and a nested
-  query can't reuse a name its ancestors use.
+  binds the group as `<rows>Group` (`taskGroup`). Callbacks also read `inputs` and `context`, so
+  no row or key can take those names, a key can't take the rows' name, and a nested query can't
+  reuse a name its ancestors use.
 - **Conditions.** `caseWhen([cond, value], …, { else })` picks a value; its type is the union of
   the branches', plus `undefined` without `else`. `...selectCase([cond, { fields }], …, { else })`
   includes fields by condition, nested queries included, which run only when their branch holds.
   The row type is a union with one object per arm, each listing the other arms' fields as
-  `undefined`. Spread one per selection, and nest further ones in a branch: two spreads compile,
-  but the type keeps only the last.
+  `undefined`. As with TanStack DB's row spreads, the type is the arms' fields while the runtime
+  object holds one hidden key per case, so several spreads combine: every arm of one with every
+  arm of the other. A struct can't hold one.
 - **Time buckets.** `timeBucket(value, { unit, timeZone, origin })` takes expressions, so the time
   zone can be an input.
 - **References.** Rows are proxies: each property read is a reference one level deeper, so
@@ -125,17 +129,21 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   Use `first()` for a link that reaches one row: the builder has no runtime link definitions.
 - **Lists and structs.** `map({ label: task.labels }, ({ label }) => …)` names its element like
   `from` names a row. A plain object in `select` becomes a struct.
-- **Inputs.** Declared up front, as the document declares them:
-  `query<Ontology>().inputs({ projectId: o.string({}) })` returns `from`, `context` and `inputs`,
-  references any query reads, nested and sibling queries included. Every query from that `from`
-  requires them all; this is the only way to declare one. Each expression's type carries the
-  inputs it reads, so `QueryInputs<typeof q>` names them and `ontology.query` requires them,
-  typed. Two declarations of one name with different types fail.
+- **Plain values.** Strings, numbers, booleans, `null`, timestamps and dates in a selection or
+  struct are literals, typed as written: `{ kind: "task", since }`. `literal()` is for operands
+  whose plain form would be ambiguous.
+- **Inputs.** Declared where queries start, since the document declares them:
+  `query({ inputs: { projectId: o.string({}) } })`. Codegen fixes the ontology type, so the input
+  types are inferred from the call. Callbacks read them as `inputs`, next to the rows; nested
+  queries read them through the closure. Every query from that start requires them all, read or
+  not, and the caller supplies values when it runs: `ontology.query(q, { inputs })`. Each
+  expression's type carries the inputs it reads, so `QueryInputs<typeof q>` names them and
+  `ontology.query` requires them, typed. Two declarations of one name with different types fail.
 - **Several roots.** A record of queries is one document with a root per key:
   `ontology.query({ totals, projects })`. A single query runs as a document with one root.
-- **Context.** `const { from, context } = query<Ontology>()`: `context.userId` reads the context
-  the server binds to the session, typed by the ontology's context. The caller doesn't supply it,
-  so queries don't require it. It is constant within a query, so it fits any scope.
+- **Context.** Callbacks read it as `context`, next to `inputs`: `context.userId` reads the
+  context the server binds to the session, typed by the ontology's context. The caller doesn't
+  supply it, so queries don't require it. It is constant within a query, so it fits any scope.
 - **Scope.** Expressions carry their value type and scope (`row` or `group`). A row read outside
   an aggregate, an aggregate in a filter, and an aggregate of an aggregate are type errors.
 - **Results.** `aggregate` (no keys) returns exactly one row, `first()` a row or `undefined`, and
@@ -205,6 +213,20 @@ It refreshes when the issue list changes.
     - Not typed yet: `exists`, `lookup`, a link read as a list value, cursor pages
       (`page.after`), sources in another ontology, and plain values as document roots. Use the IR
       builders for these.
+    - Plain values as roots (`ontology.query({ me: context.userId, tasks })`) need the record
+      types and `isTypedQuery` to accept expressions, and a check that the engine evaluates field
+      selections at the document root. Deferred until a use needs it.
+    - `exists`: the typed form is small (`exists(query.from(…).where(…))`, reading outer rows
+      through the closure). The local engine evaluates it, and policies' action checks use it.
+      Neither backend pushes it down: Foundry's filter translation drops it to a superset, and the
+      SQL compiler leaves it as a residual. SQL could compile a correlated `EXISTS` over the
+      other type's table; Foundry can answer an `exists` that follows a link with a search-around
+      on an object set, which needs the adapter on the object-set endpoints.
+    - Cursor pages: `.paginate(n)` would return `{ rows, next }`, adding hidden selections for
+      the last row's order values and key, and `.after(next)` the next page. The IR holds
+      `page.after` as literal values, so each page is its own document; taking an expression
+      there would let a cursor be an input. Paginating one parent's nested rows is a separate
+      root query for that parent. Live lists grow their limit instead.
     - The website's docs still show the IR builders, not typed queries.
 
 ## Next
@@ -213,5 +235,9 @@ It refreshes when the issue list changes.
   query module. Pair it with verifying gap 3.
 - Apps that import the IR builders from `…/query` move to `…/query/ir` when they upgrade.
 - [Functions in queries](../2026-12-05-functions-in-queries/README.md) is a design draft.
+- Move the Foundry adapter from the per-type objects `search` and `aggregate` endpoints to the
+  object-set `loadObjects` and `aggregate` endpoints. A search is a filter over a base object
+  set, so nothing is lost, and object sets add search-around (for `exists` over links), set
+  operations and derived link properties (gap 6). Verify against a live ontology.
 - Then take up the storage layering (B1 onward in the layering spec). B1 gives owned SQL storage
   native `GROUP BY` through `ontology-sql`.

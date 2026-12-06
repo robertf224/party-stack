@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { pascalCase } from "change-case";
 import { createJiti } from "jiti";
 import { generateBuilders } from "../generate/builders.js";
-import { generateCollections } from "../generate/collections.js";
+import { generateCollections, generateQuery } from "../generate/collections.js";
 import { generateConstants } from "../generate/constants.js";
 import { generateLive } from "../generate/live.js";
 import { generateEffectSchemas } from "../generate/schemas.js";
@@ -184,6 +184,12 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
         ontologyTypeName: generatedOntologyTypeName,
     });
 
+    const queryOutput = generateQuery({
+        ontologyTypesImportPath: maybeStripJsExtension("./types.js", jsExtensions),
+        ontologyRuntimeImportPath,
+        ontologyTypeName: generatedOntologyTypeName,
+    });
+
     const typesFilePath = join(outDir, "types.ts");
     const liveFilePath = join(outDir, "live.ts");
     const constantsFilePath = join(outDir, "constants.ts");
@@ -195,6 +201,7 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
             : [
                   formatAndWrite(liveFilePath, liveOutput),
                   formatAndWrite(join(outDir, "collections.ts"), collectionsOutput),
+                  formatAndWrite(join(outDir, "query.ts"), queryOutput),
               ]),
         formatAndWrite(constantsFilePath, constantsOutput),
     ]);
@@ -204,5 +211,7 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
     if (options.emitLive !== false) console.log(`Generated live helpers written to: ${liveFilePath}`);
     if (options.emitLive !== false)
         console.log(`Generated collection descriptors written to: ${join(outDir, "collections.ts")}`);
+    if (options.emitLive !== false)
+        console.log(`Generated query builder written to: ${join(outDir, "query.ts")}`);
     console.log(`Generated constants written to: ${constantsFilePath}`);
 }

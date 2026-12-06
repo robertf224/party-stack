@@ -1,5 +1,5 @@
 /**
- * Typed queries: `query<Ontology>().from(...)`, with expressions and aggregates as plain
+ * Typed queries: `queryBuilder<Ontology>().from(...)`, with expressions and aggregates as plain
  * functions. The low-level IR builders, validation and evaluation helpers are in `query/ir`.
  */
 export {
@@ -33,7 +33,7 @@ export {
     not,
     or,
     percentile,
-    query,
+    queryBuilder,
     related,
     selectCase,
     subtract,
@@ -51,13 +51,12 @@ export type {
     Operand,
     QueryInputs,
     QueryResult,
-    Queries,
+    QueryBuilder,
     QueryStart,
-    QueryStartWithInputs,
+    QueryEnv,
     Ref,
     Related,
     RowRef,
-    SelectCase,
     Selected,
     TypedQuery,
 } from "./typed.js";

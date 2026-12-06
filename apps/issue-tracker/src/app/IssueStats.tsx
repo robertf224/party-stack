@@ -1,14 +1,13 @@
-import { count, eq, ne, query, timeBucket, type QueryResult } from "@party-stack/ontology/query";
+import { count, eq, ne, timeBucket, type QueryResult } from "@party-stack/ontology/query";
 import { useEffect, useState } from "react";
-import type { IssueTrackerOntology } from "../ontology/generated/types";
+import { query } from "../ontology/generated/query";
 import type { LiveOntology } from "@party-stack/ontology";
 
-const { from } = query<IssueTrackerOntology>();
 /** One-shot aggregate queries: counts by status, overall totals, and completions per UTC week. */
 const statsQuery = (projectId: string | undefined) => {
     const issues = projectId
-        ? from({ issue: "Issue" }).where(({ issue }) => eq(issue.projectId, projectId))
-        : from({ issue: "Issue" });
+        ? query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.projectId, projectId))
+        : query.from({ issue: "Issue" });
     return {
         byStatus: issues
             .groupBy(({ issue }) => ({ status: issue.issueStatus }))

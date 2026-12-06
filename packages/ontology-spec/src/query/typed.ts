@@ -460,86 +460,96 @@ export interface TypedQuery<R, I = never> {
 }
 /** Any typed query, whatever its result and inputs. */
 export type AnyTypedQuery = TypedQuery<unknown, unknown>;
+/** A plain value in a selection: a literal. Other plain objects are structs. */
+type Plain = string | number | boolean | null | timestamp | date;
+const isPlain = (value: unknown): boolean => {
+    if (typeof value !== "object" || value === null) return true;
+    const tag = Reflect.get(value, Symbol.toStringTag) as unknown;
+    return tag === "Temporal.Instant" || tag === "Temporal.PlainDate";
+};
 type SelectionValue<S extends ExprScope> =
     | Expr<unknown, S, unknown>
     | AnyTypedQuery
-    | { readonly [key: string]: Expr<unknown, S, unknown> | { readonly [key: string]: unknown } };
+    | Plain
+    | undefined
+    | { readonly [key: string]: Expr<unknown, S, unknown> | Plain | { readonly [key: string]: unknown } };
 interface Selection<S extends ExprScope> {
     readonly [key: string]: SelectionValue<S>;
-    readonly [selectCaseOf]?: SelectCase<unknown, S, unknown>;
 }
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
-type FieldResults<Sel> = {
-    -readonly [K in keyof Sel as K extends string ? K : never]: Sel[K] extends Expr<
-        infer T,
-        ExprScope,
-        unknown
-    >
+/** One selected value's result. Distributes over a union, so a bad selection can't recurse into the IR. */
+type ValueResult<V> =
+    V extends Expr<infer T, ExprScope, unknown>
         ? T
-        : Sel[K] extends TypedQuery<infer R, unknown>
+        : V extends TypedQuery<infer R, unknown>
           ? R
-          : ResultOf<Sel[K]>;
-};
-/** A selection's result. With a `selectCase`, one object per arm, each with its fields. */
-type ResultOf<Sel> = Sel extends { readonly [selectCaseOf]: SelectCase<infer Arms, ExprScope, unknown> }
-    ? Arms extends unknown
-        ? Simplify<FieldResults<Sel> & Arms>
-        : never
-    : FieldResults<Sel>;
-/** The inputs a selection reads, from its expressions, its nested queries and its cases. */
-type SelectionInputs<Sel> = {
-    [K in keyof Sel]-?: Sel[K] extends Expr<unknown, ExprScope, unknown>
-        ? InputsOf<Sel[K]>
-        : Sel[K] extends SelectCase<unknown, ExprScope, infer I>
+          : V extends Plain | undefined
+            ? V
+            : ResultOf<V>;
+type ValueInputs<V> =
+    V extends Expr<unknown, ExprScope, unknown>
+        ? InputsOf<V>
+        : V extends TypedQuery<unknown, infer I>
           ? I
-          : Sel[K] extends TypedQuery<unknown, infer I>
-            ? I
-            : SelectionInputs<Sel[K]>;
-}[keyof Sel];
-/** The scopes a selection's expressions need; nested queries have their own. */
-type SelectionScope<Sel> = {
-    [K in keyof Sel]-?: Sel[K] extends Expr<unknown, ExprScope, unknown>
-        ? ScopeOf<Sel[K]>
-        : Sel[K] extends SelectCase<unknown, infer S, unknown>
-          ? S
-          : Sel[K] extends AnyTypedQuery
+          : V extends Plain | undefined
             ? never
-            : SelectionScope<Sel[K]>;
-}[keyof Sel];
+            : SelectionInputs<V>;
+type ValueScope<V> =
+    V extends Expr<unknown, ExprScope, unknown>
+        ? ScopeOf<V>
+        : V extends AnyTypedQuery | Plain | undefined
+          ? never
+          : SelectionScope<V>;
+/** A selection's result. A selection with `selectCase` spreads is a union: one object per arm. */
+type ResultOf<Sel> = Sel extends unknown ? { -readonly [K in keyof Sel]: ValueResult<Sel[K]> } : never;
+/** The inputs a selection reads, from its expressions and its nested queries. */
+type SelectionInputs<Sel> = Sel extends unknown
+    ? { [K in keyof Sel]-?: ValueInputs<Sel[K]> }[keyof Sel]
+    : never;
+/** The scopes a selection's expressions need; nested queries have their own. */
+type SelectionScope<Sel> = Sel extends unknown
+    ? { [K in keyof Sel]-?: ValueScope<Sel[K]> }[keyof Sel]
+    : never;
 
-/** Where a selection keeps its `selectCase`: a symbol, so it never clashes with a field. */
-export declare const selectCaseOf: unique symbol;
-declare const selectCaseResult: unique symbol;
-const selectCaseBranches: unique symbol = Symbol("party-stack.query.selectCase");
-/** Fields included by condition, spread into a selection. `R` is a union with one object per arm. */
-export interface SelectCase<R, S extends ExprScope, I> {
-    readonly [selectCaseBranches]: {
-        readonly branches: readonly (readonly [unknown, Record<string, unknown>])[];
-        readonly else?: Record<string, unknown>;
-    };
-    readonly [selectCaseResult]?: [R];
-    readonly [exprScope]?: [S];
-    readonly [exprInputType]?: [I];
+/** A `selectCase` at runtime: held under its own key, which no type mentions. */
+class SelectCase {
+    constructor(
+        readonly branches: readonly (readonly [unknown, Record<string, unknown>])[],
+        readonly otherwise?: Record<string, unknown>
+    ) {}
 }
-const isSelectCase = (value: unknown): value is SelectCase<unknown, ExprScope, unknown> =>
-    typeof value === "object" && value !== null && selectCaseBranches in value;
+let selectCases = 0;
 type SelectBranch = readonly [condition: AnyOperand<boolean | Nullish>, select: Selection<ExprScope>];
 type SelectElse = { readonly else: Selection<ExprScope> };
 type SelectArgs = readonly SelectBranch[] | readonly [...SelectBranch[], SelectElse];
-type ArmOf<P> = P extends SelectBranch ? ResultOf<P[1]> : P extends SelectElse ? ResultOf<P["else"]> : never;
+type ArmOf<P> = P extends SelectBranch ? P[1] : P extends SelectElse ? P["else"] : never;
 type KeysOf<U> = U extends unknown ? keyof U : never;
 /** Each arm also lists the other arms' fields as absent, so `row.votes` reads without a check. */
 type Exclusive<U, K extends PropertyKey = KeysOf<U>> = U extends unknown
-    ? Simplify<U & { [P in Exclude<K, keyof U>]?: undefined }>
+    ? Simplify<U & { readonly [P in Exclude<K, keyof U>]?: undefined }>
     : never;
-type SelectArms<A extends readonly unknown[]> = Exclusive<
-    A extends readonly [...SelectBranch[], SelectElse] ? ArmOf<A[number]> : ArmOf<A[number]> | {}
->;
+/** An arm's values, also reading what the conditions read, so the selection carries it. */
+type Conditioned<Sel, S extends ExprScope, I> = { [K in keyof Sel]: ConditionedValue<Sel[K], S, I> };
+type ConditionedValue<V, S extends ExprScope, I> = V extends Expr<unknown, ExprScope, unknown> | Plain
+    ? Expr<ValueOf<V>, ScopeOf<V> | S, InputsOf<V> | I>
+    : V extends TypedQuery<infer R, infer QI>
+      ? TypedQuery<R, QI | I>
+      : V extends undefined
+        ? V
+        : Conditioned<V, S, I>;
+type SelectArms<A extends readonly unknown[], S extends ExprScope, I> =
+    Exclusive<
+        A extends readonly [...SelectBranch[], SelectElse] ? ArmOf<A[number]> : ArmOf<A[number]> | {}
+    > extends infer Arm
+        ? Arm extends unknown
+            ? Conditioned<Arm, S, I>
+            : never
+        : never;
 type SelectOperands<P> = P extends SelectBranch ? P[0] : never;
-type SelectParts<P> = P extends SelectBranch ? P[1] : P extends SelectElse ? P["else"] : never;
 /**
  * Fields included by the first branch whose condition holds, or by `else`; spread it into a
- * selection. Branches can select nested queries, which then run only when their branch holds:
+ * selection. Branches can select nested queries, which then run only when their branch holds.
+ * Each spread is its own case, so a selection can spread several:
  *
  * ```ts
  * .select(({ item }) => ({
@@ -552,31 +562,19 @@ type SelectParts<P> = P extends SelectBranch ? P[1] : P extends SelectElse ? P["
  * // { id: string; severity: string; votes?: undefined } | { id: string; votes: number; severity?: undefined } | …
  * ```
  *
- * Spread one per selection; for another, nest it in a branch.
+ * Its type is the arms' fields, as a union, so spreads combine like any object spread. At runtime
+ * it is one hidden key, as TanStack DB spreads a row.
  */
 export const selectCase = <const A extends SelectArgs>(
     ...args: A
-): {
-    readonly [selectCaseOf]: SelectCase<
-        SelectArms<A>,
-        ScopeOf<SelectOperands<A[number]>> | SelectionScope<SelectParts<A[number]>>,
-        InputsOf<SelectOperands<A[number]>> | SelectionInputs<SelectParts<A[number]>>
-    >;
-} => {
+): SelectArms<A, ScopeOf<SelectOperands<A[number]>>, InputsOf<SelectOperands<A[number]>>> => {
     const last = args.at(-1);
     const otherwise = last !== undefined && !Array.isArray(last) ? (last as SelectElse) : undefined;
     const branches = (otherwise ? args.slice(0, -1) : args) as readonly SelectBranch[];
     if (!branches.length) throw new Error("selectCase takes at least one [condition, selection] branch.");
     if (branches.some((branch) => !Array.isArray(branch)))
         throw new Error("selectCase's { else } comes after every branch.");
-    const value = {
-        [selectCaseBranches]: {
-            branches,
-            ...(otherwise ? { else: otherwise.else } : {}),
-        },
-    };
-    // A fresh key per case, so spreading two keeps both; their types share one key.
-    return { [Symbol("selectCase")]: value } as never;
+    return { [`~selectCase${++selectCases}`]: new SelectCase(branches, otherwise?.else) } as never;
 };
 type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate extends true
     ? C extends "many"
@@ -647,8 +645,13 @@ const compile = (
         for (const [name, definition] of inputsOf(value)) mergeInput(inputs, name, definition);
         return value;
     };
-    for (const [name, type] of Object.entries(state.inputs)) use(input(name, type));
-    const rows = { [alias]: refOf(local(alias)) } as never;
+    const env = {
+        inputs: Object.fromEntries(
+            Object.entries(state.inputs).map(([name, type]) => [name, use(input(name, type))])
+        ),
+        context: contextRefs,
+    };
+    const rows = { ...env, [alias]: refOf(local(alias)) } as never;
     const where = state.where.map((predicate) => irOf(use(predicate(rows))));
     const keys =
         state.groupBy &&
@@ -659,6 +662,7 @@ const compile = (
     for (const key of keys ?? [])
         if (key.name === alias)
             throw new Error(`The key ${JSON.stringify(alias)} takes the name of the rows it groups.`);
+        else if (reserved.has(key.name)) throw new Error(`A key can't be named ${JSON.stringify(key.name)}.`);
     const refs = (
         group
             ? {
@@ -668,6 +672,7 @@ const compile = (
                           refOf(o.Expression.getAt({ source: local(group), path: [name] })),
                       ])
                   ),
+                  ...env,
                   [alias]: refOf(local(alias)),
               }
             : rows
@@ -699,12 +704,13 @@ const compile = (
 };
 /** A plain object in a selection is a struct of its values. */
 const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): Expression => {
-    if (Object.getOwnPropertySymbols(value).some((key) => isSelectCase(value[key as never])))
-        throw new Error("selectCase goes in a query's selection, not in a struct.");
     return o.Expression.struct({
         fields: Object.entries(value).map(([name, field]) => {
             if (field instanceof Builder)
                 throw new Error("A struct field cannot be a query; select the query itself.");
+            if (field instanceof SelectCase)
+                throw new Error("selectCase goes in a query's selection, not in a struct.");
+            if (isPlain(field)) return { name, value: o.Expression.literal({ value: field }) };
             if (!isExpr(field)) return { name, value: struct(field as Record<string, unknown>, inputs) };
             for (const [input, definition] of field[exprInputs]) mergeInput(inputs, input, definition);
             return { name, value: field[exprIr] };
@@ -715,8 +721,8 @@ const selections = (
     selection: Record<string, unknown>,
     scope: ReadonlySet<string>,
     inputs: Map<string, FieldDef>
-): QuerySelection[] => [
-    ...Object.entries(selection).map(([name, value]) => {
+): QuerySelection[] =>
+    Object.entries(selection).map(([name, value]) => {
         if (value instanceof Builder) {
             const compiled = value.compile(scope);
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
@@ -726,6 +732,17 @@ const selections = (
                 cardinality: value.cardinality === "many" ? "many" : "one",
             });
         }
+        if (value instanceof SelectCase)
+            return o.QuerySelection.selectCase({
+                branches: value.branches.map(([condition, select]) => {
+                    for (const [input, definition] of inputsOf(condition))
+                        mergeInput(inputs, input, definition);
+                    return { condition: lower(condition), select: selections(select, scope, inputs) };
+                }),
+                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs) } : {}),
+            });
+        if (isPlain(value))
+            return o.QuerySelection.field({ name, expression: o.Expression.literal({ value }) });
         if (!isExpr(value))
             return o.QuerySelection.field({
                 name,
@@ -733,67 +750,82 @@ const selections = (
             });
         for (const [input, definition] of value[exprInputs]) mergeInput(inputs, input, definition);
         return o.QuerySelection.field({ name, expression: value[exprIr] });
-    }),
-    ...Object.getOwnPropertySymbols(selection).flatMap((key) => {
-        const value = selection[key as never];
-        if (!isSelectCase(value)) return [];
-        const { branches, else: otherwise } = value[selectCaseBranches];
-        return [
-            o.QuerySelection.selectCase({
-                branches: branches.map(([condition, select]) => {
-                    for (const [input, definition] of inputsOf(condition))
-                        mergeInput(inputs, input, definition);
-                    return { condition: lower(condition), select: selections(select, scope, inputs) };
-                }),
-                ...(otherwise ? { else: selections(otherwise, scope, inputs) } : {}),
-            }),
-        ];
-    }),
-];
+    });
 
-/** A query's row reference, named by its alias. */
-type RowRefs<O extends OntologyDefinition, A extends string, N extends string> = {
+/** What every callback reads next to its rows: the declared inputs and the session's context. */
+export interface QueryEnv<O extends OntologyDefinition, Types = Readonly<Record<never, never>>> {
+    /** The inputs declared with `query({ inputs })`: values supplied when the query runs. */
+    readonly inputs: InputRefs<Types>;
+    /**
+     * The context the server binds to the session, such as the signed-in user. Unlike an input,
+     * the caller doesn't supply it, so queries don't require it.
+     */
+    readonly context: ContextRefs<O>;
+}
+/** Names callbacks read besides rows and keys: no row or key can take them. */
+type Reserved = keyof QueryEnv<OntologyDefinition>;
+/** A query's row reference, named by its alias, with the inputs and context. */
+type RowRefs<O extends OntologyDefinition, A extends string, N extends string, E> = {
     readonly [K in A]: RowRef<O, N>;
-};
+} & E;
 /** A grouped query's rows, and its keys by name. */
-type GroupRefs<O extends OntologyDefinition, A extends string, N extends string, Keys> = RowRefs<O, A, N> & {
+type GroupRefs<O extends OntologyDefinition, A extends string, N extends string, Keys, E> = RowRefs<
+    O,
+    A,
+    N,
+    E
+> & {
     readonly [Key in keyof Keys & string]: Ref<Keys[Key], "group">;
 };
 
-/** A query over one object type's rows, before its result is selected. `I` is the inputs it needs. */
-export interface From<O extends OntologyDefinition, A extends string, N extends string, I = never> {
+/**
+ * A query over one object type's rows, before its result is selected. `I` is the inputs it needs
+ * and `E` what its callbacks read besides the rows.
+ */
+export interface From<
+    O extends OntologyDefinition,
+    A extends string,
+    N extends string,
+    I = never,
+    E = QueryEnv<O>,
+> {
     where<const P extends Expr<boolean | Nullish, "row", unknown>>(
-        predicate: (refs: RowRefs<O, A, N>) => P
-    ): From<O, A, N, I | InputsOf<P>>;
+        predicate: (refs: RowRefs<O, A, N, E>) => P
+    ): From<O, A, N, I | InputsOf<P>, E>;
     orderBy<const B extends Expr<unknown, "row", unknown>>(
-        by: (refs: RowRefs<O, A, N>) => B,
+        by: (refs: RowRefs<O, A, N, E>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): From<O, A, N, I | InputsOf<B>>;
-    limit(limit: number): From<O, A, N, I>;
-    offset(offset: number): From<O, A, N, I>;
+    ): From<O, A, N, I | InputsOf<B>, E>;
+    limit(limit: number): From<O, A, N, I, E>;
+    offset(offset: number): From<O, A, N, I, E>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
-        select: (refs: RowRefs<O, A, N>) => Sel
+        select: (refs: RowRefs<O, A, N, E>) => Sel
     ): Selected<ResultOf<Sel>, "many", false, I | SelectionInputs<Sel>>;
     /**
      * Groups of rows that share these keys. `select` and `orderBy` read each key by its name, next
      * to the rows: `.groupBy(({ task }) => ({ status: task.status })).select(({ status }) => …)`.
-     * A key can't take the rows' name.
+     * A key can't take the rows' name, `inputs` or `context`.
      */
-    groupBy<const Keys extends Record<string, Expr<unknown, "row", unknown>> & { readonly [K in A]?: never }>(
-        keys: (refs: RowRefs<O, A, N>) => Keys
+    groupBy<
+        const Keys extends Record<string, Expr<unknown, "row", unknown>> & {
+            readonly [K in A | Reserved]?: never;
+        },
+    >(
+        keys: (refs: RowRefs<O, A, N, E>) => Keys
     ): Grouped<
         O,
         A,
         N,
         { [K in keyof Keys]: Keys[K] extends Expr<infer T, "row", unknown> ? T : never },
         false,
-        I | InputsOf<Keys[keyof Keys]>
+        I | InputsOf<Keys[keyof Keys]>,
+        E
     >;
     /** Aggregates over every matching row: one row, even when none match. */
     aggregate<const Sel extends Selection<"group">>(
-        select: (refs: RowRefs<O, A, N>) => Sel
+        select: (refs: RowRefs<O, A, N, E>) => Sel
     ): Selected<ResultOf<Sel>, "exactlyOne", false, I | SelectionInputs<Sel>>;
 }
 
@@ -805,19 +837,20 @@ export interface Grouped<
     Keys,
     Approximate extends boolean,
     I = never,
+    E = QueryEnv<O>,
 > {
     orderBy<const B extends Expr<unknown, "group", unknown>>(
-        by: (refs: GroupRefs<O, A, N, Keys>) => B,
+        by: (refs: GroupRefs<O, A, N, Keys, E>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): Grouped<O, A, N, Keys, Approximate, I | InputsOf<B>>;
-    limit(limit: number): Grouped<O, A, N, Keys, Approximate, I>;
-    offset(offset: number): Grouped<O, A, N, Keys, Approximate, I>;
+    ): Grouped<O, A, N, Keys, Approximate, I | InputsOf<B>, E>;
+    limit(limit: number): Grouped<O, A, N, Keys, Approximate, I, E>;
+    offset(offset: number): Grouped<O, A, N, Keys, Approximate, I, E>;
     /** Allow estimates and dropped groups; the result says whether either happened. */
-    approximate(): Grouped<O, A, N, Keys, true, I>;
+    approximate(): Grouped<O, A, N, Keys, true, I, E>;
     /** One row per group. */
     select<const Sel extends Selection<"group">>(
-        select: (refs: GroupRefs<O, A, N, Keys>) => Sel
+        select: (refs: GroupRefs<O, A, N, Keys, E>) => Sel
     ): Selected<ResultOf<Sel>, "many", Approximate, I | SelectionInputs<Sel>>;
 }
 
@@ -933,58 +966,62 @@ export type ContextRefs<O extends OntologyDefinition> = {
     >;
 };
 
+/** The context as references: `context.team.id` reads a field of the context's `team`. */
+const contextRefs = new Proxy(
+    {},
+    {
+        get: (_, key) =>
+            typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
+    }
+);
+const reserved: ReadonlySet<string> = new Set<Reserved>(["inputs", "context"]);
+
 /** Starts queries over one ontology's object types. Queries from its `from` require `I`. */
-export interface QueryStart<O extends OntologyDefinition, I = never> {
-    /**
-     * The context the server binds to the session, such as the signed-in user:
-     * `where(({ issue }) => eq(issue.assignee, context.userId))`. Unlike an input, the caller
-     * doesn't supply it, so queries don't require it.
-     */
-    readonly context: ContextRefs<O>;
+export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEnv<O>> {
     /**
      * Rows of one object type, or rows reached by a link. The key names the row in every callback
      * and in the IR: `from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open"))`.
+     * Callbacks also read `inputs` and `context`, so no row can take those names.
      */
     readonly from: <
-        const Sources extends Record<string, (keyof O["objectTypes"] & string) | Related<string>>,
+        const Sources extends Record<string, (keyof O["objectTypes"] & string) | Related<string>> & {
+            readonly [K in Reserved]?: never;
+        },
     >(
         sources: Sources
-    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I>;
+    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I, E>;
 }
 
-/** Queries whose inputs are declared up front, as the document declares them. */
-export interface QueryStartWithInputs<O extends OntologyDefinition, Types> extends QueryStart<
-    O,
-    DeclaredInputs<Types>
-> {
-    /** The declared inputs, to read anywhere in a query: `eq(issue.projectId, inputs.projectId)`. */
-    readonly inputs: InputRefs<Types>;
-}
-
-/** The start of typed queries: without inputs, or with `inputs` declared for every query from it. */
-export interface Queries<O extends OntologyDefinition> extends QueryStart<O> {
+/**
+ * Typed queries over one ontology: `query.from(...)`, or `query({ inputs })` to declare inputs
+ * that every query from it requires. Codegen exports one as `query`.
+ */
+export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O> {
     /**
-     * Declares inputs: values supplied when a query runs. Every query from the returned `from`
-     * requires them all, whether or not it reads them, and its document lists them:
+     * Declares inputs: values supplied when a query runs. Callbacks read them as `inputs`, next to
+     * the rows, and every query from the returned `from` requires them all, read or not:
      *
      * ```ts
-     * const { from, inputs } = query<TrackerOntology>().inputs({ projectId: o.string({}) });
-     * const tasks = from({ task: "Task" })
-     *     .where(({ task }) => eq(task.projectId, inputs.projectId))
+     * const tasks = query({ inputs: { projectId: o.string({}) } })
+     *     .from({ task: "Task" })
+     *     .where(({ task, inputs }) => eq(task.projectId, inputs.projectId))
      *     .select(({ task }) => ({ id: task.id }));
      * await ontology.query(tasks, { inputs: { projectId } });
      * ```
      */
-    inputs<const Types extends Record<string, ConstTypeDef>>(types: Types): QueryStartWithInputs<O, Types>;
+    <const Types extends Record<string, ConstTypeDef>>(options: {
+        readonly inputs: Types;
+    }): QueryStart<O, DeclaredInputs<Types>, QueryEnv<O, Types>>;
 }
 
 /**
  * Typed queries over an ontology. They compile to the same IR as the low-level builders in
- * `query/ir`, with bindings named by their aliases.
+ * `query/ir`, with bindings named by their aliases. Codegen exports `query` for each ontology:
  *
  * ```ts
- * const { from } = query<TrackerOntology>();
- * const byStatus = from({ task: "Task" })
+ * export const query = queryBuilder<TrackerOntology>(); // generated
+ * const byStatus = query
+ *     .from({ task: "Task" })
  *     .groupBy(({ task }) => ({ status: task.status }))
  *     .orderBy(() => count(), "desc")
  *     .select(({ status }) => ({ status, count: count() }));
@@ -992,15 +1029,12 @@ export interface Queries<O extends OntologyDefinition> extends QueryStart<O> {
  * // rows: { status: string | undefined; count: number }[]
  * ```
  */
-export function query<O extends OntologyDefinition>(): Queries<O> {
-    const context = new Proxy({} as ContextRefs<O>, {
-        get: (_, key) =>
-            typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
-    });
+export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
     const from =
-        (inputs: State["inputs"]): QueryStart<O, unknown>["from"] =>
+        (inputs: State["inputs"]): QueryStart<O, unknown, unknown>["from"] =>
         (sources) => {
             const [alias, source] = single(sources as Record<string, string | Related<string>>, "from");
+            if (reserved.has(alias)) throw new Error(`A row can't be named ${JSON.stringify(alias)}.`);
             return new Builder({
                 alias,
                 source: typeof source === "string" ? { objectType: source } : { related: source.related },
@@ -1009,15 +1043,8 @@ export function query<O extends OntologyDefinition>(): Queries<O> {
                 inputs,
             }) as never;
         };
-    return {
-        context,
-        from: from({}) as never,
-        inputs: (types) => ({
-            context,
-            from: from(types) as never,
-            inputs: Object.fromEntries(
-                Object.entries(types).map(([name, type]) => [name, input(name, type)])
-            ) as never,
-        }),
-    };
+    return Object.assign(
+        (options: { readonly inputs: State["inputs"] }) => ({ from: from(options.inputs) }),
+        { from: from({}) }
+    ) as never;
 }

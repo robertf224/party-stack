@@ -1,7 +1,7 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
-import { count, eq, map, concat, query, related, sum } from "@party-stack/ontology-spec/query";
+import { count, eq, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -150,7 +150,8 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                     { status: "open", count: 2, points: 6, large: 1 },
                 ],
             });
-            const { from } = query<TasksOntology>();
+            const query = queryBuilder<TasksOntology>();
+            const { from } = query;
             const totals = await live.query({
                 totals: from({ task: "Task" }).aggregate(({ task }) => ({
                     count: count(),
@@ -179,10 +180,9 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                 ],
             });
             // A single query resolves to its rows; its inputs are declared by the document it runs as.
-            const withStatus = query<TasksOntology>().inputs({ status: o.string({}) });
-            const byStatus = withStatus
+            const byStatus = query({ inputs: { status: o.string({}) } })
                 .from({ task: "Task" })
-                .where(({ task }) => eq(task.status, withStatus.inputs.status))
+                .where(({ task, inputs }) => eq(task.status, inputs.status))
                 .orderBy(({ task }) => task.id)
                 .select(({ task }) => ({
                     id: task.id,

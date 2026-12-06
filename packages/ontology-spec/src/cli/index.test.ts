@@ -123,5 +123,8 @@ describe("standalone spec codegen", () => {
         );
         expect(descriptors).not.toContain('from "../ontology');
         expect(descriptors).toContain('User: "id"');
+        const builder = await readFile(join(cwd, "generated/query.ts"), "utf8");
+        expect(builder).toContain('import { queryBuilder } from "@party-stack/ontology/query"');
+        expect(builder).toContain("export const query = queryBuilder<ExampleOntology>();");
     }, 20000);
 });
