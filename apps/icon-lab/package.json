@@ -4,10 +4,10 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "icons:extract": "tsx scripts/extract-assets.ts --catalog-only",
-        "icons:prepare": "tsx scripts/extract-assets.ts && tsx scripts/generate-embeddings.ts",
-        "icons:sf:export": "tsx scripts/export-sf-symbols.ts",
-        "icons:update": "pnpm update --latest @blueprintjs/icons @iconify-json/material-symbols @lucide/icons @salesforce-ux/icons sf-symbols-typescript && tsx scripts/extract-assets.ts && tsx scripts/generate-embeddings.ts"
+        "icons:extract": "vpx scripts/extract-assets.ts --catalog-only",
+        "icons:prepare": "vpx scripts/extract-assets.ts && vpx scripts/generate-embeddings.ts",
+        "icons:sf:export": "vpx scripts/export-sf-symbols.ts",
+        "icons:update": "pnpm update --latest @blueprintjs/icons @iconify-json/material-symbols @lucide/icons @salesforce-ux/icons sf-symbols-typescript && vpx scripts/extract-assets.ts && vpx scripts/generate-embeddings.ts"
     },
     "dependencies": {
         "@base-ui/react": "^1.8.0",
@@ -36,7 +36,6 @@
         "sf-symbols-typescript": "^2.2.0",
         "sharp": "^0.34.2",
         "tailwindcss": "^4.1.17",
-        "tsx": "^4.20.6",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"

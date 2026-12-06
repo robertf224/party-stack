@@ -112,12 +112,12 @@ export default defineAppConfig({
     run: {
         tasks: {
             "icons:archive": {
-                command: "tsx scripts/extract-assets.ts",
+                command: "vpx scripts/extract-assets.ts",
                 cache: false,
                 dependsOn: [{ task: "build", from: ["dependencies", "devDependencies"] }],
             },
             "icons:catalog": {
-                command: "tsx scripts/extract-assets.ts --catalog-only",
+                command: "vpx scripts/extract-assets.ts --catalog-only",
                 cache: {
                     env: ["SF_SYMBOLS_ASSET_DIR"],
                     input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}", "!temp", "!temp/**"],
@@ -126,7 +126,7 @@ export default defineAppConfig({
                 dependsOn: [{ task: "build", from: ["dependencies", "devDependencies"] }],
             },
             "icons:embed": {
-                command: "tsx scripts/generate-embeddings.ts",
+                command: "vpx scripts/generate-embeddings.ts",
                 // Cache generated artifacts independently of the downloaded model cache.
                 cache: {
                     env: ["SF_SYMBOLS_ASSET_DIR"],

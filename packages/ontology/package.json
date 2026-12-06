@@ -63,9 +63,9 @@
     },
     "scripts": {
         "bootstrap": "pnpm --filter @party-stack/ontology-spec bootstrap",
-        "generate:examples": "tsx ./src/cli/index.ts generate --ontology ./src/examples/blog.ts --outDir ./src/examples/generated --namespace Blog",
+        "generate:examples": "vpx ./src/cli/index.ts generate --ontology ./src/examples/blog.ts --outDir ./src/examples/generated --namespace Blog",
         "generate:meta": "pnpm --filter @party-stack/ontology-spec generate:meta",
-        "ontology": "tsx ./src/cli/index.ts"
+        "ontology": "vpx ./src/cli/index.ts"
     },
     "dependencies": {
         "@bobbyfidz/panic": "^0.1.0",
@@ -92,7 +92,6 @@
         "@tanstack/db": "1.0.0-rc.1.4",
         "@types/node": "^24.10.1",
         "better-sqlite3": "^12.9.0",
-        "tsx": "^4.20.6",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"
