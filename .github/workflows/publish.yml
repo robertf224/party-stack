@@ -28,8 +28,7 @@ jobs:
             - name: Check, build, test, and deploy the website
               run: vp run deploy
               env:
-                  # Main is trusted: read and upload task results through the remote cache, which
-                  # replaces the GitHub Actions task cache here.
+                  # Main is trusted: upload task results for later CI runs to replay.
                   VP_REMOTE_CACHE: read-write
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
             - name: Create publish PR
