@@ -1,5 +1,18 @@
 # @party-stack/ontology-backend
 
+## 0.10.0
+
+### Minor Changes
+
+- 74f7bc4: Remove `makeOntologyBackend`'s `aggregation` option. A provider backend always pushes grouped queries down, and one it cannot aggregate fails `NotImplemented` rather than reading every row to group in memory. A per-query opt-in can come later with query planning.
+
+### Patch Changes
+
+- Updated dependencies [ff24734]
+- Updated dependencies [c566a0f]
+    - @party-stack/ontology-storage@0.5.1
+    - @party-stack/ontology-spec@0.8.0
+
 ## 0.9.0
 
 ### Minor Changes

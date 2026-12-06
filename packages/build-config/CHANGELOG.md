@@ -1,5 +1,12 @@
 # @party-stack/build-config
 
+## 0.2.1
+
+### Patch Changes
+
+- a334126: Turn off declarations in the app TypeScript preset. Apps emit none, and TypeScript 7.1 otherwise reports declaration errors for app exports, such as a large generated ontology.
+- dca26c6: Update `@effect/tsgo` to 0.76, which patches the `tsrs` type-aware linter that Vite+ 1.7 and later use in place of `oxlint-tsgolint`.
+
 ## 0.2.0
 
 ### Minor Changes

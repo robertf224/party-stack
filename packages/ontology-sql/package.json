@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology-sql",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Compiles party-stack storage queries and aggregates to parameterized SQL.",
     "files": [
         "lib"
