@@ -1005,9 +1005,12 @@ const resultName = "result";
 export const compileQuery = (
     query: AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
     options?: {
-        /** Select nothing for an unselected query, rather than its whole row: pins retain whole
-         * objects whatever a query selects. */
-        readonly wholeRows?: false;
+        /**
+         * Compile for a document that names objects rather than returning values, as pins and
+         * policy grants are validated: an unselected query selects nothing, instead of its whole
+         * row under a hidden name, which entity validation would reject.
+         */
+        readonly entityMode?: boolean;
     }
 ): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
     const single = query instanceof Builder;
@@ -1017,7 +1020,7 @@ export const compileQuery = (
         new Set(),
         inputs
     );
-    const select = options?.wholeRows === false ? compiled.map(withoutWholeRows) : compiled;
+    const select = options?.entityMode ? compiled.map(withoutWholeRows) : compiled;
     // Rows only need unwrapping when some query in the document is unselected.
     const unwrap = JSON.stringify(select).includes(JSON.stringify(wholeRow))
         ? unwrapRows

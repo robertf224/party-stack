@@ -396,6 +396,11 @@ describe("typed queries", () => {
                 })),
         });
         expect(raw.validatePolicy({ ...ir, policy: { objects: document } })).toEqual([]);
+        // A grant names the properties it grants: an unselected query fails validation.
+        const unselected = compileQuery({ projects: query.from({ project: "Project" }) }).document;
+        expect(
+            raw.validatePolicy({ ...ir, policy: { objects: unselected } }).map((i) => i.message)
+        ).toContain("Entity selections must preserve the source property name and binding.");
         // Policy reads take operation parameters, not caller inputs.
         const withInputs = compileQuery({
             tasks: query({ inputs: { status: o.string({}) } })
@@ -440,7 +445,7 @@ describe("typed queries", () => {
             })
         ).toEqual({ projects: [{ id: "p", tasks: [{ id: "a", labels: ["x"] }] }], lead: { id: "a" } });
         // Pins retain whole objects, so they compile without the whole-row selection.
-        expect(compileQuery({ projects }, { wholeRows: false }).document.select[0]).toMatchObject({
+        expect(compileQuery({ projects }, { entityMode: true }).document.select[0]).toMatchObject({
             value: {
                 query: {
                     select: [
