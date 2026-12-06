@@ -52,7 +52,9 @@ export function definePin(
     name: string,
     options: { readonly query: unknown; readonly attachments?: "none" | "all" }
 ): PinDescriptor<PinInputs> {
-    const query = isTypedQuery(options.query) ? compileQuery(options.query).document : options.query;
+    const query = isTypedQuery(options.query)
+        ? compileQuery(options.query, { entityMode: true }).document
+        : options.query;
     return {
         name: Schema.decodeUnknownSync(Schema.NonEmptyString)(name),
         query: Schema.decodeUnknownSync(QueryDocumentSchema)(query),

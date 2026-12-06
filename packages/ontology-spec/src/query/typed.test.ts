@@ -378,24 +378,41 @@ describe("typed queries", () => {
     });
 
     it("compile a record into a policy's object grants", () => {
-        const { document } = compileQuery({
-            projects: query
-                .from({ project: "Project" })
-                .where(({ project, $context }) => eq(project.id, $context.team.id))
-                .select(({ project }) => ({
-                    id: project.id,
-                    title: project.title,
-                    tasks: query.from({ task: related(project, "tasks") }).select(({ task, $context }) => ({
-                        id: task.id,
-                        projectId: task.projectId,
-                        ...selectCase({
-                            when: eq($context.userId, "admin"),
-                            then: { estimate: task.estimate },
-                        }),
+        const { document } = compileQuery(
+            {
+                projects: query
+                    .from({ project: "Project" })
+                    .where(({ project, $context }) => eq(project.id, $context.team.id))
+                    .select(({ project }) => ({
+                        id: project.id,
+                        title: project.title,
+                        tasks: query
+                            .from({ task: related(project, "tasks") })
+                            .select(({ task, $context }) => ({
+                                id: task.id,
+                                projectId: task.projectId,
+                                ...selectCase({
+                                    when: eq($context.userId, "admin"),
+                                    then: { estimate: task.estimate },
+                                }),
+                            })),
                     })),
-                })),
-        });
+            },
+            { entityMode: true }
+        );
         expect(raw.validatePolicy({ ...ir, policy: { objects: document } })).toEqual([]);
+        // In entity mode an unselected query selects nothing: as a grant, it exposes only the key.
+        const unselected = compileQuery(
+            { projects: query.from({ project: "Project" }) },
+            { entityMode: true }
+        );
+        expect(unselected.document.select[0]).toMatchObject({ value: { query: { select: [] } } });
+        expect(raw.validatePolicy({ ...ir, policy: { objects: unselected.document } })).toEqual([]);
+        // Without it, the hidden whole-row selection is not a property, which entity mode rejects.
+        const projection = compileQuery({ projects: query.from({ project: "Project" }) }).document;
+        expect(
+            raw.validatePolicy({ ...ir, policy: { objects: projection } }).map((i) => i.message)
+        ).toContain("Entity selections must preserve the source property name and binding.");
         // Policy reads take operation parameters, not caller inputs.
         const withInputs = compileQuery({
             tasks: query({ inputs: { status: o.string({}) } })
@@ -406,6 +423,54 @@ describe("typed queries", () => {
         expect(
             raw.validatePolicy({ ...ir, policy: { objects: withInputs } }).map((i) => i.message)
         ).toContain("Policy reads use bound context and operation parameters, not caller query inputs.");
+    });
+
+    it("return whole objects from a query without a selection", () => {
+        const tasks = from({ task: "Task" }).where(({ task }) => eq(task.status, "Done"));
+        expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<TrackerOntology["objectTypes"]["Task"][]>();
+        const { document, unwrap } = compileQuery(tasks);
+        expect(document.select[0]).toMatchObject({
+            kind: "sub",
+            value: { query: { select: [raw.selectField("~row", raw.local("task"))] } },
+        });
+        valid(document);
+        expect(unwrap({ result: [{ "~row": { id: "a" } }, { "~row": { id: "b" } }] })).toEqual([
+            { id: "a" },
+            { id: "b" },
+        ]);
+        // Nested, and one row with first().
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            tasks: from({ task: related(project, "tasks") }),
+        }));
+        const lead = from({ task: "Task" }).first();
+        expectTypeOf<QueryResult<{ projects: typeof projects; lead: typeof lead }>>().toEqualTypeOf<{
+            projects: { id: string; tasks: TrackerOntology["objectTypes"]["Task"][] }[];
+            lead: TrackerOntology["objectTypes"]["Task"] | undefined;
+        }>();
+        const both = compileQuery({ projects, lead });
+        valid(both.document);
+        expect(
+            both.unwrap({
+                projects: [{ id: "p", tasks: [{ "~row": { id: "a", labels: ["x"] } }] }],
+                lead: { "~row": { id: "a" } },
+            })
+        ).toEqual({ projects: [{ id: "p", tasks: [{ id: "a", labels: ["x"] }] }], lead: { id: "a" } });
+        // Pins retain whole objects, so they compile without the whole-row selection.
+        expect(compileQuery({ projects }, { entityMode: true }).document.select[0]).toMatchObject({
+            value: {
+                query: {
+                    select: [
+                        raw.selectField("id", raw.field("project", "id")),
+                        { kind: "sub", value: { query: { select: [] } } },
+                    ],
+                },
+            },
+        });
+        // A grouped query has no whole rows to return.
+        expect(() =>
+            compileQuery(from({ task: "Task" }).groupBy(({ task }) => ({ s: task.status })) as never)
+        ).toThrow("A grouped query selects what it returns: call select after groupBy.");
     });
 
     it("reject names an enclosing query already uses", () => {

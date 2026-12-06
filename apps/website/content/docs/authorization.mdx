@@ -47,29 +47,34 @@ on matching objects, even when the client queries those objects from another roo
 import { compileQuery, contains, related } from "@party-stack/ontology/query";
 import { query } from "./ontology/generated/query";
 
-const projectObjects = compileQuery({
-    projects: query
-        .from({ p: "Project" })
-        .where(({ p, $context }) => contains(p.adminIds, $context.userId))
-        .select(({ p }) => ({
-            id: p.id,
-            name: p.name,
-            forms: query.from({ f: related(p, "forms") }).select(({ f }) => ({
-                id: f.id,
-                name: f.name,
-                projectId: f.projectId,
-                revisions: query.from({ r: related(f, "revisions") }).select(({ r }) => ({
-                    id: r.id,
-                    formId: r.formId,
-                    createdAt: r.createdAt,
+const projectObjects = compileQuery(
+    {
+        projects: query
+            .from({ p: "Project" })
+            .where(({ p, $context }) => contains(p.adminIds, $context.userId))
+            .select(({ p }) => ({
+                id: p.id,
+                name: p.name,
+                forms: query.from({ f: related(p, "forms") }).select(({ f }) => ({
+                    id: f.id,
+                    name: f.name,
+                    projectId: f.projectId,
+                    revisions: query.from({ r: related(f, "revisions") }).select(({ r }) => ({
+                        id: r.id,
+                        formId: r.formId,
+                        createdAt: r.createdAt,
+                    })),
                 })),
             })),
-        })),
-}).document;
+    },
+    { entityMode: true }
+).document;
 ```
 
 A record of typed queries compiles to a query document with one root per key, which
-is the shape a policy's `objects` takes. `$context` is typed by the ontology's
+is the shape a policy's `objects` takes. `entityMode: true` compiles it as a document that
+names objects rather than returning values; a query in it without `select` grants only
+the object's primary key. `$context` is typed by the ontology's
 context, so `$context.userId` must be declared there.
 
 This grants forms and revisions transitively through projects the user administers.
@@ -233,25 +238,30 @@ const tokenIR = {
         partition: [["approval"]],
     },
     policy: {
-        objects: compileQuery({
-            approval: tokenQuery
-                .from({ a: "PostApproval" })
-                .where(({ a, $context }) => eq(a.id, $context.approval))
-                .select(({ a }) => ({
-                    id: a.id,
-                    status: a.status,
-                    person: tokenQuery
-                        .from({ p: related(a, "person") })
-                        .select(({ p }) => ({ id: p.id, name: p.name }))
-                        .first(),
-                    bids: tokenQuery.from({ b: related(a, "bids") }).select(({ b }) => ({
-                        id: b.id,
-                        postId: b.postId,
-                        status: b.status,
+        objects: compileQuery(
+            {
+                approval: tokenQuery
+                    .from({ a: "PostApproval" })
+                    .where(({ a, $context }) => eq(a.id, $context.approval))
+                    .select(({ a }) => ({
+                        id: a.id,
+                        status: a.status,
+                        person: tokenQuery
+                            .from({ p: related(a, "person") })
+                            .select(({ p }) => ({ id: p.id, name: p.name }))
+                            .first(),
+                        bids: tokenQuery.from({ b: related(a, "bids") }).select(({ b }) => ({
+                            id: b.id,
+                            postId: b.postId,
+                            status: b.status,
+                        })),
                     })),
-                })),
-            posts: tokenQuery.from({ post: "Post" }).select(({ post }) => ({ id: post.id, name: post.name })),
-        }).document,
+                posts: tokenQuery
+                    .from({ post: "Post" })
+                    .select(({ post }) => ({ id: post.id, name: post.name })),
+            },
+            { entityMode: true }
+        ).document,
         actions: [
             {
                 actionType: "submitBid",

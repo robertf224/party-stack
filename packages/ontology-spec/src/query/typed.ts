@@ -799,7 +799,8 @@ type GroupRefs<O extends OntologyDefinition, A extends string, N extends string,
 
 /**
  * A query over one object type's rows, before its result is selected. `I` is the inputs it needs
- * and `E` what its callbacks read besides the rows.
+ * and `E` what its callbacks read besides the rows. Run as is, it returns whole objects; pins
+ * retain them.
  */
 export interface From<
     O extends OntologyDefinition,
@@ -807,7 +808,9 @@ export interface From<
     N extends string,
     I = never,
     E = QueryEnv<O>,
-> {
+> extends TypedQuery<Rows<O["objectTypes"][N], "many", false>, I> {
+    /** At most one whole object: the first. */
+    first(): Selected<O["objectTypes"][N], "one", false, I>;
     where<const P extends Expr<boolean | Nullish, "row", unknown>>(
         predicate: (refs: RowRefs<O, A, N, E>) => P
     ): From<O, A, N, I | InputsOf<P>, E>;
@@ -932,7 +935,12 @@ class Builder {
         );
     }
     compile(scope: ReadonlySet<string> = new Set()): Compiled {
-        return compile(this.state, this.selection ?? (() => ({})), scope);
+        if (!this.selection && this.state.groupBy)
+            throw new Error("A grouped query selects what it returns: call select after groupBy.");
+        // Without a selection, each row is the whole object, selected under one hidden name.
+        const alias = this.state.alias;
+        const whole = (refs: never) => ({ [wholeRow]: (refs as Record<string, unknown>)[alias] });
+        return compile(this.state, (this.selection ?? whole) as Callback<Selection<ExprScope>>, scope);
     }
     get ir(): Query {
         return this.compile().query;
@@ -947,6 +955,47 @@ export const isTypedQuery = (value: unknown): value is AnyTypedQuery | Record<st
         Object.values(value).length > 0 &&
         Object.values(value).every((query) => query instanceof Builder));
 
+/** The hidden name an unselected query selects its whole row under; unwrapping removes it. */
+const wholeRow = "~row";
+/** A selection without the whole-row fields of unselected queries, at any depth. */
+const withoutWholeRows = (selection: QuerySelection): QuerySelection => {
+    const all = (selections: readonly QuerySelection[]) =>
+        selections.filter((s) => !(s.kind === "field" && s.value.name === wholeRow)).map(withoutWholeRows);
+    switch (selection.kind) {
+        case "sub":
+            return {
+                ...selection,
+                value: {
+                    ...selection.value,
+                    query: { ...selection.value.query, select: all(selection.value.query.select) },
+                },
+            };
+        case "selectCase":
+            return {
+                ...selection,
+                value: {
+                    ...selection.value,
+                    branches: selection.value.branches.map((branch) => ({
+                        ...branch,
+                        select: all(branch.select),
+                    })),
+                    ...(selection.value.else ? { else: all(selection.value.else) } : {}),
+                },
+            };
+        default:
+            return selection;
+    }
+};
+/** Replaces each `{ "~row": row }` in a result with the row. */
+const unwrapRows = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(unwrapRows);
+    if (value === null || typeof value !== "object") return value;
+    const prototype = Object.getPrototypeOf(value) as unknown;
+    if (prototype !== Object.prototype && prototype !== null) return value;
+    const keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] === wholeRow) return (value as Record<string, unknown>)[wholeRow];
+    return Object.fromEntries(keys.map((key) => [key, unwrapRows((value as Record<string, unknown>)[key])]));
+};
 /** The document a single query runs as: its rows are the document's `result`. */
 const resultName = "result";
 /**
@@ -954,18 +1003,32 @@ const resultName = "result";
  * `unwrap` turns the document's result into the query's.
  */
 export const compileQuery = (
-    query: AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>
+    query: AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
+    options?: {
+        /**
+         * Compile for a document that names objects rather than returning values, as pins and
+         * policy grants are validated: an unselected query selects nothing, instead of its whole
+         * row under a hidden name, which entity validation would reject. A pin retains the whole
+         * object; a policy grant exposes only its primary key.
+         */
+        readonly entityMode?: boolean;
+    }
 ): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
     const single = query instanceof Builder;
     const inputs = new Map<string, FieldDef>();
-    const select = selections(
+    const compiled = selections(
         (single ? { [resultName]: query } : query) as Record<string, unknown>,
         new Set(),
         inputs
     );
+    const select = options?.entityMode ? compiled.map(withoutWholeRows) : compiled;
+    // Rows only need unwrapping when some query in the document is unselected.
+    const unwrap = JSON.stringify(select).includes(JSON.stringify(wholeRow))
+        ? unwrapRows
+        : (value: unknown) => value;
     return {
         document: { ...(inputs.size ? { inputs: [...inputs.values()] } : {}), select },
-        unwrap: single ? (result) => result[resultName] : (result) => result,
+        unwrap: single ? (result) => unwrap(result[resultName]) : (result) => unwrap(result),
     };
 };
 
