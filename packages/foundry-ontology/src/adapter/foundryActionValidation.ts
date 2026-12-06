@@ -239,12 +239,10 @@ function evaluateOrderedComparison(
     left: unknown,
     right: unknown
 ): Uncertain<boolean> {
-    if (
-        !(
-            (typeof left === "number" && typeof right === "number") ||
-            (typeof left === "string" && typeof right === "string")
-        )
-    ) {
+    if (!(
+        (typeof left === "number" && typeof right === "number") ||
+        (typeof left === "string" && typeof right === "string")
+    )) {
         return uncertain();
     }
     switch (operator) {
