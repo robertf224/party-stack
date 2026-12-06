@@ -6,8 +6,10 @@ export default defineEffectLibraryConfig({
     run: {
         tasks: {
             test: {
+                // `vp exec` steps are never cached, so run the scripts with node and Vitest
+                // through `vp test`.
                 command:
-                    "vp exec node scripts/prepare-test-worker.mjs && WRANGLER_WRITE_LOGS=0 vp exec vitest run && node scripts/verify-worker-bundle.mjs",
+                    "node scripts/prepare-test-worker.mjs && WRANGLER_WRITE_LOGS=0 vp test && node scripts/verify-worker-bundle.mjs",
             },
         },
     },
