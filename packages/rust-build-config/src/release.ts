@@ -18,14 +18,17 @@ const NapiPackage = Schema.Struct({
 });
 export type NapiPackage = typeof NapiPackage.Type;
 
-/** Which GitHub-hosted runner builds each target. Linux glibc targets cross-compile from x64. */
-const runners: Record<string, string> = {
-    "aarch64-apple-darwin": "macos-latest",
-    "x86_64-apple-darwin": "macos-latest",
-    "x86_64-unknown-linux-gnu": "ubuntu-latest",
-    "aarch64-unknown-linux-gnu": "ubuntu-latest",
-    "x86_64-pc-windows-msvc": "windows-latest",
-    "aarch64-pc-windows-msvc": "windows-latest",
+/**
+ * Which GitHub-hosted runner builds each target, and whether that runner can also run it. Linux
+ * glibc targets cross-compile from x64; macos-latest is arm64, so it builds x64 but can't test it.
+ */
+const runners: Record<string, { readonly host: string; readonly native: boolean }> = {
+    "aarch64-apple-darwin": { host: "macos-latest", native: true },
+    "x86_64-apple-darwin": { host: "macos-latest", native: false },
+    "x86_64-unknown-linux-gnu": { host: "ubuntu-latest", native: true },
+    "aarch64-unknown-linux-gnu": { host: "ubuntu-latest", native: false },
+    "x86_64-pc-windows-msvc": { host: "windows-latest", native: true },
+    "aarch64-pc-windows-msvc": { host: "windows-latest", native: false },
 };
 
 /** Run a command with inherited output, failing on a non-zero exit. */

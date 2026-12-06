@@ -56,5 +56,7 @@ prints the targets to build as a GitHub Actions matrix, with the runner for each
 - `release=true` says that publishing will need their binaries.
 
 The repository's `native` workflow runs the plan, then `vp run -r build-target <target>` on each
-runner. The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before
+runner. For pull requests, runners that can execute their own build also run `napi-release test`.
+It tests every napi package and the packages that depend on it, so code that calls the binaries is
+tested on macOS, Linux and Windows, not only on CI's Linux. The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before
 Changesets. Adding a napi package needs no workflow changes.

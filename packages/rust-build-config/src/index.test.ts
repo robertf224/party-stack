@@ -24,8 +24,14 @@ describe("presets", () => {
 describe("runnerFor", () => {
     it.effect("maps each target to a GitHub runner, and rejects targets without one", () =>
         Effect.gen(function* () {
-            assert.strictEqual(yield* runnerFor("aarch64-unknown-linux-gnu"), "ubuntu-latest");
-            assert.strictEqual(yield* runnerFor("x86_64-apple-darwin"), "macos-latest");
+            assert.deepStrictEqual(yield* runnerFor("aarch64-unknown-linux-gnu"), {
+                host: "ubuntu-latest",
+                native: false,
+            });
+            assert.deepStrictEqual(yield* runnerFor("aarch64-apple-darwin"), {
+                host: "macos-latest",
+                native: true,
+            });
             assert.isTrue(Exit.isFailure(yield* Effect.exit(runnerFor("riscv64gc-unknown-linux-gnu"))));
         })
     );

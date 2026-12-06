@@ -18,6 +18,7 @@ import {
     ReleaseError,
     run,
     runnerFor,
+    workspaceRoot,
 } from "./release.js";
 
 const plan = Command.make(
@@ -44,8 +45,10 @@ const plan = Command.make(
                     Effect.map(isPublished(pkg.name, pkg.version), (published) => !published)
                 );
         const targets = [...new Set(releasing.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
+        // Pull requests also run the tests of packages that use the binaries, on each platform
+        // whose runner can execute its own build.
         const matrix = yield* Effect.forEach(targets, (target) =>
-            Effect.map(runnerFor(target), (host) => ({ host, target }))
+            Effect.map(runnerFor(target), ({ host, native }) => ({ host, target, test: all && native }))
         );
         const lines = [`matrix=${JSON.stringify(matrix)}`, `release=${!all && releasing.length > 0}`];
         for (const line of lines) yield* Console.log(line);
@@ -55,6 +58,20 @@ const plan = Command.make(
         }
     })
 ).pipe(Command.withDescription("List the targets to build, as a GitHub Actions matrix"));
+
+const test = Command.make(
+    "test",
+    {},
+    Effect.fnUntraced(function* () {
+        const packages = yield* napiPackages;
+        if (packages.length === 0) return yield* Console.log("No napi packages");
+        // "...name" selects a package and every package that depends on it.
+        const filters = packages.flatMap(({ pkg }) => ["--filter", `...${pkg.name}`]);
+        yield* run("vp", ["run", ...filters, "test"], { cwd: yield* workspaceRoot });
+    })
+).pipe(
+    Command.withDescription("Test every napi package and the packages that depend on it, on this machine")
+);
 
 const build = Command.make(
     "build",
@@ -188,7 +205,7 @@ const publish = Command.make(
 
 Command.make("napi-release").pipe(
     Command.withDescription("Build and publish napi-rs packages"),
-    Command.withSubcommands([plan, build, artifact, publish]),
+    Command.withSubcommands([plan, build, artifact, publish, test]),
     Command.run({ version: "0.1.0" }),
     Effect.provide(NodeServices.layer),
     NodeRuntime.runMain
