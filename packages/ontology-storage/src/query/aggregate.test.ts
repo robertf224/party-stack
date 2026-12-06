@@ -226,6 +226,34 @@ describe("grouped query evaluation", () => {
         })
     );
 
+    it.effect("guards a pushed comparison only on the side a missing value would satisfy", () =>
+        Effect.gen(function* () {
+            const wheres: unknown[] = [];
+            const native = reader(tasks, {
+                aggregateSubset: (_type, query) =>
+                    Effect.sync(() => {
+                        wheres.push(query.where);
+                        return { rows: [], approximate: false, truncated: false };
+                    }),
+            });
+            const estimate = q.field("t", "estimate");
+            for (const where of [
+                q.gte(estimate, q.literal(2)),
+                q.gt(estimate, q.literal(2)),
+                q.lte(q.literal(2), estimate),
+                q.lt(estimate, q.literal(2)),
+                q.lte(estimate, q.literal(2)),
+                q.gte(q.literal(2), estimate),
+            ])
+                yield* run(groups({ where, select: [q.selectField("count", q.count())] }), {
+                    reader: native,
+                });
+            // Storage orders a missing value below every other, so it can satisfy only "less than".
+            const guarded = (where: unknown) => JSON.stringify(where).includes('"kind":"ne"');
+            expect(wheres.map(guarded)).toEqual([false, false, false, true, true, true]);
+        })
+    );
+
     it.effect("pushes an exactly lowered query to the reader and maps its measures back", () =>
         Effect.gen(function* () {
             const requests: AggregateQuery[] = [];
