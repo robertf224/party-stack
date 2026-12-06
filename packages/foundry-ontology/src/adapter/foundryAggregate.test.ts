@@ -9,7 +9,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
 
 const mocks = vi.hoisted(() => ({ aggregate: vi.fn() }));
-vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectsV2: { aggregate: mocks.aggregate } }));
+vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectSets: { aggregate: mocks.aggregate } }));
 const client = { baseUrl: "https://foundry.example/", ontologyRid: "ontology" } as OntologyClient;
 const ir: OntologyIR = {
     types: [],
@@ -52,32 +52,33 @@ beforeEach(() => {
 });
 
 test("groups by exact values and UTC days, fanning filtered measures into their own request", async () => {
-    mocks.aggregate.mockImplementation(async (_client, _ontology, _type, body: { where?: unknown }) => ({
+    mocks.aggregate.mockImplementation(async (_client, _ontology, body: { objectSet: { type: string } }) => ({
         accuracy: "ACCURATE",
-        data: body.where
-            ? [
-                  {
-                      group: { outcome: "committed", endTime: "2026-03-08T00:00:00Z" },
-                      metrics: [{ name: "m1", value: 3 }],
-                  },
-              ]
-            : [
-                  {
-                      group: { outcome: "committed", endTime: "2026-03-08T00:00:00Z" },
-                      metrics: [
-                          { name: "m0", value: 4 },
-                          { name: "m2", value: 120.5 },
-                          { name: "m3", value: 1772928000000 },
-                      ],
-                  },
-                  {
-                      group: { outcome: null, endTime: "2026-03-08T00:00:00Z" },
-                      metrics: [
-                          { name: "m0", value: 1 },
-                          { name: "m3", value: "2026-03-08T01:00:00Z" },
-                      ],
-                  },
-              ],
+        data:
+            body.objectSet.type === "filter"
+                ? [
+                      {
+                          group: { outcome: "committed", endTime: "2026-03-08T00:00:00Z" },
+                          metrics: [{ name: "m1", value: 3 }],
+                      },
+                  ]
+                : [
+                      {
+                          group: { outcome: "committed", endTime: "2026-03-08T00:00:00Z" },
+                          metrics: [
+                              { name: "m0", value: 4 },
+                              { name: "m2", value: 120.5 },
+                              { name: "m3", value: 1772928000000 },
+                          ],
+                      },
+                      {
+                          group: { outcome: null, endTime: "2026-03-08T00:00:00Z" },
+                          metrics: [
+                              { name: "m0", value: 1 },
+                              { name: "m3", value: "2026-03-08T01:00:00Z" },
+                          ],
+                      },
+                  ],
     }));
     const result = await aggregateFoundryObjects(
         options,
@@ -98,7 +99,7 @@ test("groups by exact values and UTC days, fanning filtered measures into their 
         })
     );
     expect(mocks.aggregate).toHaveBeenCalledTimes(2);
-    const [base, filtered] = mocks.aggregate.mock.calls.map((call) => call[3]);
+    const [base, filtered] = mocks.aggregate.mock.calls.map((call) => call[2]);
     expect(base).toMatchObject({
         groupBy: [
             { type: "exact", field: "outcome", includeNullValues: true },
@@ -106,9 +107,14 @@ test("groups by exact values and UTC days, fanning filtered measures into their 
         ],
         accuracy: "REQUIRE_ACCURATE",
     });
-    expect(base.where).toBeUndefined();
+    // Each request aggregates an object set: the base type, filtered for a filtered measure.
+    expect(base.objectSet).toEqual({ type: "base", objectType: base.objectSet.objectType });
     expect(filtered.aggregation).toEqual([{ type: "count", name: "m1" }]);
-    expect(filtered.where).toMatchObject({ type: "gt", field: "durationMs", value: 100 });
+    expect(filtered.objectSet).toMatchObject({
+        type: "filter",
+        objectSet: { type: "base" },
+        where: { type: "gt", field: "durationMs", value: 100 },
+    });
     const day = Temporal.Instant.from("2026-03-08T00:00:00Z");
     expect(result).toEqual({
         rows: [
@@ -163,7 +169,7 @@ test("buckets local days as ranges over the filter's bounds and maps them back",
             measures: [{ name: "m0", expression: q.count() }],
         })
     );
-    const body = mocks.aggregate.mock.calls[0]![3];
+    const body = mocks.aggregate.mock.calls[0]![2];
     // New York's daylight time starts on 2026-03-08, so that day is 23 hours long.
     expect(body.groupBy[0].ranges).toEqual([
         { startValue: "2026-03-07T05:00:00Z", endValue: "2026-03-08T05:00:00Z" },
@@ -199,7 +205,7 @@ test("reports estimates and excluded groups, and estimates distinct counts when 
             ],
         })
     );
-    expect(mocks.aggregate.mock.calls[1]![3].aggregation).toEqual([
+    expect(mocks.aggregate.mock.calls[1]![2].aggregation).toEqual([
         { type: "approximateDistinct", field: "sessionId", name: "m0" },
         { type: "approximatePercentile", field: "durationMs", name: "m1", approximatePercentile: 95 },
         { type: "count", name: "__groups" },

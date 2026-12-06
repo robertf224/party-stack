@@ -75,7 +75,8 @@ Validation rules:
   `read_parquet`), with an injected executor and an in-process `@duckdb/node-api` executor.
     - A property test checks it against the reference evaluator over random data: keys, local-day
       and fixed buckets, filters, distinct counts, percentiles, windows and plain subsets.
-- **Foundry (`foundryAggregate.ts`).** Uses the objects aggregate endpoint.
+- **Foundry (`foundryAggregate.ts`).** Uses the object-set aggregate endpoint over a filtered
+  base object set; object loads use the object-set `loadObjects` endpoint the same way.
     - Keys map to Foundry groupings:
         - property keys: `exact`;
         - fixed buckets from the epoch, and single UTC calendar units: `duration`;
@@ -221,12 +222,15 @@ It refreshes when the issue list changes.
       Neither backend pushes it down: Foundry's filter translation drops it to a superset, and the
       SQL compiler leaves it as a residual. SQL could compile a correlated `EXISTS` over the
       other type's table; Foundry can answer an `exists` that follows a link with a search-around
-      on an object set, which needs the adapter on the object-set endpoints.
+      on an object set, now that the adapter reads object sets.
     - Cursor pages: `.paginate(n)` would return `{ rows, next }`, adding hidden selections for
       the last row's order values and key, and `.after(next)` the next page. The IR holds
       `page.after` as literal values, so each page is its own document; taking an expression
       there would let a cursor be an input. Paginating one parent's nested rows is a separate
-      root query for that parent. Live lists grow their limit instead.
+      root query for that parent. Live lists grow their limit instead. `useListFragment` in
+      `db-fragments` already does both over TanStack DB: it shows the page the parent included,
+      re-roots the child query over its sources with the parent's key bound, and grows that
+      root's window with `useLiveInfiniteQuery`.
     - The website's docs still show the IR builders, not typed queries.
 
 ## Next
@@ -235,9 +239,5 @@ It refreshes when the issue list changes.
   query module. Pair it with verifying gap 3.
 - Apps that import the IR builders from `…/query` move to `…/query/ir` when they upgrade.
 - [Functions in queries](../2026-12-05-functions-in-queries/README.md) is a design draft.
-- Move the Foundry adapter from the per-type objects `search` and `aggregate` endpoints to the
-  object-set `loadObjects` and `aggregate` endpoints. A search is a filter over a base object
-  set, so nothing is lost, and object sets add search-around (for `exists` over links), set
-  operations and derived link properties (gap 6). Verify against a live ontology.
 - Then take up the storage layering (B1 onward in the layering spec). B1 gives owned SQL storage
   native `GROUP BY` through `ontology-sql`.

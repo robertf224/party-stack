@@ -1,12 +1,13 @@
-import { OntologyObjectsV2 } from "@osdk/foundry.ontologies";
+import { OntologyObjectSets } from "@osdk/foundry.ontologies";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { and, eq, field as storageField, not, rebindFilter, rowBinding } from "@party-stack/ontology-storage";
 import { scalarKey, timeBucketValue } from "@party-stack/ontology-storage/query";
 import { Temporal } from "temporal-polyfill";
 import { foundryErrorName } from "./foundryErrors.js";
+import { filteredObjectSet } from "./foundryObjectSearch.js";
 import { exactSubsetFilter, arrayProperties, nullFreeProperties } from "./subsetFilter.js";
 import type {
-    AggregateObjectsRequestV2,
+    AggregateObjectSetRequestV2,
     AggregateObjectsResponseV2,
     AggregationGroupByV2,
     AggregationV2,
@@ -333,16 +334,21 @@ export async function aggregateFoundryObjects(
             ...request.metrics.map((m) => m.aggregation),
             ...(primary ? [{ type: "count", name: groupsMetric } as const] : []),
         ];
-        const body = (aggregations: AggregationV2[]): AggregateObjectsRequestV2 => ({
+        const body = (aggregations: AggregationV2[]): AggregateObjectSetRequestV2 => ({
             aggregation: aggregations,
-            ...(filters.length
-                ? { where: filters.length === 1 ? filters[0] : { type: "and", value: filters } }
-                : {}),
+            objectSet: filteredObjectSet(
+                definition.name,
+                filters.length
+                    ? filters.length === 1
+                        ? filters[0]
+                        : { type: "and", value: filters }
+                    : undefined
+            ),
             groupBy: groupings.map((g) => g.groupBy),
             accuracy: exact ? "REQUIRE_ACCURATE" : "ALLOW_APPROXIMATE",
         });
         const send = (aggregations: AggregationV2[]) =>
-            OntologyObjectsV2.aggregate(
+            OntologyObjectSets.aggregate(
                 options.signal
                     ? {
                           ...options.client,
@@ -351,7 +357,6 @@ export async function aggregateFoundryObjects(
                       }
                     : options.client,
                 options.client.ontologyRid,
-                definition.name,
                 body(aggregations)
             );
         try {

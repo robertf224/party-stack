@@ -1,8 +1,8 @@
-import { OntologyObjectsV2 } from "@osdk/foundry.ontologies";
+import { OntologyObjectSets } from "@osdk/foundry.ontologies";
 import { BackendError } from "@party-stack/ontology-backend";
 import { Schema, Redacted } from "effect";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
-import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
+import type { ObjectSet, SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
 const Page = Schema.Struct({
@@ -18,7 +18,15 @@ const invalidResponse = (cause: unknown) =>
         cause: Redacted.make(cause),
     });
 
-/** Shared HTTP/pagination path. Callers translate their query syntax before searching. */
+/** One object type's objects, filtered: the object set the object-set endpoints load and aggregate. */
+export const filteredObjectSet = (objectType: string, where?: SearchJsonQueryV2): ObjectSet =>
+    where ? { type: "filter", objectSet: { type: "base", objectType }, where } : { type: "base", objectType };
+
+/**
+ * Shared HTTP/pagination path. Callers translate their query syntax before searching. Reads the
+ * object-set endpoint, which takes the search endpoint's filter as a filtered object set and also
+ * composes sets (search-around, intersections, derived properties).
+ */
 export async function searchFoundryObjects(
     client: OntologyClient,
     objectType: string,
@@ -49,15 +57,15 @@ export async function searchFoundryObjects(
     const results = await AsyncIterable.toArray(
         AsyncIterable.fromPagination(
             async (pageSize, pageToken: string | undefined) => {
-                const result = await OntologyObjectsV2.search(requestClient, client.ontologyRid, objectType, {
+                const result = await OntologyObjectSets.load(requestClient, client.ontologyRid, {
+                    objectSet: filteredObjectSet(objectType, options.where),
                     snapshot: true,
-                    where: options.where,
                     excludeRid: true,
                     select: selectedProperties,
                     selectV2: [],
                     pageSize,
                     pageToken,
-                    orderBy: options.orderBy,
+                    ...(options.orderBy ? { orderBy: options.orderBy } : {}),
                 });
                 try {
                     return Schema.decodeUnknownSync(Page)(result);
