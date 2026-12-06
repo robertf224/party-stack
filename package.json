@@ -9,6 +9,7 @@
     "devDependencies": {
         "@changesets/cli": "^2.29.7",
         "@effect/tsgo": "^0.76.0",
+        "@party-stack/rust-build-config": "workspace:*",
         "@types/node": "^24.10.1",
         "effect": "^4.0.5",
         "postcss-import": "^17.0.0",
@@ -18,7 +19,7 @@
         "vite-plus": "catalog:"
     },
     "engines": {
-        "node": "24.11.1"
+        "node": "24.23.0"
     },
     "packageManager": "pnpm@10.34.6"
 }

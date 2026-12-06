@@ -1,0 +1,58 @@
+name: Native
+on:
+    # Build every napi-rs package on every platform when Rust changes.
+    pull_request:
+        branches:
+            - main
+        paths:
+            - "**/Cargo.toml"
+            - "**/*.rs"
+            - Cargo.lock
+            - rust-toolchain.toml
+            - packages/rust-build-config/**
+            - .github/workflows/native.yml
+    # Publish calls this to build the packages it is about to release.
+    workflow_call:
+        outputs:
+            release:
+                value: ${{ jobs.plan.outputs.release }}
+jobs:
+    plan:
+        name: Plan native builds
+        runs-on: ubuntu-latest
+        outputs:
+            matrix: ${{ steps.plan.outputs.matrix }}
+            release: ${{ steps.plan.outputs.release }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+            - name: Set up Vite+
+              uses: voidzero-dev/setup-vp@v1.21.1
+              with:
+                  cache: true
+            - name: Plan
+              id: plan
+              run: vp run native-plan --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all' || '' }}
+    build:
+        name: Build ${{ matrix.target }}
+        needs: plan
+        if: needs.plan.outputs.matrix != '[]'
+        strategy:
+            matrix:
+                include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        runs-on: ${{ matrix.host }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+            - name: Set up Vite+
+              uses: voidzero-dev/setup-vp@v1.21.1
+              with:
+                  cache: true
+            - name: Build
+              run: vp run -r build-target ${{ matrix.target }}
+            - name: Upload binaries
+              uses: actions/upload-artifact@v4
+              with:
+                  name: native-${{ matrix.target }}
+                  path: packages/*/artifacts/*.node
+                  if-no-files-found: error

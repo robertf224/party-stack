@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+/**
+ * napi-release: build and publish napi-rs packages. `plan` runs at the workspace root; the other
+ * commands run in a package directory, as `defineNapiConfig`'s tasks do.
+ */
+import { createRequire } from "node:module";
+import { NodeRuntime, NodeServices } from "@effect/platform-node";
+import { Console, Effect, FileSystem, Option, Path } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
+import {
+    hostTarget,
+    isPublished,
+    napi,
+    napiConfig,
+    napiPackages,
+    pendingChangesets,
+    readPackage,
+    ReleaseError,
+    run,
+    runnerFor,
+} from "./release.js";
+
+const plan = Command.make(
+    "plan",
+    {
+        all: Flag.Boolean("all").pipe(
+            Flag.withDescription("Build every napi package's targets, not only those being released"),
+            Flag.withDefault(false)
+        ),
+        output: Flag.String("output").pipe(
+            Flag.withDescription("Append the results to this file, such as $GITHUB_OUTPUT"),
+            Flag.optional
+        ),
+    },
+    Effect.fnUntraced(function* ({ all, output }) {
+        const packages = yield* napiPackages;
+        const pending = yield* pendingChangesets;
+        // Changesets publishes a version that is not on npm yet, once no changesets are pending.
+        const releasing = all
+            ? packages
+            : pending > 0
+              ? []
+              : yield* Effect.filter(packages, ({ pkg }) =>
+                    Effect.map(isPublished(pkg.name, pkg.version), (published) => !published)
+                );
+        const targets = [...new Set(releasing.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
+        const matrix = yield* Effect.forEach(targets, (target) =>
+            Effect.map(runnerFor(target), (host) => ({ host, target }))
+        );
+        const lines = [`matrix=${JSON.stringify(matrix)}`, `release=${!all && releasing.length > 0}`];
+        for (const line of lines) yield* Console.log(line);
+        if (Option.isSome(output)) {
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(output.value, `${lines.join("\n")}\n`, { flag: "a" });
+        }
+    })
+).pipe(Command.withDescription("List the targets to build, as a GitHub Actions matrix"));
+
+const build = Command.make(
+    "build",
+    {},
+    Effect.fnUntraced(function* () {
+        yield* napi([
+            "build",
+            "--platform",
+            "--release",
+            "--esm",
+            "--no-const-enum",
+            "--output-dir",
+            "lib",
+            "--",
+            "--locked",
+        ]);
+    })
+).pipe(Command.withDescription("Build the binding for this machine into lib/, with its JavaScript loader"));
+
+const artifact = Command.make(
+    "artifact",
+    {
+        target: Argument.String("target").pipe(
+            Argument.withDescription("A Rust target, such as x86_64-unknown-linux-gnu")
+        ),
+    },
+    Effect.fnUntraced(function* ({ target }) {
+        const pkg = yield* readPackage(process.cwd());
+        const config = yield* napiConfig(pkg);
+        if (!config.targets.includes(target)) {
+            return yield* Console.log(`${pkg.name} does not build ${target}`);
+        }
+        yield* run("rustup", ["target", "add", target]);
+        yield* napi([
+            "build",
+            "--platform",
+            "--release",
+            "--target",
+            target,
+            // napi-rs's cross toolchain links against glibc 2.17, so the binary loads on older
+            // distributions than the build machine.
+            ...(target.endsWith("-linux-gnu") ? ["--use-napi-cross"] : []),
+            "--output-dir",
+            "artifacts",
+            "--no-js",
+            "--",
+            "--locked",
+        ]);
+        // A binary can build and still fail to load, such as against a missing system library.
+        if (target === (yield* hostTarget)) {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const binaries = (yield* fs.readDirectory("artifacts")).filter((file) => file.endsWith(".node"));
+            for (const binary of binaries) {
+                const file = path.resolve("artifacts", binary);
+                yield* Effect.try({
+                    try: () => createRequire(import.meta.url)(file),
+                    catch: (cause) =>
+                        new ReleaseError({ message: `${binary} does not load: ${String(cause)}` }),
+                });
+                yield* Console.log(`Loaded ${binary}`);
+            }
+        }
+    })
+).pipe(Command.withDescription("Build one release target into artifacts/"));
+
+const publish = Command.make(
+    "publish",
+    {
+        dryRun: Flag.Boolean("dry-run").pipe(
+            Flag.withDescription("Pack and check everything without publishing"),
+            Flag.withDefault(false)
+        ),
+    },
+    Effect.fnUntraced(function* ({ dryRun }) {
+        const pkg = yield* readPackage(process.cwd());
+        yield* napiConfig(pkg);
+        // The same rule as plan: Changesets publishes an unpublished version once none are pending.
+        if (!dryRun && (yield* pendingChangesets) > 0) {
+            return yield* Console.log(`Changesets are pending, so ${pkg.name} is not being released`);
+        }
+        if (!dryRun && (yield* isPublished(pkg.name, pkg.version))) {
+            return yield* Console.log(`${pkg.name}@${pkg.version} is already published`);
+        }
+        const token = process.env.NPM_TOKEN;
+        if (!token && !dryRun) return yield* new ReleaseError({ message: "NPM_TOKEN is not set" });
+
+        yield* napi(["create-npm-dirs"]);
+        // Fails unless every target in package.json has a binary in artifacts/.
+        yield* napi(["artifacts", "--output-dir", "artifacts"]);
+        // Points optionalDependencies at the platform packages, for Changesets to publish.
+        yield* napi([
+            "pre-publish",
+            "--tag-style",
+            "npm",
+            "--skip-optional-publish",
+            "--root-publisher",
+            "pnpm",
+        ]);
+
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const userconfig = path.join(yield* fs.makeTempDirectoryScoped(), ".npmrc");
+        yield* fs.writeFileString(userconfig, token ? `//registry.npmjs.org/:_authToken=${token}\n` : "");
+        for (const platform of yield* fs.readDirectory("npm")) {
+            const directory = path.resolve("npm", platform);
+            const platformPackage = yield* readPackage(directory);
+            if (yield* isPublished(platformPackage.name, platformPackage.version)) {
+                yield* Console.log(`${platformPackage.name}@${platformPackage.version} is already published`);
+            } else {
+                yield* run(
+                    "npm",
+                    [
+                        "publish",
+                        "--access",
+                        "public",
+                        "--userconfig",
+                        userconfig,
+                        ...(dryRun ? ["--dry-run"] : []),
+                    ],
+                    {
+                        cwd: directory,
+                    }
+                );
+            }
+        }
+    }, Effect.scoped)
+).pipe(
+    Command.withDescription("Publish one npm package per platform from artifacts/, before the package itself")
+);
+
+Command.make("napi-release").pipe(
+    Command.withDescription("Build and publish napi-rs packages"),
+    Command.withSubcommands([plan, build, artifact, publish]),
+    Command.run({ version: "0.1.0" }),
+    Effect.provide(NodeServices.layer),
+    NodeRuntime.runMain
+);

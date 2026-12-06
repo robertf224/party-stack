@@ -9,10 +9,10 @@ import { LocalGit } from "@party-stack/effect-git";
 import { Monoversion } from "@party-stack/versioning";
 import { Effect } from "effect";
 
-const version =
-    yield *
-    Monoversion.make({ major: 1, timeZone: "America/New_York" }).pipe(Effect.provide(LocalGit.layer()));
-String(version); // "1.20261206.3"
+const program = Effect.gen(function* () {
+    const version = yield* Monoversion.make({ major: 1, timeZone: "America/New_York" });
+    return String(version); // "1.20261206.3"
+}).pipe(Effect.provide(LocalGit.layer()));
 ```
 
 ## Monoversion

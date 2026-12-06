@@ -1,0 +1,43 @@
+{
+    "name": "@party-stack/rust-build-config",
+    "version": "0.1.0",
+    "description": "Vite+ tasks for Rust crates and napi-rs packages, and the napi-release command.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/rust-build-config"
+    },
+    "bin": {
+        "napi-release": "./lib/cli.js"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        }
+    },
+    "scripts": {
+        "prepare": "vp pack"
+    },
+    "dependencies": {
+        "@effect/platform-node": "^4.0.5",
+        "@napi-rs/cli": "^3.11.1",
+        "effect": "^4.0.5"
+    },
+    "devDependencies": {
+        "@effect/vitest": "^4.0.5",
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "vite-plus": "^1.9.0"
+    }
+}

@@ -43,8 +43,8 @@ party-stack is open source. Everything committed or posted here is public: code,
 - Package `check` tasks wait for upstream builds. Package `build` tasks wait for their checks and upstream builds; tests wait for the package build.
 - Library builds use `vp pack` with unbundled ESM and declarations in `lib`; app builds use `vp build`.
 - Use `pnpm exec vp` instead of `vp` when the global CLI is unavailable.
-- Rust crates are workspace packages too: each lives under `packages/` with a `package.json` (private unless it ships to npm) and Vite+ tasks that run `cargo` for that crate, and is listed in the root `Cargo.toml` workspace, which shares `Cargo.lock` and `target/`. `rust-toolchain.toml` pins Rust; rustup installs it on first use, and GitHub runners have rustup. Cache only a task's package outputs, never `target/`.
-- Keep GitHub Actions workflows thin: set up, then call `vp run` tasks. Put release logic in package scripts, such as `packages/gitoxide/scripts/`, which run with `vpx` and are type-checked through `scripts/tsconfig.json`.
+- Rust crates are workspace packages too: each lives under `packages/` with a `package.json` (private unless it ships to npm) and a `vite.config.ts` using `@party-stack/rust-build-config` (`defineRustCrateConfig`, or `defineNapiConfig` for napi-rs packages), and is listed in the root `Cargo.toml` workspace, which shares `Cargo.lock` and `target/`. `rust-toolchain.toml` pins Rust; rustup installs it on first use, and GitHub runners have rustup.
+- Keep GitHub Actions workflows thin: set up, then call `vp run` tasks. Release logic lives in tools such as `napi-release`. The `native` workflow builds every napi package from `napi-release plan`, so adding one needs no workflow change.
 
 - Icon Lab embedding generation is manual. Do not run `icons:embed` or `icons:prepare` during routine checks, builds, tests, or dev startup. Users prepare its data explicitly before using the app.
 

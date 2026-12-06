@@ -53,8 +53,11 @@ that construct them.
 
 ```ts
 import * as TestRepository from "@party-stack/effect-git/testing";
+import { Effect } from "effect";
 
-const repo = yield * TestRepository.make; // removed when the scope closes
-yield * repo.commit({ message: "first", date: "2026-12-06T09:00:00Z", files: { "a.txt": "a" } });
-yield * repo.run(["switch", "--create", "topic"]);
+const program = Effect.gen(function* () {
+    const repo = yield* TestRepository.make; // removed when the scope closes
+    yield* repo.commit({ message: "first", date: "2026-12-06T09:00:00Z", files: { "a.txt": "a" } });
+    yield* repo.run(["switch", "--create", "topic"]);
+});
 ```

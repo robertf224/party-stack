@@ -20,8 +20,8 @@
         }
     },
     "devDependencies": {
-        "@napi-rs/cli": "^3.11.1",
         "@party-stack/build-config": "workspace:*",
+        "@party-stack/rust-build-config": "workspace:*",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"

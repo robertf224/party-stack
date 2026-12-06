@@ -5,30 +5,13 @@ on:
             - main
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 jobs:
-    # @party-stack/gitoxide needs a binary per platform before Changesets can publish it.
-    native-release:
-        name: Check native releases
-        runs-on: ubuntu-latest
-        outputs:
-            gitoxide: ${{ steps.gitoxide.outputs.publish }}
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v4
-            - name: Set up Vite+
-              uses: voidzero-dev/setup-vp@v1.21.1
-              with:
-                  cache: true
-            - name: Check @party-stack/gitoxide
-              id: gitoxide
-              run: vp run @party-stack/gitoxide#release-status "$GITHUB_OUTPUT"
-    native-build:
-        name: Build gitoxide bindings
-        needs: native-release
-        if: needs.native-release.outputs.gitoxide == 'true'
-        uses: ./.github/workflows/gitoxide-bindings.yml
+    # Builds the binaries of napi-rs packages that are about to be published.
+    native:
+        name: Native
+        uses: ./.github/workflows/native.yml
     publish:
         name: Publish
-        needs: [native-release, native-build]
+        needs: native
         # Also runs when no native build was needed.
         if: ${{ !cancelled() && !failure() }}
         runs-on: ubuntu-latest
@@ -55,16 +38,17 @@ jobs:
                   # Main is trusted: upload task results for later CI runs to replay.
                   VP_REMOTE_CACHE: read-write
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-            - name: Download gitoxide bindings
-              if: needs.native-release.outputs.gitoxide == 'true'
+            - name: Download native binaries
+              if: needs.native.outputs.release == 'true'
               uses: actions/download-artifact@v4
               with:
-                  pattern: gitoxide-*
-                  path: packages/gitoxide/artifacts
+                  pattern: native-*
+                  path: packages
                   merge-multiple: true
-            - name: Publish gitoxide platform packages
-              if: needs.native-release.outputs.gitoxide == 'true'
-              run: vp run @party-stack/gitoxide#publish-platforms
+            # Before Changesets publishes the packages that depend on them.
+            - name: Publish native platform packages
+              if: needs.native.outputs.release == 'true'
+              run: vp run -r publish-platforms
               env:
                   NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
             - name: Create publish PR
