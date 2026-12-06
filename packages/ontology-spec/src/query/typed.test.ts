@@ -283,18 +283,24 @@ describe("typed queries", () => {
             city: string | undefined;
         }>();
         expectTypeOf<QueryInputs<typeof site.first>>().toEqualTypeOf<{ city: string | undefined }>();
-        // Declared on the query: callbacks receive them after the rows, nested queries through
-        // the closure, and the query requires every one it declares.
-        const declared = from({ task: "Task" })
-            .inputs({ since: o.timestamp({}), limit: o.double({}) })
-            .where(({ task }, { since }) => gte(task.createdAt, since))
-            .select(({ task }, { since }) => ({
+        // Declared up front, as the document declares them: any query reads them, nested ones
+        // included, and every query from that `from` requires them all.
+        const withInputs = query<TrackerOntology>().inputs({ since: o.timestamp({}), limit: o.double({}) });
+        expectTypeOf(withInputs.inputs.since).toEqualTypeOf<
+            Expr<timestamp, never, { readonly since: timestamp }>
+        >();
+        const declared = withInputs
+            .from({ task: "Task" })
+            .where(({ task }) => gte(task.createdAt, withInputs.inputs.since))
+            .select(({ task }) => ({
                 id: task.id,
                 later: from({ other: "Task" }).aggregate(({ other }) => ({
-                    count: count({ where: gt(other.createdAt, since) }),
+                    count: count({ where: gt(other.createdAt, withInputs.inputs.since) }),
                 })),
             }));
         expectTypeOf<QueryInputs<typeof declared>>().toEqualTypeOf<{ since: timestamp; limit: number }>();
+        // @ts-expect-error The start without inputs has none to read.
+        void query<TrackerOntology>().inputs.since;
         expect(compileQuery(declared).document.inputs).toEqual([
             { name: "since", displayName: "since", type: o.timestamp({}) },
             { name: "limit", displayName: "limit", type: o.double({}) },

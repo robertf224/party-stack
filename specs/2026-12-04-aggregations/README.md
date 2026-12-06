@@ -95,10 +95,9 @@ are plain functions from the same module. `LiveOntology.query` takes one query, 
 rows, or a record of queries run together.
 
 ```ts
-const { from } = query<TrackerOntology>();
+const { from, inputs } = query<TrackerOntology>().inputs({ projectId: o.string({}) });
 const byStatus = from({ task: "Task" })
-    .inputs({ projectId: o.string({}) })
-    .where(({ task }, { projectId }) => eq(task.projectId, projectId))
+    .where(({ task }) => eq(task.projectId, inputs.projectId))
     .groupBy(({ task }) => ({ status: task.status }))
     .orderBy(() => count(), "desc")
     .select(({ group, task }) => ({ status: group.status, count: count(), points: sum(task.estimate) }));
@@ -117,12 +116,14 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   Use `first()` for a link that reaches one row: the builder has no runtime link definitions.
 - **Lists and structs.** `map({ label: task.labels }, ({ label }) => …)` names its element like
   `from` names a row. A plain object in `select` becomes a struct.
-- **Inputs.** A query declares them with `.inputs({ projectId: o.string({}) })`, and its later
-  callbacks receive them after the rows: `.where(({ issue }, { projectId }) => …)`. Nested
-  queries use them through the closure. `input(name, type)` makes one inline. Each expression's
-  type carries the inputs it reads, and the query's type adds the ones it declares, so
-  `QueryInputs<typeof q>` names them and `ontology.query` requires them, typed. The document
-  declares every one; two declarations of one name with different types fail.
+- **Inputs.** Declared up front, as the document declares them:
+  `query<Ontology>().inputs({ projectId: o.string({}) })` returns `from`, `context` and `inputs`,
+  references any query reads, nested and sibling queries included. Every query from that `from`
+  requires them all. `input(name, type)` makes one inline. Each expression's type carries the
+  inputs it reads, so `QueryInputs<typeof q>` names them and `ontology.query` requires them,
+  typed. Two declarations of one name with different types fail.
+- **Several roots.** A record of queries is one document with a root per key:
+  `ontology.query({ totals, projects })`. A single query runs as a document with one root.
 - **Context.** `const { from, context } = query<Ontology>()`: `context.userId` reads the context
   the server binds to the session, typed by the ontology's context. The caller doesn't supply it,
   so queries don't require it. It is constant within a query, so it fits any scope.
@@ -192,6 +193,8 @@ It refreshes when the issue list changes.
       for every value; passing a plain value bakes in a literal. `defineFragment` could later
       declare typed arguments, like `.inputs`, accepting either. The IR needs nothing new, since
       arguments are substituted into the parent's query.
+    - Not typed yet: `case` expressions, `selectCase` (selection groups included by condition),
+      `exists` and `lookup`. Use the IR builders for these.
     - The website's docs still show the IR builders, not typed queries.
 
 ## Next

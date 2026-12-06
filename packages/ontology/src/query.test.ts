@@ -179,9 +179,10 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                 ],
             });
             // A single query resolves to its rows; its inputs are declared by the document it runs as.
-            const byStatus = from({ task: "Task" })
-                .inputs({ status: o.string({}) })
-                .where(({ task }, { status }) => eq(task.status, status))
+            const withStatus = query<TasksOntology>().inputs({ status: o.string({}) });
+            const byStatus = withStatus
+                .from({ task: "Task" })
+                .where(({ task }) => eq(task.status, withStatus.inputs.status))
                 .orderBy(({ task }) => task.id)
                 .select(({ task }) => ({
                     id: task.id,

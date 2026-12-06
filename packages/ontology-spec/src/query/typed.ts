@@ -240,7 +240,7 @@ export const input = <const Name extends string, const Type extends ConstTypeDef
     ) as never;
 
 type InputValue<Type> = InferType<MutableDeep<Type>>;
-/** Declared inputs as references, which a query's callbacks receive after its rows. */
+/** Declared inputs as references, readable in any query built from their `from`. */
 type InputRefs<Types> = {
     readonly [K in keyof Types & string]: Expr<
         InputValue<Types[K]>,
@@ -250,7 +250,6 @@ type InputRefs<Types> = {
 };
 /** Declared inputs' values: a query requires them all, whether or not it reads them. */
 type DeclaredInputs<Types> = { readonly [K in keyof Types & string]: InputValue<Types[K]> };
-type NoInputs = Readonly<Record<never, never>>;
 
 /** The start of the bucket containing a timestamp or date; see the IR's `timeBucket`. */
 export const timeBucket = <T extends timestamp | date | Nullish, S extends ExprScope = never, I = never>(
@@ -452,7 +451,7 @@ export type QueryInputs<Q> = [InputUnion<Q>] extends [never]
     ? never
     : { -readonly [K in keyof Intersection<InputUnion<Q>>]: Intersection<InputUnion<Q>>[K] };
 
-type Callback<Result> = (refs: never, inputs: never) => Result;
+type Callback<Result> = (refs: never) => Result;
 interface State {
     readonly alias: string;
     readonly source: QuerySource;
@@ -489,20 +488,18 @@ const compile = (
         for (const [name, definition] of inputsOf(value)) mergeInput(inputs, name, definition);
         return value;
     };
-    const declared = Object.fromEntries(
-        Object.entries(state.inputs).map(([name, type]) => [name, use(input(name, type))])
-    ) as never;
+    for (const [name, type] of Object.entries(state.inputs)) use(input(name, type));
     const rows = { [alias]: refOf(local(alias)) } as never;
     const refs = (group ? { [alias]: refOf(local(alias)), [group]: refOf(local(group)) } : rows) as never;
-    const where = state.where.map((predicate) => irOf(use(predicate(rows, declared))));
+    const where = state.where.map((predicate) => irOf(use(predicate(rows))));
     const keys =
         state.groupBy &&
-        Object.entries(state.groupBy.keys(rows, declared)).map(([name, key]) => ({
+        Object.entries(state.groupBy.keys(rows)).map(([name, key]) => ({
             name,
             expression: irOf(use(key)),
         }));
     const orderBy = state.orderBy.map((order): QueryOrder => ({
-        expression: irOf(use(order.by(refs, declared))),
+        expression: irOf(use(order.by(refs))),
         ...(order.direction ? { direction: order.direction } : {}),
         ...(order.nulls ? { nulls: order.nulls } : {}),
     }));
@@ -510,11 +507,7 @@ const compile = (
         ...(state.limit !== undefined ? { limit: state.limit } : {}),
         ...(state.offset !== undefined ? { offset: state.offset } : {}),
     };
-    const select$ = selections(
-        select(refs, declared),
-        new Set([...scope, alias, ...(group ? [group] : [])]),
-        inputs
-    );
+    const select$ = selections(select(refs), new Set([...scope, alias, ...(group ? [group] : [])]), inputs);
     return {
         query: {
             from: { source: state.source, binding: alias },
@@ -579,45 +572,28 @@ type GroupRefs<
     readonly [K in G]: { readonly [Key in keyof Keys & string]: Ref<Keys[Key], "group"> };
 };
 
-/**
- * A query over one object type's rows, before its result is selected. `I` is the inputs it needs
- * and `D` the inputs it declares, which its callbacks receive after the rows.
- */
-export interface From<
-    O extends OntologyDefinition,
-    A extends string,
-    N extends string,
-    I = never,
-    D = NoInputs,
-> {
-    /**
-     * Declares inputs: values supplied when the query runs, which the query then requires. Later
-     * callbacks receive them after the rows:
-     * `.inputs({ projectId: o.string({}) }).where(({ issue }, { projectId }) => eq(issue.projectId, projectId))`.
-     */
-    inputs<const Types extends Record<string, ConstTypeDef>>(
-        types: Types
-    ): From<O, A, N, I | DeclaredInputs<Types>, D & InputRefs<Types>>;
+/** A query over one object type's rows, before its result is selected. `I` is the inputs it needs. */
+export interface From<O extends OntologyDefinition, A extends string, N extends string, I = never> {
     where<const P extends Expr<boolean | Nullish, "row", unknown>>(
-        predicate: (refs: RowRefs<O, A, N>, inputs: D) => P
-    ): From<O, A, N, I | InputsOf<P>, D>;
+        predicate: (refs: RowRefs<O, A, N>) => P
+    ): From<O, A, N, I | InputsOf<P>>;
     orderBy<const B extends Expr<unknown, "row", unknown>>(
-        by: (refs: RowRefs<O, A, N>, inputs: D) => B,
+        by: (refs: RowRefs<O, A, N>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): From<O, A, N, I | InputsOf<B>, D>;
-    limit(limit: number): From<O, A, N, I, D>;
-    offset(offset: number): From<O, A, N, I, D>;
+    ): From<O, A, N, I | InputsOf<B>>;
+    limit(limit: number): From<O, A, N, I>;
+    offset(offset: number): From<O, A, N, I>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
-        select: (refs: RowRefs<O, A, N>, inputs: D) => Sel
+        select: (refs: RowRefs<O, A, N>) => Sel
     ): Selected<ResultOf<Sel>, "many", false, I | SelectionInputs<Sel>>;
     /** Groups of rows that share these keys. `select` and `orderBy` read them as `group`, or as `as`. */
     groupBy<
         const Keys extends Record<string, Expr<unknown, "row", unknown>>,
         const G extends string = "group",
     >(
-        keys: (refs: RowRefs<O, A, N>, inputs: D) => Keys,
+        keys: (refs: RowRefs<O, A, N>) => Keys,
         options?: { readonly as?: G }
     ): Grouped<
         O,
@@ -626,12 +602,11 @@ export interface From<
         { [K in keyof Keys]: Keys[K] extends Expr<infer T, "row", unknown> ? T : never },
         G,
         false,
-        I | InputsOf<Keys[keyof Keys]>,
-        D
+        I | InputsOf<Keys[keyof Keys]>
     >;
     /** Aggregates over every matching row: one row, even when none match. */
     aggregate<const Sel extends Selection<"group">>(
-        select: (refs: RowRefs<O, A, N>, inputs: D) => Sel
+        select: (refs: RowRefs<O, A, N>) => Sel
     ): Selected<ResultOf<Sel>, "exactlyOne", false, I | SelectionInputs<Sel>>;
 }
 
@@ -644,20 +619,19 @@ export interface Grouped<
     G extends string,
     Approximate extends boolean,
     I = never,
-    D = NoInputs,
 > {
     orderBy<const B extends Expr<unknown, "group", unknown>>(
-        by: (refs: GroupRefs<O, A, N, G, Keys>, inputs: D) => B,
+        by: (refs: GroupRefs<O, A, N, G, Keys>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): Grouped<O, A, N, Keys, G, Approximate, I | InputsOf<B>, D>;
-    limit(limit: number): Grouped<O, A, N, Keys, G, Approximate, I, D>;
-    offset(offset: number): Grouped<O, A, N, Keys, G, Approximate, I, D>;
+    ): Grouped<O, A, N, Keys, G, Approximate, I | InputsOf<B>>;
+    limit(limit: number): Grouped<O, A, N, Keys, G, Approximate, I>;
+    offset(offset: number): Grouped<O, A, N, Keys, G, Approximate, I>;
     /** Allow estimates and dropped groups; the result says whether either happened. */
-    approximate(): Grouped<O, A, N, Keys, G, true, I, D>;
+    approximate(): Grouped<O, A, N, Keys, G, true, I>;
     /** One row per group. */
     select<const Sel extends Selection<"group">>(
-        select: (refs: GroupRefs<O, A, N, G, Keys>, inputs: D) => Sel
+        select: (refs: GroupRefs<O, A, N, G, Keys>) => Sel
     ): Selected<ResultOf<Sel>, "many", Approximate, I | SelectionInputs<Sel>>;
 }
 
@@ -705,9 +679,6 @@ class Builder {
     }
     approximate() {
         return this.with({ approximate: true });
-    }
-    inputs(types: State["inputs"]) {
-        return this.with({ inputs: { ...this.state.inputs, ...types } });
     }
     select(selection: Callback<Selection<ExprScope>>) {
         return new Builder(this.state, selection, "many");
@@ -780,8 +751,8 @@ export type ContextRefs<O extends OntologyDefinition> = {
     >;
 };
 
-/** Starts queries over one ontology's object types. */
-export interface QueryStart<O extends OntologyDefinition> {
+/** Starts queries over one ontology's object types. Queries from its `from` require `I`. */
+export interface QueryStart<O extends OntologyDefinition, I = never> {
     /**
      * The context the server binds to the session, such as the signed-in user:
      * `where(({ issue }) => eq(issue.assignee, context.userId))`. Unlike an input, the caller
@@ -796,7 +767,33 @@ export interface QueryStart<O extends OntologyDefinition> {
         const Sources extends Record<string, (keyof O["objectTypes"] & string) | Related<string>>,
     >(
         sources: Sources
-    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>>;
+    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I>;
+}
+
+/** Queries whose inputs are declared up front, as the document declares them. */
+export interface QueryStartWithInputs<O extends OntologyDefinition, Types> extends QueryStart<
+    O,
+    DeclaredInputs<Types>
+> {
+    /** The declared inputs, to read anywhere in a query: `eq(issue.projectId, inputs.projectId)`. */
+    readonly inputs: InputRefs<Types>;
+}
+
+/** The start of typed queries: without inputs, or with `inputs` declared for every query from it. */
+export interface Queries<O extends OntologyDefinition> extends QueryStart<O> {
+    /**
+     * Declares inputs: values supplied when a query runs. Every query from the returned `from`
+     * requires them all, whether or not it reads them, and its document lists them:
+     *
+     * ```ts
+     * const { from, inputs } = query<TrackerOntology>().inputs({ projectId: o.string({}) });
+     * const tasks = from({ task: "Task" })
+     *     .where(({ task }) => eq(task.projectId, inputs.projectId))
+     *     .select(({ task }) => ({ id: task.id }));
+     * await ontology.query(tasks, { inputs: { projectId } });
+     * ```
+     */
+    inputs<const Types extends Record<string, ConstTypeDef>>(types: Types): QueryStartWithInputs<O, Types>;
 }
 
 /**
@@ -813,21 +810,32 @@ export interface QueryStart<O extends OntologyDefinition> {
  * // rows: { status: string | undefined; count: number }[]
  * ```
  */
-export function query<O extends OntologyDefinition>(): QueryStart<O> {
-    return {
-        context: new Proxy({} as ContextRefs<O>, {
-            get: (_, key) =>
-                typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
-        }),
-        from: (sources) => {
+export function query<O extends OntologyDefinition>(): Queries<O> {
+    const context = new Proxy({} as ContextRefs<O>, {
+        get: (_, key) =>
+            typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
+    });
+    const from =
+        (inputs: State["inputs"]): QueryStart<O, unknown>["from"] =>
+        (sources) => {
             const [alias, source] = single(sources as Record<string, string | Related<string>>, "from");
             return new Builder({
                 alias,
                 source: typeof source === "string" ? { objectType: source } : { related: source.related },
                 where: [],
                 orderBy: [],
-                inputs: {},
+                inputs,
             }) as never;
-        },
+        };
+    return {
+        context,
+        from: from({}) as never,
+        inputs: (types) => ({
+            context,
+            from: from(types) as never,
+            inputs: Object.fromEntries(
+                Object.entries(types).map(([name, type]) => [name, input(name, type)])
+            ) as never,
+        }),
     };
 }
