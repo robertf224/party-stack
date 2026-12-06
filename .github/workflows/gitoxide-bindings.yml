@@ -6,6 +6,9 @@ on:
             - main
         paths:
             - packages/gitoxide/**
+            - Cargo.toml
+            - Cargo.lock
+            - rust-toolchain.toml
             - .github/workflows/gitoxide-bindings.yml
     # The Publish workflow calls this before publishing @party-stack/gitoxide.
     workflow_call:

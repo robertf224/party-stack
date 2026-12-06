@@ -14,10 +14,11 @@
             "@/*": ["${configDir}/src/*"]
         }
     },
+    // The base include plus scripts (run with vpx, never built) and Vite's config. Apps emit nothing,
+    // so scripts can share their program; TypeScript replaces include instead of extending it.
     "include": [
         "${configDir}/src/**/*.ts",
         "${configDir}/src/**/*.tsx",
-        // App scripts, run with vpx. Type-checked here; builds start from src.
         "${configDir}/scripts/**/*.ts",
         "${configDir}/vite.config.ts"
     ]

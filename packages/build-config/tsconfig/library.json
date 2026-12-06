@@ -3,7 +3,7 @@
     "compilerOptions": {
         "types": ["node"],
         "outDir": "${configDir}/lib",
-        "rootDir": "${configDir}",
+        "rootDir": "${configDir}/src",
         "declaration": true,
         "declarationMap": true,
         "sourceMap": true,
@@ -18,9 +18,5 @@
         "moduleResolution": "NodeNext",
         "skipLibCheck": true
     },
-    "include": [
-        "${configDir}/src/**/*.ts",
-        // Package scripts, run with vpx. Type-checked here; pack only bundles src.
-        "${configDir}/scripts/**/*.ts"
-    ]
+    "include": ["${configDir}/src/**/*.ts", "${configDir}/src/**/*.tsx"]
 }

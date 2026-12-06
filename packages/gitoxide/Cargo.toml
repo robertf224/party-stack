@@ -1,24 +1,22 @@
 [package]
 name = "party-stack-gitoxide"
 version = "0.0.0"
-edition = "2024"
 publish = false
-license = "MIT"
+edition.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 # Only revision parsing and history walks for now: no network, worktree, or index support.
-gix = { version = "0.91", default-features = false, features = ["revision", "sha1", "max-performance"] }
-napi = { version = "3", default-features = false, features = ["napi6", "async"] }
-napi-derive = "3"
-tokio = { version = "1", default-features = false, features = ["rt"] }
+gix = { workspace = true, features = ["revision", "sha1", "max-performance"] }
+napi = { workspace = true, features = ["napi6", "async"] }
+napi-derive.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [build-dependencies]
-napi-build = "2"
-
-[profile.release]
-lto = true
-codegen-units = 1
-strip = "symbols"
+napi-build.workspace = true

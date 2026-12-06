@@ -1,19 +1,28 @@
 import { defineConfig } from "vite-plus";
 
-// Rust sources only: Cargo's own target directory and registry must not become task inputs.
-const rustInputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "src/**"];
+const workspace = (pattern: string) => ({ pattern, base: "workspace" as const });
 
 export default defineConfig({
     run: {
         tasks: {
-            check: {
-                command: "vp check && cargo fmt --check && cargo clippy --locked -- -D warnings",
-                cache: { input: [...rustInputs, "*.{json,ts}"], output: [] },
-            },
+            // The root check-rust task formats and lints every crate.
+            check: { command: "vp check" },
             build: {
-                // Builds the binding for this machine only. The Publish workflow builds every target.
+                // Builds the binding for this machine only. The gitoxide bindings workflow builds every target.
                 command: "napi build --platform --release --esm --no-const-enum --output-dir lib -- --locked",
-                cache: { input: [...rustInputs, "package.json"], output: ["lib/**"] },
+                // Rust sources only: Cargo's target directory and registry must not become task inputs.
+                cache: {
+                    input: [
+                        "Cargo.toml",
+                        "build.rs",
+                        "src/**",
+                        "package.json",
+                        workspace("Cargo.toml"),
+                        workspace("Cargo.lock"),
+                        workspace("rust-toolchain.toml"),
+                    ],
+                    output: ["lib/**"],
+                },
                 dependsOn: ["check"],
             },
         },

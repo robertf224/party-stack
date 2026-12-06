@@ -14,6 +14,7 @@
         "./tsconfig.json": "./tsconfig/library.json",
         "./react/tsconfig.json": "./tsconfig/react.json",
         "./app/tsconfig.json": "./tsconfig/app.json",
+        "./scripts/tsconfig.json": "./tsconfig/scripts.json",
         "./effect": {
             "types": "./lib/effect.d.ts",
             "default": "./lib/effect.js"
