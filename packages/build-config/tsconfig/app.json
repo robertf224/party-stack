@@ -3,6 +3,8 @@
     "compilerOptions": {
         "rootDir": "${configDir}",
         "noEmit": true,
+        // App scripts run with vpx and may import each other by their .ts paths.
+        "allowImportingTsExtensions": true,
         // Apps emit no declarations. Without this, TypeScript 7.1 checks app exports, such as a
         // generated ontology or a query fragment, as if they were published declarations.
         "declaration": false,

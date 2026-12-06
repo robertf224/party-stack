@@ -23,9 +23,15 @@ Prebuilt binaries ship as optional dependencies for macOS (arm64, x64), Linux gl
 ## Development
 
 Building needs [rustup](https://rustup.rs). The repository's `rust-toolchain.toml` pins the Rust
-version, and rustup installs it on the first build. `vp run @party-stack/gitoxide#build` builds the
-binding for this machine into `lib/`. The root `check-rust` task formats and lints the crate.
+version, and rustup installs it on the first build.
 
-The `gitoxide bindings` workflow builds every platform on pull requests that change this package.
-The Publish workflow runs it again before publishing a new version, then publishes the
-platform packages ahead of this one.
+- `build` builds the binding for this machine into `lib/`.
+- `check` runs `vp check`, `cargo fmt` and `cargo clippy` for this crate.
+- `build-target <target>` builds one release target into `artifacts/`, and loads it when the target
+  is this machine's.
+- `release-status` reports whether the Publish workflow will publish the current version.
+- `publish-platforms [--dry-run]` publishes one npm package per platform from `artifacts/`.
+
+The `gitoxide bindings` workflow runs `build-target` on every platform for pull requests that change
+this package. The Publish workflow runs it before publishing a new version, then
+`publish-platforms`, then Changesets publishes this package.

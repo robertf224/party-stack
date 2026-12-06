@@ -18,53 +18,21 @@ jobs:
         strategy:
             matrix:
                 include:
-                    - host: macos-latest
-                      target: aarch64-apple-darwin
-                      smoke: true
-                    - host: macos-latest
-                      target: x86_64-apple-darwin
-                    # napi-rs's cross toolchain links against glibc 2.17, so the binaries also load
-                    # on older distributions than the runner.
-                    - host: ubuntu-latest
-                      target: x86_64-unknown-linux-gnu
-                      flags: --use-napi-cross
-                      smoke: true
-                    - host: ubuntu-latest
-                      target: aarch64-unknown-linux-gnu
-                      flags: --use-napi-cross
-                    - host: windows-latest
-                      target: x86_64-pc-windows-msvc
-                      smoke: true
+                    - { host: macos-latest, target: aarch64-apple-darwin }
+                    - { host: macos-latest, target: x86_64-apple-darwin }
+                    - { host: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+                    - { host: ubuntu-latest, target: aarch64-unknown-linux-gnu }
+                    - { host: windows-latest, target: x86_64-pc-windows-msvc }
         runs-on: ${{ matrix.host }}
-        defaults:
-            run:
-                shell: bash
-                working-directory: packages/gitoxide
         steps:
             - name: Checkout
               uses: actions/checkout@v4
-            - name: Set up Node
-              uses: actions/setup-node@v4
+            - name: Set up Vite+
+              uses: voidzero-dev/setup-vp@v1.21.1
               with:
-                  node-version: 24
-            - name: Add Rust target
-              run: rustup target add ${{ matrix.target }}
+                  cache: true
             - name: Build
-              run: |
-                  cli=$(node -p "require('./package.json').devDependencies['@napi-rs/cli'].replace(/^\^/, '')")
-                  npx --yes --package "@napi-rs/cli@$cli" napi build --platform --release --target ${{ matrix.target }} \
-                      ${{ matrix.flags }} --output-dir artifacts --no-js -- --locked
-            - name: Load the binding and open this checkout
-              if: matrix.smoke
-              run: |
-                  node -e '
-                      const { globSync } = require("node:fs");
-                      const binding = require(require("node:path").resolve(globSync("artifacts/*.node")[0]));
-                      binding.discover(".").then((repo) => {
-                          if (repo._tag === "GitFailure") throw new Error(repo.message);
-                          console.log("Opened", repo.gitDir);
-                      });
-                  '
+              run: vp run @party-stack/gitoxide#build-target ${{ matrix.target }}
             - name: Upload binding
               uses: actions/upload-artifact@v4
               with:

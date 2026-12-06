@@ -6,6 +6,8 @@
     "compilerOptions": {
         "rootDir": "${configDir}/..",
         "noEmit": true,
+        // vpx runs TypeScript directly, so scripts import each other by their .ts paths.
+        "allowImportingTsExtensions": true,
         "declaration": false,
         "declarationMap": false
     },

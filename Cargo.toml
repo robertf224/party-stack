@@ -1,5 +1,5 @@
-# Rust crates in this repository. A napi-rs crate lives inside the npm package it builds, like
-# packages/gitoxide; Rust-only crates belong under crates/.
+# Every Rust crate is also a workspace package under packages/, with a package.json and Vite+
+# tasks that run cargo for it. List it here too, so crates share one lockfile and target directory.
 [workspace]
 resolver = "3"
 members = ["packages/gitoxide"]

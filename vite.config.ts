@@ -24,23 +24,9 @@ export default defineConfig({
                     ],
                 },
             },
-            // Formats and lints every crate in the Cargo workspace.
-            "check-rust": {
-                command: "cargo fmt --all --check && cargo clippy --workspace --locked -- -D warnings",
-                cache: {
-                    input: [
-                        "Cargo.toml",
-                        "Cargo.lock",
-                        "rust-toolchain.toml",
-                        "{packages,crates}/*/{Cargo.toml,build.rs}",
-                        "{packages,crates}/*/src/**/*.rs",
-                    ],
-                    output: [],
-                },
-            },
             // Package check tasks already run formatting through vp check.
             "check-format": { command: "vp fmt --check . '!{packages,apps,old}/**'" },
-            ci: { command: [], dependsOn: ["test", "check-versions", "check-format", "check-rust"] },
+            ci: { command: [], dependsOn: ["test", "check-versions", "check-format"] },
             // Runs on pushes to main: deploy only after the whole CI graph passes.
             deploy: { command: "vp run @party-stack/website#deploy", dependsOn: ["ci"], cache: false },
         },
