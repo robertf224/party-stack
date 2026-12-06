@@ -1296,7 +1296,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "party-stack-gix"
+name = "party-stack-gitoxide"
 version = "0.0.0"
 dependencies = [
  "gix",

@@ -9,7 +9,7 @@ import {
 } from "./Git.js";
 import { GitError, type GitErrorReason, Unsupported } from "./GitError.js";
 import * as Reasons from "./GitError.js";
-import type * as Gix from "@party-stack/gix";
+import type * as Gitoxide from "@party-stack/gitoxide";
 
 export interface Options {
     /** A directory inside the repository. Defaults to the current working directory. */
@@ -21,7 +21,7 @@ export interface Options {
     readonly discover?: boolean;
 }
 
-const reasons: Record<Gix.GitErrorClass, new (props: { message: string }) => GitErrorReason> = {
+const reasons: Record<Gitoxide.GitErrorClass, new (props: { message: string }) => GitErrorReason> = {
     NotFound: Reasons.NotFound,
     Conflict: Reasons.Conflict,
     Validation: Reasons.Validation,
@@ -35,13 +35,16 @@ const reasons: Record<Gix.GitErrorClass, new (props: { message: string }) => Git
     Unknown: Reasons.Unknown,
 };
 
-const isFailure = (value: unknown): value is Gix.GitFailure => Predicate.isTagged(value, "GitFailure");
+const isFailure = (value: unknown): value is Gitoxide.GitFailure => Predicate.isTagged(value, "GitFailure");
 
 /**
  * Run a binding call. The binding resolves git failures as values so their class survives;
  * a rejection is a bug in the binding and stays a defect.
  */
-const call = <A>(operation: string, run: () => Promise<A | Gix.GitFailure>): Effect.Effect<A, GitError> =>
+const call = <A>(
+    operation: string,
+    run: () => Promise<A | Gitoxide.GitFailure>
+): Effect.Effect<A, GitError> =>
     Effect.flatMap(Effect.promise(run), (result) =>
         isFailure(result)
             ? Effect.fail(
@@ -53,7 +56,7 @@ const call = <A>(operation: string, run: () => Promise<A | Gix.GitFailure>): Eff
 const toArray = (revisions: string | ReadonlyArray<string> | undefined): Array<string> | undefined =>
     revisions === undefined ? undefined : typeof revisions === "string" ? [revisions] : [...revisions];
 
-const toLogOptions = (options: LogOptions): Gix.LogOptions => ({
+const toLogOptions = (options: LogOptions): Gitoxide.LogOptions => ({
     from: toArray(options.from) ?? [],
     hide: toArray(options.hide),
     firstParent: options.firstParent,
@@ -63,7 +66,7 @@ const toLogOptions = (options: LogOptions): Gix.LogOptions => ({
 
 const fromSeconds = (seconds: number) => DateTime.makeUnsafe(seconds * 1000);
 
-const toCommit = (commit: Gix.Commit): Commit => ({
+const toCommit = (commit: Gitoxide.Commit): Commit => ({
     id: commit.id,
     parents: commit.parents,
     authorTime: fromSeconds(commit.authorTime),
@@ -73,20 +76,20 @@ const toCommit = (commit: Gix.Commit): Commit => ({
 
 /** Open a repository with gitoxide. */
 export const make = Effect.fnUntraced(function* (options: Options = {}) {
-    const gix = yield* Effect.tryPromise({
-        try: () => import("@party-stack/gix"),
+    const binding = yield* Effect.tryPromise({
+        try: () => import("@party-stack/gitoxide"),
         catch: () =>
             new GitError({
                 operation: "load",
                 reason: new Unsupported({
                     message:
-                        "The gitoxide binding could not be loaded. Check that @party-stack/gix ships a binary for this platform.",
+                        "The gitoxide binding could not be loaded. Check that @party-stack/gitoxide ships a binary for this platform.",
                 }),
             }),
     });
     const directory = options.directory ?? process.cwd();
     const repo = yield* call("open", () =>
-        options.discover === false ? gix.open(directory) : gix.discover(directory)
+        options.discover === false ? binding.open(directory) : binding.discover(directory)
     );
 
     const git: GitService = {

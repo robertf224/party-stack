@@ -1,17 +1,17 @@
-name: gix bindings
+name: gitoxide bindings
 on:
     # Build every platform when the binding changes, so publishing never meets a new failure.
     pull_request:
         branches:
             - main
         paths:
-            - packages/gix/**
-            - .github/workflows/gix-bindings.yml
-    # The Publish workflow calls this before publishing @party-stack/gix.
+            - packages/gitoxide/**
+            - .github/workflows/gitoxide-bindings.yml
+    # The Publish workflow calls this before publishing @party-stack/gitoxide.
     workflow_call:
 jobs:
     build:
-        name: Build gix (${{ matrix.target }})
+        name: Build gitoxide (${{ matrix.target }})
         strategy:
             matrix:
                 include:
@@ -36,7 +36,7 @@ jobs:
         defaults:
             run:
                 shell: bash
-                working-directory: packages/gix
+                working-directory: packages/gitoxide
         steps:
             - name: Checkout
               uses: actions/checkout@v4
@@ -49,7 +49,7 @@ jobs:
             - name: Build
               run: |
                   cli=$(node -p "require('./package.json').devDependencies['@napi-rs/cli'].replace(/^\^/, '')")
-                  npx --yes "@napi-rs/cli@$cli" build --platform --release --target ${{ matrix.target }} \
+                  npx --yes --package "@napi-rs/cli@$cli" napi build --platform --release --target ${{ matrix.target }} \
                       ${{ matrix.flags }} --output-dir artifacts --no-js -- --locked
             - name: Load the binding and open this checkout
               if: matrix.smoke
@@ -65,6 +65,6 @@ jobs:
             - name: Upload binding
               uses: actions/upload-artifact@v4
               with:
-                  name: gix-${{ matrix.target }}
-                  path: packages/gix/artifacts/*.node
+                  name: gitoxide-${{ matrix.target }}
+                  path: packages/gitoxide/artifacts/*.node
                   if-no-files-found: error

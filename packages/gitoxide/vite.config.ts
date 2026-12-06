@@ -1,7 +1,7 @@
 import { defineConfig } from "vite-plus";
 
 // Rust sources only: Cargo's own target directory and registry must not become task inputs.
-const rustInputs = ["Cargo.toml", "Cargo.lock", "build.rs", "src/**"];
+const rustInputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "src/**"];
 
 export default defineConfig({
     run: {

@@ -14,5 +14,11 @@
             "@/*": ["${configDir}/src/*"]
         }
     },
-    "include": ["${configDir}/src/**/*.ts", "${configDir}/src/**/*.tsx", "${configDir}/vite.config.ts"]
+    "include": [
+        "${configDir}/src/**/*.ts",
+        "${configDir}/src/**/*.tsx",
+        // App scripts, run with vpx. Type-checked here; builds start from src.
+        "${configDir}/scripts/**/*.ts",
+        "${configDir}/vite.config.ts"
+    ]
 }

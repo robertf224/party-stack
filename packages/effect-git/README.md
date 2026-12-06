@@ -1,7 +1,7 @@
 # Effect git
 
 `@party-stack/effect-git` reads git history through an Effect service, `Git`. Its local
-layer reads repositories on disk with gitoxide, through `@party-stack/gix`.
+layer reads repositories on disk with gitoxide, through `@party-stack/gitoxide`.
 
 ```ts
 import { Git, LocalGit } from "@party-stack/effect-git";

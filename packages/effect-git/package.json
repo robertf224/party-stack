@@ -23,7 +23,7 @@
         }
     },
     "dependencies": {
-        "@party-stack/gix": "workspace:^"
+        "@party-stack/gitoxide": "workspace:^"
     },
     "devDependencies": {
         "@effect/vitest": "^4.0.5",

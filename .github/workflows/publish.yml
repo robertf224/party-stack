@@ -6,28 +6,28 @@ on:
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 jobs:
     # Changesets publishes a package when its version is not on npm yet and no changesets are
-    # pending. @party-stack/gix then needs a native binding per platform, built before publishing.
+    # pending. @party-stack/gitoxide then needs a native binding per platform, built before publishing.
     native-release:
         name: Check native releases
         runs-on: ubuntu-latest
         outputs:
-            gix: ${{ steps.gix.outputs.publish }}
+            gitoxide: ${{ steps.gitoxide.outputs.publish }}
         steps:
             - name: Checkout
               uses: actions/checkout@v4
-            - name: Check @party-stack/gix
-              id: gix
+            - name: Check @party-stack/gitoxide
+              id: gitoxide
               run: |
-                  version=$(node -p "require('./packages/gix/package.json').version")
+                  version=$(node -p "require('./packages/gitoxide/package.json').version")
                   pending=$(find .changeset -name '*.md' ! -name README.md | wc -l)
-                  if [ "$pending" -eq 0 ] && ! npm view "@party-stack/gix@$version" version > /dev/null 2>&1; then
+                  if [ "$pending" -eq 0 ] && ! npm view "@party-stack/gitoxide@$version" version > /dev/null 2>&1; then
                       echo "publish=true" >> "$GITHUB_OUTPUT"
                   fi
     native-build:
-        name: Build gix bindings
+        name: Build gitoxide bindings
         needs: native-release
-        if: needs.native-release.outputs.gix == 'true'
-        uses: ./.github/workflows/gix-bindings.yml
+        if: needs.native-release.outputs.gitoxide == 'true'
+        uses: ./.github/workflows/gitoxide-bindings.yml
     publish:
         name: Publish
         needs: [native-release, native-build]
@@ -57,18 +57,18 @@ jobs:
                   # Main is trusted: upload task results for later CI runs to replay.
                   VP_REMOTE_CACHE: read-write
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-            - name: Download gix bindings
-              if: needs.native-release.outputs.gix == 'true'
+            - name: Download gitoxide bindings
+              if: needs.native-release.outputs.gitoxide == 'true'
               uses: actions/download-artifact@v4
               with:
-                  pattern: gix-*
-                  path: packages/gix/artifacts
+                  pattern: gitoxide-*
+                  path: packages/gitoxide/artifacts
                   merge-multiple: true
-            # Publish each platform package before Changesets publishes @party-stack/gix, which
+            # Publish each platform package before Changesets publishes @party-stack/gitoxide, which
             # depends on them. Versions already on npm are skipped, so a failed run can be retried.
-            - name: Publish gix platform packages
-              if: needs.native-release.outputs.gix == 'true'
-              working-directory: packages/gix
+            - name: Publish gitoxide platform packages
+              if: needs.native-release.outputs.gitoxide == 'true'
+              working-directory: packages/gitoxide
               run: |
                   pnpm exec napi create-npm-dirs
                   pnpm exec napi artifacts --output-dir artifacts

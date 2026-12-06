@@ -1,6 +1,6 @@
-# gix
+# gitoxide
 
-`@party-stack/gix` is a Node binding over [gitoxide](https://github.com/GitoxideLabs/gitoxide),
+`@party-stack/gitoxide` is a Node binding over [gitoxide](https://github.com/GitoxideLabs/gitoxide),
 built with [napi-rs](https://napi.rs). It exists for `@party-stack/effect-git`'s local layer;
 use that package instead of this one.
 
@@ -13,6 +13,8 @@ The binding covers what reading history needs: discovering a repository, resolvi
 revisions, HEAD, commits, first-parent and filtered logs, merge bases, references, and files
 at a revision. It has no network, index, or work tree support yet.
 
+The package and its Rust crate are named after gitoxide. Its own crate is `gix`.
+
 ## Platforms
 
 Prebuilt binaries ship as optional dependencies for macOS (arm64, x64), Linux glibc 2.17+
@@ -20,10 +22,11 @@ Prebuilt binaries ship as optional dependencies for macOS (arm64, x64), Linux gl
 
 ## Development
 
-Building needs a Rust toolchain from [rustup](https://rustup.rs). `vp run @party-stack/gix#build`
+Building needs [rustup](https://rustup.rs). `rust-toolchain.toml` pins the Rust version, and rustup
+installs it on the first build. `vp run @party-stack/gitoxide#build`
 builds the binding for this machine into `lib/`. Its check task runs `cargo fmt` and
 `cargo clippy`.
 
-The `gix bindings` workflow builds every platform on pull requests that change this package.
+The `gitoxide bindings` workflow builds every platform on pull requests that change this package.
 The Publish workflow runs it again before publishing a new version, then publishes the
 platform packages ahead of this one.

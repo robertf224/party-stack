@@ -43,7 +43,7 @@ party-stack is open source. Everything committed or posted here is public: code,
 - Package `check` tasks wait for upstream builds. Package `build` tasks wait for their checks and upstream builds; tests wait for the package build.
 - Library builds use `vp pack` with unbundled ESM and declarations in `lib`; app builds use `vp build`.
 - Use `pnpm exec vp` instead of `vp` when the global CLI is unavailable.
-- `packages/gix` is a Rust crate (napi-rs over gitoxide). Building it needs a stable Rust toolchain from rustup with `rustfmt` and `clippy`; GitHub runners have one. Its `build` task caches only `lib/`, never Cargo's `target/`. The `gix bindings` workflow builds every platform for pull requests that change it and before publishing.
+- `packages/gitoxide` is a Rust crate (napi-rs over gitoxide). Building it needs [rustup](https://rustup.rs): `rust-toolchain.toml` pins the toolchain, and rustup installs it on the first build. GitHub runners have rustup. Its `build` task caches only `lib/`, never Cargo's `target/`. The `gitoxide bindings` workflow builds every platform for pull requests that change it and before publishing.
 
 - Icon Lab embedding generation is manual. Do not run `icons:embed` or `icons:prepare` during routine checks, builds, tests, or dev startup. Users prepare its data explicitly before using the app.
 

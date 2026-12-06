@@ -5,5 +5,5 @@
         "moduleResolution": "bundler",
         "jsx": "react-jsx"
     },
-    "include": ["${configDir}/src/**/*.ts", "${configDir}/src/**/*.tsx"]
+    "include": ["${configDir}/src/**/*.ts", "${configDir}/src/**/*.tsx", "${configDir}/scripts/**/*.ts"]
 }

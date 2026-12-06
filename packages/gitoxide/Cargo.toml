@@ -1,5 +1,5 @@
 [package]
-name = "party-stack-gix"
+name = "party-stack-gitoxide"
 version = "0.0.0"
 edition = "2024"
 publish = false

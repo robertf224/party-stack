@@ -1,12 +1,12 @@
 {
-    "name": "@party-stack/gix",
+    "name": "@party-stack/gitoxide",
     "version": "0.1.0",
     "description": "Node bindings over gitoxide, for @party-stack/effect-git.",
     "license": "MIT",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
-        "directory": "packages/gix"
+        "directory": "packages/gitoxide"
     },
     "files": [
         "lib/index.js",
@@ -27,7 +27,7 @@
         "vite-plus": "catalog:"
     },
     "napi": {
-        "binaryName": "gix",
+        "binaryName": "gitoxide",
         "targets": [
             "aarch64-apple-darwin",
             "x86_64-apple-darwin",
