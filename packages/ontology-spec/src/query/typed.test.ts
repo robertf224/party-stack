@@ -8,7 +8,6 @@ import {
     eq,
     gt,
     gte,
-    input,
     isTypedQuery,
     map,
     max,
@@ -261,64 +260,54 @@ describe("typed queries", () => {
         expectTypeOf<QueryResult<typeof tags>>().toEqualTypeOf<{ tags: string[] | undefined }[]>();
     });
 
-    it("declare the inputs they use in their document", () => {
-        const status = input("status", o.string({}));
-        expectTypeOf(status).toEqualTypeOf<Expr<string, never, { readonly status: string }>>();
-        const open = from({ task: "Task" })
-            .where(({ task }) => eq(task.status, status))
+    it("declare their inputs up front, in their document", () => {
+        const tasks = query<TrackerOntology>().inputs({ status: o.string({}), minimum: o.double({}) });
+        expectTypeOf(tasks.inputs.status).toEqualTypeOf<Expr<string, never, { readonly status: string }>>();
+        const open = tasks
+            .from({ task: "Task" })
+            .where(({ task }) => eq(task.status, tasks.inputs.status))
             .select(({ task }) => ({
                 id: task.id,
+                // A nested query reads them through the closure.
                 big: from({ other: "Task" }).aggregate(({ other }) => ({
-                    count: count({ where: gt(other.estimate, input("minimum", o.double({}))) }),
+                    count: count({ where: gt(other.estimate, tasks.inputs.minimum) }),
                 })),
             }));
-        const site = from({ project: "Project" }).select(({ project }) => ({
-            near: eq(project.site.city, input("city", o.optional({ type: o.string({}) }))),
+        const sites = query<TrackerOntology>().inputs({ city: o.optional({ type: o.string({}) }) });
+        const site = sites.from({ project: "Project" }).select(({ project }) => ({
+            near: eq(project.site.city, sites.inputs.city),
         }));
-        // Inputs are tracked through filters, aggregates, nested queries and selections.
         expectTypeOf<QueryInputs<typeof open>>().toEqualTypeOf<{ status: string; minimum: number }>();
+        // A record of queries requires every query's inputs.
         expectTypeOf<QueryInputs<{ open: typeof open; site: typeof site }>>().toEqualTypeOf<{
             status: string;
             minimum: number;
             city: string | undefined;
         }>();
-        expectTypeOf<QueryInputs<typeof site.first>>().toEqualTypeOf<{ city: string | undefined }>();
-        // Declared up front, as the document declares them: any query reads them, nested ones
-        // included, and every query from that `from` requires them all.
-        const withInputs = query<TrackerOntology>().inputs({ since: o.timestamp({}), limit: o.double({}) });
-        expectTypeOf(withInputs.inputs.since).toEqualTypeOf<
-            Expr<timestamp, never, { readonly since: timestamp }>
-        >();
-        const declared = withInputs
-            .from({ task: "Task" })
-            .where(({ task }) => gte(task.createdAt, withInputs.inputs.since))
-            .select(({ task }) => ({
-                id: task.id,
-                later: from({ other: "Task" }).aggregate(({ other }) => ({
-                    count: count({ where: gt(other.createdAt, withInputs.inputs.since) }),
-                })),
-            }));
-        expectTypeOf<QueryInputs<typeof declared>>().toEqualTypeOf<{ since: timestamp; limit: number }>();
+        // A query requires every input its start declares, whether or not it reads them, and the
+        // inputs of the queries it nests.
+        const unread = tasks.from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
+        expectTypeOf<QueryInputs<typeof unread>>().toEqualTypeOf<{ status: string; minimum: number }>();
+        const outer = from({ owner: "Project" }).select(() => ({ sites: site }));
+        expectTypeOf<QueryInputs<typeof outer>>().toEqualTypeOf<{ city: string | undefined }>();
         // @ts-expect-error The start without inputs has none to read.
-        void query<TrackerOntology>().inputs.since;
-        expect(compileQuery(declared).document.inputs).toEqual([
-            { name: "since", displayName: "since", type: o.timestamp({}) },
-            { name: "limit", displayName: "limit", type: o.double({}) },
-        ]);
-        expect(JSON.stringify(declared.ir.where)).toContain(JSON.stringify(raw.input("since")));
-        valid(compileQuery(declared).document);
-        const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
-        expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
-        const { document } = compileQuery({ open });
-        expect(document.inputs).toEqual([
+        void query<TrackerOntology>().inputs.status;
+        const declared = [
             { name: "status", displayName: "status", type: o.string({}) },
             { name: "minimum", displayName: "minimum", type: o.double({}) },
+        ];
+        expect(compileQuery(unread).document.inputs).toEqual(declared);
+        expect(compileQuery(outer).document.inputs).toEqual([
+            { name: "city", displayName: "city", type: o.optional({ type: o.string({}) }) },
         ]);
-        expect(JSON.stringify(document)).toContain(JSON.stringify(raw.input("status")));
+        const { document } = compileQuery({ open });
+        expect(document.inputs).toEqual(declared);
+        expect(JSON.stringify(open.ir.where)).toContain(JSON.stringify(raw.input("status")));
         valid(document);
-        const clash = from({ task: "Task" })
-            .where(({ task }) => eq(task.estimate, input("status", o.double({}))))
-            .select(() => ({}));
+        const plain = from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
+        expectTypeOf<QueryInputs<typeof plain>>().toBeNever();
+        const other = query<TrackerOntology>().inputs({ status: o.double({}) });
+        const clash = other.from({ task: "Task" }).select(() => ({}));
         expect(() => compileQuery({ open, clash })).toThrow(
             'Input "status" is declared with two different types.'
         );

@@ -228,9 +228,9 @@ export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal
 /**
  * A value supplied when the query runs: `ontology.query(query, { inputs: { projectId } })`. The
  * query stays the same document for every value, so it can be cached, pooled and compared. Its
- * type requires the value.
+ * type requires the value. Declared with `query<O>().inputs({...})`.
  */
-export const input = <const Name extends string, const Type extends ConstTypeDef>(
+const input = <const Name extends string, const Type extends ConstTypeDef>(
     name: Name,
     type: Type
 ): Expr<InferType<MutableDeep<Type>>, never, { readonly [K in Name]: InferType<MutableDeep<Type>> }> =>

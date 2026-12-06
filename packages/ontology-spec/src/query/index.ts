@@ -18,7 +18,6 @@ export {
     gte,
     ilike,
     inArray,
-    input,
     isTypedQuery,
     length,
     like,

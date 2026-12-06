@@ -119,7 +119,7 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
 - **Inputs.** Declared up front, as the document declares them:
   `query<Ontology>().inputs({ projectId: o.string({}) })` returns `from`, `context` and `inputs`,
   references any query reads, nested and sibling queries included. Every query from that `from`
-  requires them all. `input(name, type)` makes one inline. Each expression's type carries the
+  requires them all; this is the only way to declare one. Each expression's type carries the
   inputs it reads, so `QueryInputs<typeof q>` names them and `ontology.query` requires them,
   typed. Two declarations of one name with different types fail.
 - **Several roots.** A record of queries is one document with a root per key:
