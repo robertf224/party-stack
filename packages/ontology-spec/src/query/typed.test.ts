@@ -266,20 +266,22 @@ describe("typed queries", () => {
         const tasks = query({ inputs: { status: o.string({}), minimum: o.double({}) } });
         const open = tasks
             .from({ task: "Task" })
-            .where(({ task, inputs }) => {
-                expectTypeOf(inputs.status).toEqualTypeOf<Expr<string, never, { readonly status: string }>>();
-                return eq(task.status, inputs.status);
+            .where(({ task, $inputs }) => {
+                expectTypeOf($inputs.status).toEqualTypeOf<
+                    Expr<string, never, { readonly status: string }>
+                >();
+                return eq(task.status, $inputs.status);
             })
-            .select(({ task, inputs }) => ({
+            .select(({ task, $inputs }) => ({
                 id: task.id,
                 // A nested query reads them through the closure.
                 big: from({ other: "Task" }).aggregate(({ other }) => ({
-                    count: count({ where: gt(other.estimate, inputs.minimum) }),
+                    count: count({ where: gt(other.estimate, $inputs.minimum) }),
                 })),
             }));
         const site = query({ inputs: { city: o.optional({ type: o.string({}) }) } })
             .from({ project: "Project" })
-            .select(({ project, inputs }) => ({ near: eq(project.site.city, inputs.city) }));
+            .select(({ project, $inputs }) => ({ near: eq(project.site.city, $inputs.city) }));
         expectTypeOf<QueryInputs<typeof open>>().toEqualTypeOf<{ status: string; minimum: number }>();
         // A record of queries requires every query's inputs.
         expectTypeOf<QueryInputs<{ open: typeof open; site: typeof site }>>().toEqualTypeOf<{
@@ -293,9 +295,9 @@ describe("typed queries", () => {
         expectTypeOf<QueryInputs<typeof unread>>().toEqualTypeOf<{ status: string; minimum: number }>();
         const outer = from({ owner: "Project" }).select(() => ({ sites: site }));
         expectTypeOf<QueryInputs<typeof outer>>().toEqualTypeOf<{ city: string | undefined }>();
-        from({ task: "Task" }).where(({ task, inputs }) =>
+        from({ task: "Task" }).where(({ task, $inputs }) =>
             // @ts-expect-error A query without declared inputs has none to read.
-            eq(task.status, inputs.status)
+            eq(task.status, $inputs.status)
         );
         const declared = [
             { name: "status", displayName: "status", type: o.string({}) },
@@ -321,19 +323,19 @@ describe("typed queries", () => {
 
     it("read the session's context as typed references, without requiring it as an input", () => {
         const mine = from({ task: "Task" })
-            .where(({ task, context }) => eq(task.projectId, context.team.id))
-            .select(({ task, context }) => ({ id: task.id, me: context.userId }));
+            .where(({ task, $context }) => eq(task.projectId, $context.team.id))
+            .select(({ task, $context }) => ({ id: task.id, me: $context.userId }));
         expect(mine.ir.where).toEqual(raw.eq(raw.field("task", "projectId"), raw.context("team", "id")));
         expect(mine.ir.select[1]).toEqual(raw.selectField("me", raw.context("userId")));
         valid(compileQuery(mine).document);
         expectTypeOf<QueryResult<typeof mine>>().toEqualTypeOf<{ id: string; me: string }[]>();
         expectTypeOf<QueryInputs<typeof mine>>().toBeNever();
-        from({ task: "Task" }).select(({ context }) => ({
-            // @ts-expect-error A context field the ontology doesn't declare.
-            tenant: context.tenant,
+        from({ task: "Task" }).select(({ $context }) => ({
+            // @ts-expect-error A $context field the ontology doesn't declare.
+            tenant: $context.tenant,
         }));
         // @ts-expect-error The context's userId is a string.
-        from({ task: "Task" }).where(({ context }) => eq(context.userId, 1));
+        from({ task: "Task" }).where(({ $context }) => eq($context.userId, 1));
     });
 
     it("select plain values as literals", () => {
@@ -392,12 +394,12 @@ describe("typed queries", () => {
         expect(() => clash.ir).toThrow('The name "taskGroup" is already used by an enclosing query.');
         expect(() => from({ a: "Task", b: "Task" })).toThrow("from takes one named source");
         // @ts-expect-error Callbacks read inputs and context by these names.
-        expect(() => from({ inputs: "Task" })).toThrow('A row can\'t be named "inputs".');
+        expect(() => from({ $inputs: "Task" })).toThrow('A row can\'t be named "$inputs".');
         const contextKey = from({ task: "Task" })
             // @ts-expect-error A key can't take a name callbacks read.
-            .groupBy(({ task }) => ({ context: task.status }))
+            .groupBy(({ task }) => ({ $context: task.status }))
             .select(() => ({ count: count() }));
-        expect(() => contextKey.ir).toThrow('A key can\'t be named "context".');
+        expect(() => contextKey.ir).toThrow('A key can\'t be named "$context".');
     });
 
     it("pick a value by condition with caseWhen", () => {
@@ -453,12 +455,12 @@ describe("typed queries", () => {
 
     it("include fields by condition with selectCase", () => {
         const tasks = query({ inputs: { expanded: o.boolean({}) } });
-        const projects = tasks.from({ project: "Project" }).select(({ project, inputs }) => ({
+        const projects = tasks.from({ project: "Project" }).select(({ project, $inputs }) => ({
             id: project.id,
             ...selectCase(
                 [eq(project.title, undefined), { untitled: true }],
                 [
-                    inputs.expanded,
+                    $inputs.expanded,
                     {
                         title: project.title,
                         // A nested query runs only when its branch holds.
@@ -499,6 +501,33 @@ describe("typed queries", () => {
             },
         });
         valid(compileQuery(projects).document);
+        // A plain discriminant in each arm narrows the row, like a GraphQL union's __typename.
+        const items = from({ task: "Task" }).select(({ task }) => ({
+            id: task.id,
+            ...selectCase(
+                [
+                    eq(task.status, "Done"),
+                    {
+                        kind: "done",
+                        project: from({ project: related(task, "project") })
+                            .select(({ project }) => ({ title: project.title }))
+                            .first(),
+                    },
+                ],
+                { else: { kind: "open", estimate: task.estimate } }
+            ),
+        }));
+        const narrow = (item: QueryResult<typeof items>[number]) => {
+            if (item.kind === "done") {
+                expectTypeOf(item.project).toEqualTypeOf<{ title: string | undefined } | undefined>();
+                expectTypeOf(item.estimate).toEqualTypeOf<undefined>();
+            } else {
+                expectTypeOf(item.estimate).toEqualTypeOf<number | undefined>();
+                expectTypeOf(item.project).toEqualTypeOf<undefined>();
+            }
+        };
+        void narrow;
+        valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({
             id: task.id,
@@ -538,8 +567,8 @@ describe("typed queries", () => {
     it("bucket time in a time zone that can be an input", () => {
         const days = query({ inputs: { zone: o.string({}) } })
             .from({ task: "Task" })
-            .groupBy(({ task, inputs }) => ({
-                day: timeBucket(task.createdAt, { unit: "day", timeZone: inputs.zone }),
+            .groupBy(({ task, $inputs }) => ({
+                day: timeBucket(task.createdAt, { unit: "day", timeZone: $inputs.zone }),
             }))
             .select(({ day }) => ({ day, count: count() }));
         expectTypeOf<QueryInputs<typeof days>>().toEqualTypeOf<{ zone: string }>();

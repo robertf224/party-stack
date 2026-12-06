@@ -100,7 +100,7 @@ record of queries run together.
 import { query } from "./ontology/generated/query";
 const byStatus = query({ inputs: { projectId: o.string({}) } })
     .from({ task: "Task" })
-    .where(({ task, inputs }) => eq(task.projectId, inputs.projectId))
+    .where(({ task, $inputs }) => eq(task.projectId, $inputs.projectId))
     .groupBy(({ task }) => ({ status: task.status }))
     .orderBy(() => count(), "desc")
     .select(({ status, task }) => ({ status, count: count(), points: sum(task.estimate) }));
@@ -110,14 +110,15 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
 
 - **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
   callback. A grouped query's callbacks read each key by its name, next to the rows; the IR
-  binds the group as `<rows>Group` (`taskGroup`). Callbacks also read `inputs` and `context`, so
+  binds the group as `<rows>Group` (`taskGroup`). Callbacks also read `$inputs` and `$context`, so
   no row or key can take those names, a key can't take the rows' name, and a nested query can't
   reuse a name its ancestors use.
 - **Conditions.** `caseWhen([cond, value], …, { else })` picks a value; its type is the union of
   the branches', plus `undefined` without `else`. `...selectCase([cond, { fields }], …, { else })`
   includes fields by condition, nested queries included, which run only when their branch holds.
   The row type is a union with one object per arm, each listing the other arms' fields as
-  `undefined`. As with TanStack DB's row spreads, the type is the arms' fields while the runtime
+  `undefined`. A plain discriminant in each arm (`{ kind: "bug", … }`) narrows it, like a GraphQL
+  union's `__typename`, and arms can select nested queries. As with TanStack DB's row spreads, the type is the arms' fields while the runtime
   object holds one hidden key per case, so several spreads combine: every arm of one with every
   arm of the other. A struct can't hold one.
 - **Time buckets.** `timeBucket(value, { unit, timeZone, origin })` takes expressions, so the time
@@ -135,14 +136,14 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   whose plain form would be ambiguous.
 - **Inputs.** Declared where queries start, since the document declares them:
   `query({ inputs: { projectId: o.string({}) } })`. Codegen fixes the ontology type, so the input
-  types are inferred from the call. Callbacks read them as `inputs`, next to the rows; nested
+  types are inferred from the call. Callbacks read them as `$inputs`, next to the rows; nested
   queries read them through the closure. Every query from that start requires them all, read or
   not, and the caller supplies values when it runs: `ontology.query(q, { inputs })`. Each
   expression's type carries the inputs it reads, so `QueryInputs<typeof q>` names them and
   `ontology.query` requires them, typed. Two declarations of one name with different types fail.
 - **Several roots.** A record of queries is one document with a root per key:
   `ontology.query({ totals, projects })`. A single query runs as a document with one root.
-- **Context.** Callbacks read it as `context`, next to `inputs`: `context.userId` reads the
+- **Context.** Callbacks read it as `$context`, next to `$inputs`: `$context.userId` reads the
   context the server binds to the session, typed by the ontology's context. The caller doesn't
   supply it, so queries don't require it. It is constant within a query, so it fits any scope.
 - **Scope.** Expressions carry their value type and scope (`row` or `group`). A row read outside
@@ -214,7 +215,7 @@ It refreshes when the issue list changes.
     - Not typed yet: `exists`, `lookup`, a link read as a list value, cursor pages
       (`page.after`), sources in another ontology, and plain values as document roots. Use the IR
       builders for these.
-    - Plain values as roots (`ontology.query({ me: context.userId, tasks })`) need the record
+    - Plain values as roots (`ontology.query({ me: $context.userId, tasks })`) need the record
       types and `isTypedQuery` to accept expressions, and a check that the engine evaluates field
       selections at the document root. Deferred until a use needs it.
     - `exists`: the typed form is small (`exists(query.from(…).where(…))`, reading outer rows

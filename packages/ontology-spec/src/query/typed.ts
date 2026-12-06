@@ -646,10 +646,10 @@ const compile = (
         return value;
     };
     const env = {
-        inputs: Object.fromEntries(
+        $inputs: Object.fromEntries(
             Object.entries(state.inputs).map(([name, type]) => [name, use(input(name, type))])
         ),
-        context: contextRefs,
+        $context: contextRefs,
     };
     const rows = { ...env, [alias]: refOf(local(alias)) } as never;
     const where = state.where.map((predicate) => irOf(use(predicate(rows))));
@@ -752,15 +752,18 @@ const selections = (
         return o.QuerySelection.field({ name, expression: value[exprIr] });
     });
 
-/** What every callback reads next to its rows: the declared inputs and the session's context. */
+/**
+ * What every callback reads next to its rows: the declared inputs and the session's context. The
+ * `$` marks them as the query's, not rows, so no row or key name clashes with them.
+ */
 export interface QueryEnv<O extends OntologyDefinition, Types = Readonly<Record<never, never>>> {
     /** The inputs declared with `query({ inputs })`: values supplied when the query runs. */
-    readonly inputs: InputRefs<Types>;
+    readonly $inputs: InputRefs<Types>;
     /**
      * The context the server binds to the session, such as the signed-in user. Unlike an input,
      * the caller doesn't supply it, so queries don't require it.
      */
-    readonly context: ContextRefs<O>;
+    readonly $context: ContextRefs<O>;
 }
 /** Names callbacks read besides rows and keys: no row or key can take them. */
 type Reserved = keyof QueryEnv<OntologyDefinition>;
@@ -806,7 +809,7 @@ export interface From<
     /**
      * Groups of rows that share these keys. `select` and `orderBy` read each key by its name, next
      * to the rows: `.groupBy(({ task }) => ({ status: task.status })).select(({ status }) => …)`.
-     * A key can't take the rows' name, `inputs` or `context`.
+     * A key can't take the rows' name, `$inputs` or `$context`.
      */
     groupBy<
         const Keys extends Record<string, Expr<unknown, "row", unknown>> & {
@@ -966,7 +969,7 @@ export type ContextRefs<O extends OntologyDefinition> = {
     >;
 };
 
-/** The context as references: `context.team.id` reads a field of the context's `team`. */
+/** The context as references: `$context.team.id` reads a field of the context's `team`. */
 const contextRefs = new Proxy(
     {},
     {
@@ -974,14 +977,14 @@ const contextRefs = new Proxy(
             typeof key === "string" ? refOf(o.Expression.contextReference({ name: key })) : undefined,
     }
 );
-const reserved: ReadonlySet<string> = new Set<Reserved>(["inputs", "context"]);
+const reserved: ReadonlySet<string> = new Set<Reserved>(["$inputs", "$context"]);
 
 /** Starts queries over one ontology's object types. Queries from its `from` require `I`. */
 export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEnv<O>> {
     /**
      * Rows of one object type, or rows reached by a link. The key names the row in every callback
      * and in the IR: `from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open"))`.
-     * Callbacks also read `inputs` and `context`, so no row can take those names.
+     * Callbacks also read `$inputs` and `$context`, so no row can take those names.
      */
     readonly from: <
         const Sources extends Record<string, (keyof O["objectTypes"] & string) | Related<string>> & {
@@ -998,13 +1001,13 @@ export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEn
  */
 export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O> {
     /**
-     * Declares inputs: values supplied when a query runs. Callbacks read them as `inputs`, next to
+     * Declares inputs: values supplied when a query runs. Callbacks read them as `$inputs`, next to
      * the rows, and every query from the returned `from` requires them all, read or not:
      *
      * ```ts
      * const tasks = query({ inputs: { projectId: o.string({}) } })
      *     .from({ task: "Task" })
-     *     .where(({ task, inputs }) => eq(task.projectId, inputs.projectId))
+     *     .where(({ task, $inputs }) => eq(task.projectId, $inputs.projectId))
      *     .select(({ task }) => ({ id: task.id }));
      * await ontology.query(tasks, { inputs: { projectId } });
      * ```

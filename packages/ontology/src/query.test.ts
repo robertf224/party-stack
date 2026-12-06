@@ -182,7 +182,7 @@ test("LiveOntology.query runs a grouped query once through its server, without s
             // A single query resolves to its rows; its inputs are declared by the document it runs as.
             const byStatus = query({ inputs: { status: o.string({}) } })
                 .from({ task: "Task" })
-                .where(({ task, inputs }) => eq(task.status, inputs.status))
+                .where(({ task, $inputs }) => eq(task.status, $inputs.status))
                 .orderBy(({ task }) => task.id)
                 .select(({ task }) => ({
                     id: task.id,
