@@ -243,31 +243,48 @@ test("refuses what it cannot answer exactly instead of approximating", async () 
 });
 
 test("leaves out the empty buckets Foundry's interval groupings return", async () => {
+    const week = { name: "week", expression: q.timeBucket(row("endTime"), { unit: "week" }) };
+    // The query's own row count tells real groups from empty buckets: no extra metric.
     mocks.aggregate.mockResolvedValue({
+        accuracy: "ACCURATE",
+        data: [
+            { group: { endTime: "2026-11-09T00:00:00Z" }, metrics: [{ name: "m0", value: 3 }] },
+            { group: { endTime: "2026-11-02T00:00:00Z" }, metrics: [{ name: "m0", value: 0 }] },
+        ],
+    });
+    const counted = await aggregateFoundryObjects(
+        options,
+        subset({ keys: [week], measures: [{ name: "m0", expression: q.count() }] })
+    );
+    expect(counted.rows).toEqual([{ week: Temporal.Instant.from("2026-11-09T00:00:00Z"), m0: 3 }]);
+    expect(mocks.aggregate.mock.calls[0]![2].aggregation).toEqual([{ type: "count", name: "m0" }]);
+    // Without one, the request adds a row count of its own.
+    mocks.aggregate.mockReset().mockResolvedValue({
         accuracy: "ACCURATE",
         data: [
             {
                 group: { endTime: "2026-11-09T00:00:00Z" },
                 metrics: [
-                    { name: "m0", value: 3 },
+                    { name: "m0", value: 12 },
                     { name: "__groups", value: 3 },
                 ],
             },
             {
                 group: { endTime: "2026-11-02T00:00:00Z" },
                 metrics: [
-                    { name: "m0", value: 0 },
+                    { name: "m0", value: null },
                     { name: "__groups", value: 0 },
                 ],
             },
         ],
     });
-    const result = await aggregateFoundryObjects(
+    const summed = await aggregateFoundryObjects(
         options,
-        subset({
-            keys: [{ name: "week", expression: q.timeBucket(row("endTime"), { unit: "week" }) }],
-            measures: [{ name: "m0", expression: q.count() }],
-        })
+        subset({ keys: [week], measures: [{ name: "m0", expression: q.sum(row("durationMs")) }] })
     );
-    expect(result.rows).toEqual([{ week: Temporal.Instant.from("2026-11-09T00:00:00Z"), m0: 3 }]);
+    expect(summed.rows).toEqual([{ week: Temporal.Instant.from("2026-11-09T00:00:00Z"), m0: 12 }]);
+    expect(mocks.aggregate.mock.calls[0]![2].aggregation).toEqual([
+        { type: "sum", field: "durationMs", name: "m0" },
+        { type: "count", name: "__groups" },
+    ]);
 });

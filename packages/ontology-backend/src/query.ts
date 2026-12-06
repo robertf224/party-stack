@@ -127,12 +127,9 @@ export function makeOntologyBackend(
         readonly ir: OntologyIR;
         readonly context?: Record<string, unknown>;
         readonly query?: OntologyBackendService["query"];
-        /** Grouped queries the provider cannot aggregate natively: fail (`pushdown`, the
-         * default, since provider rows are remote), or read every row and group in memory. */
-        readonly aggregation?: "pushdown" | "evaluate";
     }
 ): OntologyBackendService {
-    const { ir, context, query, aggregation = "pushdown", ...provider } = options;
+    const { ir, context, query, ...provider } = options;
     const fill = fillWindow(ir, context, provider.loadSubset);
     const backend: Omit<OntologyBackendService, "query"> = {
         ...provider,
@@ -155,7 +152,9 @@ export function makeOntologyBackend(
                     reader,
                     context,
                     inputs: options?.inputs,
-                    aggregation,
+                    // Provider rows are remote: a grouped query the provider cannot aggregate
+                    // natively fails rather than reading every row to group in memory.
+                    aggregation: "pushdown",
                 }).pipe(Effect.map((result) => result.value))),
     };
 }

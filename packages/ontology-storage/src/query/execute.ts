@@ -503,8 +503,21 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 : { exact: false };
         // Storage orders every value; a logical ordered comparison is false for a missing operand.
         if (missing(a) || missing(b)) return { where: or(), exact: true };
-        const guards = [a, b].flatMap((node) =>
-            node.kind === "getAt" ? [ne(node, undefined), ne(node, null)] : []
+        // Storage orders missing and null below every value, so a missing field can satisfy only the
+        // side of a comparison it is less than: guard a field only where that would happen.
+        const below = (other: Expression, side: "left" | "right") =>
+            other.kind === "literal"
+                ? side === "left"
+                    ? e.kind === "lt" || e.kind === "lte"
+                    : e.kind === "gt" || e.kind === "gte"
+                : true;
+        const guards = (
+            [
+                [a, b, "left"],
+                [b, a, "right"],
+            ] as const
+        ).flatMap(([node, other, side]) =>
+            node.kind === "getAt" && below(other, side) ? [ne(node, undefined), ne(node, null)] : []
         );
         return { where: guards.length ? and(...guards, where) : where, exact: true };
     });

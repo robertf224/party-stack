@@ -103,20 +103,4 @@ describe("provider grouped queries", () => {
             expect(error.kind).toBe("NotImplemented");
         })
     );
-
-    it.effect("group in memory when the provider opts into evaluation", () =>
-        Effect.gen(function* () {
-            const backend = makeOntologyBackend({
-                ir,
-                aggregation: "evaluate",
-                ...provider(),
-            });
-            expect(yield* backend.query(document)).toEqual({
-                regions: [
-                    { region: "north", beds: 40 },
-                    { region: "south", beds: 5 },
-                ],
-            });
-        })
-    );
 });

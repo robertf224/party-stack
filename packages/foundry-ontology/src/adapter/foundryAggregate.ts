@@ -327,12 +327,15 @@ export async function aggregateFoundryObjects(
         request.metrics.push(metric);
         requests.set(id, request);
     }
-    const groupsMetric = "__groups";
+    // Each group's row count tells a real group from an empty interval bucket. An unfiltered count
+    // the query already asks for is that count; otherwise the first request adds one.
+    const rowCount = requests.get("")!.metrics.find((m) => m.aggregation.type === "count");
+    const groupsMetric = rowCount?.name ?? "__groups";
     const run = async (request: { filter?: SearchJsonQueryV2; metrics: Metric[] }, primary: boolean) => {
         const filters = [base, request.filter].filter((q): q is SearchJsonQueryV2 => q !== undefined);
         const aggregation = [
             ...request.metrics.map((m) => m.aggregation),
-            ...(primary ? [{ type: "count", name: groupsMetric } as const] : []),
+            ...(primary && !rowCount ? [{ type: "count", name: groupsMetric } as const] : []),
         ];
         const body = (aggregations: AggregationV2[]): AggregateObjectSetRequestV2 => ({
             aggregation: aggregations,

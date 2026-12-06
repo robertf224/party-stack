@@ -55,9 +55,10 @@ Validation rules:
       time buckets or literals.
     - Aggregates are sent as named measures, and their values are mapped back to the expression
       nodes that asked for them.
-- **`aggregation: "evaluate" | "pushdown"`.** Provider backends built with `makeOntologyBackend`
-  default to `pushdown`, so a grouped query they cannot aggregate fails `NotImplemented` rather
-  than reading every row. Owned storage evaluates.
+- **Pushdown or fail.** A provider backend built with `makeOntologyBackend` pushes grouped
+  queries down; one it cannot aggregate fails `NotImplemented` rather than reading every row.
+  Owned storage evaluates them in memory. There is no setting for this yet: a per-query opt-in
+  to evaluate remote rows can come with the planner's `supports` and `execute`.
 - **Backend contract.** `aggregateSubset?(AggregateSubset) → AggregateSnapshot`, wrapped by
   `guardBackend` and the replica's definition checks.
 - **App API.** `ReplicaService.query` and `LiveOntology.query(document, { inputs, signal })`.
