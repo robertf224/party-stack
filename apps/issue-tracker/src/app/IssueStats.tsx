@@ -13,7 +13,7 @@ const statsQuery = (projectId: string | undefined) => {
         byStatus: issues
             .groupBy(({ issue }) => ({ status: issue.issueStatus }))
             .orderBy(() => count(), "desc")
-            .select(({ group }) => ({ status: group.status, count: count() })),
+            .select(({ status }) => ({ status, count: count() })),
         totals: issues.aggregate(({ issue }) => ({
             count: count(),
             completed: count({ where: eq(issue.issueStatus, "Completed") }),
@@ -23,9 +23,9 @@ const statsQuery = (projectId: string | undefined) => {
             // A missing value is not null: completed issues are those with a completion time.
             .where(({ issue }) => ne(issue.issueCompletedAt, undefined))
             .groupBy(({ issue }) => ({ week: timeBucket(issue.issueCompletedAt, { unit: "week" }) }))
-            .orderBy(({ group }) => group.week, "desc")
+            .orderBy(({ week }) => week, "desc")
             .limit(4)
-            .select(({ group }) => ({ week: group.week, completed: count() })),
+            .select(({ week }) => ({ week, completed: count() })),
     };
 };
 type Stats = QueryResult<typeof statsQuery>;

@@ -2,19 +2,22 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { o } from "../ir/index.js";
 import * as raw from "./ir.js";
 import {
+    caseWhen,
     compileQuery,
     concat,
     count,
     eq,
     gt,
-    gte,
     isTypedQuery,
+    literal,
+    lt,
     map,
     max,
     ne,
     percentile,
     query,
     related,
+    selectCase,
     sum,
     timeBucket,
     type Expr,
@@ -109,8 +112,8 @@ describe("typed queries", () => {
             .groupBy(({ task }) => ({ status: task.status }))
             .orderBy(({ task }) => sum(task.estimate), "desc")
             .limit(5)
-            .select(({ group, task }) => ({
-                status: group.status,
+            .select(({ status, task }) => ({
+                status,
                 count: count(),
                 done: count({ where: eq(task.status, "Done") }),
                 projects: count(task.projectId, { distinct: true }),
@@ -119,13 +122,13 @@ describe("typed queries", () => {
             from: { source: { objectType: "Task" }, binding: "task" },
             where: raw.ne(raw.field("task", "status"), raw.literal("Archived")),
             groupBy: {
-                binding: "group",
+                binding: "taskGroup",
                 keys: [{ name: "status", expression: raw.field("task", "status") }],
             },
             orderBy: [{ expression: raw.sum(raw.field("task", "estimate")), direction: "desc" }],
             page: { limit: 5 },
             select: [
-                raw.selectField("status", raw.field("group", "status")),
+                raw.selectField("status", raw.field("taskGroup", "status")),
                 raw.selectField("count", raw.count()),
                 raw.selectField(
                     "done",
@@ -155,11 +158,9 @@ describe("typed queries", () => {
                 latest: max(task.createdAt),
             })),
             weeks: from({ task: "Task" })
-                .groupBy(({ task }) => ({ week: timeBucket(task.createdAt, { unit: "week" }) }), {
-                    as: "bucket",
-                })
+                .groupBy(({ task }) => ({ week: timeBucket(task.createdAt, { unit: "week" }) }))
                 .approximate()
-                .select(({ bucket }) => ({ week: bucket.week, count: count() })),
+                .select(({ week }) => ({ week, count: count() })),
         };
         const { document } = compileQuery(queries);
         expect(document.select[0]).toMatchObject({
@@ -167,7 +168,7 @@ describe("typed queries", () => {
             value: { cardinality: "one", query: { groupBy: { binding: "taskGroup", keys: [] } } },
         });
         expect(document.select[1]).toMatchObject({
-            value: { query: { groupBy: { binding: "bucket" }, accuracy: "approximate" } },
+            value: { query: { groupBy: { binding: "taskGroup" }, accuracy: "approximate" } },
         });
         valid(document);
         expectTypeOf<QueryResult<typeof queries>>().toEqualTypeOf<{
@@ -333,11 +334,149 @@ describe("typed queries", () => {
             again: from({ task: "Task" }).select(() => ({ outer: task.id })),
         }));
         expect(() => nested.ir).toThrow('The name "task" is already used by an enclosing query.');
-        const group = from({ group: "Task" })
-            .groupBy(({ group }) => ({ status: group.status }))
+        const grouped = from({ task: "Task" })
+            // @ts-expect-error A key can't take the rows' name.
+            .groupBy(({ task }) => ({ task: task.status }))
             .select(() => ({ count: count() }));
-        expect(() => group.ir).toThrow('The group and its rows are both named "group".');
+        expect(() => grouped.ir).toThrow('The key "task" takes the name of the rows it groups.');
+        // A group's binding is named after its rows, so it can clash with an enclosing row.
+        const clash = from({ taskGroup: "Task" }).select(() => ({
+            inner: from({ task: "Task" }).aggregate(() => ({ count: count() })),
+        }));
+        expect(() => clash.ir).toThrow('The name "taskGroup" is already used by an enclosing query.');
         expect(() => from({ a: "Task", b: "Task" })).toThrow("from takes one named source");
+    });
+
+    it("pick a value by condition with caseWhen", () => {
+        const sized = from({ task: "Task" })
+            .groupBy(({ task }) => ({
+                size: caseWhen([lt(task.estimate, 3), "small"], [lt(task.estimate, 8), "medium"], {
+                    else: "large",
+                }),
+            }))
+            .orderBy(({ size }) => caseWhen([eq(size, "large"), 0], [eq(size, "medium"), 1], { else: 2 }))
+            .select(({ size, task }) => ({
+                size,
+                donePoints: sum(caseWhen([eq(task.status, "Done"), task.estimate], { else: 0 })),
+                flag: caseWhen([gt(count(), 10), "busy"]),
+            }));
+        expectTypeOf<QueryResult<typeof sized>>().toEqualTypeOf<
+            {
+                size: "small" | "medium" | "large";
+                donePoints: number | undefined;
+                flag: "busy" | undefined;
+            }[]
+        >();
+        expect(sized.ir.groupBy?.keys[0]?.expression).toEqual(
+            raw.caseExpression({
+                branches: [
+                    {
+                        condition: raw.lt(raw.field("task", "estimate"), raw.literal(3)),
+                        result: raw.literal("small"),
+                    },
+                    {
+                        condition: raw.lt(raw.field("task", "estimate"), raw.literal(8)),
+                        result: raw.literal("medium"),
+                    },
+                ],
+                else: raw.literal("large"),
+            })
+        );
+        valid(compileQuery(sized).document);
+        // Without else, a value that matches no branch is undefined.
+        expect(
+            from({ task: "Task" }).select(({ task }) => ({ late: caseWhen([eq(task.status, "Late"), true]) }))
+                .ir.select[0]
+        ).toMatchObject({ value: { expression: { value: { else: raw.literal(undefined) } } } });
+        from({ task: "Task" })
+            .groupBy(({ task }) => ({ status: task.status }))
+            .select(({ task }) => ({
+                // @ts-expect-error A row read in a group's value.
+                v: caseWhen([eq(task.status, "Done"), 1]),
+            }));
+        // @ts-expect-error A condition is a boolean.
+        caseWhen([from, 1]);
+    });
+
+    it("include fields by condition with selectCase", () => {
+        const tasks = query<TrackerOntology>().inputs({ expanded: o.boolean({}) });
+        const projects = tasks.from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            ...selectCase(
+                [eq(project.title, undefined), { untitled: literal(true) }],
+                [
+                    tasks.inputs.expanded,
+                    {
+                        title: project.title,
+                        // A nested query runs only when its branch holds.
+                        tasks: from({ task: related(project, "tasks") }).select(({ task }) => ({
+                            id: task.id,
+                            ...selectCase([ne(task.estimate, undefined), { estimate: task.estimate }]),
+                        })),
+                    },
+                ],
+                { else: { title: project.title } }
+            ),
+        }));
+        type Row = QueryResult<typeof projects>[number];
+        expectTypeOf<Row>().toEqualTypeOf<
+            | { id: string; untitled: true; title?: undefined; tasks?: undefined }
+            | {
+                  id: string;
+                  title: string | undefined;
+                  tasks: (
+                      | { id: string; estimate: number | undefined }
+                      | { id: string; estimate?: undefined }
+                  )[];
+                  untitled?: undefined;
+              }
+            | { id: string; title: string | undefined; untitled?: undefined; tasks?: undefined }
+        >();
+        expectTypeOf<QueryInputs<typeof projects>>().toEqualTypeOf<{ expanded: boolean }>();
+        const select = projects.ir.select;
+        expect(select[0]).toEqual(raw.selectField("id", raw.field("project", "id")));
+        expect(select[1]).toMatchObject({
+            kind: "selectCase",
+            value: {
+                branches: [
+                    { select: [raw.selectField("untitled", raw.literal(true))] },
+                    { condition: raw.input("expanded"), select: [{ kind: "field" }, { kind: "sub" }] },
+                ],
+                else: [raw.selectField("title", raw.field("project", "title"))],
+            },
+        });
+        valid(compileQuery(projects).document);
+        // Two spread cases both compile.
+        const two = from({ task: "Task" }).select(({ task }) => ({
+            ...selectCase([eq(task.status, "Done"), { done: literal(true) }]),
+            ...selectCase([ne(task.estimate, undefined), { estimate: task.estimate }]),
+        }));
+        expect(two.ir.select.map((selection) => selection.kind)).toEqual(["selectCase", "selectCase"]);
+        expect(
+            () =>
+                from({ task: "Task" }).select(({ task }) => ({
+                    nested: { ...selectCase([eq(task.status, "Done"), { done: literal(true) }]) },
+                })).ir
+        ).toThrow("selectCase goes in a query's selection, not in a struct.");
+        from({ task: "Task" })
+            .groupBy(({ task }) => ({ status: task.status }))
+            // @ts-expect-error A row read in a grouped selection's case.
+            .select(({ task }) => ({ ...selectCase([eq(task.status, "Done"), { done: literal(true) }]) }));
+    });
+
+    it("bucket time in a time zone that can be an input", () => {
+        const zoned = query<TrackerOntology>().inputs({ zone: o.string({}) });
+        const days = zoned
+            .from({ task: "Task" })
+            .groupBy(({ task }) => ({
+                day: timeBucket(task.createdAt, { unit: "day", timeZone: zoned.inputs.zone }),
+            }))
+            .select(({ day }) => ({ day, count: count() }));
+        expectTypeOf<QueryInputs<typeof days>>().toEqualTypeOf<{ zone: string }>();
+        expect(days.ir.groupBy?.keys[0]?.expression).toEqual(
+            raw.timeBucket(raw.field("task", "createdAt"), { unit: "day", timeZone: raw.input("zone") })
+        );
+        valid(compileQuery(days).document);
     });
 
     it("reject, at compile time, reads outside their scope and names the ontology lacks", () => {

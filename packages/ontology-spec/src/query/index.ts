@@ -6,6 +6,7 @@ export {
     add,
     and,
     avg,
+    caseWhen,
     coalesce,
     compileQuery,
     concat,
@@ -34,6 +35,7 @@ export {
     percentile,
     query,
     related,
+    selectCase,
     subtract,
     sum,
     timeBucket,
@@ -55,6 +57,7 @@ export type {
     Ref,
     Related,
     RowRef,
+    SelectCase,
     Selected,
     TypedQuery,
 } from "./typed.js";

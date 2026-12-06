@@ -223,6 +223,42 @@ export const coalesce = <
 export const length = <S extends ExprScope = never, I = never>(
     value: Expr<string | readonly unknown[] | Nullish, S, I>
 ): Expr<number | undefined, S, I> => expr(o.Expression.length({ expression: irOf(value) }), value);
+type ValueOf<V> = V extends Expr<infer T, ExprScope, unknown> ? T : V;
+type CaseBranch = readonly [condition: AnyOperand<boolean | Nullish>, value: unknown];
+type CaseElse = { readonly else: unknown };
+type CaseArgs = readonly CaseBranch[] | readonly [...CaseBranch[], CaseElse];
+type CaseValue<A> = A extends readonly [...infer B extends readonly CaseBranch[], infer E extends CaseElse]
+    ? ValueOf<B[number][1]> | ValueOf<E["else"]>
+    : A extends readonly CaseBranch[]
+      ? ValueOf<A[number][1]> | undefined
+      : never;
+type CaseOperands<P> = P extends CaseBranch ? P[0] | P[1] : P extends CaseElse ? P["else"] : never;
+/**
+ * The value of the first branch whose condition holds, or `else` (`undefined` without one). Each
+ * branch is `[condition, value]`:
+ * `caseWhen([lt(task.estimate, 3), "small"], [lt(task.estimate, 8), "medium"], { else: "large" })`.
+ */
+export const caseWhen = <const A extends CaseArgs>(
+    ...args: A
+): Expr<CaseValue<A>, ScopeOf<CaseOperands<A[number]>>, InputsOf<CaseOperands<A[number]>>> => {
+    const last = args.at(-1);
+    const otherwise = last !== undefined && !Array.isArray(last) ? (last as CaseElse) : undefined;
+    const branches = (otherwise ? args.slice(0, -1) : args) as readonly CaseBranch[];
+    if (!branches.length) throw new Error("caseWhen takes at least one [condition, value] branch.");
+    if (branches.some((branch) => !Array.isArray(branch)))
+        throw new Error("caseWhen's { else } comes after every branch.");
+    return expr(
+        o.Expression.case({
+            branches: branches.map(([condition, value]) => ({
+                condition: lower(condition),
+                result: lower(value),
+            })),
+            else: lower(otherwise?.else),
+        }),
+        ...branches.flat(),
+        otherwise?.else
+    );
+};
 /** A literal value, for when a plain value would be ambiguous. */
 export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal({ value }));
 /**
@@ -252,10 +288,35 @@ type InputRefs<Types> = {
 type DeclaredInputs<Types> = { readonly [K in keyof Types & string]: InputValue<Types[K]> };
 
 /** The start of the bucket containing a timestamp or date; see the IR's `timeBucket`. */
-export const timeBucket = <T extends timestamp | date | Nullish, S extends ExprScope = never, I = never>(
+export const timeBucket = <
+    T extends timestamp | date | Nullish,
+    S extends ExprScope = never,
+    I = never,
+    const Z extends AnyOperand<string> = never,
+    const R extends AnyOperand<timestamp | date> = never,
+>(
     value: Expr<T, S, I>,
-    options: Omit<TimeBucketExpression, "expression">
-): Expr<T, S, I> => expr(o.Expression.timeBucket({ expression: irOf(value), ...options }), value);
+    options: {
+        readonly unit: TimeBucketExpression["unit"];
+        readonly step?: number;
+        /** Calendar units (day and longer) start at midnight here: an IANA name, such as an input. */
+        readonly timeZone?: Z;
+        /** Where fixed units count from. */
+        readonly origin?: R;
+    }
+): Expr<T, S | ScopeOf<Z> | ScopeOf<R>, I | InputsOf<Z> | InputsOf<R>> =>
+    expr(
+        o.Expression.timeBucket({
+            expression: irOf(value),
+            unit: options.unit,
+            ...(options.step !== undefined ? { step: options.step } : {}),
+            ...(options.timeZone !== undefined ? { timeZone: lower(options.timeZone) } : {}),
+            ...(options.origin !== undefined ? { origin: lower(options.origin) } : {}),
+        }),
+        value,
+        options.timeZone,
+        options.origin
+    );
 
 type ElementOf<L> =
     L extends Expr<infer List, ExprScope, unknown>
@@ -403,22 +464,120 @@ type SelectionValue<S extends ExprScope> =
     | Expr<unknown, S, unknown>
     | AnyTypedQuery
     | { readonly [key: string]: Expr<unknown, S, unknown> | { readonly [key: string]: unknown } };
-type Selection<S extends ExprScope> = Record<string, SelectionValue<S>>;
-type ResultOf<Sel> = {
-    -readonly [K in keyof Sel]: Sel[K] extends Expr<infer T, ExprScope, unknown>
+interface Selection<S extends ExprScope> {
+    readonly [key: string]: SelectionValue<S>;
+    readonly [selectCaseOf]?: SelectCase<unknown, S, unknown>;
+}
+type Simplify<T> = { [K in keyof T]: T[K] } & {};
+type FieldResults<Sel> = {
+    -readonly [K in keyof Sel as K extends string ? K : never]: Sel[K] extends Expr<
+        infer T,
+        ExprScope,
+        unknown
+    >
         ? T
         : Sel[K] extends TypedQuery<infer R, unknown>
           ? R
           : ResultOf<Sel[K]>;
 };
-/** The inputs a selection reads, from its expressions and its nested queries. */
+/** A selection's result. With a `selectCase`, one object per arm, each with its fields. */
+type ResultOf<Sel> = Sel extends { readonly [selectCaseOf]: SelectCase<infer Arms, ExprScope, unknown> }
+    ? Arms extends unknown
+        ? Simplify<FieldResults<Sel> & Arms>
+        : never
+    : FieldResults<Sel>;
+/** The inputs a selection reads, from its expressions, its nested queries and its cases. */
 type SelectionInputs<Sel> = {
     [K in keyof Sel]-?: Sel[K] extends Expr<unknown, ExprScope, unknown>
         ? InputsOf<Sel[K]>
-        : Sel[K] extends TypedQuery<unknown, infer I>
+        : Sel[K] extends SelectCase<unknown, ExprScope, infer I>
           ? I
-          : SelectionInputs<Sel[K]>;
+          : Sel[K] extends TypedQuery<unknown, infer I>
+            ? I
+            : SelectionInputs<Sel[K]>;
 }[keyof Sel];
+/** The scopes a selection's expressions need; nested queries have their own. */
+type SelectionScope<Sel> = {
+    [K in keyof Sel]-?: Sel[K] extends Expr<unknown, ExprScope, unknown>
+        ? ScopeOf<Sel[K]>
+        : Sel[K] extends SelectCase<unknown, infer S, unknown>
+          ? S
+          : Sel[K] extends AnyTypedQuery
+            ? never
+            : SelectionScope<Sel[K]>;
+}[keyof Sel];
+
+/** Where a selection keeps its `selectCase`: a symbol, so it never clashes with a field. */
+export declare const selectCaseOf: unique symbol;
+declare const selectCaseResult: unique symbol;
+const selectCaseBranches: unique symbol = Symbol("party-stack.query.selectCase");
+/** Fields included by condition, spread into a selection. `R` is a union with one object per arm. */
+export interface SelectCase<R, S extends ExprScope, I> {
+    readonly [selectCaseBranches]: {
+        readonly branches: readonly (readonly [unknown, Record<string, unknown>])[];
+        readonly else?: Record<string, unknown>;
+    };
+    readonly [selectCaseResult]?: [R];
+    readonly [exprScope]?: [S];
+    readonly [exprInputType]?: [I];
+}
+const isSelectCase = (value: unknown): value is SelectCase<unknown, ExprScope, unknown> =>
+    typeof value === "object" && value !== null && selectCaseBranches in value;
+type SelectBranch = readonly [condition: AnyOperand<boolean | Nullish>, select: Selection<ExprScope>];
+type SelectElse = { readonly else: Selection<ExprScope> };
+type SelectArgs = readonly SelectBranch[] | readonly [...SelectBranch[], SelectElse];
+type ArmOf<P> = P extends SelectBranch ? ResultOf<P[1]> : P extends SelectElse ? ResultOf<P["else"]> : never;
+type KeysOf<U> = U extends unknown ? keyof U : never;
+/** Each arm also lists the other arms' fields as absent, so `row.votes` reads without a check. */
+type Exclusive<U, K extends PropertyKey = KeysOf<U>> = U extends unknown
+    ? Simplify<U & { [P in Exclude<K, keyof U>]?: undefined }>
+    : never;
+type SelectArms<A extends readonly unknown[]> = Exclusive<
+    A extends readonly [...SelectBranch[], SelectElse] ? ArmOf<A[number]> : ArmOf<A[number]> | {}
+>;
+type SelectOperands<P> = P extends SelectBranch ? P[0] : never;
+type SelectParts<P> = P extends SelectBranch ? P[1] : P extends SelectElse ? P["else"] : never;
+/**
+ * Fields included by the first branch whose condition holds, or by `else`; spread it into a
+ * selection. Branches can select nested queries, which then run only when their branch holds:
+ *
+ * ```ts
+ * .select(({ item }) => ({
+ *     id: item.id,
+ *     ...selectCase(
+ *         [eq(item.kind, "Bug"), { severity: item.severity }],
+ *         [eq(item.kind, "Feature"), { votes: item.votes }],
+ *     ),
+ * }))
+ * // { id: string; severity: string; votes?: undefined } | { id: string; votes: number; severity?: undefined } | …
+ * ```
+ *
+ * Spread one per selection; for another, nest it in a branch.
+ */
+export const selectCase = <const A extends SelectArgs>(
+    ...args: A
+): {
+    readonly [selectCaseOf]: SelectCase<
+        SelectArms<A>,
+        ScopeOf<SelectOperands<A[number]>> | SelectionScope<SelectParts<A[number]>>,
+        InputsOf<SelectOperands<A[number]>> | SelectionInputs<SelectParts<A[number]>>
+    >;
+} => {
+    const last = args.at(-1);
+    const otherwise = last !== undefined && !Array.isArray(last) ? (last as SelectElse) : undefined;
+    const branches = (otherwise ? args.slice(0, -1) : args) as readonly SelectBranch[];
+    if (!branches.length) throw new Error("selectCase takes at least one [condition, selection] branch.");
+    if (branches.some((branch) => !Array.isArray(branch)))
+        throw new Error("selectCase's { else } comes after every branch.");
+    const value = {
+        [selectCaseBranches]: {
+            branches,
+            ...(otherwise ? { else: otherwise.else } : {}),
+        },
+    };
+    // A fresh key per case, so spreading two keeps both; their types share one key.
+    return { [Symbol("selectCase")]: value } as never;
+};
 type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate extends true
     ? C extends "many"
         ? { rows: R[]; approximate: boolean; truncated: boolean }
@@ -463,7 +622,7 @@ interface State {
     }[];
     readonly limit?: number;
     readonly offset?: number;
-    readonly groupBy?: { readonly keys: Callback<Record<string, Expr<unknown, "row">>>; readonly as: string };
+    readonly groupBy?: { readonly keys: Callback<Record<string, Expr<unknown, "row">>> };
     readonly approximate?: boolean;
     readonly inputs: Readonly<Record<string, ConstTypeDef>>;
 }
@@ -478,8 +637,8 @@ const compile = (
     scope: ReadonlySet<string>
 ): Compiled => {
     const { alias } = state;
-    const group = state.groupBy?.as;
-    if (group === alias) throw new Error(`The group and its rows are both named ${JSON.stringify(alias)}.`);
+    // The IR binds a group by name; typed queries read its keys by their own names instead.
+    const group = state.groupBy ? `${alias}Group` : undefined;
     for (const name of group ? [alias, group] : [alias])
         if (scope.has(name))
             throw new Error(`The name ${JSON.stringify(name)} is already used by an enclosing query.`);
@@ -490,7 +649,6 @@ const compile = (
     };
     for (const [name, type] of Object.entries(state.inputs)) use(input(name, type));
     const rows = { [alias]: refOf(local(alias)) } as never;
-    const refs = (group ? { [alias]: refOf(local(alias)), [group]: refOf(local(group)) } : rows) as never;
     const where = state.where.map((predicate) => irOf(use(predicate(rows))));
     const keys =
         state.groupBy &&
@@ -498,6 +656,22 @@ const compile = (
             name,
             expression: irOf(use(key)),
         }));
+    for (const key of keys ?? [])
+        if (key.name === alias)
+            throw new Error(`The key ${JSON.stringify(alias)} takes the name of the rows it groups.`);
+    const refs = (
+        group
+            ? {
+                  ...Object.fromEntries(
+                      (keys ?? []).map(({ name }) => [
+                          name,
+                          refOf(o.Expression.getAt({ source: local(group), path: [name] })),
+                      ])
+                  ),
+                  [alias]: refOf(local(alias)),
+              }
+            : rows
+    ) as never;
     const orderBy = state.orderBy.map((order): QueryOrder => ({
         expression: irOf(use(order.by(refs))),
         ...(order.direction ? { direction: order.direction } : {}),
@@ -524,8 +698,10 @@ const compile = (
     };
 };
 /** A plain object in a selection is a struct of its values. */
-const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): Expression =>
-    o.Expression.struct({
+const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): Expression => {
+    if (Object.getOwnPropertySymbols(value).some((key) => isSelectCase(value[key as never])))
+        throw new Error("selectCase goes in a query's selection, not in a struct.");
+    return o.Expression.struct({
         fields: Object.entries(value).map(([name, field]) => {
             if (field instanceof Builder)
                 throw new Error("A struct field cannot be a query; select the query itself.");
@@ -534,12 +710,13 @@ const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): 
             return { name, value: field[exprIr] };
         }),
     });
+};
 const selections = (
     selection: Record<string, unknown>,
     scope: ReadonlySet<string>,
     inputs: Map<string, FieldDef>
-): QuerySelection[] =>
-    Object.entries(selection).map(([name, value]) => {
+): QuerySelection[] => [
+    ...Object.entries(selection).map(([name, value]) => {
         if (value instanceof Builder) {
             const compiled = value.compile(scope);
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
@@ -556,20 +733,31 @@ const selections = (
             });
         for (const [input, definition] of value[exprInputs]) mergeInput(inputs, input, definition);
         return o.QuerySelection.field({ name, expression: value[exprIr] });
-    });
+    }),
+    ...Object.getOwnPropertySymbols(selection).flatMap((key) => {
+        const value = selection[key as never];
+        if (!isSelectCase(value)) return [];
+        const { branches, else: otherwise } = value[selectCaseBranches];
+        return [
+            o.QuerySelection.selectCase({
+                branches: branches.map(([condition, select]) => {
+                    for (const [input, definition] of inputsOf(condition))
+                        mergeInput(inputs, input, definition);
+                    return { condition: lower(condition), select: selections(select, scope, inputs) };
+                }),
+                ...(otherwise ? { else: selections(otherwise, scope, inputs) } : {}),
+            }),
+        ];
+    }),
+];
 
 /** A query's row reference, named by its alias. */
 type RowRefs<O extends OntologyDefinition, A extends string, N extends string> = {
     readonly [K in A]: RowRef<O, N>;
 };
-type GroupRefs<
-    O extends OntologyDefinition,
-    A extends string,
-    N extends string,
-    G extends string,
-    Keys,
-> = RowRefs<O, A, N> & {
-    readonly [K in G]: { readonly [Key in keyof Keys & string]: Ref<Keys[Key], "group"> };
+/** A grouped query's rows, and its keys by name. */
+type GroupRefs<O extends OntologyDefinition, A extends string, N extends string, Keys> = RowRefs<O, A, N> & {
+    readonly [Key in keyof Keys & string]: Ref<Keys[Key], "group">;
 };
 
 /** A query over one object type's rows, before its result is selected. `I` is the inputs it needs. */
@@ -588,19 +776,18 @@ export interface From<O extends OntologyDefinition, A extends string, N extends 
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N>) => Sel
     ): Selected<ResultOf<Sel>, "many", false, I | SelectionInputs<Sel>>;
-    /** Groups of rows that share these keys. `select` and `orderBy` read them as `group`, or as `as`. */
-    groupBy<
-        const Keys extends Record<string, Expr<unknown, "row", unknown>>,
-        const G extends string = "group",
-    >(
-        keys: (refs: RowRefs<O, A, N>) => Keys,
-        options?: { readonly as?: G }
+    /**
+     * Groups of rows that share these keys. `select` and `orderBy` read each key by its name, next
+     * to the rows: `.groupBy(({ task }) => ({ status: task.status })).select(({ status }) => …)`.
+     * A key can't take the rows' name.
+     */
+    groupBy<const Keys extends Record<string, Expr<unknown, "row", unknown>> & { readonly [K in A]?: never }>(
+        keys: (refs: RowRefs<O, A, N>) => Keys
     ): Grouped<
         O,
         A,
         N,
         { [K in keyof Keys]: Keys[K] extends Expr<infer T, "row", unknown> ? T : never },
-        G,
         false,
         I | InputsOf<Keys[keyof Keys]>
     >;
@@ -616,22 +803,21 @@ export interface Grouped<
     A extends string,
     N extends string,
     Keys,
-    G extends string,
     Approximate extends boolean,
     I = never,
 > {
     orderBy<const B extends Expr<unknown, "group", unknown>>(
-        by: (refs: GroupRefs<O, A, N, G, Keys>) => B,
+        by: (refs: GroupRefs<O, A, N, Keys>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): Grouped<O, A, N, Keys, G, Approximate, I | InputsOf<B>>;
-    limit(limit: number): Grouped<O, A, N, Keys, G, Approximate, I>;
-    offset(offset: number): Grouped<O, A, N, Keys, G, Approximate, I>;
+    ): Grouped<O, A, N, Keys, Approximate, I | InputsOf<B>>;
+    limit(limit: number): Grouped<O, A, N, Keys, Approximate, I>;
+    offset(offset: number): Grouped<O, A, N, Keys, Approximate, I>;
     /** Allow estimates and dropped groups; the result says whether either happened. */
-    approximate(): Grouped<O, A, N, Keys, G, true, I>;
+    approximate(): Grouped<O, A, N, Keys, true, I>;
     /** One row per group. */
     select<const Sel extends Selection<"group">>(
-        select: (refs: GroupRefs<O, A, N, G, Keys>) => Sel
+        select: (refs: GroupRefs<O, A, N, Keys>) => Sel
     ): Selected<ResultOf<Sel>, "many", Approximate, I | SelectionInputs<Sel>>;
 }
 
@@ -674,8 +860,8 @@ class Builder {
     offset(offset: number) {
         return this.with({ offset });
     }
-    groupBy(keys: NonNullable<State["groupBy"]>["keys"], options?: { readonly as?: string }) {
-        return this.with({ groupBy: { keys, as: options?.as ?? "group" } });
+    groupBy(keys: NonNullable<State["groupBy"]>["keys"]) {
+        return this.with({ groupBy: { keys } });
     }
     approximate() {
         return this.with({ approximate: true });
@@ -684,11 +870,7 @@ class Builder {
         return new Builder(this.state, selection, "many");
     }
     aggregate(selection: Callback<Selection<"group">>) {
-        return new Builder(
-            { ...this.state, groupBy: { keys: () => ({}), as: `${this.state.alias}Group` } },
-            selection,
-            "exactlyOne"
-        );
+        return new Builder({ ...this.state, groupBy: { keys: () => ({}) } }, selection, "exactlyOne");
     }
     first() {
         return new Builder(
@@ -805,7 +987,7 @@ export interface Queries<O extends OntologyDefinition> extends QueryStart<O> {
  * const byStatus = from({ task: "Task" })
  *     .groupBy(({ task }) => ({ status: task.status }))
  *     .orderBy(() => count(), "desc")
- *     .select(({ group }) => ({ status: group.status, count: count() }));
+ *     .select(({ status }) => ({ status, count: count() }));
  * const rows = await ontology.query(byStatus);
  * // rows: { status: string | undefined; count: number }[]
  * ```

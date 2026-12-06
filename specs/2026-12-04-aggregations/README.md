@@ -100,14 +100,23 @@ const byStatus = from({ task: "Task" })
     .where(({ task }) => eq(task.projectId, inputs.projectId))
     .groupBy(({ task }) => ({ status: task.status }))
     .orderBy(() => count(), "desc")
-    .select(({ group, task }) => ({ status: group.status, count: count(), points: sum(task.estimate) }));
+    .select(({ status, task }) => ({ status, count: count(), points: sum(task.estimate) }));
 const rows = await ontology.query(byStatus, { inputs: { projectId } });
 // rows: { status: string | undefined; count: number; points: number | undefined }[]
 ```
 
 - **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
-  callback. Grouped queries also receive `group`, or the name given by `groupBy(keys, { as })`.
-  A nested query can't reuse a name its ancestors use.
+  callback. A grouped query's callbacks read each key by its name, next to the rows; the IR
+  binds the group as `<rows>Group` (`taskGroup`). A key can't take the rows' name, and a nested
+  query can't reuse a name its ancestors use.
+- **Conditions.** `caseWhen([cond, value], …, { else })` picks a value; its type is the union of
+  the branches', plus `undefined` without `else`. `...selectCase([cond, { fields }], …, { else })`
+  includes fields by condition, nested queries included, which run only when their branch holds.
+  The row type is a union with one object per arm, each listing the other arms' fields as
+  `undefined`. Spread one per selection, and nest further ones in a branch: two spreads compile,
+  but the type keeps only the last.
+- **Time buckets.** `timeBucket(value, { unit, timeZone, origin })` takes expressions, so the time
+  zone can be an input.
 - **References.** Rows are proxies: each property read is a reference one level deeper, so
   `project.site.city` reads a struct field. The expression underneath sits behind a symbol, so no
   property name clashes with it.
@@ -193,8 +202,9 @@ It refreshes when the issue list changes.
       for every value; passing a plain value bakes in a literal. `defineFragment` could later
       declare typed arguments, like `.inputs`, accepting either. The IR needs nothing new, since
       arguments are substituted into the parent's query.
-    - Not typed yet: `case` expressions, `selectCase` (selection groups included by condition),
-      `exists` and `lookup`. Use the IR builders for these.
+    - Not typed yet: `exists`, `lookup`, a link read as a list value, cursor pages
+      (`page.after`), sources in another ontology, and plain values as document roots. Use the IR
+      builders for these.
     - The website's docs still show the IR builders, not typed queries.
 
 ## Next
