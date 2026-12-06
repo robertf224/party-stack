@@ -3,6 +3,10 @@
     "compilerOptions": {
         "rootDir": "${configDir}",
         "noEmit": true,
+        // Apps emit no declarations. Without this, TypeScript 7.1 checks app exports, such as a
+        // generated ontology or a query fragment, as if they were published declarations.
+        "declaration": false,
+        "declarationMap": false,
         "noUncheckedIndexedAccess": false,
         "lib": ["DOM", "DOM.Iterable", "ESNext"],
         "types": ["node", "vite/client"],
