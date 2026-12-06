@@ -132,6 +132,10 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   Use `first()` for a link that reaches one row: the builder has no runtime link definitions.
 - **Lists and structs.** `map({ label: task.labels }, ({ label }) => …)` names its element like
   `from` names a row. A plain object in `select` becomes a struct.
+- **Whole rows.** A query without `select` returns whole objects, typed as the object type. It
+  compiles to one hidden selection of the row binding (`~row`), which the result unwraps; pins
+  compile it with no selection, since they retain whole objects anyway. A grouped query must
+  select.
 - **Plain values.** Strings, numbers, booleans, `null`, timestamps and dates in a selection or
   struct are literals, typed as written: `{ kind: "task", since }`. `literal()` is for operands
   whose plain form would be ambiguous.

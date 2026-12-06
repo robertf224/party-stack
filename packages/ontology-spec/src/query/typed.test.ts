@@ -408,6 +408,54 @@ describe("typed queries", () => {
         ).toContain("Policy reads use bound context and operation parameters, not caller query inputs.");
     });
 
+    it("return whole objects from a query without a selection", () => {
+        const tasks = from({ task: "Task" }).where(({ task }) => eq(task.status, "Done"));
+        expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<TrackerOntology["objectTypes"]["Task"][]>();
+        const { document, unwrap } = compileQuery(tasks);
+        expect(document.select[0]).toMatchObject({
+            kind: "sub",
+            value: { query: { select: [raw.selectField("~row", raw.local("task"))] } },
+        });
+        valid(document);
+        expect(unwrap({ result: [{ "~row": { id: "a" } }, { "~row": { id: "b" } }] })).toEqual([
+            { id: "a" },
+            { id: "b" },
+        ]);
+        // Nested, and one row with first().
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            tasks: from({ task: related(project, "tasks") }),
+        }));
+        const lead = from({ task: "Task" }).first();
+        expectTypeOf<QueryResult<{ projects: typeof projects; lead: typeof lead }>>().toEqualTypeOf<{
+            projects: { id: string; tasks: TrackerOntology["objectTypes"]["Task"][] }[];
+            lead: TrackerOntology["objectTypes"]["Task"] | undefined;
+        }>();
+        const both = compileQuery({ projects, lead });
+        valid(both.document);
+        expect(
+            both.unwrap({
+                projects: [{ id: "p", tasks: [{ "~row": { id: "a", labels: ["x"] } }] }],
+                lead: { "~row": { id: "a" } },
+            })
+        ).toEqual({ projects: [{ id: "p", tasks: [{ id: "a", labels: ["x"] }] }], lead: { id: "a" } });
+        // Pins retain whole objects, so they compile without the whole-row selection.
+        expect(compileQuery({ projects }, { wholeRows: false }).document.select[0]).toMatchObject({
+            value: {
+                query: {
+                    select: [
+                        raw.selectField("id", raw.field("project", "id")),
+                        { kind: "sub", value: { query: { select: [] } } },
+                    ],
+                },
+            },
+        });
+        // A grouped query has no whole rows to return.
+        expect(() =>
+            compileQuery(from({ task: "Task" }).groupBy(({ task }) => ({ s: task.status })) as never)
+        ).toThrow("A grouped query selects what it returns: call select after groupBy.");
+    });
+
     it("reject names an enclosing query already uses", () => {
         const nested = from({ task: "Task" }).select(({ task }) => ({
             again: from({ task: "Task" }).select(() => ({ outer: task.id })),

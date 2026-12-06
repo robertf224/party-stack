@@ -203,6 +203,33 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                 { id: "a", tags: ["#ui", "#bug"], project: { id: "p" } },
                 { id: "b", tags: undefined, project: { id: "p" } },
             ]);
+            // Without a selection, a query returns whole objects, nested ones included.
+            const whole = await live.query({
+                done: from({ task: "Task" })
+                    .where(({ task }) => eq(task.status, "done"))
+                    .orderBy(({ task }) => task.id),
+                project: from({ project: "Project" })
+                    .where(({ project }) => eq(project.id, "p"))
+                    .select(({ project }) => ({
+                        site: project.site,
+                        tasks: from({ task: related(project, "tasks") }).orderBy(({ task }) => task.id),
+                    }))
+                    .first(),
+            });
+            expectTypeOf(whole.done).toEqualTypeOf<TasksOntology["objectTypes"]["Task"][]>();
+            expect(whole).toEqual({
+                done: [
+                    { id: "c", status: "done", points: 2, projectId: "q" },
+                    { id: "d", status: "done" },
+                ],
+                project: {
+                    site: { city: "Oslo" },
+                    tasks: [
+                        { id: "a", status: "open", points: 1, projectId: "p", labels: ["ui", "bug"] },
+                        { id: "b", status: "open", points: 5, projectId: "p" },
+                    ],
+                },
+            });
             // One-shot: the query installs nothing in the view's replica.
             const cached = await Effect.runPromise(
                 live.replica.readSubset({ from: { source: { objectType: "Task" }, binding: "t" } })

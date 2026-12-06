@@ -342,6 +342,9 @@ type IssueStats = QueryResult<typeof issueStats>;
 - **Links and nested queries.** `query.from({ issue: related(project, "issues") })`
   follows a link. Select it inside another query to nest it; `first()` returns one row
   or `undefined`.
+- **Whole objects.** A query without `select` returns each row's whole object, typed as the
+  object type: `query.from({ issue: "Issue" }).where(…)`. Nested, it returns the related
+  objects; `first()` returns one or `undefined`.
 - **Several at once.** `ontology.query({ totals, byStatus })` runs a record of queries
   together and resolves to a record of results.
 - **Plain values.** Strings, numbers, booleans, `null`, timestamps and dates in a

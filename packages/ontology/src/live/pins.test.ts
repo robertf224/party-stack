@@ -119,8 +119,7 @@ test("pins take typed queries, with the inputs they require", () => {
         query: {
             note: query({ inputs: { noteId: o.string({}) } })
                 .from({ note: "Note" })
-                .where(({ note, $inputs }) => typedEq(note.id, $inputs.noteId))
-                .select(() => ({})),
+                .where(({ note, $inputs }) => typedEq(note.id, $inputs.noteId)),
         },
     });
     expectTypeOf(notes).toEqualTypeOf<import("./pins.js").PinDescriptor<{ noteId: string }>>();
@@ -134,7 +133,8 @@ test("pins take typed queries, with the inputs they require", () => {
             }),
         ],
     });
-    const all = definePin("all", { query: query.from({ note: "Note" }).select(() => ({})) });
+    // Pins retain whole objects, so a query needs no selection.
+    const all = definePin("all", { query: query.from({ note: "Note" }) });
     expectTypeOf(all).toEqualTypeOf<import("./pins.js").PinDescriptor<Record<string, never>>>();
 });
 

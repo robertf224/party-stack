@@ -24,7 +24,7 @@ export const downloadProject = definePin("downloadProject", {
             .from({ project: "Project" })
             .where(({ project, $inputs }) => eq(project.id, $inputs.projectId))
             .select(({ project }) => ({
-                issues: query.from({ issue: related(project, "issues") }).select(() => ({})),
+                issues: query.from({ issue: related(project, "issues") }),
             })),
     },
 });
@@ -34,7 +34,7 @@ The pin's inputs come from its query, so `downloads.set({ projectId })` is typed
 `related(project, "issues")` follows the project's declared `issues` link, which
 supplies the target object type and correlation.
 
-Each query node retains whole objects; an empty selection is enough at a leaf. Nested
+Each query node retains whole objects, so a leaf needs no selection. Nested
 queries describe related objects to retain, and their predicates can refer to
 parent bindings without selecting those fields. Field selections remain allowed
 when reusing a query document, but do not limit which object fields are synced.
