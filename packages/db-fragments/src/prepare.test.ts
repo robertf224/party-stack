@@ -53,7 +53,8 @@ test("prepared queries bind descriptor fragment trees per client and preserve fi
             prepared[0]!.release();
             await clients[0]!
                 .collection(notes)
-                .update("0", (row) => {
+                // tsrs, which Vite+ type-aware linting uses, infers this draft as `never`; tsc does not.
+                .update("0", (row: { title: string }) => {
                     row.title = "Changed";
                 })
                 .when("settled");

@@ -8,7 +8,7 @@
     },
     "devDependencies": {
         "@changesets/cli": "^2.29.7",
-        "@effect/tsgo": "^0.53.4",
+        "@effect/tsgo": "^0.76.0",
         "@types/node": "^24.10.1",
         "effect": "^4.0.5",
         "postcss-import": "^17.0.0",
