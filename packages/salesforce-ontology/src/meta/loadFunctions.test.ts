@@ -3,7 +3,7 @@ import { eq, queryOnce } from "@tanstack/db";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
 
-describe("Salesforce FunctionType metadata queries", () => {
+describe("Salesforce function metadata queries", () => {
     it("loads whitelisted reads and excludes mutating standard actions", async () => {
         const describeStandardAction = vi.fn().mockResolvedValue({
             name: "getConversationTranscript",
@@ -34,9 +34,9 @@ describe("Salesforce FunctionType metadata queries", () => {
             const reads = await queryOnce((q) =>
                 q
                     .from({
-                        FunctionType: meta.objects.FunctionType,
+                        fn: meta.objects.Function,
                     })
-                    .where(({ FunctionType }) => eq(FunctionType.name, "getConversationTranscript"))
+                    .where(({ fn }) => eq(fn.name, "getConversationTranscript"))
             );
 
             expect(describeStandardAction).toHaveBeenCalledExactlyOnceWith("getConversationTranscript");
@@ -59,9 +59,9 @@ describe("Salesforce FunctionType metadata queries", () => {
             const mutations = await queryOnce((q) =>
                 q
                     .from({
-                        FunctionType: meta.objects.FunctionType,
+                        fn: meta.objects.Function,
                     })
-                    .where(({ FunctionType }) => eq(FunctionType.name, "confirmSalesMeeting"))
+                    .where(({ fn }) => eq(fn.name, "confirmSalesMeeting"))
             );
 
             expect(mutations).toEqual([]);

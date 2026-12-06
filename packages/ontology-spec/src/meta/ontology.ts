@@ -84,7 +84,7 @@ export default {
                 pluralDisplayName: "Action types",
             },
             FunctionDef: {
-                name: "FunctionType",
+                name: "Function",
                 primaryKey: "name",
                 displayName: "Function",
                 pluralDisplayName: "Functions",

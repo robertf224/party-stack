@@ -1,6 +1,6 @@
 import type { QueryDataType, QueryParameterV2, QueryTypeV2 } from "@osdk/foundry.ontologies";
 import type { FunctionParameterDef, TypeDef } from "@party-stack/ontology-spec";
-import type { FunctionType as MetaFunctionType } from "@party-stack/ontology-spec/meta";
+import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
 
 function stringType(): TypeDef {
     return { kind: "string", value: {} };
@@ -121,7 +121,7 @@ function convertFunctionParameter(name: string, parameter: QueryParameterV2): Fu
     };
 }
 
-export function convertFoundryMetaFunctionType(query: QueryTypeV2): MetaFunctionType {
+export function convertFoundryMetaFunction(query: QueryTypeV2): MetaFunction {
     return {
         id: query.rid,
         name: query.apiName,

@@ -16,7 +16,7 @@ import type { OmittedDefinition, OntologyIR } from "@party-stack/ontology-spec";
 import type {
     ActionType,
     ObjectType,
-    FunctionType,
+    Function as MetaFunction,
     TypeDef,
     Ontology as OntologyDescriptor,
 } from "@party-stack/ontology-spec/meta";
@@ -56,7 +56,7 @@ function getActionTypeValueTypes(actionType: ActionType): string[] {
     ];
 }
 
-function getFunctionValueTypes(fn: FunctionType): string[] {
+function getFunctionValueTypes(fn: MetaFunction): string[] {
     return [
         ...fn.parameters.flatMap((parameter) => getValueTypes(parameter.type)),
         ...getValueTypes(fn.returnType),
@@ -124,7 +124,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             ),
             q.sub(
                 "functions",
-                select("FunctionType", {
+                select("Function", {
                     where: functionNames && inArray(field("name"), functionNames),
                 })
             ),
@@ -143,7 +143,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     const descriptors = rows<OntologyDescriptor>(result.descriptors);
     const linkTypes = rows<OntologyIR["linkTypes"][number]>(result.linkTypes);
     const actionTypes = rows<ActionType>(result.actionTypes);
-    const functions = rows<FunctionType>(result.functions);
+    const functions = rows<MetaFunction>(result.functions);
     const valueTypes = new Map(
         rows<OntologyIR["types"][number]>(result.valueTypes).map((type) => [type.name, type])
     );
@@ -342,7 +342,7 @@ export function makeMetadataBackend(
                         ValueType: ir.types,
                         LinkType: ir.linkTypes,
                         ActionType: ir.actionTypes,
-                        FunctionType: ir.functions,
+                        Function: ir.functions,
                     };
                     const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
                     if (!type)

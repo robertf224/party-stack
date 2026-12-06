@@ -821,7 +821,7 @@ export type ActionType = {
 };
 
 /** A runnable function in the ontology. */
-export type FunctionType = {
+export type Function = {
     /** A stable identifier for this function, assigned by its provider: it survives renames. Defaults to its name. */
     id: string;
     /** The function's programmatic name. */
@@ -846,7 +846,7 @@ export type MetaOntology = {
         ObjectType: ObjectType;
         LinkType: LinkType;
         ActionType: ActionType;
-        FunctionType: FunctionType;
+        Function: Function;
     };
     links: {
         LinkType: {

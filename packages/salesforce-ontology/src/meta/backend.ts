@@ -12,7 +12,7 @@ import { convertStorageMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import { convertSalesforceMetaObjectType } from "./convertMetaObjectType.js";
 import { loadSalesforceActionTypes } from "./loadActions.js";
 import { describeSObjects } from "./loadEntities.js";
-import { loadSalesforceFunctionTypes } from "./loadFunctions.js";
+import { loadSalesforceFunctions } from "./loadFunctions.js";
 import type { SalesforceCrudActionTypeSelection } from "../crud.js";
 import type { SalesforceClient } from "@party-stack/salesforce-client";
 export interface SalesforceMetadataBackendOptions {
@@ -78,7 +78,7 @@ export function makeSalesforceMetadataBackend(
                     if (subset.objectType === "ValueType") return [];
                     // Windowing belongs after full predicate evaluation, never before residual filtering.
                     if (subset.objectType === "ActionType") return loadSalesforceActionTypes(opts, query);
-                    if (subset.objectType === "FunctionType") return loadSalesforceFunctionTypes(opts, query);
+                    if (subset.objectType === "Function") return loadSalesforceFunctions(opts, query);
                     const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
                     const names =
                         subset.objectType === "ObjectType" && query.type === "getBatch"

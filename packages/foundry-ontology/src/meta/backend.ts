@@ -11,7 +11,7 @@ import { Effect, Redacted, Schema } from "effect";
 import { foundryContext } from "../context.js";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
-import { convertFoundryMetaFunctionType } from "./convertMetaFunctionType.js";
+import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
 import { loadActionTypesFullMetadata } from "./loadActions.js";
 import { loadActionTypeOmsMetadata } from "./loadActionTypeOmsMetadata.js";
 import {
@@ -132,11 +132,11 @@ export function makeFoundryMetadataBackend(options: {
                             fetched: windowed?.fetched,
                         };
                     }
-                    if (subset.objectType === "FunctionType") {
+                    if (subset.objectType === "Function") {
                         const types = candidates
                             ? await getFunctions({ client }, candidates)
                             : await listFunctions({ client });
-                        return { values: types.map(convertFoundryMetaFunctionType) };
+                        return { values: types.map(convertFoundryMetaFunction) };
                     }
                     return {
                         values: await (subset.objectType === "ObjectType"

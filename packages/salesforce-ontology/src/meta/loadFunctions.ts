@@ -1,8 +1,8 @@
 import { classifySalesforceStandardAction } from "../standardActions.js";
-import { convertSalesforceMetaStandardFunctionType } from "./convertMetaFunctionType.js";
+import { convertSalesforceMetaStandardFunction } from "./convertMetaFunction.js";
 import { matchesMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import type { MetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
-import type { FunctionType as MetaFunctionType } from "@party-stack/ontology-spec/meta";
+import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
 import type { Query } from "@party-stack/ontology-storage";
 import type {
     SalesforceClient,
@@ -33,11 +33,11 @@ async function describeStandardActions(
     );
 }
 
-export async function loadSalesforceFunctionTypes(
+export async function loadSalesforceFunctions(
     opts: { client: SalesforceClient; standardFunctionNames?: string[] },
     query: MetaNameQuery = { type: "list" },
     window?: Pick<Query, "offset" | "limit">
-): Promise<MetaFunctionType[]> {
+): Promise<MetaFunction[]> {
     let summaries: SalesforceInvocableActionSummary[] | undefined;
     if (query.type !== "getBatch" && !opts.standardFunctionNames) {
         const response = await opts.client.listStandardActions();
@@ -88,5 +88,5 @@ export async function loadSalesforceFunctionTypes(
             [...sObjectNames].map(async (name) => [name, await opts.client.describeSObject(name)] as const)
         )
     );
-    return describes.map((describe) => convertSalesforceMetaStandardFunctionType(describe, sObjectDescribes));
+    return describes.map((describe) => convertSalesforceMetaStandardFunction(describe, sObjectDescribes));
 }
