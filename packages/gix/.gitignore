@@ -1,0 +1,5 @@
+/target
+/lib
+/npm
+/artifacts
+*.node

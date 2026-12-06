@@ -1,0 +1,40 @@
+{
+    "name": "@party-stack/effect-git",
+    "version": "0.1.0",
+    "description": "An Effect service for reading git history, with a local gitoxide layer.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/effect-git"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./testing": {
+            "types": "./lib/testing/index.d.ts",
+            "default": "./lib/testing/index.js"
+        }
+    },
+    "dependencies": {
+        "@party-stack/gix": "workspace:^"
+    },
+    "devDependencies": {
+        "@effect/vitest": "^4.0.5",
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "effect": "^4.0.5",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "effect": "^4.0.5"
+    }
+}

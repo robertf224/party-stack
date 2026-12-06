@@ -1,0 +1,42 @@
+{
+    "name": "@party-stack/gix",
+    "version": "0.1.0",
+    "description": "Node bindings over gitoxide, for @party-stack/effect-git.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/gix"
+    },
+    "files": [
+        "lib/index.js",
+        "lib/index.d.ts"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        }
+    },
+    "devDependencies": {
+        "@napi-rs/cli": "^3.11.1",
+        "@party-stack/build-config": "workspace:*",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "napi": {
+        "binaryName": "gix",
+        "targets": [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc"
+        ]
+    },
+    "engines": {
+        "node": ">= 20"
+    }
+}
