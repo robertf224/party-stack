@@ -235,7 +235,12 @@ It refreshes when the issue list changes.
       `db-fragments` already does both over TanStack DB: it shows the page the parent included,
       re-roots the child query over its sources with the parent's key bound, and grows that
       root's window with `useLiveInfiniteQuery`.
-    - The website's docs still show the IR builders, not typed queries.
+    - Policies: object grants compile from a record of typed queries with `compileQuery`, and
+      the authorization docs show that. Action checks, parameter bindings and additional reads
+      take the operation's parameters, so they still use the IR builders. A `definePolicy<O>`
+      could type checks from each action's generated parameters, with typed `lookup` (an
+      object-reference input read as `$inputs.project.adminIds`) and `exists`, and accept typed
+      object grants directly.
 
 ## Next
 

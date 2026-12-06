@@ -377,6 +377,37 @@ describe("typed queries", () => {
         >();
     });
 
+    it("compile a record into a policy's object grants", () => {
+        const { document } = compileQuery({
+            projects: query
+                .from({ project: "Project" })
+                .where(({ project, $context }) => eq(project.id, $context.team.id))
+                .select(({ project }) => ({
+                    id: project.id,
+                    title: project.title,
+                    tasks: query.from({ task: related(project, "tasks") }).select(({ task, $context }) => ({
+                        id: task.id,
+                        projectId: task.projectId,
+                        ...selectCase({
+                            when: eq($context.userId, "admin"),
+                            then: { estimate: task.estimate },
+                        }),
+                    })),
+                })),
+        });
+        expect(raw.validatePolicy({ ...ir, policy: { objects: document } })).toEqual([]);
+        // Policy reads take operation parameters, not caller inputs.
+        const withInputs = compileQuery({
+            tasks: query({ inputs: { status: o.string({}) } })
+                .from({ task: "Task" })
+                .where(({ task, $inputs }) => eq(task.status, $inputs.status))
+                .select(({ task }) => ({ id: task.id })),
+        }).document;
+        expect(
+            raw.validatePolicy({ ...ir, policy: { objects: withInputs } }).map((i) => i.message)
+        ).toContain("Policy reads use bound context and operation parameters, not caller query inputs.");
+    });
+
     it("reject names an enclosing query already uses", () => {
         const nested = from({ task: "Task" }).select(({ task }) => ({
             again: from({ task: "Task" }).select(() => ({ outer: task.id })),
