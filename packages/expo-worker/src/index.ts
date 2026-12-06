@@ -36,7 +36,8 @@ interface WorkerOptions<C> {
     readonly startupTimeoutMs?: number;
     readonly shutdownTimeoutMs?: number;
 }
-type LoadSource = () => WorkerSource | Promise<WorkerSource>;
+/** Loads a worker's bundle; `signal` aborts when the worker is closed before it starts. */
+type LoadSource = (signal: AbortSignal) => WorkerSource | Promise<WorkerSource>;
 
 /** A dedicated Hermes session. Metro bundles the literal URL relative to its importing module. */
 export class ExpoWorker<Send = unknown, Receive = unknown, C = unknown> {
@@ -84,7 +85,7 @@ export async function startExpoWorker<Send = unknown, Receive = unknown, C = unk
 async function createNativeWorker(source: LoadSource, signal: AbortSignal) {
     const native = moduleForHost();
     if (!native) throw new Error("The native Expo worker host is missing");
-    const bundle = await source();
+    const bundle = await source(signal);
     signal.throwIfAborted();
     if (typeof bundle !== "object" || !("inline" in bundle))
         throw new Error("Expected bundled worker source");
@@ -120,15 +121,19 @@ async function createNativeWorker(source: LoadSource, signal: AbortSignal) {
 }
 
 /** Resolve a Metro-root-relative worker entry in development and use the matching embedded module in releases. */
-export function expoWorkerSource(entry: string, embedded: () => string): () => Promise<WorkerSource> {
-    return async () => {
+export function expoWorkerSource(
+    entry: string,
+    embedded: () => string
+): (signal?: AbortSignal) => Promise<WorkerSource> {
+    return async (signal) => {
         if (__DEV__) {
             const source = NativeModules.SourceCode;
             const scriptURL = source?.getConstants?.().scriptURL ?? source?.scriptURL;
             if (scriptURL && /^https?:/.test(scriptURL)) {
                 const url = new URL(entry, scriptURL);
                 url.search = `platform=${Platform.OS}&dev=true&hot=false&minify=false&resolver.partyStackWorker=1`;
-                const response = await fetch(url.href);
+                // Closing the worker before it starts cancels the download from Metro.
+                const response = await fetch(url.href, { signal });
                 if (!response.ok)
                     throw new Error(`Worker bundle failed with HTTP ${response.status}: ${url.pathname}`);
                 return { inline: await response.text(), sourceUrl: url.href };

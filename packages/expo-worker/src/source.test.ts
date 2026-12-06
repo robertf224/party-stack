@@ -14,10 +14,12 @@ it("loads the workspace-relative worker from the current dev origin", async () =
     const fetch = vi.fn(async () => new Response("worker code"));
     vi.stubGlobal("fetch", fetch);
     const embedded = vi.fn(() => "release");
-    const source = await expoWorkerSource("/apps/mobile/task.worker.bundle", embedded)();
+    const signal = new AbortController().signal;
+    const source = await expoWorkerSource("/apps/mobile/task.worker.bundle", embedded)(signal);
     const url =
         "http://localhost:8103/apps/mobile/task.worker.bundle?platform=ios&dev=true&hot=false&minify=false&resolver.partyStackWorker=1";
-    expect(fetch).toHaveBeenCalledWith(url);
+    // The worker's signal reaches the download, so closing the worker cancels it.
+    expect(fetch).toHaveBeenCalledWith(url, { signal });
     expect(source).toEqual({ inline: "worker code", sourceUrl: url });
     expect(embedded).not.toHaveBeenCalled();
 });
