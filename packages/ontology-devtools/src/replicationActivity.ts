@@ -65,7 +65,7 @@ export function replicationState(status: ReplicationStatus | undefined, error?: 
 export function queryLoads(
     demand: Pick<ReplicationDemand, "objectType" | "query">,
     loads: readonly ReplicationLoad[]
-) {
+): ReplicationLoad[] {
     const key = demandId(demand);
     return loads.filter(
         (load) => load.operation === "loadSubset" && load.subset && demandId(load.subset) === key
