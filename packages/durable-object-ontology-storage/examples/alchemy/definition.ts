@@ -3,7 +3,7 @@ import { o, type OntologyIR } from "@party-stack/ontology";
 export const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",

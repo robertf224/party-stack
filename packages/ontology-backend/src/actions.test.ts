@@ -65,7 +65,7 @@ describe("executeAction", () => {
                     ],
                 },
             ],
-            queryFunctionTypes: [],
+            functions: [],
         };
 
         await Effect.runPromise(
@@ -95,7 +95,7 @@ test.each(["defect", "interrupt"] as const)(
         const ir: OntologyIR = {
             types: [],
             linkTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
             actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
             objectTypes: [
                 {
@@ -162,7 +162,7 @@ test("native mutators query their transaction through Query IR and see preceding
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
-        queryFunctionTypes: [],
+        functions: [],
         actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
         objectTypes: [
             {
@@ -252,7 +252,7 @@ test("applies delete and update steps to each object of a list target", async ()
                 ],
             },
         ],
-        queryFunctionTypes: [],
+        functions: [],
     };
     const tx = {
         get: () => Effect.succeed(undefined),

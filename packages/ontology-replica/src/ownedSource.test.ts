@@ -11,7 +11,7 @@ import type { ActionRequest } from "@party-stack/ontology-backend";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",

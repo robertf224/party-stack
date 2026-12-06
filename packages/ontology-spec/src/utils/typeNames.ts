@@ -12,10 +12,10 @@ export type ActionTypes<Ontology> = Ontology extends { readonly actionTypes: inf
     ? ArrayElement<ActionTypes>
     : never;
 
-export type QueryFunctionTypes<Ontology> = Ontology extends {
-    readonly queryFunctionTypes: infer QueryFunctionTypes;
+export type Functions<Ontology> = Ontology extends {
+    readonly functions: infer Functions;
 }
-    ? ArrayElement<QueryFunctionTypes>
+    ? ArrayElement<Functions>
     : never;
 
 export type TypeName<Ontology> =
@@ -27,5 +27,5 @@ export type ObjectTypeName<Ontology> =
 export type ActionTypeName<Ontology> =
     ActionTypes<Ontology> extends { readonly name: infer Name } ? Extract<Name, string> : never;
 
-export type QueryFunctionTypeName<Ontology> =
-    QueryFunctionTypes<Ontology> extends { readonly name: infer Name } ? Extract<Name, string> : never;
+export type FunctionName<Ontology> =
+    Functions<Ontology> extends { readonly name: infer Name } ? Extract<Name, string> : never;

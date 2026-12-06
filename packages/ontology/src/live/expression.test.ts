@@ -102,7 +102,7 @@ const evaluateExpression = (options: {
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "User",

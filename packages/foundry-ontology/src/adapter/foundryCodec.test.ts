@@ -10,7 +10,7 @@ describe("createFoundryCodec", () => {
             objectTypes: [],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
         });
         const optionalString = o.optional({ type: o.string({}) });
 
@@ -43,7 +43,7 @@ describe("createFoundryCodec", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
         });
 
         expect(codec.encodeValue(o.attachment({}), { id: "ri.attachments.main.attachment.1" })).toBe(
@@ -112,7 +112,7 @@ describe("createFoundryCodec", () => {
             ],
             linkTypes: [],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
         });
 
         const reference = {

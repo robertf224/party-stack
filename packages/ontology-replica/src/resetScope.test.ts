@@ -13,7 +13,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -114,7 +114,7 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
             sourceId: "watch-only",
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             refresh: () => ({ pollIntervalMs: 60_000 }),
             watchSubset: (request) =>
                 pollWhole && !request.where

@@ -18,7 +18,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -46,7 +46,7 @@ const fixture = (initial: readonly Item[], options?: { readonly delay?: Effect.E
             sourceId: "short-window",
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             loadSubset: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);

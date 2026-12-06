@@ -15,7 +15,7 @@ import { makeReplica, replicaStateSource } from "./testing.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",

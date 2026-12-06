@@ -99,7 +99,7 @@ export function policyIndexes(ir: OntologyIR): { objectType: string; index: Inde
             action.bind?.forEach((binding) => expression(binding.expression, new Map()));
             if (action.additionalObjects) selection(action.additionalObjects.select, new Map());
         }
-        for (const fn of ir.policy.queryFunctions ?? []) {
+        for (const fn of ir.policy.functions ?? []) {
             expression(fn.check, new Map());
             if (fn.additionalObjects) selection(fn.additionalObjects.select, new Map());
         }

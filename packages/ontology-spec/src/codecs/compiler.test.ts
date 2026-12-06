@@ -11,7 +11,7 @@ const empty: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
 };
 const definition = (): OntologyIR => ({
     ...empty,
@@ -54,7 +54,7 @@ const definition = (): OntologyIR => ({
             ],
         },
     ],
-    queryFunctionTypes: [
+    functions: [
         {
             name: "search",
             displayName: "Search",
@@ -102,11 +102,11 @@ describe("runtime Effect schemas", () => {
         expect(() =>
             Schema.decodeUnknownSync(compiled.actionParameterSchemas.createEntry!)({ id: null })
         ).toThrow(/Expected/);
-        expect(Schema.decodeUnknownSync(compiled.queryParameterSchemas.search!)({})).toEqual({});
-        expect(() => Schema.decodeUnknownSync(compiled.queryParameterSchemas.search!)({ at: null })).toThrow(
-            /Expected/
-        );
-        expect(Schema.decodeUnknownSync(compiled.queryReturnSchemas.search!)([portable])).toEqual([value]);
+        expect(Schema.decodeUnknownSync(compiled.functionParameterSchemas.search!)({})).toEqual({});
+        expect(() =>
+            Schema.decodeUnknownSync(compiled.functionParameterSchemas.search!)({ at: null })
+        ).toThrow(/Expected/);
+        expect(Schema.decodeUnknownSync(compiled.functionReturnSchemas.search!)([portable])).toEqual([value]);
     });
 
     it("captures definitions before resolving lazy references and supports arbitrary data-field names", () => {

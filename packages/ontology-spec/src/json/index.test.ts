@@ -135,7 +135,7 @@ const ir = {
             logic: [],
         },
     ],
-    queryFunctionTypes: [
+    functions: [
         {
             name: "getPost",
             displayName: "Get post",
@@ -202,7 +202,7 @@ describe("ontology JSON codec", () => {
         ).toEqual({ subtitle: null });
     });
 
-    it("encodes and decodes action and query function parameter objects by name", () => {
+    it("encodes and decodes action and function parameter objects by name", () => {
         const value = {
             metadata: {
                 publishedOn: Temporal.PlainDate.from("2026-06-09"),
@@ -245,14 +245,14 @@ describe("ontology JSON codec", () => {
         expect(
             decode({
                 ir,
-                target: { kind: "queryFunctionReturn", queryFunctionType: "getPost" },
+                target: { kind: "functionReturn", function: "getPost" },
                 value: encoded,
             })
         ).toEqual(value);
         expect(
             decode({
                 ir,
-                target: { kind: "queryFunctionReturn", queryFunctionType: "getPost" },
+                target: { kind: "functionReturn", function: "getPost" },
                 value: null,
             })
         ).toBeUndefined();

@@ -80,7 +80,7 @@ const lazyMetaBackend = Effect.fnUntraced(function* (upstream: ReplicaUpstream, 
         watchSubset: (subset) =>
             Effect.flatMap(backend, (meta) => meta.watchSubset?.(subset) ?? Effect.succeed(Stream.never)),
         applyAction: () => readOnly("applyAction"),
-        queryFunction: () => readOnly("queryFunction"),
+        executeFunction: () => readOnly("executeFunction"),
     } satisfies OntologyBackendService;
 });
 

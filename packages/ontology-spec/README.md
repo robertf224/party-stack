@@ -17,7 +17,7 @@ is context-specific: the current action evaluator supports to-one traversal only
 
 The complete descriptive model for Party Stack ontologies, shared by live clients,
 owned storage implementations, remote adapters, and tooling. Attachments, object
-references, links, actions, and query functions remain first-class ontology types.
+references, links, actions, and functions remain first-class ontology types.
 This is an extraction of the existing ontology model, not another generic schema
 language below it.
 
@@ -123,7 +123,7 @@ The default output stays unchanged. The flag adds:
 
 - `effect-types.ts`: the same models, with `result` represented by Effect's `Result.Result<A, E>`.
 - `effect.ts`: named codecs such as `UserSchema`, plus `namedSchemas`, `objectSchemas`,
-  `actionParameterSchemas`, `queryParameterSchemas`, and `queryReturnSchemas` registries.
+  `actionParameterSchemas`, `functionParameterSchemas`, and `functionReturnSchemas` registries.
 
 `effect.ts` also re-exports the Effect model types, so consumers can import
 `{ UserSchema, type User }` from one module or infer `typeof UserSchema.Type`.

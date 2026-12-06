@@ -15,7 +15,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -44,7 +44,7 @@ const fixture = Effect.fnUntraced(function* (complete = true) {
         sourceId: "cached-availability",
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         watchSubset: () => Effect.succeed(Stream.never),
         loadSubset: (request) =>
             Effect.gen(function* () {

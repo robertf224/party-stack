@@ -22,7 +22,7 @@ const openOwnedBackend = (options: Parameters<typeof makeOwnedBackend>[0]) => {
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",

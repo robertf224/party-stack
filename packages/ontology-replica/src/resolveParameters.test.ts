@@ -17,7 +17,7 @@ const fields = Array.from({ length: 12 }, (_, index) => `field${index}`);
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Task",
@@ -81,7 +81,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
             name: "fixture",
             sourceId: "fixture",
             supportsIdempotency: false,
-            queryFunction: () => Effect.die("No query function"),
+            executeFunction: () => Effect.die("No function"),
             applyAction: () => Effect.die("Resolving defaults cannot submit"),
             loadSubset: (request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => {

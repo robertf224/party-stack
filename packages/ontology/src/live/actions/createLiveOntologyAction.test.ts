@@ -151,7 +151,7 @@ const ir: OntologyIR = {
     ],
     linkTypes: [],
     actionTypes: [action],
-    queryFunctionTypes: [],
+    functions: [],
 };
 
 const liveAction = createLiveOntologyAction({

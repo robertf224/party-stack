@@ -16,7 +16,7 @@ import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -37,7 +37,7 @@ const quiet: OntologyBackendService = makeOntologyBackend({
     name: "fixture",
     sourceId: "fixture",
     supportsIdempotency: false,
-    queryFunction: () => Effect.void,
+    executeFunction: () => Effect.void,
     refresh: () => ({ pollIntervalMs: false }),
     loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),

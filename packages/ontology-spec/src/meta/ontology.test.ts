@@ -66,7 +66,7 @@ describe("meta ontology runtime fields", () => {
 
     it("requires the ids a definition may leave out", () => {
         const stringType = { kind: "string", value: {} };
-        for (const name of ["ObjectType", "ActionType", "LinkType", "QueryFunctionType", "ValueType"]) {
+        for (const name of ["ObjectType", "ActionType", "LinkType", "Function", "ValueType"]) {
             const objectType = metaOntology.objectTypes.find((type) => type.name === name);
             expect(objectType?.properties.find((property) => property.name === "id")?.type).toEqual(
                 stringType

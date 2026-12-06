@@ -1049,7 +1049,7 @@ export default defineOntology({
                 "Updates a project's title, description, and display color while refreshing its update timestamp.",
         },
     ],
-    queryFunctionTypes: [],
+    functions: [],
     context: {
         type: o.struct({
             fields: [

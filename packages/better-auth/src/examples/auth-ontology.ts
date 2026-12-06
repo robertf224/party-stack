@@ -22,7 +22,7 @@ export const authOntology: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         object("AuthUser", {
             name: text,

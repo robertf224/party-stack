@@ -25,7 +25,7 @@ const objectType = (name: string) => ({
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [objectType("Item"), objectType("Tag")],
     actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
 };
@@ -85,7 +85,7 @@ const fixture = Effect.fnUntraced(function* (options: {
             sourceId: "fixture",
             supportsIdempotency: false,
             refresh: () => ({ pollIntervalMs: options.pollIntervalMs ?? false }),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             applyAction: (request) =>
                 Effect.gen(function* () {
                     events.push("apply");
@@ -490,7 +490,7 @@ for (const scheduling of [undefined, "serial"] as const)
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         refresh: () => ({ pollIntervalMs: 1_000 }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("unused"),
                         loadSubset: (request) =>
                             Effect.gen(function* () {

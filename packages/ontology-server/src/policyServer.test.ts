@@ -81,7 +81,7 @@ function definition(): OntologyIR {
                 logic: [],
             },
         ],
-        queryFunctionTypes: ["peek", "privileged"].map((name) => ({
+        functions: ["peek", "privileged"].map((name) => ({
             name,
             displayName: name,
             parameters: [property("item", o.objectReference({ objectType: "Item" }))],
@@ -122,10 +122,10 @@ function definition(): OntologyIR {
                     bind: [{ parameter: "owner", expression: context("user") }],
                 },
             ],
-            queryFunctions: [
-                { queryFunctionType: "peek", check: exists(target) },
+            functions: [
+                { function: "peek", check: exists(target) },
                 {
-                    queryFunctionType: "privileged",
+                    function: "privileged",
                     check: exists(target),
                     additionalObjects: {
                         select: [
@@ -315,7 +315,7 @@ test("owned checks share the mutation snapshot and handlers only receive their g
                             });
                         }),
                 },
-                queryFunctions: Object.fromEntries(
+                functions: Object.fromEntries(
                     ["peek", "privileged"].map((name) => [
                         name,
                         (tx: OwnedReadTransaction, parameters: Record<string, unknown>) =>
@@ -348,8 +348,8 @@ test("owned checks share the mutation snapshot and handlers only receive their g
                     }),
             } satisfies OwnedBackendService;
             const view = yield* projectOntologyBackend({ backend, ir, context: principal });
-            expect(yield* view.backend.queryFunction("peek", { item: "a" })).toBeUndefined();
-            expect(yield* view.backend.queryFunction("privileged", { item: "a" })).toBe("private");
+            expect(yield* view.backend.executeFunction("peek", { item: "a" })).toBeUndefined();
+            expect(yield* view.backend.executeFunction("privileged", { item: "a" })).toBe("private");
             const action = {
                 id: "one",
                 name: "edit",
@@ -475,13 +475,13 @@ test("a shared native backend uses each invocation's trusted context without ret
                     ],
                 }),
             ];
-            ir.queryFunctionTypes.push({
+            ir.functions.push({
                 name: "actor",
                 displayName: "Actor",
                 parameters: [],
                 returnType: o.string({}),
             });
-            ir.policy!.queryFunctions!.push({ queryFunctionType: "actor", check: literal(true) });
+            ir.policy!.functions!.push({ function: "actor", check: literal(true) });
             const tables = yield* Memory.make();
             const blobs = yield* makeBlobStorage({
                 namespace: "shared-context",
@@ -499,7 +499,7 @@ test("a shared native backend uses each invocation's trusted context without ret
                 tables,
                 blobs,
                 context: { user: "service", tenant: "org", role: "service" },
-                queryFunctions: {
+                functions: {
                     actor: () => Effect.map(CurrentExecutionContext, (context) => context?.user ?? "service"),
                 },
             });
@@ -517,7 +517,7 @@ test("a shared native backend uses each invocation's trusted context without ret
                     ir,
                     context: { ...principal, user },
                 }).pipe(Effect.flatMap((server) => server.bind("")));
-                expect(yield* view.options.backend!.queryFunction("actor", {})).toBe(user);
+                expect(yield* view.options.backend!.executeFunction("actor", {})).toBe(user);
                 yield* view.options.backend!.applyAction({
                     id: "same-operation-id",
                     name: "edit",
@@ -525,7 +525,7 @@ test("a shared native backend uses each invocation's trusted context without ret
                 });
                 expect((yield* owned.storage.read((tx) => tx.get("Item", user)))?.owner).toBe(user);
             }
-            expect(yield* owned.queryFunction("actor", {})).toBe("service");
+            expect(yield* owned.executeFunction("actor", {})).toBe("service");
         })
             .pipe(Effect.scoped)
             .pipe(Effect.scoped)
@@ -622,7 +622,7 @@ test("an incomplete provider subset cannot establish an authorization grant or a
         supportsIdempotency: false,
         loadSubset: () => Effect.succeed({ rows: [], complete: false }),
         applyAction: () => Effect.die("Unexpected write"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
     });
     const view = await Effect.runPromise(
         projectOntologyBackend({ backend, ir: definition(), context: principal })
@@ -661,7 +661,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                     supportsIdempotency: true,
                     loadSubset: owned.loadSubset,
                     applyAction: owned.applyAction,
-                    queryFunction: owned.queryFunction,
+                    executeFunction: owned.executeFunction,
                 });
                 const cache = yield* makeReplica({
                     ir,
@@ -737,7 +737,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                 const sourceIR: OntologyIR = {
                     types: [],
                     linkTypes: [],
-                    queryFunctionTypes: [],
+                    functions: [],
                     context: { type: o.struct({ fields: [property("user")] }) },
                     objectTypes: [
                         object("PostApproval", ["person"]),
@@ -809,7 +809,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     supportsIdempotency: true,
                     loadSubset: owned.loadSubset,
                     applyAction: owned.applyAction,
-                    queryFunction: owned.queryFunction,
+                    executeFunction: owned.executeFunction,
                 });
                 const cache = yield* makeReplica({
                     ir: sourceIR,
@@ -964,7 +964,7 @@ test("ontology drift in policy fields, bound parameters or their types fails clo
                 providerCalls++;
                 return { operationId: "unexpected", outcome: "committed" as const };
             }),
-        queryFunction: () =>
+        executeFunction: () =>
             Effect.sync(() => {
                 providerCalls++;
             }),

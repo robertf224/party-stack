@@ -130,7 +130,7 @@ describe("makeSalesforceOntologyBackend", () => {
                 logic: [],
             },
         ],
-        queryFunctionTypes: [
+        functions: [
             {
                 name: "getAvailableMeetingTimes",
                 displayName: "Get Available Meeting Times",
@@ -323,7 +323,7 @@ describe("makeSalesforceOntologyBackend", () => {
         expect(invokeFlowAction).not.toHaveBeenCalled();
     });
 
-    it("invokes standard actions and standard query functions", async () => {
+    it("invokes standard actions and standard functions", async () => {
         invokeStandardAction
             .mockResolvedValueOnce([
                 {
@@ -386,10 +386,10 @@ describe("makeSalesforceOntologyBackend", () => {
         );
     });
 
-    it("rejects unknown query functions", async () => {
+    it("rejects unknown functions", async () => {
         const adapter = createAdapter();
         await expect(queryNative(adapter, "currentUser", {}, { objects: {} })).rejects.toThrow(
-            /Unknown Salesforce query function/
+            /Unknown Salesforce function/
         );
     });
 
@@ -444,7 +444,7 @@ describe("makeSalesforceOntologyBackend", () => {
         expect(invalidate).not.toHaveBeenCalled();
     });
 
-    it("invokes native flows and query functions directly with codec parameters and results", async () => {
+    it("invokes native flows and functions directly with codec parameters and results", async () => {
         invokeFlowAction.mockResolvedValue([{ isSuccess: true }]);
         invokeStandardAction.mockResolvedValue([
             { isSuccess: true, outputValues: { timeSlots: "10:00 AM" } },
@@ -463,7 +463,7 @@ describe("makeSalesforceOntologyBackend", () => {
                     affected: [{ objectType: "Account" }],
                 });
                 expect(
-                    yield* backend.queryFunction("getAvailableMeetingTimes", {
+                    yield* backend.executeFunction("getAvailableMeetingTimes", {
                         attendeeEmailAddresses: ["a@example.com"],
                     })
                 ).toEqual({ timeSlots: "10:00 AM" });
@@ -754,6 +754,6 @@ function queryNative(
     _options: { context?: Record<string, unknown>; objects?: unknown }
 ) {
     return Effect.runPromise(
-        Effect.scoped(Effect.flatMap(adapter, (backend) => backend.queryFunction(name, parameters)))
+        Effect.scoped(Effect.flatMap(adapter, (backend) => backend.executeFunction(name, parameters)))
     );
 }

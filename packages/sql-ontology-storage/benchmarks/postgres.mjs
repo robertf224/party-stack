@@ -21,7 +21,7 @@ const schema = `benchmark_${crypto.randomUUID().replaceAll("-", "")}`;
 const ir = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",

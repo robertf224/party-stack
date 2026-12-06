@@ -35,7 +35,7 @@ export interface ReplicaPins {
  * normal action/receipt/journal path. */
 export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     options: Parameters<typeof makeQueryPin>[0] & {
-        /** The replica's usage, measured when the system ontology's query function is called. */
+        /** The replica's usage, measured when the system ontology's function is called. */
         readonly usage: Effect.Effect<ReplicaUsage, BackendError>;
     }
 ) {
@@ -218,10 +218,10 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     // out, as the function's return type describes them.
     const served: typeof backend = {
         ...backend,
-        queryFunction: (name, parameters) =>
+        executeFunction: (name, parameters) =>
             name === REPLICA_USAGE_QUERY
                 ? Effect.map(options.usage, (usage) => JSON.parse(JSON.stringify(usage)) as unknown)
-                : backend.queryFunction(name, parameters),
+                : backend.executeFunction(name, parameters),
     };
     const pins: ReplicaPins = {
         backend: Effect.succeed(served),

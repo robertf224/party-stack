@@ -23,7 +23,7 @@ import type { Encrypted } from "@party-stack/ontology-spec/values";
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     linkTypes: [],
     objectTypes: [
         {
@@ -80,7 +80,7 @@ const fixture = Effect.fnUntraced(function* (settings?: { keys?: boolean; owner?
         loadSubset: () =>
             Effect.succeed({ rows: [{ key: "1", value: { id: "1", secret: handle } }], complete: true }),
         applyAction: () => Effect.die("unused"),
-        queryFunction: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
         encrypted: { decrypt: call },
         refresh: () => ({ pollIntervalMs: false as const }),
     });
@@ -311,7 +311,7 @@ test("LiveOntology decorates encrypted sources and only decrypts explicitly", as
                         complete: true,
                     }),
                 applyAction: () => Effect.die("unused"),
-                queryFunction: () => Effect.die("unused"),
+                executeFunction: () => Effect.die("unused"),
                 encrypted: { decrypt: call },
             })
         ),

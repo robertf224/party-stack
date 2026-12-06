@@ -22,7 +22,7 @@ const object = (name: string, properties: string[]) => ({
 const full: OntologyIR = {
     types: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     linkTypes: [],
     objectTypes: [object("User", ["id", "givenName", "privateField"]), object("Session", ["id", "token"])],
 };

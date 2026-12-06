@@ -39,7 +39,7 @@ const CapacityEstimate = Schema.Struct({
 /**
  * What a replica stores and has room for: the bytes its object and attachment caches hold, their
  * configured budgets, and the platform's capacity estimates. Measured when asked for
- * (`ReplicaService.usage`, or the system ontology's `replicaUsage` query function for the
+ * (`ReplicaService.usage`, or the system ontology's `replicaUsage` function for the
  * replica a view syncs through), never as part of the status: measuring reads sizes from storage and
  * asks the platform, and nothing needs it on every change.
  */

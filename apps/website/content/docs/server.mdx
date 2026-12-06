@@ -58,7 +58,7 @@ export const ir = defineOntology({
             ],
         },
     ],
-    queryFunctionTypes: [],
+    functions: [],
 });
 
 export default ir;
@@ -203,7 +203,7 @@ and any cached-proxy state belong to the server Layer and remain shared.
 
 ## Enable live updates
 
-Servers expose finite queries, actions, query functions, and attachment operations by
+Servers expose finite queries, actions, functions, and attachment operations by
 default. Set `enableRealtime: true` to also expose supported query watches, change
 feeds, and client replication sessions. Each subscription is acquired only when a
 client requests it; a query or action never waits for a watch to start.
@@ -402,7 +402,7 @@ const route = {
 ```
 
 `select` takes the same options as `pull`: `objectTypeNames`, `actionTypeNames`,
-`queryFunctionTypeNames` and `transform` (app-specific edits applied before invalid
+`functionNames` and `transform` (app-specific edits applied before invalid
 definitions are omitted). Omitted names select everything of that kind.
 
 The replica keeps its own replica of the metadata it reads, in the same storage and under the
@@ -439,7 +439,7 @@ client exposes the resource as `client.metaBackend`, which always serves the rou
 definition, and a retained client is opened with both its accepted `description` and the `ir`
 it was accepted with.
 
-Value, object, link, action and query function types and properties may carry an `id`: a
+Value, object, link and action types, functions and properties may carry an `id`: a
 stable identifier assigned by their provider that survives renames. A definition may leave
 ids out; each then defaults to its name (for a link type, its source object type and
 `target.name`), and meta ontology rows always carry them. Ids are not part of the contract, so

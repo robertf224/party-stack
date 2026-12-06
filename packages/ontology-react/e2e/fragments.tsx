@@ -8,7 +8,7 @@ type Item = { id: string; title: string; body: string };
 const { objects } = ontologyCollections<{
     objectTypes: { Item: Item };
     actionTypes: {};
-    queryFunctionTypes: {};
+    functions: {};
 }>({ Item: "id" });
 const client = new DbClient({
     "@party-stack/ontology/collectionOptions": (id: string) =>

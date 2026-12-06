@@ -55,7 +55,7 @@ interface OntologyBackend {
     readonly loadSubset: (subset: ObjectSubset) => Effect<BackendSnapshot, BackendError>;
     readonly aggregateSubset?: (subset: AggregateSubset) => Effect<AggregateSnapshot, BackendError>;
     readonly query: (document: QueryDocument, options?: QueryOptions) => Effect<Record<string, unknown>, BackendError>;
-    readonly queryFunction?: (name: string, parameters: Record<string, unknown>) => Effect<unknown, BackendError>;
+    readonly executeFunction?: (name: string, parameters: Record<string, unknown>) => Effect<unknown, BackendError>;
 
     // writes
     readonly applyAction?: (request: ActionRequest) => Effect<ActionReceipt, BackendError>;
@@ -195,7 +195,7 @@ makeOwnedBackend({
     ir,
     store,
     mutators,
-    queryFunctions,
+    functions,
     receipts: { retention: days(7) },
     types: {
         "*": { capture: "auto", history: days(7) },

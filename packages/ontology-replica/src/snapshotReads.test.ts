@@ -9,7 +9,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -57,7 +57,7 @@ test("snapshot prior-value reads use native keys and distinguish inserts, change
                         sourceId: "snapshot-only",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () => Effect.succeed({ rows, complete: true }),
                     }),
                     tables: {

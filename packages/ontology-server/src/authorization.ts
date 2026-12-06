@@ -240,17 +240,17 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         name: string,
         parameters: Record<string, unknown>
     ) {
-        const rule = boundIr.policy?.queryFunctions?.find((q) => q.queryFunctionType === name);
-        const query = boundIr.queryFunctionTypes.find((q) => q.name === name);
-        if (!rule || !query || !ir.queryFunctionTypes.some((q) => q.name === name))
-            return yield* unavailable("queryFunction");
+        const rule = boundIr.policy?.functions?.find((q) => q.function === name);
+        const query = boundIr.functions.find((q) => q.name === name);
+        if (!rule || !query || !ir.functions.some((q) => q.name === name))
+            return yield* unavailable("executeFunction");
         const check = yield* queryExecutor({
             reader: source,
             context,
             inputs: parameters,
             inputDefinitions: query.parameters,
         }).evaluate(rule.check);
-        if (!permitted(check)) return yield* unavailable("queryFunction");
+        if (!permitted(check)) return yield* unavailable("executeFunction");
         return (yield* policyView(source, context, {
             additionalObjects: rule.additionalObjects,
             inputs: parameters,
@@ -438,7 +438,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                                 ir.objectTypes.map((t) => [t.name, t.properties.map((p) => p.name)])
                             ),
                             visibleActionTypes: ir.actionTypes.map((a) => a.name),
-                            visibleQueryFunctionTypes: [],
+                            visibleFunctions: [],
                             fixedActionParameterValues: definition.fixed,
                             projectFixedActionParameterValuesInDefaults: true,
                             filterSchemaByAuthorization: true,
@@ -459,12 +459,12 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                     })
                 )
             ),
-        queryFunction: (name, parameters) =>
+        executeFunction: (name, parameters) =>
             expose(
                 name,
                 Effect.gen(function* () {
                     if (!storage) yield* withRead((source) => functionRead(source, name, parameters));
-                    return yield* backend.queryFunction(name, parameters).pipe(
+                    return yield* backend.executeFunction(name, parameters).pipe(
                         Effect.provideService(CurrentQueryAuthorization, (tx, name, parameters) =>
                             functionRead(
                                 { ir: boundIr, loadSubset: (type, query) => tx.loadSubset(type, query) },
@@ -612,7 +612,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                 "ApplyAction",
                 "ValidateAction",
                 "ResolveActionParameters",
-                "QueryFunction",
+                "ExecuteFunction",
                 "ReadAttachment",
                 "AttachmentMetadata",
                 "Decrypt",

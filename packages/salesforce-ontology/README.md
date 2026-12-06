@@ -81,7 +81,7 @@ export default createSalesforceOntologyPullConfig({
     objectTypeNames: ["Task", "User"],
     flowActionTypeNames: ["Create_Task_Flow"],
     standardActionTypeNames: ["confirmSalesMeeting"],
-    standardQueryFunctionTypeNames: ["getAvailableMeetingTimes"],
+    standardFunctionNames: ["getAvailableMeetingTimes"],
     crudActionTypes: [
         {
             objectType: "Task",
@@ -117,7 +117,7 @@ per object or action when browsing a large org.
 
 - sObject describe → object/link metadata
 - Active autolaunched Flows → action metadata and invocation
-- Standard invocable actions → actions or explicitly classified query functions
+- Standard invocable actions → actions or explicitly classified functions
 - Describe-backed sObject CRUD actions
 - SOQL-backed object collections
 - No CDC live sync, Files attachments, or Apex actions in this slice

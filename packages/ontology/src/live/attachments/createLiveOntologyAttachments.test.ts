@@ -27,7 +27,7 @@ const ir: OntologyIR = {
     ],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
 };
 
 const actionIr: OntologyIR = {
@@ -220,7 +220,7 @@ describe("createLiveOntologyAttachments", () => {
                 supportsIdempotency: false,
                 loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.die("Unexpected query"),
+                executeFunction: () => Effect.die("Unexpected query"),
                 attachments: {
                     stage: (attachment, blob) =>
                         Effect.promise(async () => {
@@ -281,7 +281,7 @@ describe("createLiveOntologyAttachments", () => {
                 supportsIdempotency: false,
                 loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.die("Unexpected query"),
+                executeFunction: () => Effect.die("Unexpected query"),
             })
         );
         const ontology = await createLiveOntology({
@@ -313,7 +313,7 @@ describe("createLiveOntologyAttachments", () => {
                 supportsIdempotency: false,
                 loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.die("Unexpected query"),
+                executeFunction: () => Effect.die("Unexpected query"),
             })
         );
         const ontology = await createLiveOntology({
@@ -357,7 +357,7 @@ describe("createLiveOntologyAttachments", () => {
                         affected: [],
                         attachmentIdMappings: [{ localId: "local-id", remoteId: "remote-id" }],
                     }),
-                queryFunction: () => Effect.die("Unexpected query"),
+                executeFunction: () => Effect.die("Unexpected query"),
             })
         );
         const ontology = await createLiveOntology({

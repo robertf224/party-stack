@@ -20,7 +20,7 @@ import type { Query } from "@party-stack/ontology-storage";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -182,7 +182,7 @@ const run = (
                 name: "oracle-source",
                 sourceId: "oracle-source",
                 supportsIdempotency: false,
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 loadSubset: (request) =>
                     Effect.gen(function* () {
                         if (failReadBack && committedSinceFailure) {

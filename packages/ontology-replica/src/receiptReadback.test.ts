@@ -14,7 +14,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",
@@ -83,7 +83,7 @@ test("partial synthetic receipt identities survive restart and do not hide autom
                                 });
                             })
                         ),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                 });
                 const options = {
                     namespace: "partial-receipt",
@@ -151,7 +151,7 @@ test("receipt targets read only changed identities and publish read-back with ov
                                 affected: [{ objectType: "Counter", keys: ["one"] }],
                             } satisfies ActionReceipt;
                         }),
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                 });
                 replica = yield* makeReplica({
                     namespace: "targeted-receipt",
@@ -227,7 +227,7 @@ test("read-back failure retains the receipt across restart and never redispatche
                                   complete: phase === "ready",
                                   rows: [{ key: "one", value: { id: "one", count: 2 } }],
                               }),
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                 });
                 const settings = {
                     namespace: "receipt-restart",
@@ -293,7 +293,7 @@ test("a complete identity read-back can remove a deleted object without evicting
                                 affected: [{ objectType: "Counter", keys: ["one"] }],
                             };
                         }),
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                 });
                 const replica = yield* makeReplica({
                     namespace: "deleted-receipt",
@@ -361,7 +361,7 @@ test("restart confirms a saved receipt before active demand can publish the remo
                                 affected: [{ objectType: "Counter", keys: ["one"] }],
                             };
                         }),
-                    queryFunction: () => Effect.succeed(undefined),
+                    executeFunction: () => Effect.succeed(undefined),
                 });
                 let current: Effect.Success<ReturnType<typeof makeReplica>> | undefined;
                 const published: unknown[] = [];
@@ -422,7 +422,7 @@ test.each([false, true])(
                         name: "interrupted",
                         sourceId: "interrupted",
                         supportsIdempotency,
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                         applyAction: (invocation) =>
                             Effect.gen(function* () {
@@ -492,7 +492,7 @@ test("retry attempts advance once per submission, and acceptance never resets or
                         name: "retry",
                         sourceId: "retry",
                         supportsIdempotency: true,
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
                         applyAction: (invocation) =>
                             Effect.suspend(() => {
@@ -570,7 +570,7 @@ test("an unkeyed receipt reads back only what the replica holds, never whole unr
                                 return { rows: evaluateQuery(rows, subset.query), complete: true };
                             })
                         ),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                 });
                 const replica = yield* makeReplica({
                     namespace: "unkeyed-receipt",

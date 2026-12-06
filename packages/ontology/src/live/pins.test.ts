@@ -14,7 +14,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Note",
@@ -48,7 +48,7 @@ test("pin collections use ordinary optimistic replica writes before the owner co
                     loadSubset: () =>
                         Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
                     applyAction: () => Effect.die("Unexpected application action"),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                 });
                 const owner = yield* makeReplica({
                     definition: { kind: "static", ir },
@@ -112,7 +112,7 @@ test("pins take typed queries, with the inputs they require", () => {
     const query = queryBuilder<{
         objectTypes: { Note: { id: string } };
         actionTypes: {};
-        queryFunctionTypes: {};
+        functions: {};
     }>();
     const notes = definePin("note", {
         attachments: "all",
@@ -146,7 +146,7 @@ test("applications can join typed pin inputs to objects and command the family w
         supportsIdempotency: true,
         loadSubset: () => Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
         applyAction: () => Effect.die("Unexpected application action"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
     });
     const ontology = await createLiveOntology({ ir, backend });
     const definition = definePin<{ noteId: string }>("notes", {

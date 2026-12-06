@@ -84,7 +84,7 @@ describe("Infer", () => {
                 logic: [],
             },
         ],
-        queryFunctionTypes: [
+        functions: [
             {
                 name: "searchTasks",
                 displayName: "Search Tasks",
@@ -126,13 +126,11 @@ describe("Infer", () => {
             createdAt?: timestamp;
         }>();
         expectTypeOf<InferredOntology["actionTypes"]["createTask"]["returnType"]>().toEqualTypeOf<string>();
-        expectTypeOf<InferredOntology["queryFunctionTypes"]["searchTasks"]["parameters"]>().toEqualTypeOf<{
+        expectTypeOf<InferredOntology["functions"]["searchTasks"]["parameters"]>().toEqualTypeOf<{
             query: string;
             limit?: number;
         }>();
-        expectTypeOf<InferredOntology["queryFunctionTypes"]["searchTasks"]["returnType"]>().toEqualTypeOf<
-            string[]
-        >();
+        expectTypeOf<InferredOntology["functions"]["searchTasks"]["returnType"]>().toEqualTypeOf<string[]>();
     });
 
     it("infers individual named type definitions against an ontology", () => {

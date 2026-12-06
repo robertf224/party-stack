@@ -31,7 +31,7 @@ const ir = defineOntology({
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "User",

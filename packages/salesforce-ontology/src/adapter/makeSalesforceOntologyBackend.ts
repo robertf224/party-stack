@@ -215,22 +215,16 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
         return { affected: opts.ir.objectTypes.map((type) => ({ objectType: type.name })) };
     }
 
-    async function runQueryFunction(
+    async function runFunction(
         name: string,
         parameters: Record<string, unknown>,
         client: SalesforceClient = opts.client
     ): Promise<unknown> {
-        const queryFunction = opts.ir.queryFunctionTypes.find((candidate) => candidate.name === name);
-        if (!queryFunction) {
-            throw rejected(
-                "salesforce.queryFunction",
-                "InvalidRequest",
-                `Unknown Salesforce query function type "${name}".`
-            );
+        const fn = opts.ir.functions.find((candidate) => candidate.name === name);
+        if (!fn) {
+            throw rejected("salesforce.function", "InvalidRequest", `Unknown Salesforce function "${name}".`);
         }
-        const parameterTypes = new Map(
-            queryFunction.parameters.map((parameter) => [parameter.name, parameter.type])
-        );
+        const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         const requestParameters: Record<string, unknown> = {};
         for (const [parameterName, value] of Object.entries(parameters)) {
             if (value === undefined) continue;
@@ -240,11 +234,11 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
                 : value;
         }
         const results = await client.invokeStandardAction(name, [requestParameters]);
-        const result = invocableResult(results, "salesforce.queryFunction");
+        const result = invocableResult(results, "salesforce.function");
         try {
-            return codec.decodeValue(queryFunction.returnType, result.outputValues ?? {});
+            return codec.decodeValue(fn.returnType, result.outputValues ?? {});
         } catch (cause) {
-            throw invalidResponse("salesforce.queryFunction", cause);
+            throw invalidResponse("salesforce.executeFunction", cause);
         }
     }
 
@@ -254,6 +248,6 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
         ir: opts.ir,
         decodeObject: (objectType, object) => codec.decodeObject(objectType, object),
         submitAction,
-        runQueryFunction,
+        runFunction,
     });
 });

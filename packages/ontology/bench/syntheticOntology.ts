@@ -6,7 +6,7 @@
  * At scale 1: 1,200 object types whose property counts have a long tail (a typical type has a
  * dozen or so, the largest a few hundred), a few thousand link types around a few hub types,
  * 1,900 action types whose parameter counts have a long tail (a few typically, the largest a few
- * hundred), a few hundred query functions and a few value types.
+ * hundred), a few hundred functions and a few value types.
  */
 import { o } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -30,7 +30,7 @@ export const FULL = {
     objectTypes: 1200,
     linkTypes: 2700,
     actionTypes: 1900,
-    queryFunctionTypes: 250,
+    functions: 250,
     valueTypes: 20,
 };
 
@@ -77,7 +77,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         objectTypes: Math.round(FULL.objectTypes * scale),
         linkTypes: Math.round(FULL.linkTypes * scale),
         actionTypes: Math.round(FULL.actionTypes * scale),
-        queryFunctionTypes: Math.round(FULL.queryFunctionTypes * scale),
+        functions: Math.round(FULL.functions * scale),
         valueTypes: Math.max(1, Math.round(FULL.valueTypes * scale)),
     };
 
@@ -230,20 +230,17 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         };
     });
 
-    const queryFunctionTypes: OntologyIR["queryFunctionTypes"] = Array.from(
-        { length: counts.queryFunctionTypes },
-        (_, index) => ({
-            name: `query${index}`,
-            displayName: `Query ${index}`,
-            description: `Finds ${sentence(next, 4)}.`,
-            parameters: Array.from({ length: logNormal(3, 3.5, 40) }, (_, p) => ({
-                name: `param${p}`,
-                displayName: `Param ${p}`,
-                type: o.string({}),
-            })),
-            returnType: o.list({ elementType: o.string({}) }),
-        })
-    );
+    const functions: OntologyIR["functions"] = Array.from({ length: counts.functions }, (_, index) => ({
+        name: `query${index}`,
+        displayName: `Query ${index}`,
+        description: `Finds ${sentence(next, 4)}.`,
+        parameters: Array.from({ length: logNormal(3, 3.5, 40) }, (_, p) => ({
+            name: `param${p}`,
+            displayName: `Param ${p}`,
+            type: o.string({}),
+        })),
+        returnType: o.list({ elementType: o.string({}) }),
+    }));
 
     return {
         displayName: "Synthetic",
@@ -252,7 +249,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         objectTypes,
         linkTypes,
         actionTypes,
-        queryFunctionTypes,
+        functions,
     };
 }
 
@@ -283,7 +280,7 @@ export function describeOntology(ir: OntologyIR) {
             ir.actionTypes.reduce((sum, action) => sum + (action.logic?.length ?? 0), 0) /
             ir.actionTypes.length
         ).toFixed(2),
-        queryFunctionTypes: stats(ir.queryFunctionTypes.map((query) => query.parameters.length)),
+        functions: stats(ir.functions.map((query) => query.parameters.length)),
         valueTypes: ir.types.length,
     };
 }

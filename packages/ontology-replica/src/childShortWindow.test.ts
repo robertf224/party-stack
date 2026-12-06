@@ -20,7 +20,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -71,7 +71,7 @@ const fixture = (initial: readonly Item[]) =>
                 sourceId: "upstream",
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 loadSubset: (request) =>
                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                         complete: true,

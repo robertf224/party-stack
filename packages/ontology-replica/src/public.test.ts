@@ -14,7 +14,7 @@ import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -68,7 +68,7 @@ test("logical demand waits for its snapshot, releases its scope and rejects unsu
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("A read cannot submit actions"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: false }),
                         loadSubset: (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
@@ -148,7 +148,7 @@ test.each([true, false])(
                             name: "fixture",
                             sourceId: "fixture",
                             supportsIdempotency: true,
-                            queryFunction: () => Effect.void,
+                            executeFunction: () => Effect.void,
                             refresh: () => ({ pollIntervalMs: false }),
                             loadSubset: (request) =>
                                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
@@ -210,7 +210,7 @@ test("the replica Layer acquires its platform resources from one Runtime bundle"
                     name: "fixture",
                     sourceId: "fixture",
                     supportsIdempotency: true,
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("Unexpected action"),
                     refresh: () => ({ pollIntervalMs: false }),
                     loadSubset: () =>
@@ -282,7 +282,7 @@ test("native parameter resolution acquires narrow demand for a cold object looku
                     backend: makeOntologyBackend({
                         ir,
                         name: "fixture",
-                        queryFunction: () => Effect.die("No query function"),
+                        executeFunction: () => Effect.die("No function"),
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Resolving defaults cannot submit"),

@@ -568,7 +568,7 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
      */
     filterSchemaByAuthorization?: boolean;
     visibleActionTypes?: readonly string[] | "all";
-    visibleQueryFunctionTypes?: readonly string[] | "all";
+    visibleFunctions?: readonly string[] | "all";
 }): OntologyIR {
     const filterSchemaByAuthorization = opts.filterSchemaByAuthorization ?? false;
     const visibleObjectTypes = new Set(
@@ -681,22 +681,22 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
             };
         });
 
-    const queryFunctionTypes =
-        opts.visibleQueryFunctionTypes === undefined || opts.visibleQueryFunctionTypes === "all"
-            ? opts.ir.queryFunctionTypes.filter((queryFunction) => {
+    const functions =
+        opts.visibleFunctions === undefined || opts.visibleFunctions === "all"
+            ? opts.ir.functions.filter((fn) => {
                   if (!filterSchemaByAuthorization) return true;
-                  for (const parameter of queryFunction.parameters) {
+                  for (const parameter of fn.parameters) {
                       for (const objectType of typeReferencesObjectTypes(parameter.type, opts.ir)) {
                           if (!visibleObjectTypes.has(objectType)) return false;
                       }
                   }
-                  for (const objectType of typeReferencesObjectTypes(queryFunction.returnType, opts.ir)) {
+                  for (const objectType of typeReferencesObjectTypes(fn.returnType, opts.ir)) {
                       if (!visibleObjectTypes.has(objectType)) return false;
                   }
                   return true;
               })
-            : opts.ir.queryFunctionTypes.filter((queryFunction) =>
-                  (opts.visibleQueryFunctionTypes as readonly string[]).includes(queryFunction.name)
+            : opts.ir.functions.filter((fn) =>
+                  (opts.visibleFunctions as readonly string[]).includes(fn.name)
               );
 
     const referencedNamedTypes = new Set<string>();
@@ -714,11 +714,11 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
         if (actionType.returnType)
             collectReferencedNamedTypes(actionType.returnType, opts.ir, referencedNamedTypes);
     }
-    for (const queryFunction of queryFunctionTypes) {
-        for (const parameter of queryFunction.parameters) {
+    for (const fn of functions) {
+        for (const parameter of fn.parameters) {
             collectReferencedNamedTypes(parameter.type, opts.ir, referencedNamedTypes);
         }
-        collectReferencedNamedTypes(queryFunction.returnType, opts.ir, referencedNamedTypes);
+        collectReferencedNamedTypes(fn.returnType, opts.ir, referencedNamedTypes);
     }
 
     return {
@@ -729,6 +729,6 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
         objectTypes,
         linkTypes,
         actionTypes,
-        queryFunctionTypes,
+        functions,
     };
 }

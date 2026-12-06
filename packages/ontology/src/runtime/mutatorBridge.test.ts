@@ -10,7 +10,7 @@ import type { OntologyMutator } from "../live/mutators/types.js";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [{ name: "edit", displayName: "Edit", parameters: [], logic: [] }],
     objectTypes: [
         {

@@ -15,7 +15,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Issue",
@@ -52,7 +52,7 @@ test("a selected view synchronizes its subsets in one pass without inheriting un
                         sourceId: "test",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: (subset) =>
                             subset.where
                                 ? Effect.succeed({ rows, complete: true })
@@ -118,7 +118,7 @@ test("complete collection coverage checks do not reread every demanded object", 
                         sourceId: "test",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.sync(() => {
                                 loads++;
@@ -169,7 +169,7 @@ for (const [event, retained, broader] of [
                             sourceId: "test",
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected action"),
-                            queryFunction: () => Effect.void,
+                            executeFunction: () => Effect.void,
                             watchSubset: () => {
                                 const index = watches++;
                                 // The marker runs after the replica has handled the
@@ -276,7 +276,7 @@ for (const event of ["reset", undefined] as const)
                             sourceId: "test",
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected action"),
-                            queryFunction: () => Effect.void,
+                            executeFunction: () => Effect.void,
                             watchSubset: () =>
                                 Effect.succeed(
                                     watches++ === 0
@@ -344,7 +344,7 @@ for (const storeBroaderSubsets of [undefined, false, true])
                         sourceId: "test",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.sync(() => {
                                 loads++;
@@ -400,7 +400,7 @@ test("narrow watcher hints invalidate broader coverage before it can suppress re
                     sourceId: "test",
                     supportsIdempotency: false,
                     applyAction: () => Effect.die("Unexpected action"),
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                     watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
                     loadSubset: () =>
                         Effect.sync(() => {
@@ -478,7 +478,7 @@ const watchedReplica = Effect.fnUntraced(function* (
             sourceId: "test",
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             watchSubset: () => lostWatch(stop),
             loadSubset: () =>
                 Effect.sync(() => {
@@ -554,7 +554,7 @@ test("default storage retains the required offset prefix without retaining the b
                         sourceId: "test",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.succeed({ rows, complete: true, fulfilledSubset: objectSubset("Issue") }),
                     }),

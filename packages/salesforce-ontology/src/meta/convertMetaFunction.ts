@@ -1,6 +1,6 @@
 import { salesforceStandardActionTypeId } from "../utils/ids.js";
 import { convertSalesforceInvocableParameterType } from "./convertMetaTypeDef.js";
-import type { QueryFunctionType as MetaQueryFunctionType } from "@party-stack/ontology-spec/meta";
+import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
 import type {
     SalesforceInvocableActionDescribe,
     SalesforceInvocableActionParameter,
@@ -15,10 +15,10 @@ function sObjectDescribeFor(
     return name ? describes.get(name) : undefined;
 }
 
-export function convertSalesforceMetaStandardQueryFunctionType(
+export function convertSalesforceMetaStandardFunction(
     describe: SalesforceInvocableActionDescribe,
     sObjectDescribes: ReadonlyMap<string, SalesforceSObjectDescribe> = new Map()
-): MetaQueryFunctionType {
+): MetaFunction {
     return {
         id: salesforceStandardActionTypeId(describe.name),
         name: describe.name,

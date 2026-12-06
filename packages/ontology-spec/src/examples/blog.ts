@@ -321,7 +321,7 @@ export default {
             ],
         },
     ],
-    queryFunctionTypes: [
+    functions: [
         {
             name: "searchPosts",
             displayName: "Search Posts",

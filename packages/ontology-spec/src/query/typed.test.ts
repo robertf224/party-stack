@@ -54,7 +54,7 @@ const ir: OntologyIR = {
         },
     ],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         objectType("Task", [
             property("id", o.string({})),
@@ -99,7 +99,7 @@ type TrackerOntology = {
         Project: { tasks: { objectType: "Task"; cardinality: "many" } };
     };
     actionTypes: {};
-    queryFunctionTypes: {};
+    functions: {};
 };
 const query = queryBuilder<TrackerOntology>();
 const { from } = query;

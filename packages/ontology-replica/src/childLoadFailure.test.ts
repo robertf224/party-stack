@@ -25,7 +25,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [type("Secret"), type("Open")],
 };
 const secret: CompiledSubset = { objectType: "Secret", query: {} };
@@ -49,7 +49,7 @@ const fixture = (name: string) =>
                 sourceId: "upstream",
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 loadSubset: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);

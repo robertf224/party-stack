@@ -355,10 +355,10 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             );
             return typed ? typed.unwrap(result) : result;
         }) as LiveOntology["query"],
-        queryFunctions: Object.fromEntries(
-            ir.queryFunctionTypes.map((query) => [
+        functions: Object.fromEntries(
+            ir.functions.map((query) => [
                 query.name,
-                (parameters: Record<string, unknown>) => run(replica.queryFunction(query.name, parameters)),
+                (parameters: Record<string, unknown>) => run(replica.executeFunction(query.name, parameters)),
             ])
         ),
         traces: options.traces,

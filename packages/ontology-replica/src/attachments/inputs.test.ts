@@ -34,7 +34,7 @@ const ir: OntologyIR = {
     ],
     objectTypes: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [
         {
             name: "upload",
@@ -86,7 +86,7 @@ const offlineBackend = () =>
         sourceId: "offline",
         supportsIdempotency: true,
         applyAction: () => Effect.die("Offline action was dispatched"),
-        queryFunction: () => Effect.die("Unexpected function"),
+        executeFunction: () => Effect.die("Unexpected function"),
         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
     });
 
@@ -250,7 +250,7 @@ test("enqueue freezes handles offline, deduplicates files and rejects changed co
                         sourceId: "offline",
                         supportsIdempotency: true,
                         applyAction: () => Effect.die("Offline action was dispatched"),
-                        queryFunction: () => Effect.die("Unexpected function"),
+                        executeFunction: () => Effect.die("Unexpected function"),
                         loadSubset: () => Effect.die("Unexpected load"),
                     }),
                 });

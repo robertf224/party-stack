@@ -39,7 +39,7 @@ const p = (name: string, type: import("@party-stack/ontology-spec").TypeDef = te
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     linkTypes: [
         {
             id: "issueProject",
@@ -121,7 +121,7 @@ it("backend queries use bound context and keep caller inputs separate", async ()
                 Effect.map((rows) => ({ rows, complete: true }))
             ),
         applyAction: () => Effect.die("unused"),
-        queryFunction: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
     });
     const query: QueryDocument = {
         ...document(),
@@ -184,7 +184,7 @@ it("query aliases preserve the source property of attachment and encrypted handl
                 ],
             }),
         applyAction: () => Effect.die("unused"),
-        queryFunction: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
     });
     const result = await Effect.runPromise(
         backend.query({

@@ -29,7 +29,7 @@ const ir: OntologyIR = {
             cardinality: "many",
         },
     ],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -81,7 +81,7 @@ const fixture = Effect.fnUntraced(function* () {
         sourceId: "pin-replacement",
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         loadSubset: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,

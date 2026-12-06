@@ -64,7 +64,7 @@ export const runBlobContract = Effect.fnUntraced(function* (tables: TablesServic
                 types: [],
                 linkTypes: [],
                 actionTypes: [],
-                queryFunctionTypes: [],
+                functions: [],
                 objectTypes: [
                     {
                         name: "Draft",

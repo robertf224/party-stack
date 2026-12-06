@@ -15,7 +15,7 @@ import type { ReadTransaction, TablesService } from "@party-stack/ontology-stora
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -74,7 +74,7 @@ const fixture = Effect.fnUntraced(function* (namespace: string) {
             sourceId: "fixture",
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             loadSubset: (request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                     complete: true,

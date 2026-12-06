@@ -37,7 +37,7 @@ export function nestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
                 (action.returnType && containsEncrypted(action.returnType)) ||
                 action.parameters.some((parameter) => containsEncrypted(parameter.type))
         ) &&
-        !ir.queryFunctionTypes.some(
+        !ir.functions.some(
             (query) =>
                 containsEncrypted(query.returnType) ||
                 query.parameters.some((parameter) => containsEncrypted(parameter.type))
@@ -102,11 +102,11 @@ export function nestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
             visit(parameter.type, ["actionTypes", index, "parameters", parameterIndex, "type"])
         );
     });
-    ir.queryFunctionTypes.forEach((query, index) => {
+    ir.functions.forEach((query, index) => {
         query.parameters.forEach((parameter, parameterIndex) =>
-            visit(parameter.type, ["queryFunctionTypes", index, "parameters", parameterIndex, "type"])
+            visit(parameter.type, ["functions", index, "parameters", parameterIndex, "type"])
         );
-        visit(query.returnType, ["queryFunctionTypes", index, "returnType"]);
+        visit(query.returnType, ["functions", index, "returnType"]);
     });
     return issues;
 }

@@ -12,7 +12,7 @@ import type { PendingAction } from "@party-stack/ontology-backend/protocol";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",

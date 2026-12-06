@@ -99,7 +99,7 @@ const field = (e: Expression) =>
 
 /**
  * A read-only backend over DuckDB relations. Subsets and aggregates compile to SQL and run in
- * DuckDB; grouped queries never read rows into memory. Actions and query functions are not
+ * DuckDB; grouped queries never read rows into memory. Actions and functions are not
  * supported. Where the executor runs (in process, a query service, WebAssembly) is the caller's.
  */
 export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBackendService {
@@ -214,7 +214,7 @@ export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBacken
                 };
             }),
         applyAction: unavailable("duckdb.applyAction"),
-        queryFunction: unavailable("duckdb.queryFunction"),
+        executeFunction: unavailable("duckdb.executeFunction"),
     };
     return makeOntologyBackend({ ir, ...provider });
 }

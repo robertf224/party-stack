@@ -19,7 +19,7 @@ const byKey =
 const defined = <A extends object>(node: A): A =>
     Object.fromEntries(Object.entries(node).filter(([, value]) => value !== undefined)) as A;
 /**
- * Named fields (struct fields, object type properties, action and query function parameters) are
+ * Named fields (struct fields, object type properties, action and function parameters) are
  * identified by name, so their order carries no meaning for data or invocations, and a provider
  * may list them in a different order from one request to the next. Compare and hash them in name
  * order. The definition keeps the order it was given, for display. Only these named lists are
@@ -109,7 +109,7 @@ const decodeDefinition = (ir: OntologyIR): OntologyIR => {
             .map((link) => ({ ...defined(link), source: defined(link.source), target: defined(link.target) }))
             .sort(byKey(linkTypeId)),
         actionTypes: [...definition.actionTypes].map(fields).sort(byKey((type) => type.name)),
-        queryFunctionTypes: [...definition.queryFunctionTypes].map(fields).sort(byKey((type) => type.name)),
+        functions: [...definition.functions].map(fields).sort(byKey((type) => type.name)),
     };
 };
 
@@ -129,7 +129,7 @@ const memoize = (cache: WeakMap<object, string>, ir: OntologyIR, compute: () => 
 };
 
 /** Stable across property ordering introduced by schema/wire decoding, and across the order of
- * the definition's named collections (types, object, link, action and query function types).
+ * the definition's named collections (types, object, link, action and functions).
  * The portable codec also preserves literal undefined, Temporal and collection values.
  * Results are cached per definition object; do not mutate a definition after use.
  */
@@ -250,7 +250,7 @@ function contractSignature(ir: OntologyIR): string {
             parameters: action.parameters.map(contractField),
             returnType: action.returnType && contractType(action.returnType),
         })),
-        queryFunctionTypes: definition.queryFunctionTypes.map((query) => ({
+        functions: definition.functions.map((query) => ({
             ...contractNode(query),
             parameters: query.parameters.map(contractField),
             returnType: contractType(query.returnType),
@@ -266,7 +266,7 @@ function contractSignature(ir: OntologyIR): string {
                 ...action,
                 additionalObjects: action.additionalObjects && contractQuery(action.additionalObjects),
             })),
-            queryFunctions: definition.policy.queryFunctions?.map((query) => ({
+            functions: definition.policy.functions?.map((query) => ({
                 ...query,
                 additionalObjects: query.additionalObjects && contractQuery(query.additionalObjects),
             })),

@@ -30,10 +30,10 @@ export const policyTypes: NamedTypeDef[] = [
         ]
     ),
     struct(
-        "QueryFunctionPolicy",
-        "Authorizes one query function and optional additional trusted implementation reads.",
+        "FunctionPolicy",
+        "Authorizes one function and optional additional trusted implementation reads.",
         [
-            field("queryFunctionType", o.string({})),
+            field("function", o.string({})),
             field("check", ref("Expression")),
             field("additionalObjects", optional(ref("QueryDocument"))),
         ]
@@ -44,7 +44,7 @@ export const policyTypes: NamedTypeDef[] = [
         [
             field("objects", ref("QueryDocument")),
             field("actions", optional(list("ActionPolicy"))),
-            field("queryFunctions", optional(list("QueryFunctionPolicy"))),
+            field("functions", optional(list("FunctionPolicy"))),
         ]
     ),
     struct(

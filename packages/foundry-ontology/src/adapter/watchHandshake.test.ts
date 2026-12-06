@@ -38,7 +38,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: ["Issue", "Project"].map((name) => ({
         name,
         displayName: name,

@@ -49,7 +49,7 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
-export type LiveOntologyQueryFunction<
+export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
 > = (parameters: Parameters) => Promise<Return>;
@@ -70,13 +70,12 @@ export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTy
     >;
 };
 
-export type LiveOntologyQueryFunctions<QueryFunctionTypes extends OntologyDefinition["queryFunctionTypes"]> =
-    {
-        [QueryFunctionTypeName in keyof QueryFunctionTypes]: LiveOntologyQueryFunction<
-            QueryFunctionTypes[QueryFunctionTypeName]["parameters"],
-            QueryFunctionTypes[QueryFunctionTypeName]["returnType"]
-        >;
-    };
+export type LiveOntologyFunctions<Functions extends OntologyDefinition["functions"]> = {
+    [FunctionName in keyof Functions]: LiveOntologyFunction<
+        Functions[FunctionName]["parameters"],
+        Functions[FunctionName]["returnType"]
+    >;
+};
 
 export interface OntologyDiagnostics {
     readonly label?: string;
@@ -137,13 +136,13 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
-    queryFunctions: LiveOntologyQueryFunctions<Ontology["queryFunctionTypes"]>;
+    functions: LiveOntologyFunctions<Ontology["functions"]>;
     /**
      * Run a query once against the source. Nothing is cached or kept live. Grouped queries are
      * aggregated by the source where it can; a source that cannot aggregate a grouped query fails
      * it rather than reading every row.
      *
-     * Pass a typed query from `query<Ontology>()`, or a record of them to run together, and it
+     * Pass a typed query from the generated `query`, or a record of them to run together, and it
      * resolves to their result type, requiring the inputs they read. A Query IR document resolves
      * to its selected values.
      */

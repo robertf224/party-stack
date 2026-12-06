@@ -14,7 +14,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     context: { type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }) },
     objectTypes: [
         {
@@ -47,7 +47,7 @@ const backend: OntologyBackendService = makeOntologyBackend({
     sourceId: "test",
     supportsIdempotency: false,
     applyAction: () => Effect.die("Unexpected action"),
-    queryFunction: () => Effect.void,
+    executeFunction: () => Effect.void,
     loadSubset: () =>
         Effect.succeed({
             complete: true,

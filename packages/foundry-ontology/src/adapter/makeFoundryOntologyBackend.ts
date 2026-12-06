@@ -507,24 +507,18 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         return { result, attachmentIdMappings };
     };
 
-    const runQueryFunction = async (
-        name: string,
-        parameters: Record<string, unknown>,
-        client = opts.client
-    ) => {
-        const queryFunctionType = opts.ir.queryFunctionTypes.find((candidate) => candidate.name === name);
-        if (!queryFunctionType) {
+    const runFunction = async (name: string, parameters: Record<string, unknown>, client = opts.client) => {
+        const fn = opts.ir.functions.find((candidate) => candidate.name === name);
+        if (!fn) {
             throw new BackendError({
-                operation: "foundry.queryFunction",
+                operation: "foundry.executeFunction",
                 kind: "InvalidRequest",
                 retryable: false,
-                message: `Unknown Foundry query function type "${name}".`,
+                message: `Unknown Foundry function "${name}".`,
             });
         }
 
-        const parameterTypes = new Map(
-            queryFunctionType.parameters.map((parameter) => [parameter.name, parameter.type])
-        );
+        const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         const requestParameters: Record<string, unknown> = {};
         for (const [parameterName, value] of Object.entries(parameters)) {
             if (value === undefined) continue;
@@ -539,10 +533,10 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         });
 
         try {
-            return codec.decodeValue(queryFunctionType.returnType, result.value);
+            return codec.decodeValue(fn.returnType, result.value);
         } catch (cause) {
             throw new BackendError({
-                operation: "foundry.queryFunction",
+                operation: "foundry.executeFunction",
                 kind: "InvalidResponse",
                 retryable: false,
                 message: "Foundry returned an invalid query result.",
@@ -698,8 +692,8 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             ),
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
         decodeValue: (type, value) => codec.decodeValue(type, value),
-        queryFunction: (name, parameters, signal) =>
-            runQueryFunction(name, parameters, withRequestSignal(opts.client, signal)),
+        executeFunction: (name, parameters, signal) =>
+            runFunction(name, parameters, withRequestSignal(opts.client, signal)),
         attachments: {
             stage: (value, blob, settings) =>
                 attempt("attachment.stage", async (signal) => {

@@ -11,7 +11,7 @@ import { Effect, Redacted, Schema } from "effect";
 import { foundryContext } from "../context.js";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
-import { convertFoundryMetaQueryFunctionType } from "./convertMetaQueryFunctionType.js";
+import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
 import { loadActionTypesFullMetadata } from "./loadActions.js";
 import { loadActionTypeOmsMetadata } from "./loadActionTypeOmsMetadata.js";
 import {
@@ -19,7 +19,7 @@ import {
     loadFoundryMetaObjectTypes,
     loadFoundryMetaValueTypes,
 } from "./loadEntities.js";
-import { getQueryFunctionTypes, listQueryFunctionTypes } from "./loadQueryFunctions.js";
+import { getFunctions, listFunctions } from "./loadFunctions.js";
 import { planMetaLookup } from "./planMetaLookup.js";
 import { actionTypeSearchQuery, planActionTypeWindow, searchActionTypeWindow } from "./searchActionTypes.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
@@ -48,7 +48,7 @@ export function makeFoundryMetadataBackend(options: {
         sourceId: `foundry-metadata:${options.client.baseUrl}:${options.client.ontologyRid}`,
         supportsIdempotency: false,
         applyAction: () => unsupported("applyAction"),
-        queryFunction: () => unsupported("queryFunction"),
+        executeFunction: () => unsupported("executeFunction"),
         refresh: () => ({ pollIntervalMs: options.refetchInterval ?? false }),
         loadSubset: Effect.fn("FoundryMetadata.loadSubset")(function* (request: ObjectSubset) {
             const subset = yield* compileObjectSubset(metaOntology, request, undefined);
@@ -132,11 +132,11 @@ export function makeFoundryMetadataBackend(options: {
                             fetched: windowed?.fetched,
                         };
                     }
-                    if (subset.objectType === "QueryFunctionType") {
+                    if (subset.objectType === "Function") {
                         const types = candidates
-                            ? await getQueryFunctionTypes({ client }, candidates)
-                            : await listQueryFunctionTypes({ client });
-                        return { values: types.map(convertFoundryMetaQueryFunctionType) };
+                            ? await getFunctions({ client }, candidates)
+                            : await listFunctions({ client });
+                        return { values: types.map(convertFoundryMetaFunction) };
                     }
                     return {
                         values: await (subset.objectType === "ObjectType"

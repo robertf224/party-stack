@@ -108,7 +108,7 @@ export interface OwnedBackendOptions {
             (tx: OwnedTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
         >
     >;
-    readonly queryFunctions?: Readonly<
+    readonly functions?: Readonly<
         Record<
             string,
             (
@@ -868,16 +868,13 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                 // successful preflight never promises a later transaction will commit.
                 return { certain: false as const };
             }),
-        queryFunction: (name, parameters) =>
+        executeFunction: (name, parameters) =>
             boundary(
                 storage.read((native) =>
                     Effect.gen(function* () {
-                        const handler = options.queryFunctions?.[name];
-                        const definition = options.ir.queryFunctionTypes.find(
-                            (candidate) => candidate.name === name
-                        );
-                        if (!definition)
-                            return yield* fault("query", "InvalidRequest", "Unknown query function.");
+                        const handler = options.functions?.[name];
+                        const definition = options.ir.functions.find((candidate) => candidate.name === name);
+                        if (!definition) return yield* fault("query", "InvalidRequest", "Unknown function.");
                         if (!handler)
                             return yield* fault(
                                 "query",
@@ -885,7 +882,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                                 `No query implementation for ${JSON.stringify(name)}.`
                             );
                         const parsed = yield* Schema.decodeUnknownEffect(
-                            Schema.toEncoded(schemas.queryParameterSchemas[name]!)
+                            Schema.toEncoded(schemas.functionParameterSchemas[name]!)
                         )(parameters).pipe(
                             Effect.mapError(() =>
                                 fault(
@@ -901,7 +898,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                             : read(native);
                         const result = yield* handler(permittedRead, parsed);
                         return yield* Schema.decodeUnknownEffect(
-                            Schema.toEncoded(schemas.queryReturnSchemas[name]!)
+                            Schema.toEncoded(schemas.functionReturnSchemas[name]!)
                         )(result).pipe(
                             Effect.mapError(() =>
                                 fault("query", "Internal", "Query result does not match its definition.")

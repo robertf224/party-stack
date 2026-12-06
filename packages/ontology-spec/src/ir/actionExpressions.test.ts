@@ -10,7 +10,7 @@ const definition = (expression: Expression, type: TypeDef = o.unknown({})): Onto
     types: [],
     objectTypes: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [
         {
             name: "save",

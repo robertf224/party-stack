@@ -143,7 +143,7 @@ describe("layoutSchema", () => {
                 },
             ],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
         };
 
         const layout = layoutSchema(ir);
@@ -185,7 +185,7 @@ describe("layoutSchema", () => {
                 },
             ],
             actionTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
         };
 
         const layout = layoutSchema(ir);

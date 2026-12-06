@@ -15,7 +15,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -44,7 +44,7 @@ const fixture = Effect.fnUntraced(function* () {
         ir,
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
         loadSubset: (request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.map((subset) => ({

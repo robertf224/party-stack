@@ -6,7 +6,7 @@ const ir: OntologyIR = {
     types: [],
     objectTypes: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [
         {
             name: "create",

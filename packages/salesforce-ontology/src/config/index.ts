@@ -23,7 +23,7 @@ export interface SalesforcePullBackendOptions {
     objectTypeNames: string[];
     flowActionTypeNames?: string[];
     standardActionTypeNames?: string[];
-    standardQueryFunctionTypeNames?: string[];
+    standardFunctionNames?: string[];
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
     connection: SalesforceOntologyPullConnectionOptions;
 }
@@ -117,13 +117,13 @@ function scopePulledOntology(ontology: OntologyIR): OntologyIR {
                 type: scope(parameter.type),
             })),
         })),
-        queryFunctionTypes: ontology.queryFunctionTypes.map((queryFunctionType) => ({
-            ...queryFunctionType,
-            parameters: queryFunctionType.parameters.map((parameter) => ({
+        functions: ontology.functions.map((fn) => ({
+            ...fn,
+            parameters: fn.parameters.map((parameter) => ({
                 ...parameter,
                 type: scope(parameter.type),
             })),
-            returnType: scope(queryFunctionType.returnType),
+            returnType: scope(fn.returnType),
         })),
         context: ontology.context
             ? { ...ontology.context, type: ontology.context.type ? scope(ontology.context.type) : undefined }
@@ -184,7 +184,7 @@ export type SalesforceOntologyPullConfig = OntologyPullConfig<Runtimes>;
 
 export interface CreateSalesforceOntologyPullConfigOptions extends SalesforcePullBackendOptions {
     flowActionTypeNames: string[];
-    queryFunctionTypeNames?: string[];
+    functionNames?: string[];
     transform?: (ontology: OntologyIR) => OntologyIR | Promise<OntologyIR>;
 }
 
@@ -214,9 +214,6 @@ export function createSalesforceOntologyPullConfig(
             ...(options.standardActionTypeNames ?? []),
             ...crudActionTypeNames,
         ],
-        queryFunctionTypeNames: [
-            ...(options.queryFunctionTypeNames ?? []),
-            ...(options.standardQueryFunctionTypeNames ?? []),
-        ],
+        functionNames: [...(options.functionNames ?? []), ...(options.standardFunctionNames ?? [])],
     };
 }

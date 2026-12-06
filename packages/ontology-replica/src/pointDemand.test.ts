@@ -17,7 +17,7 @@ import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -56,7 +56,7 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
             name: "fixture",
             sourceId: "fixture",
             supportsIdempotency: false,
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
             loadSubset: (request) =>

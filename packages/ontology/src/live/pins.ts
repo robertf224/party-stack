@@ -99,7 +99,7 @@ export interface OntologySystem {
             };
         }) => Promise<void>;
     };
-    readonly queryFunctions: {
+    readonly functions: {
         /** What that replica stores and has room for: cache bytes by object type, the attachment
          * cache, budgets and platform capacity. Measured each time it is called, so call it when
          * a screen that shows it opens, not on every render. */
@@ -260,11 +260,11 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
     const system: OntologySystem = {
         objects: { Pin: collection, Replica: replicaCollection },
         actions: { updatePins: ({ change }) => update(change) },
-        queryFunctions: {
+        functions: {
             replicaUsage: () =>
                 Effect.runPromiseWith(captured)(
                     control.pipe(
-                        Effect.flatMap((replica) => replica.queryFunction(REPLICA_USAGE_QUERY, {})),
+                        Effect.flatMap((replica) => replica.executeFunction(REPLICA_USAGE_QUERY, {})),
                         Effect.flatMap(Schema.decodeUnknownEffect(ReplicaUsageSchema)),
                         Effect.scoped
                     )

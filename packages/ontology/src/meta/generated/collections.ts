@@ -9,5 +9,5 @@ export const { objects, cachedObjects } = ontologyCollections<MetaOntology>({
     ObjectType: "name",
     LinkType: "id",
     ActionType: "name",
-    QueryFunctionType: "name",
+    Function: "name",
 });

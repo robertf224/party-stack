@@ -11,7 +11,7 @@ const definition: OntologyIR = {
     objectTypes: [],
     actionTypes: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     types: [],
 };
 
@@ -79,13 +79,13 @@ test("provider ids identify a definition but are not part of its contract", () =
     expect(ontologyDefinitionSignature(withId("A"))).toBe(ontologyDefinitionSignature(withId()));
 });
 
-test("definition identity ignores the order of action and query function parameters", () => {
+test("definition identity ignores the order of action and function parameters", () => {
     const parameters = (names: string[]) =>
         names.map((name) => ({ name, displayName: name, type: o.string({}) }));
     const withParameters = (names: string[]): OntologyIR => ({
         ...definition,
         actionTypes: [{ name: "submit", displayName: "Submit", parameters: parameters(names), logic: [] }],
-        queryFunctionTypes: [
+        functions: [
             {
                 name: "lookup",
                 displayName: "Lookup",
@@ -133,7 +133,7 @@ test("definition identity ignores the order of struct fields wherever a definiti
                 returnType: struct(names),
             },
         ],
-        queryFunctionTypes: [
+        functions: [
             {
                 name: "lookup",
                 displayName: "Lookup",
@@ -268,7 +268,7 @@ const decorated = (label: string): OntologyIR => ({
             returnType: o.struct({ fields: [{ name: "result", displayName: label, type: o.boolean({}) }] }),
         },
     ],
-    queryFunctionTypes: [
+    functions: [
         {
             name: "read",
             displayName: label,

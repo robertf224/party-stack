@@ -1,7 +1,7 @@
 # Functions in queries
 
-Status: draft for discussion. Nothing here is implemented. It assumes functions are called
-`functions` (the rename in progress separately) and builds on the query language and the
+Status: draft for discussion. Nothing here is implemented. It uses the `functions`
+naming (formerly query functions) and builds on the query language and the
 `execute` and `watch` design in [backend layering](../2026-12-04-backend-layering/README.md).
 
 ## Why

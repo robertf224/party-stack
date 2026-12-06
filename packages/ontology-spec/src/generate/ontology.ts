@@ -11,7 +11,7 @@ import type {
     ObjectTypeDef,
     PropertyAssignment,
     PropertyDef,
-    QueryFunctionTypeDef,
+    FunctionDef,
     StringConstraint,
     TypeDef,
     VariantDef,
@@ -417,16 +417,16 @@ function renderActionType(actionType: ActionTypeDef, ctx?: RenderContext): strin
     ]);
 }
 
-function renderQueryFunctionType(queryFunctionType: QueryFunctionTypeDef): string {
+function renderFunction(fn: FunctionDef): string {
     return renderObject([
-        { name: "name", value: renderPlainValue(queryFunctionType.name) },
-        { name: "displayName", value: renderPlainValue(queryFunctionType.displayName) },
+        { name: "name", value: renderPlainValue(fn.name) },
+        { name: "displayName", value: renderPlainValue(fn.displayName) },
         {
             name: "parameters",
             value: withWriter((writer) =>
                 writeArray(
                     writer,
-                    queryFunctionType.parameters.map((parameter) =>
+                    fn.parameters.map((parameter) =>
                         renderObject([
                             { name: "name", value: renderPlainValue(parameter.name) },
                             { name: "displayName", value: renderPlainValue(parameter.displayName) },
@@ -443,14 +443,12 @@ function renderQueryFunctionType(queryFunctionType: QueryFunctionTypeDef): strin
                 )
             ),
         },
-        { name: "returnType", value: renderType(queryFunctionType.returnType) },
+        { name: "returnType", value: renderType(fn.returnType) },
         {
             name: "description",
-            value: queryFunctionType.description
-                ? renderPlainValue(queryFunctionType.description)
-                : undefined,
+            value: fn.description ? renderPlainValue(fn.description) : undefined,
         },
-        { name: "deprecated", value: renderDeprecation(queryFunctionType.deprecated) },
+        { name: "deprecated", value: renderDeprecation(fn.deprecated) },
     ]);
 }
 
@@ -465,7 +463,7 @@ const withoutProviderIds = (ir: OntologyIR): OntologyIR => ({
     })),
     linkTypes: ir.linkTypes.map(({ id: _, ...linkType }) => linkType),
     actionTypes: ir.actionTypes.map(({ id: _, ...actionType }) => actionType),
-    queryFunctionTypes: ir.queryFunctionTypes.map(({ id: _, ...queryFunctionType }) => queryFunctionType),
+    functions: ir.functions.map(({ id: _, ...fn }) => fn),
 });
 
 export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}): string {
@@ -530,13 +528,11 @@ export function generateOntology(ir: OntologyIR, opts: GenerateOntologyOpts = {}
                 value: withWriter((arrayWriter) => writeArray(arrayWriter, renderedActionTypes)),
             },
             {
-                name: "queryFunctionTypes",
+                name: "functions",
                 value: withWriter((arrayWriter) =>
                     writeArray(
                         arrayWriter,
-                        ir.queryFunctionTypes.map((queryFunctionType) =>
-                            renderQueryFunctionType(queryFunctionType)
-                        )
+                        ir.functions.map((fn) => renderFunction(fn))
                     )
                 ),
             },

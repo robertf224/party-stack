@@ -12,9 +12,9 @@ export interface CompiledEffectSchemas {
     readonly namedSchemas: Readonly<Record<string, ValueCodec>>;
     readonly objectSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly actionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
-    readonly queryParameterSchemas: Readonly<Record<string, ObjectCodec>>;
+    readonly functionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly actionReturnSchemas: Readonly<Record<string, ValueCodec>>;
-    readonly queryReturnSchemas: Readonly<Record<string, ValueCodec>>;
+    readonly functionReturnSchemas: Readonly<Record<string, ValueCodec>>;
 }
 
 // Opening one native route compiles the same definition for its server, replica,
@@ -175,7 +175,7 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
         Object.freeze(Object.fromEntries(entries));
     const uniqueRegistry = <A>(entries: readonly (readonly [string, A])[]) => {
         if (new Set(entries.map(([name]) => name)).size !== entries.length)
-            throw new TypeError("Duplicate action or query function schema name.");
+            throw new TypeError("Duplicate action or function schema name.");
         return registry(entries);
     };
     return Object.freeze({
@@ -216,11 +216,11 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
                 .filter((action) => action.returnType !== undefined)
                 .map((action) => [action.name, render(action.returnType!)] as const)
         ),
-        queryParameterSchemas: uniqueRegistry(
-            ir.queryFunctionTypes.map((query) => [query.name, struct(query.parameters)] as const)
+        functionParameterSchemas: uniqueRegistry(
+            ir.functions.map((query) => [query.name, struct(query.parameters)] as const)
         ),
-        queryReturnSchemas: uniqueRegistry(
-            ir.queryFunctionTypes.map((query) => [query.name, render(query.returnType)] as const)
+        functionReturnSchemas: uniqueRegistry(
+            ir.functions.map((query) => [query.name, render(query.returnType)] as const)
         ),
     });
 }

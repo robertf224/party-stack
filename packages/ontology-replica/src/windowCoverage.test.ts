@@ -21,7 +21,7 @@ import type { Query } from "@party-stack/ontology-storage";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {
@@ -79,7 +79,7 @@ const fixture = Effect.fnUntraced(function* (settings?: {
             name: "fixture",
             sourceId: "fixture",
             supportsIdempotency: false,
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
             loadSubset: (request) =>

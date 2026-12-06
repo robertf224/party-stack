@@ -1,8 +1,8 @@
 import { classifySalesforceStandardAction } from "../standardActions.js";
+import { convertSalesforceMetaStandardFunction } from "./convertMetaFunction.js";
 import { matchesMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
-import { convertSalesforceMetaStandardQueryFunctionType } from "./convertMetaQueryFunctionType.js";
 import type { MetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
-import type { QueryFunctionType as MetaQueryFunctionType } from "@party-stack/ontology-spec/meta";
+import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
 import type { Query } from "@party-stack/ontology-storage";
 import type {
     SalesforceClient,
@@ -33,13 +33,13 @@ async function describeStandardActions(
     );
 }
 
-export async function loadSalesforceQueryFunctionTypes(
-    opts: { client: SalesforceClient; standardQueryFunctionTypeNames?: string[] },
+export async function loadSalesforceFunctions(
+    opts: { client: SalesforceClient; standardFunctionNames?: string[] },
     query: MetaNameQuery = { type: "list" },
     window?: Pick<Query, "offset" | "limit">
-): Promise<MetaQueryFunctionType[]> {
+): Promise<MetaFunction[]> {
     let summaries: SalesforceInvocableActionSummary[] | undefined;
-    if (query.type !== "getBatch" && !opts.standardQueryFunctionTypeNames) {
+    if (query.type !== "getBatch" && !opts.standardFunctionNames) {
         const response = await opts.client.listStandardActions();
         summaries = Array.isArray(response)
             ? response
@@ -49,14 +49,14 @@ export async function loadSalesforceQueryFunctionTypes(
     }
     const requestedNames = query.type === "getBatch" ? new Set(query.names) : undefined;
     const candidates = (
-        opts.standardQueryFunctionTypeNames ??
+        opts.standardFunctionNames ??
         (requestedNames ? [...requestedNames] : (summaries?.map((summary) => summary.name) ?? []))
     )
         .filter(
             (name) =>
                 (!requestedNames || requestedNames.has(name)) &&
-                (opts.standardQueryFunctionTypeNames !== undefined ||
-                    classifySalesforceStandardAction(name) === "queryFunction")
+                (opts.standardFunctionNames !== undefined ||
+                    classifySalesforceStandardAction(name) === "executeFunction")
         )
         .map((name) => ({
             name,
@@ -88,7 +88,5 @@ export async function loadSalesforceQueryFunctionTypes(
             [...sObjectNames].map(async (name) => [name, await opts.client.describeSObject(name)] as const)
         )
     );
-    return describes.map((describe) =>
-        convertSalesforceMetaStandardQueryFunctionType(describe, sObjectDescribes)
-    );
+    return describes.map((describe) => convertSalesforceMetaStandardFunction(describe, sObjectDescribes));
 }

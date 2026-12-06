@@ -24,7 +24,7 @@ const empty: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
 };
 
 // Execute and typecheck the emitted files as a consumer would, including recursive annotations.
@@ -158,7 +158,7 @@ describe("Effect schema generation", () => {
                     ],
                 },
             ],
-            queryFunctionTypes: [
+            functions: [
                 {
                     name: "search",
                     displayName: "Search",
@@ -233,8 +233,8 @@ describe("Effect schema generation", () => {
             assert.equal(s.actionReturnSchemas.updateEntry, s.UpdateEntryReturnSchema);
             assert.equal(Schema.encodeSync(Schema.toCodecJson(s.UpdateEntryReturnSchema))(value.createdAt), value.createdAt.toString());
             assert(Schema.decodeUnknownSync(Schema.toCodecJson(s.UpdateEntryReturnSchema))(value.createdAt.toString()) instanceof Temporal.Instant);
-            assert.equal(s.queryParameterSchemas.search, s.SearchParametersSchema);
-            assert.equal(s.queryReturnSchemas.search, s.SearchReturnSchema);
+            assert.equal(s.functionParameterSchemas.search, s.SearchParametersSchema);
+            assert.equal(s.functionReturnSchemas.search, s.SearchReturnSchema);
             assert.equal(s.namedSchemas.Node, s.NodeSchema);
             const nestedCodec = Schema.fromJsonString(Schema.toCodecJson(s.NestedOutcomeSchema));
             for (const nested of [Result.succeed(Result.succeed(Temporal.PlainDate.from("2000-02-29"))), Result.succeed(Result.fail(-1)), Result.fail(value.createdAt)]) {

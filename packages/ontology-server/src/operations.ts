@@ -117,7 +117,7 @@ const HelperRpcs = RpcGroup.make(
         success: protocolValueCodec(DecryptedValueSchema),
         error: BackendError,
     }),
-    Rpc.make("QueryFunction", {
+    Rpc.make("ExecuteFunction", {
         payload: protocolValueCodec(Schema.Struct({ name: Schema.NonEmptyString, parameters: Parameters })),
         success: protocolValueCodec(Schema.Unknown),
         error: BackendError,
@@ -188,7 +188,7 @@ export type OntologyOperationRequest =
           readonly cache?: boolean;
       }
     | {
-          readonly operation: "QueryFunction" | "ValidateAction" | "ResolveActionParameters";
+          readonly operation: "ExecuteFunction" | "ValidateAction" | "ResolveActionParameters";
           readonly name: string;
           readonly parameters: Record<string, unknown>;
           readonly knownParameters?: readonly string[];
@@ -425,13 +425,13 @@ export const ontologyOperationHandlers = <R>(
                 if (!options.replica) return yield* missing("ResolveActionParameters");
                 return yield* options.replica.actions.resolveParameters(request.name, request.parameters);
             }),
-        QueryFunction: (request, context) =>
+        ExecuteFunction: (request, context) =>
             Effect.gen(function* () {
-                yield* authorize({ operation: "QueryFunction", ...request }, context.headers);
+                yield* authorize({ operation: "ExecuteFunction", ...request }, context.headers);
                 if (options.backend) {
                     yield* options.ready ?? Effect.void;
-                    if (!options.backend.queryFunction) return yield* missing(request.name);
-                    return yield* options.backend.queryFunction(request.name, request.parameters);
+                    if (!options.backend.executeFunction) return yield* missing(request.name);
+                    return yield* options.backend.executeFunction(request.name, request.parameters);
                 }
                 return yield* missing(request.name);
             }),
@@ -580,7 +580,7 @@ export interface OntologyOperationsClient {
         value: import("@party-stack/ontology-spec/values").Encrypted,
         options?: { cache?: boolean }
     ) => Effect.Effect<unknown, BackendError>;
-    readonly queryFunction: (
+    readonly executeFunction: (
         name: string,
         parameters: Record<string, unknown>
     ) => Effect.Effect<unknown, BackendError>;
@@ -780,8 +780,8 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             ),
         deleteLocalData: client.DeleteLocalData().pipe(Effect.mapError(failure)),
         releaseOwner: client.ReleaseOwner(undefined, { discard: true }).pipe(Effect.mapError(failure)),
-        queryFunction: (name, parameters) =>
-            client.QueryFunction({ name, parameters }).pipe(Effect.mapError(failure)),
+        executeFunction: (name, parameters) =>
+            client.ExecuteFunction({ name, parameters }).pipe(Effect.mapError(failure)),
         resolveActionParameters: (name, parameters) =>
             client.ResolveActionParameters({ name, parameters }).pipe(Effect.mapError(failure)),
         validate: (name, parameters, knownParameters) =>

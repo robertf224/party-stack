@@ -20,7 +20,7 @@ const ir: OntologyIR = {
     objectTypes: [],
     linkTypes: [],
     actionTypes: [{ name: "save", displayName: "Save", parameters: [], logic: [] }],
-    queryFunctionTypes: [
+    functions: [
         { name: "currentUser", displayName: "Current user", parameters: [], returnType: o.string({}) },
     ],
 };
@@ -33,7 +33,7 @@ const native = (overrides: Partial<OntologyBackendService> = {}): OntologyBacken
         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
         applyAction: (action) =>
             Effect.succeed({ operationId: action.id, outcome: "committed", affected: [] }),
-        queryFunction: () => Effect.succeed("user-1"),
+        executeFunction: () => Effect.succeed("user-1"),
         ...overrides,
     });
 const adapter = (backend = native()) => Effect.succeed(backend);
@@ -51,7 +51,7 @@ describe("native LiveOntology construction", () => {
     it("typed action calls accept File inputs and providers receive handles with staged uploads", async () => {
         type UploadDefinition = {
             objectTypes: {};
-            queryFunctionTypes: {};
+            functions: {};
             actionTypes: {
                 upload: {
                     parameters: { file: attachment };
@@ -78,7 +78,7 @@ describe("native LiveOntology construction", () => {
             sourceId: "uploads",
             supportsIdempotency: true,
             loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
             applyAction: (action) =>
                 Effect.gen(function* () {
                     const blob = yield* collectByteBlob(action.attachmentUploads![0]!.blob).pipe(
@@ -196,22 +196,22 @@ describe("native LiveOntology construction", () => {
             await live.cleanup();
         }
     });
-    it("delegates query functions through Replica and preserves logical Temporal results", async () => {
-        const queryFunction = vi.fn(() => Effect.succeed(Temporal.Instant.from("2026-11-03T12:00:00Z")));
+    it("delegates functions through Replica and preserves logical Temporal results", async () => {
+        const executeFunction = vi.fn(() => Effect.succeed(Temporal.Instant.from("2026-11-03T12:00:00Z")));
         const live = await createLiveOntology({
             ir: {
                 ...ir,
-                queryFunctionTypes: [{ ...ir.queryFunctionTypes[0]!, returnType: o.timestamp({}) }],
+                functions: [{ ...ir.functions[0]!, returnType: o.timestamp({}) }],
             },
             runtime: asRuntimeLayer(() => platform()),
-            backend: adapter(native({ queryFunction })),
+            backend: adapter(native({ executeFunction })),
         });
         try {
-            expect(live.replica.queryFunction).toBeTypeOf("function");
-            const result = await live.queryFunctions.currentUser!({});
+            expect(live.replica.executeFunction).toBeTypeOf("function");
+            const result = await live.functions.currentUser!({});
             expect(result).toBeInstanceOf(Temporal.Instant);
             expect(String(result)).toBe("2026-11-03T12:00:00Z");
-            expect(queryFunction).toHaveBeenCalledWith("currentUser", {});
+            expect(executeFunction).toHaveBeenCalledWith("currentUser", {});
         } finally {
             await live.cleanup();
         }
@@ -283,7 +283,7 @@ describe("native LiveOntology construction", () => {
             }),
         });
         expect(live.replica).toBeDefined();
-        expect(await live.queryFunctions.currentUser!({})).toBe("user-1");
+        expect(await live.functions.currentUser!({})).toBe("user-1");
         expect((await live.actions.save!({}))?.receipt?.outcome).toBe("committed");
         await live.cleanup();
         await live.cleanup();

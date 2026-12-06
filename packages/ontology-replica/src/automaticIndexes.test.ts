@@ -11,7 +11,7 @@ import type { ReadTable, TablesService, Transaction } from "@party-stack/ontolog
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [],
     objectTypes: [
         {

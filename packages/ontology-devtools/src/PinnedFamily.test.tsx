@@ -49,7 +49,7 @@ test("a family shows one query per revision and separate input/status rows", () 
     const html = renderToStaticMarkup(
         createElement(PinnedFamily, {
             family,
-            ir: { types: [], objectTypes: [], actionTypes: [], linkTypes: [], queryFunctionTypes: [] },
+            ir: { types: [], objectTypes: [], actionTypes: [], linkTypes: [], functions: [] },
             remove: async () => {},
         })
     );

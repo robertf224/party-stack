@@ -5,7 +5,7 @@ const input = (name: string) => o.Expression.inputReference({ name });
 export const ir = defineOntology({
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Todo",

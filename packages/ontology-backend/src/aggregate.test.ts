@@ -12,7 +12,7 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     actionTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Facility",
@@ -54,7 +54,7 @@ const provider = (
     supportsIdempotency: false,
     loadSubset: () => Effect.succeed({ rows, complete: true }),
     applyAction: () => Effect.die("unused"),
-    queryFunction: () => Effect.die("unused"),
+    executeFunction: () => Effect.die("unused"),
     ...extra,
 });
 

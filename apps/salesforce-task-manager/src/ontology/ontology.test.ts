@@ -29,6 +29,6 @@ describe("generated Salesforce task-manager ontology", () => {
                 operation: "create",
             },
         });
-        expect(ontology.queryFunctionTypes.map((query) => query.name)).toEqual(["getAvailableMeetingTimes"]);
+        expect(ontology.functions.map((query) => query.name)).toEqual(["getAvailableMeetingTimes"]);
     });
 });

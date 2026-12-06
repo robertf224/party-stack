@@ -12,7 +12,7 @@ import { convertStorageMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import { convertSalesforceMetaObjectType } from "./convertMetaObjectType.js";
 import { loadSalesforceActionTypes } from "./loadActions.js";
 import { describeSObjects } from "./loadEntities.js";
-import { loadSalesforceQueryFunctionTypes } from "./loadQueryFunctions.js";
+import { loadSalesforceFunctions } from "./loadFunctions.js";
 import type { SalesforceCrudActionTypeSelection } from "../crud.js";
 import type { SalesforceClient } from "@party-stack/salesforce-client";
 export interface SalesforceMetadataBackendOptions {
@@ -26,8 +26,8 @@ export interface SalesforceMetadataBackendOptions {
     flowActionTypeNames?: string[];
     /** Standard Salesforce operations modeled as mutating actions. */
     standardActionTypeNames?: string[];
-    /** Standard Salesforce operations modeled as query functions. */
-    standardQueryFunctionTypeNames?: string[];
+    /** Standard Salesforce operations modeled as functions. */
+    standardFunctionNames?: string[];
     /** Explicit CRUD actions to synthesize from sObject describe metadata. */
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
 }
@@ -53,7 +53,7 @@ export function makeSalesforceMetadataBackend(
         sourceId: `salesforce-metadata:${options.client.instanceUrl}`,
         supportsIdempotency: false,
         applyAction: () => unsupported("applyAction"),
-        queryFunction: () => unsupported("queryFunction"),
+        executeFunction: () => unsupported("executeFunction"),
         loadSubset: Effect.fn("SalesforceMetadata.loadSubset")(function* (request: ObjectSubset) {
             const subset = yield* compileObjectSubset(metaOntology, request, undefined);
             const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
@@ -78,8 +78,7 @@ export function makeSalesforceMetadataBackend(
                     if (subset.objectType === "ValueType") return [];
                     // Windowing belongs after full predicate evaluation, never before residual filtering.
                     if (subset.objectType === "ActionType") return loadSalesforceActionTypes(opts, query);
-                    if (subset.objectType === "QueryFunctionType")
-                        return loadSalesforceQueryFunctionTypes(opts, query);
+                    if (subset.objectType === "Function") return loadSalesforceFunctions(opts, query);
                     const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
                     const names =
                         subset.objectType === "ObjectType" && query.type === "getBatch"

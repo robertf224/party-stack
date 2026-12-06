@@ -16,7 +16,7 @@ import type { Transaction } from "@party-stack/ontology-storage/tables";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",
@@ -884,7 +884,7 @@ test("background demand IO survives one consumer's cancellation and stops after 
                         sourceId: "fixture",
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("No writes expected"),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         loadSubset: () =>
                             Effect.gen(function* () {
                                 yield* Deferred.succeed(entered, undefined);
@@ -968,7 +968,7 @@ test("one nonretryable subset cannot starve another subset or the outbox", async
                             ),
                         applyAction: (request) =>
                             Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                     }),
                 });
                 yield* replica.demand(bad);
@@ -1028,7 +1028,7 @@ test("a fatal journal error stops background source IO until explicitly recovere
                         sourceId: "source",
                         supportsIdempotency: true,
                         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("Unexpected write"),
                         changes: {
                             pull: () =>
@@ -1090,7 +1090,7 @@ test("journal retry deadlines are not extended by intervening callers", async ()
                         sourceId: "source",
                         supportsIdempotency: true,
                         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("Unexpected write"),
                         changes: {
                             pull: () =>
@@ -1143,7 +1143,7 @@ test("canceling a query wait cannot interrupt an already submitting outbox actio
                         sourceId: "source",
                         supportsIdempotency: false,
                         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                        queryFunction: () => Effect.void,
+                        executeFunction: () => Effect.void,
                         applyAction: (request) =>
                             Effect.gen(function* () {
                                 submissions++;
@@ -1241,7 +1241,7 @@ test("whole snapshot refreshes preserve unchanged objects and only write changed
                         supportsIdempotency: false,
                         loadSubset: () => Effect.succeed({ rows, complete: true }),
                         applyAction: () => Effect.die("unused"),
-                        queryFunction: () => Effect.die("unused"),
+                        executeFunction: () => Effect.die("unused"),
                     }),
                 });
                 yield* replica.demand({ objectType: "Counter" });

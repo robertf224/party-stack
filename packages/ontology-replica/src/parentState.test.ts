@@ -18,7 +18,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Counter",
@@ -91,7 +91,7 @@ const fixture = Effect.fnUntraced(function* () {
                     affected: [{ objectType: "Counter", keys: ["one"] }],
                 };
             }),
-        queryFunction: () => Effect.void,
+        executeFunction: () => Effect.void,
     });
     const options: ReplicaOptions = {
         namespace: "parent",

@@ -228,7 +228,7 @@ describe("portable Query IR grammar", () => {
             types: [],
             objectTypes: [],
             linkTypes: [],
-            queryFunctionTypes: [],
+            functions: [],
             actionTypes: [
                 {
                     name: "create",

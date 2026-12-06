@@ -23,7 +23,7 @@ import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -469,7 +469,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                 name: "stale-oracle",
                 sourceId: "stale-oracle",
                 supportsIdempotency: scenario.idempotent ?? false,
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 refresh: () => ({ pollIntervalMs: scenario.poll ? pollIntervalMs : false }),
                 loadSubset: (request) =>
                     Effect.gen(function* () {

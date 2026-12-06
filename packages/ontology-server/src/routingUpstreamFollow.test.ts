@@ -19,7 +19,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const definition = (text: boolean): OntologyIR => ({
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     actionTypes: [{ name: "write", displayName: "Write", parameters: [], logic: [] }],
     objectTypes: [
         {
@@ -78,7 +78,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
                         message: "Keep offline intent pending",
                     })
                 ),
-            queryFunction: () => Effect.void,
+            executeFunction: () => Effect.void,
         });
     let selected = original,
         source = backend(original);

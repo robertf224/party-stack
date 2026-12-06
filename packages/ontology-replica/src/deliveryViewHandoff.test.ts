@@ -13,7 +13,7 @@ import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 const ir: OntologyIR = {
     types: [],
     linkTypes: [],
-    queryFunctionTypes: [],
+    functions: [],
     objectTypes: [
         {
             name: "Item",
@@ -86,7 +86,7 @@ const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: 
                 name: "upstream",
                 sourceId: "upstream",
                 supportsIdempotency: false,
-                queryFunction: () => Effect.void,
+                executeFunction: () => Effect.void,
                 applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" }),
                 loadSubset: (request) =>
                     Effect.gen(function* () {
@@ -193,7 +193,7 @@ it.live.prop(
                     name: "upstream",
                     sourceId: "upstream",
                     supportsIdempotency: false,
-                    queryFunction: () => Effect.void,
+                    executeFunction: () => Effect.void,
                     applyAction: (request) =>
                         Effect.succeed({ operationId: request.id, outcome: "committed" }),
                     loadSubset: (request) =>

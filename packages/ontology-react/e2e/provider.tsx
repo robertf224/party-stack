@@ -17,7 +17,7 @@ const setups = Object.fromEntries(
     ["alice", "bob", "carol"].map((userId) => [
         userId,
         {
-            ir: { types: [], objectTypes: [], linkTypes: [], actionTypes: [], queryFunctionTypes: [] },
+            ir: { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] },
             context: { user: userId },
             backend: Effect.gen(function* () {
                 let request: (typeof requests)[number];
@@ -35,7 +35,7 @@ const setups = Object.fromEntries(
                                             supportsIdempotency: true,
                                             loadSubset: () => Effect.succeed({ rows: [], complete: true }),
                                             query: () => Effect.succeed({}),
-                                            queryFunction: () => Effect.succeed(undefined),
+                                            executeFunction: () => Effect.succeed(undefined),
                                             applyAction: (action: { id: string; name: string }) =>
                                                 Effect.sync(() => {
                                                     commands.push(action.name);
