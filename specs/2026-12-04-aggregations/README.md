@@ -135,9 +135,9 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
 - **Whole rows.** A query without `select` returns whole objects, typed as the object type. It
   compiles to one hidden selection of the row binding (`~row`), which the result unwraps.
   Documents validated in entity mode, which name objects rather than return values, reject that
-  field: pins compile with `entityMode: true`, where an unselected query selects nothing. Policy
-  grants keep the default, so an unselected grant fails validation and grants must name the
-  properties they grant. A grouped query must select.
+  field, so pins and policy grants compile with `entityMode: true`: an unselected query selects
+  nothing, and each consumer gives that its meaning. Pins retain the whole object; a policy grant
+  exposes only its primary key. A grouped query must select.
 - **Plain values.** Strings, numbers, booleans, `null`, timestamps and dates in a selection or
   struct are literals, typed as written: `{ kind: "task", since }`. `literal()` is for operands
   whose plain form would be ambiguous.

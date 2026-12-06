@@ -378,28 +378,40 @@ describe("typed queries", () => {
     });
 
     it("compile a record into a policy's object grants", () => {
-        const { document } = compileQuery({
-            projects: query
-                .from({ project: "Project" })
-                .where(({ project, $context }) => eq(project.id, $context.team.id))
-                .select(({ project }) => ({
-                    id: project.id,
-                    title: project.title,
-                    tasks: query.from({ task: related(project, "tasks") }).select(({ task, $context }) => ({
-                        id: task.id,
-                        projectId: task.projectId,
-                        ...selectCase({
-                            when: eq($context.userId, "admin"),
-                            then: { estimate: task.estimate },
-                        }),
+        const { document } = compileQuery(
+            {
+                projects: query
+                    .from({ project: "Project" })
+                    .where(({ project, $context }) => eq(project.id, $context.team.id))
+                    .select(({ project }) => ({
+                        id: project.id,
+                        title: project.title,
+                        tasks: query
+                            .from({ task: related(project, "tasks") })
+                            .select(({ task, $context }) => ({
+                                id: task.id,
+                                projectId: task.projectId,
+                                ...selectCase({
+                                    when: eq($context.userId, "admin"),
+                                    then: { estimate: task.estimate },
+                                }),
+                            })),
                     })),
-                })),
-        });
+            },
+            { entityMode: true }
+        );
         expect(raw.validatePolicy({ ...ir, policy: { objects: document } })).toEqual([]);
-        // A grant names the properties it grants: an unselected query fails validation.
-        const unselected = compileQuery({ projects: query.from({ project: "Project" }) }).document;
+        // In entity mode an unselected query selects nothing: as a grant, it exposes only the key.
+        const unselected = compileQuery(
+            { projects: query.from({ project: "Project" }) },
+            { entityMode: true }
+        );
+        expect(unselected.document.select[0]).toMatchObject({ value: { query: { select: [] } } });
+        expect(raw.validatePolicy({ ...ir, policy: { objects: unselected.document } })).toEqual([]);
+        // Without it, the hidden whole-row selection is not a property, which entity mode rejects.
+        const projection = compileQuery({ projects: query.from({ project: "Project" }) }).document;
         expect(
-            raw.validatePolicy({ ...ir, policy: { objects: unselected } }).map((i) => i.message)
+            raw.validatePolicy({ ...ir, policy: { objects: projection } }).map((i) => i.message)
         ).toContain("Entity selections must preserve the source property name and binding.");
         // Policy reads take operation parameters, not caller inputs.
         const withInputs = compileQuery({

@@ -1008,7 +1008,8 @@ export const compileQuery = (
         /**
          * Compile for a document that names objects rather than returning values, as pins and
          * policy grants are validated: an unselected query selects nothing, instead of its whole
-         * row under a hidden name, which entity validation would reject.
+         * row under a hidden name, which entity validation would reject. A pin retains the whole
+         * object; a policy grant exposes only its primary key.
          */
         readonly entityMode?: boolean;
     }
