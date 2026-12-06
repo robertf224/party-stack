@@ -16,15 +16,6 @@ jobs:
               uses: voidzero-dev/setup-vp@v1.21.1
               with:
                   cache: true
-            # https://viteplus.dev/guide/github-actions-cache
-            - name: Restore Vite Task cache
-              id: vite-task-cache
-              uses: actions/cache/restore@v6
-              with:
-                  path: node_modules/.vite/task-cache
-                  key: vite-task-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-                  restore-keys: |
-                      vite-task-${{ runner.os }}-${{ runner.arch }}-
             - name: Install test browser
               working-directory: packages/ontology-react
               run: vp exec playwright install --with-deps chromium
@@ -34,9 +25,3 @@ jobs:
               run: vp run ci
               env:
                   VP_REMOTE_CACHE: read
-            - name: Save Vite Task cache
-              if: success()
-              uses: actions/cache/save@v6
-              with:
-                  path: node_modules/.vite/task-cache
-                  key: ${{ steps.vite-task-cache.outputs.cache-primary-key }}
