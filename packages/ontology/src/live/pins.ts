@@ -13,6 +13,7 @@ import {
     ReplicaUsageSchema,
 } from "@party-stack/ontology-replica";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
+import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createLiveQueryCollection, eq, and, type Collection } from "@tanstack/db";
 import { Effect, Fiber, Scope, Stream, Schema } from "effect";
@@ -20,6 +21,7 @@ import { persistedCollectionOptions, scopedCollection } from "../tanstack/collec
 import { ontologySubset } from "../tanstack/subset.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { AnyTypedQuery, QueryInputs } from "@party-stack/ontology-spec/query";
 import type { DbClient } from "@tanstack/db";
 
 export type PinInputs = Readonly<Record<string, unknown>>;
@@ -31,14 +33,29 @@ export interface PinDescriptor<Inputs extends PinInputs = NoPinInputs> {
     readonly attachments: "none" | "all";
     readonly [pinInputType]?: Inputs;
 }
-/** Pure metadata; binding it does not request or replace a download. */
+/** The inputs a typed pin query requires, or none. */
+type TypedPinInputs<Q> = [QueryInputs<Q>] extends [never] ? NoPinInputs : Extract<QueryInputs<Q>, PinInputs>;
+/**
+ * Pure metadata; binding it does not request or replace a download. The query is a typed query,
+ * or a record of them, whose inputs become the pin's; or a query document, with its inputs given
+ * as the type argument.
+ */
+export function definePin<const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+    name: string,
+    options: { readonly query: Q; readonly attachments?: "none" | "all" }
+): PinDescriptor<TypedPinInputs<Q>>;
 export function definePin<Inputs extends PinInputs = NoPinInputs>(
     name: string,
     options: { readonly query: QueryDocument; readonly attachments?: "none" | "all" }
-): PinDescriptor<Inputs> {
+): PinDescriptor<Inputs>;
+export function definePin(
+    name: string,
+    options: { readonly query: unknown; readonly attachments?: "none" | "all" }
+): PinDescriptor<PinInputs> {
+    const query = isTypedQuery(options.query) ? compileQuery(options.query).document : options.query;
     return {
         name: Schema.decodeUnknownSync(Schema.NonEmptyString)(name),
-        query: Schema.decodeUnknownSync(QueryDocumentSchema)(options.query),
+        query: Schema.decodeUnknownSync(QueryDocumentSchema)(query),
         attachments: options.attachments ?? "none",
     };
 }

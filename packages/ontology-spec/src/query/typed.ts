@@ -224,38 +224,53 @@ export const length = <S extends ExprScope = never, I = never>(
     value: Expr<string | readonly unknown[] | Nullish, S, I>
 ): Expr<number | undefined, S, I> => expr(o.Expression.length({ expression: irOf(value) }), value);
 type ValueOf<V> = V extends Expr<infer T, ExprScope, unknown> ? T : V;
-type CaseBranch = readonly [condition: AnyOperand<boolean | Nullish>, value: unknown];
+type CaseBranch = { readonly when: AnyOperand<boolean | Nullish>; readonly then: unknown };
 type CaseElse = { readonly else: unknown };
 type CaseArgs = readonly CaseBranch[] | readonly [...CaseBranch[], CaseElse];
 type CaseValue<A> = A extends readonly [...infer B extends readonly CaseBranch[], infer E extends CaseElse]
-    ? ValueOf<B[number][1]> | ValueOf<E["else"]>
+    ? ValueOf<B[number]["then"]> | ValueOf<E["else"]>
     : A extends readonly CaseBranch[]
-      ? ValueOf<A[number][1]> | undefined
+      ? ValueOf<A[number]["then"]> | undefined
       : never;
-type CaseOperands<P> = P extends CaseBranch ? P[0] | P[1] : P extends CaseElse ? P["else"] : never;
+type CaseOperands<P> = P extends CaseBranch ? P["when"] | P["then"] : P extends CaseElse ? P["else"] : never;
+/** Splits case arguments into their branches and the trailing `{ else }`, checking the order. */
+const caseArgs = <B extends { readonly when: unknown }, E extends { readonly else: unknown }>(
+    args: readonly (B | E)[],
+    name: string
+): { readonly branches: readonly B[]; readonly otherwise?: E } => {
+    const last = args.at(-1);
+    const otherwise = last !== undefined && !("when" in last) ? (last as E) : undefined;
+    const branches = (otherwise ? args.slice(0, -1) : args) as readonly B[];
+    if (!branches.length) throw new Error(`${name} takes at least one { when, then } branch.`);
+    if (branches.some((branch) => !("when" in branch)))
+        throw new Error(`${name}'s { else } comes after every branch.`);
+    return otherwise ? { branches, otherwise } : { branches };
+};
 /**
- * The value of the first branch whose condition holds, or `else` (`undefined` without one). Each
- * branch is `[condition, value]`:
- * `caseWhen([lt(task.estimate, 3), "small"], [lt(task.estimate, 8), "medium"], { else: "large" })`.
+ * SQL's `CASE WHEN`: the value of the first branch whose `when` holds, or `else` (`undefined`
+ * without one):
+ *
+ * ```ts
+ * caseWhen(
+ *     { when: lt(task.estimate, 3), then: "small" },
+ *     { when: lt(task.estimate, 8), then: "medium" },
+ *     { else: "large" },
+ * ) // "small" | "medium" | "large"
+ * ```
  */
 export const caseWhen = <const A extends CaseArgs>(
     ...args: A
 ): Expr<CaseValue<A>, ScopeOf<CaseOperands<A[number]>>, InputsOf<CaseOperands<A[number]>>> => {
-    const last = args.at(-1);
-    const otherwise = last !== undefined && !Array.isArray(last) ? (last as CaseElse) : undefined;
-    const branches = (otherwise ? args.slice(0, -1) : args) as readonly CaseBranch[];
-    if (!branches.length) throw new Error("caseWhen takes at least one [condition, value] branch.");
-    if (branches.some((branch) => !Array.isArray(branch)))
-        throw new Error("caseWhen's { else } comes after every branch.");
+    const { branches, otherwise } = caseArgs<CaseBranch, CaseElse>(args, "caseWhen");
     return expr(
         o.Expression.case({
-            branches: branches.map(([condition, value]) => ({
-                condition: lower(condition),
-                result: lower(value),
+            branches: branches.map((branch) => ({
+                condition: lower(branch.when),
+                result: lower(branch.then),
             })),
             else: lower(otherwise?.else),
         }),
-        ...branches.flat(),
+        ...branches.flatMap((branch) => [branch.when, branch.then]),
         otherwise?.else
     );
 };
@@ -264,7 +279,7 @@ export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal
 /**
  * A value supplied when the query runs: `ontology.query(query, { inputs: { projectId } })`. The
  * query stays the same document for every value, so it can be cached, pooled and compared. Its
- * type requires the value. Declared with `query<O>().inputs({...})`.
+ * type requires the value. Declared with `query({ inputs })`.
  */
 const input = <const Name extends string, const Type extends ConstTypeDef>(
     name: Name,
@@ -519,10 +534,10 @@ class SelectCase {
     ) {}
 }
 let selectCases = 0;
-type SelectBranch = readonly [condition: AnyOperand<boolean | Nullish>, select: Selection<ExprScope>];
+type SelectBranch = { readonly when: AnyOperand<boolean | Nullish>; readonly then: Selection<ExprScope> };
 type SelectElse = { readonly else: Selection<ExprScope> };
 type SelectArgs = readonly SelectBranch[] | readonly [...SelectBranch[], SelectElse];
-type ArmOf<P> = P extends SelectBranch ? P[1] : P extends SelectElse ? P["else"] : never;
+type ArmOf<P> = P extends SelectBranch ? P["then"] : P extends SelectElse ? P["else"] : never;
 type KeysOf<U> = U extends unknown ? keyof U : never;
 /** Each arm also lists the other arms' fields as absent, so `row.votes` reads without a check. */
 type Exclusive<U, K extends PropertyKey = KeysOf<U>> = U extends unknown
@@ -545,21 +560,22 @@ type SelectArms<A extends readonly unknown[], S extends ExprScope, I> =
             ? Conditioned<Arm, S, I>
             : never
         : never;
-type SelectOperands<P> = P extends SelectBranch ? P[0] : never;
+type SelectOperands<P> = P extends SelectBranch ? P["when"] : never;
 /**
- * Fields included by the first branch whose condition holds, or by `else`; spread it into a
+ * Fields included by the first branch whose `when` holds, or by `else`; spread it into a
  * selection. Branches can select nested queries, which then run only when their branch holds.
- * Each spread is its own case, so a selection can spread several:
+ * A plain discriminant in each branch narrows the row, like a GraphQL union's `__typename`. Each
+ * spread is its own case, so a selection can spread several:
  *
  * ```ts
  * .select(({ item }) => ({
  *     id: item.id,
  *     ...selectCase(
- *         [eq(item.kind, "Bug"), { severity: item.severity }],
- *         [eq(item.kind, "Feature"), { votes: item.votes }],
+ *         { when: eq(item.kind, "Bug"), then: { kind: "bug", severity: item.severity } },
+ *         { when: eq(item.kind, "Feature"), then: { kind: "feature", votes: item.votes } },
  *     ),
  * }))
- * // { id: string; severity: string; votes?: undefined } | { id: string; votes: number; severity?: undefined } | …
+ * // { id; kind: "bug"; severity; votes?: undefined } | { id; kind: "feature"; votes; severity?: undefined } | …
  * ```
  *
  * Its type is the arms' fields, as a union, so spreads combine like any object spread. At runtime
@@ -568,13 +584,13 @@ type SelectOperands<P> = P extends SelectBranch ? P[0] : never;
 export const selectCase = <const A extends SelectArgs>(
     ...args: A
 ): SelectArms<A, ScopeOf<SelectOperands<A[number]>>, InputsOf<SelectOperands<A[number]>>> => {
-    const last = args.at(-1);
-    const otherwise = last !== undefined && !Array.isArray(last) ? (last as SelectElse) : undefined;
-    const branches = (otherwise ? args.slice(0, -1) : args) as readonly SelectBranch[];
-    if (!branches.length) throw new Error("selectCase takes at least one [condition, selection] branch.");
-    if (branches.some((branch) => !Array.isArray(branch)))
-        throw new Error("selectCase's { else } comes after every branch.");
-    return { [`~selectCase${++selectCases}`]: new SelectCase(branches, otherwise?.else) } as never;
+    const { branches, otherwise } = caseArgs<SelectBranch, SelectElse>(args, "selectCase");
+    return {
+        [`~selectCase${++selectCases}`]: new SelectCase(
+            branches.map((branch) => [branch.when, branch.then] as const),
+            otherwise?.else
+        ),
+    } as never;
 };
 type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate extends true
     ? C extends "many"

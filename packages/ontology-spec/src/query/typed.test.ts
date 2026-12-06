@@ -405,15 +405,25 @@ describe("typed queries", () => {
     it("pick a value by condition with caseWhen", () => {
         const sized = from({ task: "Task" })
             .groupBy(({ task }) => ({
-                size: caseWhen([lt(task.estimate, 3), "small"], [lt(task.estimate, 8), "medium"], {
-                    else: "large",
-                }),
+                size: caseWhen(
+                    { when: lt(task.estimate, 3), then: "small" },
+                    { when: lt(task.estimate, 8), then: "medium" },
+                    { else: "large" }
+                ),
             }))
-            .orderBy(({ size }) => caseWhen([eq(size, "large"), 0], [eq(size, "medium"), 1], { else: 2 }))
+            .orderBy(({ size }) =>
+                caseWhen(
+                    { when: eq(size, "large"), then: 0 },
+                    { when: eq(size, "medium"), then: 1 },
+                    { else: 2 }
+                )
+            )
             .select(({ size, task }) => ({
                 size,
-                donePoints: sum(caseWhen([eq(task.status, "Done"), task.estimate], { else: 0 })),
-                flag: caseWhen([gt(count(), 10), "busy"]),
+                donePoints: sum(
+                    caseWhen({ when: eq(task.status, "Done"), then: task.estimate }, { else: 0 })
+                ),
+                flag: caseWhen({ when: gt(count(), 10), then: "busy" }),
             }));
         expectTypeOf<QueryResult<typeof sized>>().toEqualTypeOf<
             {
@@ -440,17 +450,23 @@ describe("typed queries", () => {
         valid(compileQuery(sized).document);
         // Without else, a value that matches no branch is undefined.
         expect(
-            from({ task: "Task" }).select(({ task }) => ({ late: caseWhen([eq(task.status, "Late"), true]) }))
-                .ir.select[0]
+            from({ task: "Task" }).select(({ task }) => ({
+                late: caseWhen({ when: eq(task.status, "Late"), then: true }),
+            })).ir.select[0]
         ).toMatchObject({ value: { expression: { value: { else: raw.literal(undefined) } } } });
         from({ task: "Task" })
             .groupBy(({ task }) => ({ status: task.status }))
             .select(({ task }) => ({
                 // @ts-expect-error A row read in a group's value.
-                v: caseWhen([eq(task.status, "Done"), 1]),
+                v: caseWhen({ when: eq(task.status, "Done"), then: 1 }),
             }));
         // @ts-expect-error A condition is a boolean.
-        caseWhen([from, 1]);
+        caseWhen({ when: from, then: 1 });
+        // The else comes last.
+        expect(() =>
+            // @ts-expect-error A branch after the else.
+            caseWhen({ else: 0 }, { when: true, then: 1 })
+        ).toThrow("caseWhen's { else } comes after every branch.");
     });
 
     it("include fields by condition with selectCase", () => {
@@ -458,18 +474,21 @@ describe("typed queries", () => {
         const projects = tasks.from({ project: "Project" }).select(({ project, $inputs }) => ({
             id: project.id,
             ...selectCase(
-                [eq(project.title, undefined), { untitled: true }],
-                [
-                    $inputs.expanded,
-                    {
+                { when: eq(project.title, undefined), then: { untitled: true } },
+                {
+                    when: $inputs.expanded,
+                    then: {
                         title: project.title,
                         // A nested query runs only when its branch holds.
                         tasks: from({ task: related(project, "tasks") }).select(({ task }) => ({
                             id: task.id,
-                            ...selectCase([ne(task.estimate, undefined), { estimate: task.estimate }]),
+                            ...selectCase({
+                                when: ne(task.estimate, undefined),
+                                then: { estimate: task.estimate },
+                            }),
                         })),
                     },
-                ],
+                },
                 { else: { title: project.title } }
             ),
         }));
@@ -505,15 +524,15 @@ describe("typed queries", () => {
         const items = from({ task: "Task" }).select(({ task }) => ({
             id: task.id,
             ...selectCase(
-                [
-                    eq(task.status, "Done"),
-                    {
+                {
+                    when: eq(task.status, "Done"),
+                    then: {
                         kind: "done",
                         project: from({ project: related(task, "project") })
                             .select(({ project }) => ({ title: project.title }))
                             .first(),
                     },
-                ],
+                },
                 { else: { kind: "open", estimate: task.estimate } }
             ),
         }));
@@ -531,8 +550,8 @@ describe("typed queries", () => {
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({
             id: task.id,
-            ...selectCase([eq(task.status, "Done"), { done: true }]),
-            ...selectCase([ne(task.estimate, undefined), { estimate: task.estimate }]),
+            ...selectCase({ when: eq(task.status, "Done"), then: { done: true } }),
+            ...selectCase({ when: ne(task.estimate, undefined), then: { estimate: task.estimate } }),
         }));
         expect(two.ir.select.map((selection) => selection.kind)).toEqual([
             "field",
@@ -549,19 +568,21 @@ describe("typed queries", () => {
         >();
         // A condition's inputs are required even when its arms select only plain values.
         const flagged = (flag: Expr<boolean, never, { readonly flag: boolean }>) =>
-            from({ task: "Task" }).select(() => ({ ...selectCase([flag, { flagged: true }]) }));
+            from({ task: "Task" }).select(() => ({ ...selectCase({ when: flag, then: { flagged: true } }) }));
         expectTypeOf<QueryInputs<ReturnType<typeof flagged>>>().toEqualTypeOf<{ flag: boolean }>();
         expect(
             () =>
                 from({ task: "Task" }).select(({ task }) => ({
                     // @ts-expect-error A struct can't hold a selectCase.
-                    nested: { ...selectCase([eq(task.status, "Done"), { done: true }]) },
+                    nested: { ...selectCase({ when: eq(task.status, "Done"), then: { done: true } }) },
                 })).ir
         ).toThrow("selectCase goes in a query's selection, not in a struct.");
         from({ task: "Task" })
             .groupBy(({ task }) => ({ status: task.status }))
             // @ts-expect-error A row read in a grouped selection's case.
-            .select(({ task }) => ({ ...selectCase([eq(task.status, "Done"), { done: true }]) }));
+            .select(({ task }) => ({
+                ...selectCase({ when: eq(task.status, "Done"), then: { done: true } }),
+            }));
     });
 
     it("bucket time in a time zone that can be an input", () => {

@@ -113,14 +113,15 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   binds the group as `<rows>Group` (`taskGroup`). Callbacks also read `$inputs` and `$context`, so
   no row or key can take those names, a key can't take the rows' name, and a nested query can't
   reuse a name its ancestors use.
-- **Conditions.** `caseWhen([cond, value], …, { else })` picks a value; its type is the union of
-  the branches', plus `undefined` without `else`. `...selectCase([cond, { fields }], …, { else })`
-  includes fields by condition, nested queries included, which run only when their branch holds.
-  The row type is a union with one object per arm, each listing the other arms' fields as
-  `undefined`. A plain discriminant in each arm (`{ kind: "bug", … }`) narrows it, like a GraphQL
-  union's `__typename`, and arms can select nested queries. As with TanStack DB's row spreads, the type is the arms' fields while the runtime
-  object holds one hidden key per case, so several spreads combine: every arm of one with every
-  arm of the other. A struct can't hold one.
+- **Conditions.** `caseWhen({ when, then }, …, { else })` picks a value, like SQL's `CASE WHEN`;
+  its type is the union of the branches', plus `undefined` without `else`.
+  `...selectCase({ when, then: { fields } }, …, { else })` includes fields by condition, nested
+  queries included, which run only when their branch holds. The row type is a union with one
+  object per arm, each listing the other arms' fields as `undefined`. A plain discriminant in
+  each arm (`{ kind: "bug", … }`) narrows it, like a GraphQL union's `__typename`. As with
+  TanStack DB's row spreads, the type is the arms' fields while the runtime object holds one
+  hidden key per case, so several spreads combine: every arm of one with every arm of the other.
+  A struct can't hold one.
 - **Time buckets.** `timeBucket(value, { unit, timeZone, origin })` takes expressions, so the time
   zone can be an input.
 - **References.** Rows are proxies: each property read is a reference one level deeper, so
@@ -141,6 +142,8 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
   not, and the caller supplies values when it runs: `ontology.query(q, { inputs })`. Each
   expression's type carries the inputs it reads, so `QueryInputs<typeof q>` names them and
   `ontology.query` requires them, typed. Two declarations of one name with different types fail.
+- **Pins.** `definePin` takes a typed query, or a record of them, and its inputs become the
+  pin's: `definePin("downloadProject", { query: { project: … } })`.
 - **Several roots.** A record of queries is one document with a root per key:
   `ontology.query({ totals, projects })`. A single query runs as a document with one root.
 - **Context.** Callbacks read it as `$context`, next to `$inputs`: `$context.userId` reads the
