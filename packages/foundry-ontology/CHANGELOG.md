@@ -1,5 +1,23 @@
 # @party-stack/foundry-ontology
 
+## 0.22.1
+
+### Patch Changes
+
+- ff24734: Leaner pushed-down aggregate requests. An ordered comparison against a literal guards its field against missing and null values only on the side a missing value could satisfy (`field < v`, `field <= v`), since storage orders them below every value; `field >= v` no longer carries a redundant presence check. Foundry aggregations reuse the query's own row count to drop empty interval buckets instead of always adding a second count.
+- Updated dependencies [74f7bc4]
+- Updated dependencies [ff24734]
+- Updated dependencies [c566a0f]
+    - @party-stack/ontology-backend@0.10.0
+    - @party-stack/ontology-storage@0.5.1
+    - @party-stack/ontology-spec@0.8.0
+    - @party-stack/ontology@0.28.0
+    - @party-stack/connect@0.4.10
+    - @party-stack/foundry-client@0.3.1
+    - @party-stack/foundry-object-set-watcher@0.6.1
+    - @party-stack/icons-blueprint@0.2.1
+    - @party-stack/runtime@0.7.6
+
 ## 0.22.0
 
 ### Minor Changes

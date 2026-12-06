@@ -1,5 +1,26 @@
 # @party-stack/ontology
 
+## 0.28.0
+
+### Minor Changes
+
+- c566a0f: A typed query without `select` returns whole objects, typed as its object type, at the root, nested, or with `first()`. Pins take such queries directly, so a download needs no empty `.select(() => ({}))`. `compileQuery(query, { entityMode: true })` compiles a document that names objects rather than returning values, as pins and policy grants are: an unselected query selects nothing, so a pin retains the whole object and a grant exposes only its key.
+
+### Patch Changes
+
+- Updated dependencies [74f7bc4]
+- Updated dependencies [ff24734]
+- Updated dependencies [c566a0f]
+    - @party-stack/ontology-backend@0.10.0
+    - @party-stack/ontology-storage@0.5.1
+    - @party-stack/ontology-spec@0.8.0
+    - @party-stack/connect@0.4.10
+    - @party-stack/node-runtime@0.4.12
+    - @party-stack/ontology-replica@0.9.1
+    - @party-stack/ontology-server@0.16.1
+    - @party-stack/runtime@0.7.6
+    - @party-stack/sql-ontology-storage@0.4.1
+
 ## 0.27.0
 
 ### Minor Changes

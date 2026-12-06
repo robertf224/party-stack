@@ -1,5 +1,16 @@
 # @party-stack/ontology-devtools
 
+## 0.9.1
+
+### Patch Changes
+
+- Updated dependencies [c566a0f]
+    - @party-stack/ontology@0.28.0
+    - @party-stack/design-system@0.1.0
+    - @party-stack/icons@0.2.1
+    - @party-stack/icons-lucide@0.2.1
+    - @party-stack/runtime@0.7.6
+
 ## 0.9.0
 
 ### Minor Changes

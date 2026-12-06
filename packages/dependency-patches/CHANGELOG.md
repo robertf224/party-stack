@@ -1,5 +1,11 @@
 # @party-stack/dependency-patches
 
+## 0.3.1
+
+### Patch Changes
+
+- 4d8f235: Patch `@tanstack/db`'s `DbClient.collection` overloads so TypeScript 7.1 keeps the row type of descriptors without a schema instead of typing their rows as `never`.
+
 ## 0.3.0
 
 ### Minor Changes
