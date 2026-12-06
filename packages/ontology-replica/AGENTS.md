@@ -120,7 +120,9 @@ Backends without a change journal load outside the sync gate: concurrent fetches
 fetch stamps, an install fence for unsettled actions. A private `scheduling: "serial"`
 option keeps the old fully gated path as a reference.
 
-`src/staleCoverage.oracle.test.ts` checks this against the source's own version history.
+`src/staleCoverage/` checks this against the source's own version history: the shared
+scenarios and runner live in `oracle.ts`, and the properties are split across test files so
+Vitest can run them in parallel.
 When you change loads, installs, coverage or the outbox, extend it rather than adding only
 example tests:
 

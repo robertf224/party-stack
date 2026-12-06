@@ -1,4 +1,3 @@
-import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -6,8 +5,7 @@ import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { expect } from "vitest";
-import { makeReplica } from "./testing.js";
+import { makeReplica } from "../testing.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 
 // Oracle: the source's own history. Under any interleaving of source edits, clock
@@ -157,7 +155,7 @@ const Scenario = Schema.Struct({
     operations: Schema.Array(Operation),
 });
 // Focused generators: each explores one family of interleavings densely.
-const FreshnessScenario = scenario(
+export const FreshnessScenario = scenario(
     Schema.Union([ops.edit, ops.advance, ops.read, ops.hold, ops.release, ops.pass, ops.revalidate]),
     {
         stale: Schema.Boolean,
@@ -167,14 +165,17 @@ const FreshnessScenario = scenario(
         capture: Schema.Literal("end"),
     }
 );
-const OrderScenario = scenario(Schema.Union([ops.edit, ops.read, ops.hold, ops.release, ops.revalidate]), {
-    stale: Schema.Boolean,
-    poll: Schema.Literal(false),
-    serial: Schema.Boolean,
-    background: Schema.Literal(false),
-    capture: Schema.Literal("start"),
-});
-const ActionScenario = scenario(
+export const OrderScenario = scenario(
+    Schema.Union([ops.edit, ops.read, ops.hold, ops.release, ops.revalidate]),
+    {
+        stale: Schema.Boolean,
+        poll: Schema.Literal(false),
+        serial: Schema.Boolean,
+        background: Schema.Literal(false),
+        capture: Schema.Literal("start"),
+    }
+);
+export const ActionScenario = scenario(
     Schema.Union([
         ops.edit,
         ops.read,
@@ -202,7 +203,7 @@ const ActionScenario = scenario(
 // deduplicate, so the queue stops at a blocked action while more actions are enqueued
 // behind it and slow dispatches, held dispatches and passes keep arriving. Every wait
 // at or behind the blocked action must end at once, not when the run does.
-const BlockedScenario = scenario(
+export const BlockedScenario = scenario(
     Schema.Union([
         ops.increment,
         ops.crashAction,
@@ -229,7 +230,7 @@ const BlockedScenario = scenario(
 // Lifecycle: consumers come and go, the cache is collected, fetches fail and the app
 // restarts, alongside loads, edits and actions. Reads stay within their bound, versions
 // never regress and the replica converges.
-const LifecycleScenario = scenario(
+export const LifecycleScenario = scenario(
     Schema.Union([
         ops.edit,
         ops.advance,
@@ -256,7 +257,7 @@ const LifecycleScenario = scenario(
 
 // Collection: consumers leave and the cache is collected between reads, edits and
 // short clock moves, so a re-read often lands while old coverage would still be fresh.
-const CollectionScenario = scenario(
+export const CollectionScenario = scenario(
     Schema.Union([
         ops.read,
         ops.drop,
@@ -276,7 +277,7 @@ const CollectionScenario = scenario(
 );
 
 // Restarts: the app reopens on the same storage, sometimes with its clock corrected.
-const RestartScenario = scenario(
+export const RestartScenario = scenario(
     Schema.Union([
         ops.read,
         ops.edit,
@@ -298,7 +299,7 @@ const RestartScenario = scenario(
 // tick, and reads keep arriving. Each read must still finish while polls continue.
 // Serial scheduling is excluded: it is a safety reference, and its queued passes each
 // reload every invalidated demand in turn, which is slow by design.
-const LivenessScenario = scenario(
+export const LivenessScenario = scenario(
     Schema.Union([
         ops.edit,
         ops.read,
@@ -322,22 +323,25 @@ const LivenessScenario = scenario(
 // Liveness under continuous edits: actions keep dispatching while slow fetches land,
 // so some action is nearly always sending or awaiting confirmation. Every demanded
 // subset must still be proven at some point, and every read must finish.
-const EditsScenario = scenario(Schema.Union([ops.edit, ops.read, ops.advance, ops.increment, ops.pass]), {
-    stale: Schema.Boolean,
-    poll: Schema.Boolean,
-    serial: Schema.Literal(false),
-    background: Schema.Literal(true),
-    capture: Schema.Literal("end"),
-    latencyMs: Schema.Literal(2_500),
-    actionLatencyMs: Schema.Literals([1_000, 3_000]),
-    editEveryMs: Schema.Literal(1_000),
-});
+export const EditsScenario = scenario(
+    Schema.Union([ops.edit, ops.read, ops.advance, ops.increment, ops.pass]),
+    {
+        stale: Schema.Boolean,
+        poll: Schema.Boolean,
+        serial: Schema.Literal(false),
+        background: Schema.Literal(true),
+        capture: Schema.Literal("end"),
+        latencyMs: Schema.Literal(2_500),
+        actionLatencyMs: Schema.Literals([1_000, 3_000]),
+        editEveryMs: Schema.Literal(1_000),
+    }
+);
 
 // Covered reads: one-shot reads (`readCovered`) that take no demand, as an action's parameter
 // defaults make. One returns rows only when current coverage proves them fresh, so every row it
 // returns must be within the fresh bound, whatever demands, loads, polls, actions, collection
 // and restarts are doing around it; otherwise it declines.
-const LookupScenario = scenario(
+export const LookupScenario = scenario(
     Schema.Union([
         ops.lookup,
         ops.read,
@@ -364,7 +368,7 @@ const LookupScenario = scenario(
 // overtaken by a tick, and in the second scenario edits keep dispatching too. Through all of it
 // a covered read of each subset is made at every step, and each must answer at the instant it
 // is made: it waits for no load, pass or dispatch.
-const LookupLivenessScenario = scenario(
+export const LookupLivenessScenario = scenario(
     Schema.Union([ops.lookup, ops.read, ops.edit, ops.advance, ops.revalidate, ops.pass, ops.drop, ops.gc]),
     {
         stale: Schema.Boolean,
@@ -376,7 +380,7 @@ const LookupLivenessScenario = scenario(
         lookups: Schema.Literal(true),
     }
 );
-const LookupEditsScenario = scenario(
+export const LookupEditsScenario = scenario(
     Schema.Union([ops.lookup, ops.edit, ops.read, ops.advance, ops.increment, ops.pass]),
     {
         stale: Schema.Boolean,
@@ -404,7 +408,7 @@ const unsettled = (entry: {
     entry.receipt?.outcome === "committed" ||
     (entry.state === "queued" && entry.failureOutcome === "unknown");
 
-const run = (scenario: typeof Scenario.Type) =>
+export const run = (scenario: typeof Scenario.Type) =>
     Effect.gen(function* () {
         const source = (yield* Clock.Clock) as TestClock.TestClock;
         const device = { skew: 0 };
@@ -1062,324 +1066,4 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
         })
     );
 
-const asScenario = (value: unknown) => value as typeof Scenario.Type;
-it.effect.prop(
-    "reads stay within their freshness bound under loads, polls and revalidation",
-    [FreshnessScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-freshness-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "a wait at or behind a blocked action ends at once while dispatches keep crashing, timing out and hanging",
-    [BlockedScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-blocked-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "a row's confirmed version never regresses when overlapping loads finish out of order",
-    [OrderScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-order-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "snapshots never apply an action twice while its commit awaits confirmation",
-    [ActionScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-actions-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "reads stay bounded and converge while consumers leave, the cache is collected, fetches fail and the app restarts",
-    [LifecycleScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-lifecycle-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "a re-read after its consumers left and the cache was collected loads what was collected",
-    [CollectionScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-collection-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "reads after a restart stay within their bound, even when the device clock was corrected",
-    [RestartScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-restart-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "reads finish while polls keep invalidating loads slower than the poll interval",
-    [LivenessScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 100, size: 24, seed: "stale-coverage-liveness-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "demanded subsets are proven and reads finish while edits keep dispatching",
-    [EditsScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 50, size: 24, seed: "stale-coverage-edits-v1" }, timeout: 120_000 }
-);
-
-it.effect.prop(
-    "a covered read returns only rows within the fresh bound, or declines",
-    [LookupScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 200, size: 24, seed: "stale-coverage-lookup-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "covered reads answer at once while polls keep invalidating loads slower than the poll interval",
-    [LookupLivenessScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 100, size: 24, seed: "stale-coverage-lookup-liveness-v1" }, timeout: 120_000 }
-);
-it.effect.prop(
-    "covered reads answer at once while edits keep dispatching",
-    [LookupEditsScenario],
-    ([value]) => run(asScenario(value)),
-    { arbitrary: { runs: 50, size: 24, seed: "stale-coverage-lookup-edits-v1" }, timeout: 120_000 }
-);
-
-it.effect("a stale proof past its bound is no longer reported while edits keep dispatching", () =>
-    Effect.gen(function* () {
-        // Edits keep an action unsettled, which fences installs: a refresh that is due cannot
-        // land. The proof it would replace must still expire, not be reported past its bound.
-        const agreed = yield* run({
-            stale: true,
-            poll: true,
-            serial: false,
-            background: true,
-            capture: "end",
-            latencyMs: 2_500,
-            actionLatencyMs: 1_000,
-            editEveryMs: 1_000,
-            operations: [
-                { kind: "increment", id: "i0" },
-                { kind: "edit", id: "i0", value: 0, group: "a" },
-                { kind: "pass" },
-                { kind: "advance", ms: 1_200 },
-                { kind: "increment", id: "i0" },
-            ],
-        });
-        expect(agreed).toBe(true);
-    })
-);
-
-it.effect("a read during a held refresh of a stale collection is served within the bound", () =>
-    Effect.gen(function* () {
-        const agreed = yield* run({
-            stale: true,
-            poll: false,
-            serial: false,
-            background: false,
-            capture: "end",
-            operations: [
-                { kind: "read", subset: "whole" },
-                { kind: "advance", ms: 1_200 },
-                { kind: "edit", id: "i0", value: 5, group: "a" },
-                { kind: "hold", what: "loads" },
-                { kind: "pass" },
-                { kind: "read", subset: "point" },
-                { kind: "read", subset: "groupA" },
-                { kind: "advance", ms: 3_000 },
-                { kind: "read", subset: "whole" },
-                { kind: "release", order: "newest" },
-            ],
-        });
-        expect(agreed).toBe(true);
-    })
-);
-
-it.effect("an older fetch that finishes last never replaces a newer row", () =>
-    Effect.gen(function* () {
-        const agreed = yield* run({
-            stale: true,
-            poll: false,
-            serial: false,
-            background: false,
-            capture: "start",
-            // The group's fetch starts first; the whole collection, which does not wait
-            // for it, sees the later edit. Both finish together, in either order.
-            operations: [
-                { kind: "hold", what: "loads" },
-                { kind: "read", subset: "groupA" },
-                { kind: "edit", id: "i0", value: 7, group: "a" },
-                { kind: "read", subset: "whole" },
-                { kind: "release", order: "newest" },
-            ],
-        });
-        expect(agreed).toBe(true);
-    })
-);
-
-it.effect("a load fetched after a commit waits for its receipt before installing", () =>
-    Effect.gen(function* () {
-        const agreed = yield* run({
-            stale: true,
-            poll: false,
-            serial: false,
-            background: false,
-            capture: "end",
-            operations: [
-                { kind: "read", subset: "whole" },
-                { kind: "increment", id: "i0" },
-                { kind: "lostReadBack" },
-                { kind: "pass" },
-                { kind: "advance", ms: 1_200 },
-                { kind: "read", subset: "whole" },
-                { kind: "pass" },
-            ],
-        });
-        expect(agreed).toBe(true);
-    })
-);
-
-it.effect("a load in flight across a commit never installs over its unconfirmed receipt", () =>
-    Effect.gen(function* () {
-        const agreed = yield* run({
-            stale: false,
-            poll: false,
-            serial: false,
-            background: true,
-            capture: "end",
-            // The group's fetch is held while the worker commits an edit to one of its
-            // rows and then loses the receipt's read-back.
-            operations: [
-                { kind: "read", subset: "point" },
-                { kind: "hold", what: "loads" },
-                { kind: "read", subset: "groupA" },
-                { kind: "lostReadBack" },
-                { kind: "increment", id: "i0" },
-                { kind: "release", order: "oldest" },
-                { kind: "advance", ms: 8_000 },
-            ],
-        });
-        expect(agreed).toBe(true);
-    })
-);
-
-it.effect("coverage confirmed ahead of a corrected clock is not treated as fresh", () =>
-    Effect.gen(function* () {
-        for (const stale of [false, true]) {
-            const agreed = yield* run({
-                stale,
-                poll: false,
-                serial: false,
-                background: false,
-                capture: "end",
-                // Coverage is confirmed at 3 s; after a restart the device clock reads 8 s
-                // less, so that coverage looks confirmed in the future. The source changes
-                // at once; read 6 s later, the cached row is older than either bound.
-                operations: [
-                    { kind: "read", subset: "whole" },
-                    { kind: "advance", ms: 3_000 },
-                    { kind: "read", subset: "whole" },
-                    { kind: "reopen", skewMs: -8_000 },
-                    { kind: "edit", id: "i0", value: 5, group: "a" },
-                    { kind: "advance", ms: 3_000 },
-                    { kind: "advance", ms: 3_000 },
-                    { kind: "read", subset: "whole" },
-                ],
-            });
-            expect(agreed).toBe(true);
-        }
-    })
-);
-
-it.effect("collected rows take their coverage with them", () =>
-    Effect.gen(function* () {
-        const agreed = yield* run({
-            stale: false,
-            poll: false,
-            serial: false,
-            background: false,
-            capture: "end",
-            // Nothing protects the collection once its consumer leaves; a later read
-            // must load it again rather than trust coverage for rows no longer cached.
-            operations: [
-                { kind: "read", subset: "whole" },
-                { kind: "drop", subset: "whole", collect: true },
-                { kind: "read", subset: "whole" },
-            ],
-        });
-        expect(agreed).toBe(true);
-    })
-);
-
-it.effect("a retried action whose first dispatch may have committed is never shown twice", () =>
-    Effect.gen(function* () {
-        for (const serial of [false, true]) {
-            const agreed = yield* run({
-                stale: false,
-                poll: false,
-                serial,
-                background: false,
-                capture: "end",
-                idempotent: true,
-                // The dispatch commits, then times out: the replica retries it later, and
-                // a load in between returns the committed row.
-                operations: [
-                    { kind: "timeoutAction" },
-                    { kind: "read", subset: "groupA" },
-                    { kind: "increment", id: "i0" },
-                    { kind: "pass" },
-                    { kind: "read", subset: "whole" },
-                ],
-            });
-            expect(agreed).toBe(true);
-        }
-    })
-);
-
-it.effect("an action queued behind a blocked one ends its wait and is still queued", () =>
-    Effect.gen(function* () {
-        for (const background of [false, true]) {
-            const agreed = yield* run({
-                stale: false,
-                poll: false,
-                serial: false,
-                background,
-                capture: "end",
-                idempotent: false,
-                // The first dispatch commits, then crashes: its outcome is unknown and the
-                // backend cannot deduplicate, so it blocks the queue. The second action
-                // waits behind it.
-                operations: [
-                    { kind: "read", subset: "whole" },
-                    { kind: "crashAction" },
-                    { kind: "increment", id: "i0" },
-                    { kind: "pass" },
-                    { kind: "increment", id: "i1" },
-                    { kind: "pass" },
-                ],
-            });
-            expect(agreed).toBe(true);
-        }
-    })
-);
-
-it.effect("a dispatch that never answers times out as an unknown outcome", () =>
-    Effect.gen(function* () {
-        for (const idempotent of [false, true]) {
-            const agreed = yield* run({
-                stale: false,
-                poll: false,
-                serial: false,
-                background: true,
-                capture: "end",
-                idempotent,
-                // The dispatch commits, then hangs while another action queues behind it.
-                // The timeout blocks it (or retries it, deduplicated), and the queue moves on.
-                operations: [
-                    { kind: "read", subset: "whole" },
-                    { kind: "hangAction" },
-                    { kind: "increment", id: "i0" },
-                    { kind: "increment", id: "i1" },
-                    { kind: "advance", ms: 8_000 },
-                    { kind: "advance", ms: 8_000 },
-                    { kind: "advance", ms: 8_000 },
-                    { kind: "advance", ms: 8_000 },
-                    { kind: "read", subset: "whole" },
-                ],
-            });
-            expect(agreed).toBe(true);
-        }
-    })
-);
+export const asScenario = (value: unknown) => value as typeof Scenario.Type;
