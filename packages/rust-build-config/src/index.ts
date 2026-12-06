@@ -45,7 +45,7 @@ export const defineRustCrateConfig = (config: ViteUserConfig = {}): ViteUserConf
  * Tasks for an npm package built from a napi-rs crate, configured by package.json's `napi` field.
  *
  * - `build` builds the binding for this machine into lib/, with its JavaScript loader.
- * - `build-target <target>` builds one release target into artifacts/. The `native` workflow runs it
+ * - `build-target <target>` builds one release target into dist/. The `native` workflow runs it
  *   on every package with `vp run -r build-target <target>`.
  * - `publish-platforms` publishes one npm package per platform before Changesets publishes this one.
  */
@@ -54,15 +54,15 @@ export const defineNapiConfig = (config: ViteUserConfig = {}): ViteUserConfig =>
         {
             check,
             build: {
-                command: "napi-release build",
+                command: "napi-packages build",
                 cache: { input: rustInputs, output: ["lib/**"] },
                 dependsOn: ["check"],
             },
             "build-target": {
-                command: "napi-release artifact",
-                cache: { input: rustInputs, output: ["artifacts/**"] },
+                command: "napi-packages artifact",
+                cache: { input: rustInputs, output: ["dist/**"] },
             },
-            "publish-platforms": { command: "napi-release publish", cache: false },
+            "publish-platforms": { command: "napi-packages publish", cache: false },
         },
         config
     );

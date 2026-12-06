@@ -34,12 +34,14 @@ jobs:
                   cache: true
             - name: Plan
               id: plan
-              run: vp run native-plan --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all' || '' }}
+              run: vp run native-matrix --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all' || '' }}
     build:
         name: Build ${{ matrix.target }}
         needs: plan
         if: needs.plan.outputs.matrix != '[]'
         strategy:
+            # Report every platform's result, not only the first failure.
+            fail-fast: false
             matrix:
                 include: ${{ fromJSON(needs.plan.outputs.matrix) }}
         runs-on: ${{ matrix.host }}
@@ -59,5 +61,5 @@ jobs:
               uses: actions/upload-artifact@v4
               with:
                   name: native-${{ matrix.target }}
-                  path: packages/*/artifacts/*.node
+                  path: packages/*/dist/*.node
                   if-no-files-found: error

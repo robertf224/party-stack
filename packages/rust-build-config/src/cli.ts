@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * napi-release: build and publish napi-rs packages. `plan` runs at the workspace root; the other
+ * napi-packages: build, test and publish napi-rs packages. `github-matrix` and `test` run at the
+ * workspace root; the other
  * commands run in a package directory, as `defineNapiConfig`'s tasks do.
  */
 import { createRequire } from "node:module";
@@ -21,8 +22,8 @@ import {
     workspaceRoot,
 } from "./release.js";
 
-const plan = Command.make(
-    "plan",
+const githubMatrix = Command.make(
+    "github-matrix",
     {
         all: Flag.Boolean("all").pipe(
             Flag.withDescription("Build every napi package's targets, not only those being released"),
@@ -115,7 +116,7 @@ const artifact = Command.make(
             // distributions than the build machine.
             ...(target.endsWith("-linux-gnu") ? ["--use-napi-cross"] : []),
             "--output-dir",
-            "artifacts",
+            "dist",
             "--no-js",
             "--",
             "--locked",
@@ -124,9 +125,9 @@ const artifact = Command.make(
         if (target === (yield* hostTarget)) {
             const fs = yield* FileSystem.FileSystem;
             const path = yield* Path.Path;
-            const binaries = (yield* fs.readDirectory("artifacts")).filter((file) => file.endsWith(".node"));
+            const binaries = (yield* fs.readDirectory("dist")).filter((file) => file.endsWith(".node"));
             for (const binary of binaries) {
-                const file = path.resolve("artifacts", binary);
+                const file = path.resolve("dist", binary);
                 yield* Effect.try({
                     try: () => createRequire(import.meta.url)(file),
                     catch: (cause) =>
@@ -136,7 +137,7 @@ const artifact = Command.make(
             }
         }
     })
-).pipe(Command.withDescription("Build one release target into artifacts/"));
+).pipe(Command.withDescription("Build one release target into dist/"));
 
 const publish = Command.make(
     "publish",
@@ -159,12 +160,14 @@ const publish = Command.make(
         const token = process.env.NPM_TOKEN;
         if (!token && !dryRun) return yield* new ReleaseError({ message: "NPM_TOKEN is not set" });
 
-        yield* napi(["create-npm-dirs"]);
-        // Fails unless every target in package.json has a binary in artifacts/.
-        yield* napi(["artifacts", "--output-dir", "artifacts"]);
+        yield* napi(["create-npm-dirs", "--npm-dir", "dist/npm"]);
+        // Fails unless every target in package.json has a binary in dist/.
+        yield* napi(["artifacts", "--output-dir", "dist", "--npm-dir", "dist/npm"]);
         // Points optionalDependencies at the platform packages, for Changesets to publish.
         yield* napi([
             "pre-publish",
+            "--npm-dir",
+            "dist/npm",
             "--tag-style",
             "npm",
             "--skip-optional-publish",
@@ -176,8 +179,8 @@ const publish = Command.make(
         const path = yield* Path.Path;
         const userconfig = path.join(yield* fs.makeTempDirectoryScoped(), ".npmrc");
         yield* fs.writeFileString(userconfig, token ? `//registry.npmjs.org/:_authToken=${token}\n` : "");
-        for (const platform of yield* fs.readDirectory("npm")) {
-            const directory = path.resolve("npm", platform);
+        for (const platform of yield* fs.readDirectory("dist/npm")) {
+            const directory = path.resolve("dist/npm", platform);
             const platformPackage = yield* readPackage(directory);
             if (yield* isPublished(platformPackage.name, platformPackage.version)) {
                 yield* Console.log(`${platformPackage.name}@${platformPackage.version} is already published`);
@@ -199,13 +202,11 @@ const publish = Command.make(
             }
         }
     }, Effect.scoped)
-).pipe(
-    Command.withDescription("Publish one npm package per platform from artifacts/, before the package itself")
-);
+).pipe(Command.withDescription("Publish one npm package per platform from dist/, before the package itself"));
 
-Command.make("napi-release").pipe(
+Command.make("napi-packages").pipe(
     Command.withDescription("Build and publish napi-rs packages"),
-    Command.withSubcommands([plan, build, artifact, publish, test]),
+    Command.withSubcommands([githubMatrix, build, artifact, publish, test]),
     Command.run({ version: "0.1.0" }),
     Effect.provide(NodeServices.layer),
     NodeRuntime.runMain

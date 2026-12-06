@@ -17,7 +17,7 @@ describe("presets", () => {
             "publish-platforms",
             "test",
         ]);
-        assert.deepInclude(tasks["build-target"], { command: "napi-release artifact" });
+        assert.deepInclude(tasks["build-target"], { command: "napi-packages artifact" });
     });
 });
 

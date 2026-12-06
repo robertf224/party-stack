@@ -1,7 +1,7 @@
 # Rust build config
 
 `@party-stack/rust-build-config` gives Rust crates in a Vite+ workspace their tasks, and builds and
-publishes napi-rs packages with the `napi-release` command.
+publishes napi-rs packages with the `napi-packages` command.
 
 Each crate is a workspace package with a `package.json` and is listed in the root Cargo workspace,
 which shares `Cargo.lock`, `rust-toolchain.toml` and `target/`. Cargo runs in the package's
@@ -22,7 +22,7 @@ export default defineNapiConfig();
 A napi package gets `check`, plus:
 
 - `build`: the binding for this machine, into `lib/` with its JavaScript loader.
-- `build-target <target>`: one release target, into `artifacts/`. It loads the binary when the
+- `build-target <target>`: one release target, into `dist/`. It loads the binary when the
   target is this machine's, and skips targets the package doesn't list in `napi.targets`.
 - `publish-platforms [--dry-run]`: one npm package per platform, before Changesets publishes this
   package. It skips packages that aren't being released, and versions npm already has.
@@ -48,7 +48,7 @@ A napi-rs package is different because it ships compiled code to npm:
 
 ## Releasing
 
-`napi-release plan` runs at the workspace root and finds every package with a `napi` field. It
+`napi-packages github-matrix` runs at the workspace root and finds every package with a `napi` field. It
 prints the targets to build as a GitHub Actions matrix, with the runner for each:
 
 - Without `--all`, it covers only packages being released. Changesets publishes a version that isn't
@@ -56,7 +56,7 @@ prints the targets to build as a GitHub Actions matrix, with the runner for each
 - `release=true` says that publishing will need their binaries.
 
 The repository's `native` workflow runs the plan, then `vp run -r build-target <target>` on each
-runner. For pull requests, runners that can execute their own build also run `napi-release test`.
+runner. For pull requests, runners that can execute their own build also run `napi-packages test`.
 It tests every napi package and the packages that depend on it, so code that calls the binaries is
 tested on macOS, Linux and Windows, not only on CI's Linux. The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before
 Changesets. Adding a napi package needs no workflow changes.

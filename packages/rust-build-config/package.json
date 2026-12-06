@@ -1,7 +1,7 @@
 {
     "name": "@party-stack/rust-build-config",
     "version": "0.1.0",
-    "description": "Vite+ tasks for Rust crates and napi-rs packages, and the napi-release command.",
+    "description": "Vite+ tasks for Rust crates and napi-rs packages, and the napi-packages command.",
     "license": "MIT",
     "repository": {
         "type": "git",
@@ -9,7 +9,7 @@
         "directory": "packages/rust-build-config"
     },
     "bin": {
-        "napi-release": "./lib/cli.js"
+        "napi-packages": "./lib/cli.js"
     },
     "files": [
         "lib"
