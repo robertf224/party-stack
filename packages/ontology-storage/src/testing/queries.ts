@@ -1,5 +1,5 @@
 import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Result } from "effect";
 import { Table } from "../model.js";
 import { makeStorageModel } from "../ontology/model.js";

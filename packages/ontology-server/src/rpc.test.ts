@@ -4,7 +4,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { eq, field } from "@party-stack/ontology-storage";
 import { collectByteBlob, digestBytes, type ByteInput } from "@party-stack/ontology-storage/blobs";

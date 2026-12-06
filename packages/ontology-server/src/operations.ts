@@ -38,7 +38,7 @@ import { projectValidationReport, type ErrorProjectionOptions } from "./errorPro
 import type { AttachmentTransferPolicy } from "./attachmentTransfers.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { AttachmentCreateOptions } from "@party-stack/ontology-replica";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type { ByteInput, ReadableByteInput } from "@party-stack/ontology-storage/blobs";
 import type { TraceStore, TraceRecord } from "@party-stack/runtime/tracing";

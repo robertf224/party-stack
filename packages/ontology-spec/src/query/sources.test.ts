@@ -15,7 +15,7 @@ import {
     selectField,
     sub,
     validateQueryDocument,
-} from "./index.js";
+} from "./ir.js";
 import type { OntologyIR, QueryDocument, QuerySource } from "../ir/generated/types.js";
 
 const ir: OntologyIR = {

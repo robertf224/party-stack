@@ -21,6 +21,10 @@
             "types": "./lib/query/index.d.ts",
             "default": "./lib/query/index.js"
         },
+        "./query/ir": {
+            "types": "./lib/query/ir.d.ts",
+            "default": "./lib/query/ir.js"
+        },
         "./values": {
             "types": "./lib/utils/values.d.ts"
         },

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { o, validate } from "../ir/index.js";
 import { contextPartition } from "../utils/context.js";
 import { certain, uncertain } from "../utils/uncertain.js";
-import { compareValues, equalValues, evaluateOperator } from "./operators.js";
 import {
     caseExpression,
     contains,
@@ -19,7 +18,8 @@ import {
     selectField,
     sub,
     validateQueryDocument,
-} from "./index.js";
+} from "./ir.js";
+import { compareValues, equalValues, evaluateOperator } from "./operators.js";
 import type { OntologyIR, QueryDocument } from "../ir/generated/types.js";
 
 const string = o.string({});

@@ -8,7 +8,7 @@ import { Effect, Redacted, Schema } from "effect";
 import { foundryContext } from "./context.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 import type { Infer } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 /** Account-visible inventory, separate from one selected ontology's type metadata. */
 export const foundryPlatformOntology = defineOntology({

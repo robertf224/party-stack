@@ -3,6 +3,8 @@ export type OntologyObject = Record<string, unknown>;
 export interface OntologyDefinition {
     context?: Record<string, unknown>;
     objectTypes: Record<string, OntologyObject>;
+    /** Each object type's links by name. Generated types include it; older ones may not. */
+    links?: Record<string, Record<string, { objectType: string; cardinality: "one" | "many" }>>;
     actionTypes: Record<
         string,
         {

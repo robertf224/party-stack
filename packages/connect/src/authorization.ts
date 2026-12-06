@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { connectOntology } from "./spec/index.js";
 import type { Connection } from "./types.js";

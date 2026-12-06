@@ -1,6 +1,6 @@
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { createLiveQueryCollection, eq, IR, type LoadSubsetOptions } from "@tanstack/db";
 import { Effect, Stream } from "effect";
@@ -9,7 +9,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { makeReplicatedCollection } from "./collections.js";
 import { analyzeOntologySubset } from "./subset.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 // ReplicaService values in this file are structural test doubles, not native
 // owners. Keep all real infrastructure exports; their revision fence is fixed.

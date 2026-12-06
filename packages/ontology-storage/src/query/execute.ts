@@ -5,7 +5,7 @@ import {
     evaluateOperator,
     validateQueryDocument,
     selectedProperty,
-} from "@party-stack/ontology-spec/query";
+} from "@party-stack/ontology-spec/query/ir";
 import {
     bindLookupScope,
     certain,
@@ -18,9 +18,10 @@ import { Effect, Schema } from "effect";
 import { field, fieldExpression, and, eq, inArray, ne, not, or, type Filter } from "../model.js";
 import { validateField } from "../ontology/fields.js";
 import { withObjectSources } from "../ontology/sources.js";
+import { reduceAggregate, timeBucketValue } from "./aggregate.js";
 import { batchCorrelation } from "./batch.js";
 import { compareScalar, readField, scalarKey } from "./evaluate.js";
-import type { Field, Key, Query as Scan, Row, Scalar } from "../model.js";
+import type { AggregateQuery, AggregateResult, Field, Key, Query as Scan, Row, Scalar } from "../model.js";
 import type {
     Expression,
     FieldDef,
@@ -49,6 +50,12 @@ export interface QueryReader<E> {
         partition: Field,
         query: Scan
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, E>;
+    /** Optional native aggregation of one object type, after this reader's filtering.
+     * Authorization wrappers must omit this unless their policy leaves every row visible. */
+    readonly aggregateSubset?: (
+        objectType: string,
+        query: AggregateQuery
+    ) => Effect.Effect<AggregateResult, E>;
 }
 export interface QueryEntity {
     readonly source?: string;
@@ -59,7 +66,7 @@ export interface QueryEntity {
 }
 /** The boundary chooses its own typed error; reader failures pass through unchanged. */
 export interface QueryFailure {
-    readonly kind: "InvalidRequest" | "InvalidResponse" | "Forbidden";
+    readonly kind: "InvalidRequest" | "InvalidResponse" | "Forbidden" | "NotImplemented";
     readonly message: string;
     readonly issues?: readonly ValidationIssue[];
 }
@@ -74,8 +81,17 @@ export interface QueryExecutionOptions<E> {
     readonly mode?: "projection" | "entity";
     readonly strategy?: "planned" | "reference";
     readonly canReadProperty?: (entity: QueryEntity, property: string) => boolean;
+    /**
+     * How grouped queries run. `evaluate` (the default) groups rows in memory when the reader
+     * cannot aggregate the query natively. `pushdown` requires native aggregation, for readers
+     * whose rows are remote: it fails rather than reading every row.
+     */
+    readonly aggregation?: "evaluate" | "pushdown";
 }
 type Scope = Map<string, unknown>;
+type Aggregate = Extract<Expression, { kind: "count" | "sum" | "avg" | "min" | "max" | "percentile" }>;
+const aggregateKinds = new Set(["count", "sum", "avg", "min", "max", "percentile"]);
+const isAggregate = (e: Expression): e is Aggregate => aggregateKinds.has(e.kind);
 
 /** One finite execution. Readers own snapshot/cancellation guarantees; no state survives the call. */
 export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
@@ -97,6 +113,10 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     // Per-execution candidates only; ordinary evaluation still checks each
     // parent's predicate, ordering and projection. Weak keys release old scopes.
     const batched = new WeakMap<Query, WeakMap<Scope, readonly Row<Record<string, unknown>>[]>>();
+    // A group's scope maps to its input rows (evaluated in memory) or to the values a reader
+    // computed for each aggregate node (pushed down).
+    const groupRows = new WeakMap<Scope, readonly Scope[]>();
+    const groupValues = new WeakMap<Scope, ReadonlyMap<Expression, unknown>>();
     const objectType = (ref: QuerySource): string => {
         if (!ref.objectType || ref.related) throw new Error("Expected a resolved object query source.");
         return ref.objectType;
@@ -306,6 +326,61 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             case "uuid":
             case "now":
                 return yield* fail("Non-deterministic expressions require an action execution context.");
+            case "timeBucket": {
+                const value = yield* evaluate(e.value.expression, locals);
+                if (!value.certain) return value;
+                const timeZone = e.value.timeZone
+                    ? yield* evaluate(e.value.timeZone, locals)
+                    : certain(undefined);
+                const origin = e.value.origin ? yield* evaluate(e.value.origin, locals) : certain(undefined);
+                if (!timeZone.certain || !origin.certain) return uncertain();
+                return certain(
+                    yield* attempt(() =>
+                        timeBucketValue(value.value, {
+                            unit: e.value.unit,
+                            step: e.value.step,
+                            timeZone: timeZone.value,
+                            origin: origin.value,
+                        })
+                    )
+                );
+            }
+            case "count":
+            case "sum":
+            case "avg":
+            case "min":
+            case "max":
+            case "percentile": {
+                const computed = groupValues.get(locals);
+                if (computed?.has(e)) return certain(computed.get(e));
+                const rows = groupRows.get(locals);
+                if (!rows) return yield* fail("Aggregates require a grouped query.");
+                const values: unknown[] = [];
+                for (const row of rows) {
+                    if (e.value.where) {
+                        const test = yield* evaluate(e.value.where, row);
+                        if (!test.certain)
+                            return yield* fail("An aggregate depends on unavailable data.", "Forbidden");
+                        if (!(yield* attempt(() => booleanValue(test.value)))) continue;
+                    }
+                    if (!e.value.expression) {
+                        values.push(true);
+                        continue;
+                    }
+                    const value = yield* evaluate(e.value.expression, row);
+                    if (!value.certain)
+                        return yield* fail("An aggregate depends on unavailable data.", "Forbidden");
+                    values.push(value.value);
+                }
+                return certain(
+                    yield* attempt(() =>
+                        reduceAggregate(e.kind, values, {
+                            distinct: e.kind === "count" ? e.value.distinct : undefined,
+                            fraction: e.kind === "percentile" ? e.value.fraction : undefined,
+                        })
+                    )
+                );
+            }
             default: {
                 const nodes =
                     e.kind === "not" || e.kind === "length"
@@ -602,7 +677,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     ) {
         if (options.strategy === "reference" || options.canReadProperty || parents.length < 2) return;
         for (const item of items) {
-            if (item.kind !== "sub") continue;
+            if (item.kind !== "sub" || item.value.query.groupBy) continue;
             const query = item.value.query.from.source.related
                 ? yield* attempt(() => resolveQuery(item.value.query, parents[0]!))
                 : item.value.query;
@@ -695,11 +770,264 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             if (eligible) batched.set(item.value.query, candidates);
         }
     });
+    /** Lower a scalar row expression for native aggregation: row fields become storage paths,
+     * expressions independent of the row become literals, and time buckets keep their shape. */
+    const lowerScalar = Effect.fnUntraced(function* (
+        e: Expression,
+        from: QueryFrom,
+        locals: Scope
+    ): Effect.fn.Return<Expression | undefined, E> {
+        if (
+            e.kind === "getAt" &&
+            e.value.source.kind === "localReference" &&
+            e.value.source.value.name === from.binding
+        )
+            return fieldExpression(field(...e.value.path));
+        if (e.kind === "timeBucket") {
+            const expression = yield* lowerScalar(e.value.expression, from, locals);
+            const options: { timeZone?: Expression; origin?: Expression } = {};
+            for (const name of ["timeZone", "origin"] as const) {
+                const node = e.value[name];
+                if (!node) continue;
+                const value = yield* evaluate(node, locals);
+                if (!value.certain) return undefined;
+                options[name] = { kind: "literal", value: { value: value.value } };
+            }
+            return expression && { kind: "timeBucket", value: { ...e.value, expression, ...options } };
+        }
+        // The row binding is not in `locals`, so anything reading the row is uncertain here.
+        const value = yield* evaluate(e, locals);
+        if (!value.certain) return undefined;
+        try {
+            scalarKey(value.value);
+        } catch {
+            return undefined;
+        }
+        return { kind: "literal", value: { value: value.value } };
+    });
+    /** Every aggregate node in a grouped query's select and orderBy, outside nested queries. */
+    const aggregatesOf = (q: Query): Aggregate[] => {
+        const found: Aggregate[] = [];
+        const visit = (e: Expression): void => {
+            if (isAggregate(e)) {
+                found.push(e);
+                return;
+            }
+            switch (e.kind) {
+                case "exists":
+                case "literal":
+                case "inputReference":
+                case "contextReference":
+                case "localReference":
+                case "uuid":
+                case "now":
+                    return;
+                case "getAt":
+                case "related":
+                    return visit(e.value.source);
+                case "lookup":
+                    return visit(e.value.reference);
+                case "struct":
+                    return e.value.fields.forEach((f) => visit(f.value));
+                case "map":
+                    visit(e.value.source);
+                    return visit(e.value.body);
+                case "case":
+                    e.value.branches.forEach((b) => (visit(b.condition), visit(b.result)));
+                    return visit(e.value.else);
+                case "not":
+                case "length":
+                case "timeBucket":
+                    return visit(e.value.expression);
+                case "and":
+                case "or":
+                case "concat":
+                case "coalesce":
+                    return e.value.expressions.forEach(visit);
+                default:
+                    visit(e.value.left);
+                    return visit(e.value.right);
+            }
+        };
+        const selections = (items: readonly QuerySelection[]): void =>
+            items.forEach((item) => {
+                if (item.kind === "field") visit(item.value.expression);
+                else if (item.kind === "selectCase") {
+                    item.value.branches.forEach((b) => (visit(b.condition), selections(b.select)));
+                    selections(item.value.else ?? []);
+                }
+            });
+        selections(q.select);
+        q.orderBy?.forEach((order) => visit(order.expression));
+        return found;
+    };
+    /** Native aggregation, when the reader has it and every part of the query lowers exactly. */
+    const pushGrouped = Effect.fnUntraced(function* (
+        q: Query & { groupBy: NonNullable<Query["groupBy"]> },
+        parent: Scope
+    ): Effect.fn.Return<{ groups: Scope[]; approximate: boolean; truncated: boolean } | undefined, E> {
+        if (options.strategy === "reference" || options.canReadProperty) return undefined;
+        const reader = yield* attempt(() => source(q.from.source));
+        if (!reader.aggregateSubset) return undefined;
+        const where = q.where ? yield* lower(q.where, q.from, parent) : { exact: true };
+        if (!where.exact) return undefined;
+        const keys: { name: string; expression: Expression }[] = [];
+        for (const key of q.groupBy.keys) {
+            const expression = yield* lowerScalar(key.expression, q.from, parent);
+            if (!expression) return undefined;
+            keys.push({ name: key.name, expression });
+        }
+        const nodes = aggregatesOf(q);
+        // Identical aggregates (one in select, one in orderBy) are one measure.
+        const measureOf = new Map<Aggregate, string>();
+        const named = new Map<string, string>();
+        const measures: { name: string; expression: Expression }[] = [];
+        for (const node of nodes) {
+            const identity = JSON.stringify(node);
+            const existing = named.get(identity);
+            if (existing) {
+                measureOf.set(node, existing);
+                continue;
+            }
+            const name = `m${measures.length}`;
+            named.set(identity, name);
+            measureOf.set(node, name);
+            const expression = node.value.expression
+                ? yield* lowerScalar(node.value.expression, q.from, parent)
+                : undefined;
+            if (node.value.expression && !expression) return undefined;
+            const filter = node.value.where ? yield* lower(node.value.where, q.from, parent) : undefined;
+            if (filter && (!filter.exact || !filter.where)) return undefined;
+            measures.push({
+                name,
+                expression: {
+                    kind: node.kind,
+                    value: {
+                        ...node.value,
+                        ...(expression ? { expression } : {}),
+                        ...(filter?.where ? { where: filter.where } : {}),
+                    },
+                } as Expression,
+            });
+        }
+        const result = yield* reader.aggregateSubset(objectType(q.from.source), {
+            ...(where.where ? { where: where.where } : {}),
+            keys,
+            measures,
+            accuracy: q.accuracy ?? "exact",
+        });
+        if ((q.accuracy ?? "exact") === "exact" && (result.approximate || result.truncated))
+            return yield* fail("An exact aggregate returned an estimate.", "InvalidResponse");
+        const groups = result.rows.map((row) => {
+            const scope: Scope = new Map(parent);
+            scope.set(q.groupBy.binding, Object.fromEntries(keys.map((key) => [key.name, row[key.name]])));
+            groupValues.set(scope, new Map(nodes.map((node) => [node, row[measureOf.get(node)!]])));
+            return scope;
+        });
+        return { groups, approximate: result.approximate, truncated: result.truncated };
+    });
+    /** Group rows in memory: the exact reference semantics every native aggregation must match. */
+    const evaluateGrouped = Effect.fnUntraced(function* (
+        q: Query & { groupBy: NonNullable<Query["groupBy"]> },
+        parent: Scope
+    ): Effect.fn.Return<Scope[], E> {
+        const { rows } = yield* queryRows(
+            {
+                ...q,
+                groupBy: undefined,
+                accuracy: undefined,
+                orderBy: undefined,
+                page: undefined,
+                select: [],
+            },
+            parent
+        );
+        const groups = new Map<string, { keys: Record<string, unknown>; rows: Scope[] }>();
+        for (const row of rows) {
+            const keys: Record<string, unknown> = Object.create(null);
+            const parts: string[] = [];
+            for (const key of q.groupBy.keys) {
+                const value = yield* evaluate(key.expression, row.scope);
+                if (!value.certain)
+                    return yield* fail("A group key depends on unavailable data.", "Forbidden");
+                keys[key.name] = value.value;
+                parts.push(yield* attempt(() => scalarKey(value.value)));
+            }
+            const id = JSON.stringify(parts);
+            const group = groups.get(id) ?? { keys, rows: [] };
+            group.rows.push(row.scope);
+            groups.set(id, group);
+        }
+        // Aggregating with no keys yields one group, even over no rows.
+        if (!q.groupBy.keys.length && !groups.size) groups.set("[]", { keys: Object.create(null), rows: [] });
+        return [...groups.values()].map((group) => {
+            const scope: Scope = new Map(parent);
+            scope.set(q.groupBy.binding, group.keys);
+            groupRows.set(scope, group.rows);
+            return scope;
+        });
+    });
+    const selectGrouped = Effect.fnUntraced(function* (
+        item: Extract<QuerySelection, { kind: "sub" }>,
+        parent: Scope
+    ): Effect.fn.Return<unknown, E> {
+        const original = item.value.query;
+        const resolved = original.from.source.related
+            ? yield* attempt(() => resolveQuery(original, parent))
+            : original;
+        const q = { ...resolved, groupBy: resolved.groupBy! };
+        const pushed = yield* pushGrouped(q, parent);
+        if (!pushed && options.aggregation === "pushdown")
+            return yield* fail("This source cannot aggregate this query.", "NotImplemented");
+        const groups = pushed?.groups ?? (yield* evaluateGrouped(q, parent));
+        const ordered: { scope: Scope; order: unknown[]; key: string }[] = [];
+        for (const scope of groups) {
+            const order: unknown[] = [];
+            for (const o of q.orderBy ?? []) {
+                const value = yield* evaluate(o.expression, scope);
+                if (!value.certain) return yield* fail("Ordering depends on unavailable data.", "Forbidden");
+                order.push(value.value);
+            }
+            const keys = scope.get(q.groupBy.binding) as Record<string, unknown>;
+            ordered.push({
+                scope,
+                order,
+                key: yield* attempt(() => JSON.stringify(q.groupBy.keys.map((k) => scalarKey(keys[k.name])))),
+            });
+        }
+        yield* attempt(() =>
+            ordered.sort((a, b) => {
+                for (const [i, order] of (q.orderBy ?? []).entries()) {
+                    const x = a.order[i],
+                        y = b.order[i];
+                    if (order.nulls && (x == null || y == null)) {
+                        if (x == null && y == null) continue;
+                        return (x == null ? -1 : 1) * (order.nulls === "first" ? 1 : -1);
+                    }
+                    const c = compareScalar(x, y);
+                    if (c) return c * (order.direction === "desc" ? -1 : 1);
+                }
+                return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+            })
+        );
+        const offset = q.page?.offset ?? 0;
+        const window = ordered.slice(offset, q.page?.limit === undefined ? undefined : offset + q.page.limit);
+        if (item.value.cardinality === "one" && window.length > 1)
+            return yield* fail("A singular subquery returned multiple rows.");
+        const values: Record<string, unknown>[] = [];
+        for (const group of window) values.push(yield* select(q.select, group.scope));
+        const approximate = pushed?.approximate ?? false;
+        const truncated = pushed?.truncated ?? false;
+        if (item.value.cardinality === "one")
+            return q.accuracy === "approximate" ? { row: values[0], approximate, truncated } : values[0];
+        return q.accuracy === "approximate" ? { rows: values, approximate, truncated } : values;
+    });
     type SubSelection = Extract<QuerySelection, { kind: "sub" }>;
     const selectSub = Effect.fnUntraced(function* (
         item: SubSelection,
         scope: Scope
     ): Effect.fn.Return<unknown, E> {
+        if (item.value.query.groupBy) return yield* selectGrouped(item, scope);
         const { rows } = yield* queryRows(item.value.query, scope);
         if (item.value.cardinality === "one" && rows.length > 1)
             return yield* fail("A singular subquery returned multiple rows.");

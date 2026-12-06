@@ -1,6 +1,6 @@
 import { o } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { context } from "@party-stack/ontology-spec/query";
+import { context } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { byteSource, collectByteBlob, makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";

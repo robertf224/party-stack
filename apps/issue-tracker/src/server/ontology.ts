@@ -8,7 +8,7 @@ import {
     selectCase,
     selectField,
     sub,
-} from "@party-stack/ontology/query";
+} from "@party-stack/ontology/query/ir";
 import ontology from "../ontology/ontology";
 import type { AuthModelView } from "@party-stack/better-auth/storage";
 

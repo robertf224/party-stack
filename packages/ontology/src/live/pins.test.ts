@@ -1,7 +1,8 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query";
+import { eq as typedEq, queryBuilder } from "@party-stack/ontology-spec/query";
+import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query/ir";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
 import { DbClient, queryOnce, eq } from "@tanstack/db";
 import { Deferred, Effect } from "effect";
@@ -105,6 +106,36 @@ test("descriptor input types and canonical identity do not need registration", (
     const folders = definePin<{ folderId: string }>("folder", { query: document });
     expectTypeOf(folders).toEqualTypeOf<import("./pins.js").PinDescriptor<{ folderId: string }>>();
     expect(folders.name).toBe("folder");
+});
+
+test("pins take typed queries, with the inputs they require", () => {
+    const query = queryBuilder<{
+        objectTypes: { Note: { id: string } };
+        actionTypes: {};
+        functionTypes: {};
+    }>();
+    const notes = definePin("note", {
+        attachments: "all",
+        query: {
+            note: query({ inputs: { noteId: o.string({}) } })
+                .from({ note: "Note" })
+                .where(({ note, $inputs }) => typedEq(note.id, $inputs.noteId))
+                .select(() => ({})),
+        },
+    });
+    expectTypeOf(notes).toEqualTypeOf<import("./pins.js").PinDescriptor<{ noteId: string }>>();
+    expect(notes.query).toEqual({
+        inputs: [{ name: "noteId", displayName: "noteId", type: o.string({}) }],
+        select: [
+            sub("note", {
+                from: { source: { objectType: "Note" }, binding: "note" },
+                where: queryEq(field("note", "id"), input("noteId")),
+                select: [],
+            }),
+        ],
+    });
+    const all = definePin("all", { query: query.from({ note: "Note" }).select(() => ({})) });
+    expectTypeOf(all).toEqualTypeOf<import("./pins.js").PinDescriptor<Record<string, never>>>();
 });
 
 test("applications can join typed pin inputs to objects and command the family without a hook", async () => {

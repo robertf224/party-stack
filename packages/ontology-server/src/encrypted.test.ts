@@ -2,7 +2,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query";
+import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { makeMemoryEncryptionKeyring } from "@party-stack/runtime";
 import { Deferred, Effect, Fiber } from "effect";

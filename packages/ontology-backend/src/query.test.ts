@@ -17,7 +17,7 @@ import {
     selectField,
     sub,
     caseExpression,
-} from "@party-stack/ontology-spec/query";
+} from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, field as scanField, fieldExpression, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Schema } from "effect";

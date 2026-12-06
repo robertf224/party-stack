@@ -32,7 +32,7 @@ export interface SalesforceMetadataBackendOptions {
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
 }
 
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 const failure = (cause: unknown) => classifyBackendFailure("metadata.load", cause);
 export function makeSalesforceMetadataBackend(

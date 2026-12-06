@@ -306,6 +306,88 @@ fragment `.include` helpers so the bound recipe is retained. Current grouped inc
 can still overfetch on the initial load; independent windows do not guarantee bounded
 provider reads.
 
+## Aggregate and query the source
+
+`ontology.query` runs a query once at the source and resolves to its typed result.
+Use it for counts, sums and other grouped results that would otherwise need every
+row on the device. `ontology generate` writes a typed builder for your ontology to
+`generated/query.ts`.
+
+```ts
+import { o } from "@party-stack/ontology";
+import { count, eq, sum, type QueryResult } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
+
+const issueStats = query({ inputs: { projectId: o.string({}) } })
+    .from({ issue: "Issue" })
+    .where(({ issue, $inputs }) => eq(issue.projectId, $inputs.projectId))
+    .groupBy(({ issue }) => ({ status: issue.status }))
+    .orderBy(() => count(), "desc")
+    .select(({ status, issue }) => ({ status, count: count(), points: sum(issue.estimate) }));
+
+const rows = await ontology.query(issueStats, { inputs: { projectId: "alpha" } });
+// rows: { status: string | undefined; count: number; points: number | undefined }[]
+type IssueStats = QueryResult<typeof issueStats>;
+```
+
+- **Names.** The key in `from({ issue: "Issue" })` names the row in every callback.
+  A grouped query's callbacks read each key by name, next to the rows.
+- **Inputs and context.** `query({ inputs })` declares inputs, which callbacks read as
+  `$inputs`. Every query from it requires them, typed. `$context` reads the context
+  the server binds to the session, such as `$context.userId`; callers don't supply it.
+- **Aggregates.** `count()`, `count(value, { distinct: true })`, `sum`, `avg`, `min`,
+  `max` and `percentile` each take an optional `where`, like SQL's `FILTER`.
+  `aggregate(...)` reduces every matching row to one, and `timeBucket(value, { unit })`
+  groups timestamps by day, week or another unit.
+- **Links and nested queries.** `query.from({ issue: related(project, "issues") })`
+  follows a link. Select it inside another query to nest it; `first()` returns one row
+  or `undefined`.
+- **Several at once.** `ontology.query({ totals, byStatus })` runs a record of queries
+  together and resolves to a record of results.
+- **Plain values.** Strings, numbers, booleans, `null`, timestamps and dates in a
+  selection are literals, typed as written.
+
+Results are a snapshot: run the query again when its data changes. Reads outside
+their scope fail to compile, such as a row read outside an aggregate.
+
+### Conditions
+
+`caseWhen` picks a value, like SQL's `CASE WHEN`. `selectCase` includes fields by
+condition. Spread it into a selection; a plain discriminant in each branch narrows the
+row, like a GraphQL union.
+
+```ts
+import { caseWhen, eq, lt, selectCase } from "@party-stack/ontology/query";
+
+query.from({ issue: "Issue" }).select(({ issue }) => ({
+    id: issue.id,
+    size: caseWhen(
+        { when: lt(issue.estimate, 3), then: "small" },
+        { when: lt(issue.estimate, 8), then: "medium" },
+        { else: "large" }
+    ),
+    ...selectCase(
+        { when: eq(issue.kind, "Bug"), then: { kind: "bug", severity: issue.severity } },
+        { else: { kind: "task", estimate: issue.estimate } }
+    ),
+}));
+// if (row.kind === "bug") row.severity is present and row.estimate is undefined
+```
+
+Branches can select nested queries, which run only for rows where their branch holds.
+
+### Exact and approximate results
+
+Grouped queries are exact by default: a source that can only estimate fails instead.
+Call `.approximate()` before `select` to accept estimates; the result is then
+`{ rows, approximate, truncated }`, saying whether any value was estimated or any group
+left out. Owned backends evaluate grouped queries themselves. Foundry pushes them down
+to its aggregation API. A provider backend that can't push a query down fails with
+`NotImplemented` rather than reading every row.
+
+The low-level IR builders are in `@party-stack/ontology/query/ir`, for queries over
+object types known only at runtime.
+
 ## Inspect the local cache
 
 Use `cachedObjects.Issue` in a query to display only data already on the

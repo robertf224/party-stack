@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import * as q from "../query/index.js";
+import * as q from "../query/ir.js";
 import { o } from "./generated/builders.js";
 import { validate } from "./validate.js";
 import type { Expression, OntologyIR, TypeDef } from "./generated/types.js";

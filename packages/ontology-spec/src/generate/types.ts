@@ -254,6 +254,40 @@ export interface GenerateTypesOpts {
     valuesImportPath?: string;
 }
 
+/**
+ * Each object type's links by name, with the type they lead to and how many rows they reach.
+ * The source side holds the foreign key, so following a link from it reaches one row. Names that
+ * are ambiguous on a type are left out, as `resolveRelatedLink` would reject them.
+ */
+function linksByObjectType(
+    ir: OntologyIR
+): [string, [string, { objectType: string; cardinality: "one" | "many" }][]][] {
+    const known = new Set(ir.objectTypes.map((objectType) => objectType.name));
+    const byType = new Map<string, Map<string, { objectType: string; cardinality: "one" | "many" } | null>>();
+    const add = (from: string, name: string, objectType: string, cardinality: "one" | "many") => {
+        if (!known.has(from) || !known.has(objectType)) return;
+        const named = byType.get(from) ?? new Map();
+        byType.set(from, named);
+        named.set(name, named.has(name) ? null : { objectType, cardinality });
+    };
+    for (const link of ir.linkTypes) {
+        add(link.source.objectType, link.target.name, link.target.objectType, "one");
+        add(link.target.objectType, link.source.name, link.source.objectType, link.cardinality);
+    }
+    return [...byType]
+        .map(
+            ([objectType, named]) =>
+                [
+                    objectType,
+                    [...named].filter(
+                        (entry): entry is [string, { objectType: string; cardinality: "one" | "many" }] =>
+                            entry[1] !== null
+                    ),
+                ] as [string, [string, { objectType: string; cardinality: "one" | "many" }][]]
+        )
+        .filter(([, named]) => named.length > 0);
+}
+
 function addOntologyAggregateType(
     sourceFile: import("ts-morph").SourceFile,
     ir: OntologyIR,
@@ -277,6 +311,25 @@ function addOntologyAggregateType(
                       }),
         },
     ];
+
+    const links = linksByObjectType(ir);
+    properties.push({
+        name: "links",
+        type:
+            links.length === 0
+                ? "Record<never, never>"
+                : Writers.objectType({
+                      properties: links.map(([objectType, named]) => ({
+                          name: renderPropertyName(objectType),
+                          type: Writers.objectType({
+                              properties: named.map(([name, target]) => ({
+                                  name: renderPropertyName(name),
+                                  type: `{ objectType: ${JSON.stringify(target.objectType)}; cardinality: ${JSON.stringify(target.cardinality)} }`,
+                              })),
+                          }),
+                      })),
+                  }),
+    });
 
     properties.push({
         name: "actionTypes",

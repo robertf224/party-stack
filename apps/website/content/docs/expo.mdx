@@ -342,7 +342,7 @@ ordinary collections; authentication runs only when a button calls `signIn`.
 ```tsx title="src/App.tsx"
 import { foundryPlatformObjects } from "@party-stack/foundry-ontology/platform/collections";
 import { authenticationObjects } from "@party-stack/ontology/authentication";
-import { sub } from "@party-stack/ontology-spec/query";
+import { sub } from "@party-stack/ontology-spec/query/ir";
 import { definePin } from "@party-stack/ontology";
 import { OntologyEnvironmentProvider, OntologyProvider, useOntology } from "@party-stack/ontology-react";
 import { AuthenticationProvider, useAuthentication } from "@party-stack/ontology-react/authentication";
@@ -491,7 +491,7 @@ types are not known at code-generation time. Fixed-schema apps can use generated
 collection descriptors instead.
 
 ```tsx title="src/ObjectBrowser.tsx"
-import { sub } from "@party-stack/ontology-spec/query";
+import { sub } from "@party-stack/ontology-spec/query/ir";
 import { definePin } from "@party-stack/ontology";
 import { useOntology } from "@party-stack/ontology-react";
 import { useLiveSuspenseQuery } from "@tanstack/react-db";

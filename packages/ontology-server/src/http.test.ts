@@ -131,7 +131,7 @@ test.each(["predicate", "flag"] as const)(
     "internal access (%s) preserves policy and concurrent caller bindings",
     async (access) => {
         const { unauthenticated } = await import("@party-stack/ontology-backend");
-        const q = await import("@party-stack/ontology-spec/query");
+        const q = await import("@party-stack/ontology-spec/query/ir");
         const ir = {
             types: [],
             linkTypes: [],

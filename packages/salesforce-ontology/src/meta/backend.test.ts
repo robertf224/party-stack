@@ -38,7 +38,7 @@ test("the ontology descriptor is a local singleton, not a link-type fetch", asyn
     expect(mocks.describe).not.toHaveBeenCalled();
 });
 
-function loadSubset(subset: import("@party-stack/ontology-spec/query").ObjectSubset) {
+function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset) {
     return backend()
         .loadSubset(subset)
         .pipe(

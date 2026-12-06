@@ -21,7 +21,7 @@ import {
     compileObjectSubset,
 } from "@party-stack/ontology-backend/subset";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { validatePolicy } from "@party-stack/ontology-spec/query";
+import { validatePolicy } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition, resolveType } from "@party-stack/ontology-spec/utils";
 import { field, inArray } from "@party-stack/ontology-storage";
 import { attachmentByteSource, collectAttachments } from "@party-stack/ontology-storage/blobs";

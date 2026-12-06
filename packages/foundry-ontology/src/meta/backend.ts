@@ -23,7 +23,7 @@ import { getFunctionTypes, listFunctionTypes } from "./loadFunctions.js";
 import { planMetaLookup } from "./planMetaLookup.js";
 import { actionTypeSearchQuery, planActionTypeWindow, searchActionTypeWindow } from "./searchActionTypes.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
 
 const failure = (operation: string, cause: unknown) => classifyBackendFailure(operation, cause);

@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { o, validate } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Arbitrary, Effect, Schema } from "effect";

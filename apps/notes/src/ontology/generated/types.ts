@@ -100,6 +100,18 @@ export type NotesOntology = {
         Note: Note;
         NoteAttachment: NoteAttachment;
     };
+    links: {
+        Note: {
+            notebook: { objectType: "Notebook"; cardinality: "one" };
+            attachments: { objectType: "NoteAttachment"; cardinality: "many" };
+        };
+        Notebook: {
+            notes: { objectType: "Note"; cardinality: "many" };
+        };
+        NoteAttachment: {
+            note: { objectType: "Note"; cardinality: "one" };
+        };
+    };
     actionTypes: {
         setPanelWidths: {
             parameters: SetPanelWidthsParameters;

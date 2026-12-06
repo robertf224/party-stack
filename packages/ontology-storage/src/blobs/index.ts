@@ -1,4 +1,4 @@
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Exit, Layer, Schema, Stream } from "effect";
 import { Table, eq, ne, field, lte, and, type Cursor } from "../model.js";
 import { cursorOf } from "../query/evaluate.js";

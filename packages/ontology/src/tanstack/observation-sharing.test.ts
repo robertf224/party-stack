@@ -3,7 +3,7 @@ import { Deferred, Effect, Queue, Scheduler, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { replicatedCollectionOptions, scopedCollection } from "./collections.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 const fences = vi.hoisted(() => ({
     revisions: new WeakMap<object, number>(),

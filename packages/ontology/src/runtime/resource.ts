@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { equalValues } from "@party-stack/ontology-spec/query";
+import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { digestBytes } from "@party-stack/ontology-storage/blobs";

@@ -1,7 +1,11 @@
 # @party-stack/ontology-spec
 
+Typed queries come from `@party-stack/ontology-spec/query`:
+`query<Ontology>().from({ project: "Project" })`, with expressions such as `eq`, `count` and
+`related` as plain functions. The IR builders below are in `@party-stack/ontology-spec/query/ir`.
+
 Query sources follow declared links with `related(local("project"), "issues")`
-from `@party-stack/ontology-spec/query`. `local(name)` constructs a
+from `@party-stack/ontology-spec/query/ir`. `local(name)` constructs a
 `localReference` expression for a bound value, including query rows and map items;
 `field(name, property)` selects a property of that value. Related query sources
 currently require a local reference to an ancestor query binding.

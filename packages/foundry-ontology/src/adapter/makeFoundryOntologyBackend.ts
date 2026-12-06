@@ -693,6 +693,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 withRequestSignal(opts.client, signal)
             ),
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
+        decodeValue: (type, value) => codec.decodeValue(type, value),
         executeFunction: (name, parameters, signal) =>
             runFunction(name, parameters, withRequestSignal(opts.client, signal)),
         attachments: {

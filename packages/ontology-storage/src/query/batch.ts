@@ -1,4 +1,4 @@
-import { and } from "@party-stack/ontology-spec/query";
+import { and } from "@party-stack/ontology-spec/query/ir";
 import type { Expression, Query } from "@party-stack/ontology-spec";
 
 interface Property {

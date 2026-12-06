@@ -12,7 +12,7 @@ import {
     lookup,
     selectField,
     sub,
-} from "@party-stack/ontology-spec/query";
+} from "@party-stack/ontology-spec/query/ir";
 import { eq, field, evaluateQuery } from "@party-stack/ontology-storage";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream } from "effect";

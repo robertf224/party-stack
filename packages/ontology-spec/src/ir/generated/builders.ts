@@ -245,6 +245,32 @@ export const Expression = {
         kind: "exists" as const,
         value,
     }),
+    count: <const Value extends Extract<t.Expression, { kind: "count" }>["value"]>(value: Value) => ({
+        kind: "count" as const,
+        value,
+    }),
+    sum: <const Value extends Extract<t.Expression, { kind: "sum" }>["value"]>(value: Value) => ({
+        kind: "sum" as const,
+        value,
+    }),
+    avg: <const Value extends Extract<t.Expression, { kind: "avg" }>["value"]>(value: Value) => ({
+        kind: "avg" as const,
+        value,
+    }),
+    min: <const Value extends Extract<t.Expression, { kind: "min" }>["value"]>(value: Value) => ({
+        kind: "min" as const,
+        value,
+    }),
+    max: <const Value extends Extract<t.Expression, { kind: "max" }>["value"]>(value: Value) => ({
+        kind: "max" as const,
+        value,
+    }),
+    percentile: <const Value extends Extract<t.Expression, { kind: "percentile" }>["value"]>(
+        value: Value
+    ) => ({ kind: "percentile" as const, value }),
+    timeBucket: <const Value extends Extract<t.Expression, { kind: "timeBucket" }>["value"]>(
+        value: Value
+    ) => ({ kind: "timeBucket" as const, value }),
 };
 
 export const ActionLogicStep = {
