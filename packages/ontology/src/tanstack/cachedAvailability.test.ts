@@ -10,7 +10,7 @@ import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeReplicatedCollection } from "./collections.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 interface Item {
     id: string;

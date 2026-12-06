@@ -44,39 +44,40 @@ A read policy is a hierarchical query. Its selections grant the named properties
 on matching objects, even when the client queries those objects from another root.
 
 ```ts
-import * as q from "@party-stack/ontology/query";
+import { compileQuery, contains, related } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
 
-const fields = (binding: string, ...names: string[]) =>
-    names.map((name) => q.selectField(name, q.field(binding, name)));
-
-const projectObjects = {
-    select: [
-        q.sub("projects", {
-            from: { source: { objectType: "Project" }, binding: "p" },
-            where: q.contains(q.field("p", "adminIds"), q.context("userId")),
-            select: [
-                ...fields("p", "id", "name"),
-                q.sub("forms", {
-                    from: { source: q.related(q.local("p"), "forms"), binding: "f" },
-                    select: [
-                        ...fields("f", "id", "name", "projectId"),
-                        q.sub("revisions", {
-                            from: { source: q.related(q.local("f"), "revisions"), binding: "r" },
-                            select: fields("r", "id", "formId", "createdAt"),
-                        }),
-                    ],
-                }),
-            ],
-        }),
-    ],
-};
+const projectObjects = compileQuery({
+    projects: query
+        .from({ p: "Project" })
+        .where(({ p, $context }) => contains(p.adminIds, $context.userId))
+        .select(({ p }) => ({
+            id: p.id,
+            name: p.name,
+            forms: query.from({ f: related(p, "forms") }).select(({ f }) => ({
+                id: f.id,
+                name: f.name,
+                projectId: f.projectId,
+                revisions: query.from({ r: related(f, "revisions") }).select(({ r }) => ({
+                    id: r.id,
+                    formId: r.formId,
+                    createdAt: r.createdAt,
+                })),
+            })),
+        })),
+}).document;
 ```
+
+A record of typed queries compiles to a query document with one root per key, which
+is the shape a policy's `objects` takes. `$context` is typed by the ontology's
+context, so `$context.userId` must be declared there.
 
 This grants forms and revisions transitively through projects the user administers.
 These sources follow declared ontology links (`forms`, `revisions`, `person`, or
 `bids` in the examples). The link supplies both the target type and its join
 predicate; `where` can add further restrictions. Add sibling roots for unrelated
-public data. Policy selections use actual property names; UI query projections can use aliases and computations.
+public data. Policy selections use actual property names (`id: p.id`); UI query
+projections can use aliases and computations.
 
 ## Check an action
 
@@ -92,9 +93,13 @@ const projectParameter = {
 ```
 
 The caller supplies a Project primary key. `lookup` uses the parameter's declared
-object type to read that project. Check its administrator list:
+object type to read that project. Check its administrator list. Action checks read
+the action's parameters, which typed queries don't describe yet, so they use the IR
+builders:
 
 ```ts
+import * as q from "@party-stack/ontology/query/ir";
+
 const targetProject = q.lookup(q.input("project"));
 const canAdministerTarget = q.contains(
     o.Expression.getAt({ source: targetProject, path: ["adminIds"] }),
@@ -144,6 +149,9 @@ queryFunctions: [
 ];
 ```
 
+Like action checks, these reads use the operation's parameters (`q.input("product")`),
+so they use the IR builders; typed queries' own inputs aren't allowed in policies.
+
 These grants **add to** `policy.objects`. They do not replace it or grant those
 reads to the caller's ordinary queries. The example assumes a `quote` function
 with a `product` parameter; its owned handler can read the private pricing rule
@@ -180,17 +188,16 @@ path, including cache hits.
 
 ## Grant a conditional property
 
-Add a conditional selection inside a Form query:
+Spread a `selectCase` into the Form query's selection:
 
 ```ts
-q.selectCase({
-    branches: [
-        {
-            condition: q.eq(q.context("role"), q.literal("admin")),
-            select: fields("f", "internalNotes"),
-        },
-    ],
-});
+import { eq, selectCase } from "@party-stack/ontology/query";
+
+query.from({ f: related(p, "forms") }).select(({ f, $context }) => ({
+    id: f.id,
+    name: f.name,
+    ...selectCase({ when: eq($context.role, "admin"), then: { internalNotes: f.internalNotes } }),
+}));
 ```
 
 Declare `role` in the context type for this example. A context-only condition
@@ -203,7 +210,13 @@ A public form might use a Post Approval token instead of a signed-in user.
 Replace the upstream context and policy with your token contract:
 
 ```ts
+import { compileQuery, eq, queryBuilder, related } from "@party-stack/ontology/query";
+import * as q from "@party-stack/ontology/query/ir";
 import { Effect } from "effect";
+import type { PostsOntology } from "./ontology/generated/types";
+
+// The provider's generated types, with the token's context.
+const tokenQuery = queryBuilder<Omit<PostsOntology, "context"> & { context: { approval: string } }>();
 
 const tokenIR = {
     ...upstreamIR,
@@ -220,33 +233,25 @@ const tokenIR = {
         partition: [["approval"]],
     },
     policy: {
-        objects: {
-            select: [
-                q.sub("approval", {
-                    from: { source: { objectType: "PostApproval" }, binding: "a" },
-                    where: q.eq(q.field("a", "id"), q.context("approval")),
-                    select: [
-                        ...fields("a", "id", "status"),
-                        q.sub(
-                            "person",
-                            {
-                                from: { source: q.related(q.local("a"), "person"), binding: "p" },
-                                select: fields("p", "id", "name"),
-                            },
-                            "one"
-                        ),
-                        q.sub("bids", {
-                            from: { source: q.related(q.local("a"), "bids"), binding: "b" },
-                            select: fields("b", "id", "postId", "status"),
-                        }),
-                    ],
-                }),
-                q.sub("posts", {
-                    from: { source: { objectType: "Post" }, binding: "post" },
-                    select: fields("post", "id", "name"),
-                }),
-            ],
-        },
+        objects: compileQuery({
+            approval: tokenQuery
+                .from({ a: "PostApproval" })
+                .where(({ a, $context }) => eq(a.id, $context.approval))
+                .select(({ a }) => ({
+                    id: a.id,
+                    status: a.status,
+                    person: tokenQuery
+                        .from({ p: related(a, "person") })
+                        .select(({ p }) => ({ id: p.id, name: p.name }))
+                        .first(),
+                    bids: tokenQuery.from({ b: related(a, "bids") }).select(({ b }) => ({
+                        id: b.id,
+                        postId: b.postId,
+                        status: b.status,
+                    })),
+                })),
+            posts: tokenQuery.from({ post: "Post" }).select(({ post }) => ({ id: post.id, name: post.name })),
+        }).document,
         actions: [
             {
                 actionType: "submitBid",

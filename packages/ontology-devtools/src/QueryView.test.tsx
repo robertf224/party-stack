@@ -1,4 +1,4 @@
-import { related, local, sub } from "@party-stack/ontology/query";
+import { related, local, sub } from "@party-stack/ontology/query/ir";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vite-plus/test";

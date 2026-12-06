@@ -40,6 +40,41 @@ export type ExistsExpression = {
     query: Query;
 };
 
+/** Counts a group's input rows or, with an expression, its non-null (optionally distinct) values. */
+export type CountExpression = {
+    expression?: Expression;
+    distinct?: boolean;
+    where?: Expression;
+};
+
+/** Combines a group's non-null input values; where limits the input rows it reads. */
+export type AggregateExpression = {
+    expression: Expression;
+    where?: Expression;
+};
+
+/** The continuous percentile (0 to 1) of a group's non-null values. */
+export type PercentileExpression = {
+    expression: Expression;
+    fraction: v.double;
+    where?: Expression;
+};
+
+/** The start of the bucket containing a timestamp: fixed units from origin, calendar units in timeZone. */
+export type TimeBucketExpression = {
+    expression: Expression;
+    unit: "millisecond" | "second" | "minute" | "hour" | "day" | "week" | "month" | "year";
+    step?: v.integer;
+    timeZone?: Expression;
+    origin?: Expression;
+};
+
+/** Groups a query's rows by named keys and binds each group's keys. */
+export type QueryGroupBy = {
+    binding: string;
+    keys: Array<QueryFieldSelection>;
+};
+
 /** A logical object source, resolved by an execution binding rather than raw SQL. */
 export type QuerySource = {
     ontology?: string;
@@ -118,6 +153,8 @@ export type Query = {
     where?: Expression;
     orderBy?: Array<QueryOrder>;
     page?: QueryPage;
+    groupBy?: QueryGroupBy;
+    accuracy?: "exact" | "approximate";
     select: Array<QuerySelection>;
 };
 
@@ -627,6 +664,13 @@ export type Expression = v.Union<{
     length: LengthExpression;
     case: CaseExpression;
     exists: ExistsExpression;
+    count: CountExpression;
+    sum: AggregateExpression;
+    avg: AggregateExpression;
+    min: AggregateExpression;
+    max: AggregateExpression;
+    percentile: PercentileExpression;
+    timeBucket: TimeBucketExpression;
 }>;
 
 /** Assigns an expression to a property path on an object written by an action. */
@@ -803,6 +847,16 @@ export type MetaOntology = {
         LinkType: LinkType;
         ActionType: ActionType;
         QueryFunctionType: QueryFunctionType;
+    };
+    links: {
+        LinkType: {
+            source: { objectType: "ObjectType"; cardinality: "one" };
+            target: { objectType: "ObjectType"; cardinality: "one" };
+        };
+        ObjectType: {
+            outgoingLinkTypes: { objectType: "LinkType"; cardinality: "many" };
+            incomingLinkTypes: { objectType: "LinkType"; cardinality: "many" };
+        };
     };
     actionTypes: Record<never, never>;
     queryFunctionTypes: Record<never, never>;

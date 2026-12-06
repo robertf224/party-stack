@@ -64,6 +64,9 @@ export const revalidateOnMismatch = (
         ...backend,
         loadSubset: (subset) => check(subsetType(subset))(backend.loadSubset(subset)),
         query: (document, settings) => check([])(backend.query(document, settings)),
+        ...(backend.aggregateSubset && {
+            aggregateSubset: (subset) => check(subsetType(subset))(backend.aggregateSubset!(subset)),
+        }),
         // An action the source rejected before committing it, because it was sent under a
         // definition the source no longer serves, stays queued: it is sent again once the
         // replica reopens under the definition the source has now.
@@ -435,6 +438,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             metadata: (value, settings) => read((service) => service.attachments.metadata(value, settings)),
         },
         queryFunction: (name, parameters) => read((service) => service.queryFunction(name, parameters)),
+        query: (document, settings) => read((service) => service.query(document, settings)),
         actions: {
             resolveParameters: (name, parameters) =>
                 read((service) => service.actions.resolveParameters(name, parameters)),

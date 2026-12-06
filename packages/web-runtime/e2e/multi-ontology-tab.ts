@@ -1,6 +1,6 @@
 import { createLiveOntology, createOntologyClient, definePin } from "@party-stack/ontology";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
-import * as q from "@party-stack/ontology/query";
+import * as q from "@party-stack/ontology/query/ir";
 import { workerClient } from "@party-stack/ontology/worker";
 import { queryOnce } from "@tanstack/db";
 import { Effect } from "effect";

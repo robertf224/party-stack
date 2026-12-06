@@ -40,6 +40,10 @@
             "types": "./lib/query.d.ts",
             "default": "./lib/query.js"
         },
+        "./query/ir": {
+            "types": "./lib/query-ir.d.ts",
+            "default": "./lib/query-ir.js"
+        },
         "./http": {
             "types": "./lib/http.d.ts",
             "default": "./lib/http.js"

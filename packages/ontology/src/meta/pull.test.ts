@@ -1,6 +1,6 @@
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { o } from "@party-stack/ontology-spec";
-import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query";
+import { context, eq, field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vite-plus/test";
 import { pull } from "./pull.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";

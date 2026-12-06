@@ -34,7 +34,7 @@ import type { ClientPolicy } from "@party-stack/ontology-backend/clients";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
 import type { OntologySource, PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ObjectSubset } from "@party-stack/ontology-spec/query";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Encrypted, attachment } from "@party-stack/ontology-spec/values";
 import type { Key, Row, Query } from "@party-stack/ontology-storage";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
@@ -200,6 +200,9 @@ export interface ReplicaService extends ReplicaReads {
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
     readonly queryFunction: OntologyBackendService["queryFunction"];
+    /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
+     * cached or synced. Grouped queries are aggregated where the source supports it. */
+    readonly query: OntologyBackendService["query"];
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -692,6 +695,17 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
+        query: (document, settings) =>
+            options.backend
+                ? options.backend.query(document, settings)
+                : Effect.fail(
+                      new BackendError({
+                          operation: "query",
+                          kind: "NotImplemented",
+                          retryable: false,
+                          message: "This replica has no query backend.",
+                      })
+                  ),
         queryFunction: (name, parameters) =>
             options.backend
                 ? options.backend.queryFunction(name, parameters)

@@ -1,7 +1,7 @@
-import { resolveQuerySource } from "@party-stack/ontology-spec/query";
+import { resolveQuerySource } from "@party-stack/ontology-spec/query/ir";
 import { indexesForQuery, field, contains, eq } from "@party-stack/ontology-storage";
 import type { Expression, OntologyIR, Query, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
-import type { ObjectQuerySource } from "@party-stack/ontology-spec/query";
+import type { ObjectQuerySource } from "@party-stack/ontology-spec/query/ir";
 import type { Index } from "@party-stack/ontology-storage";
 
 /** Static policy dependencies keep transaction-local reads indexed without

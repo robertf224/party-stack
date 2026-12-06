@@ -1,5 +1,5 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
-import { field, literal, like, selectField, sub } from "@party-stack/ontology-spec/query";
+import { field, literal, like, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { eq, field as storageField } from "@party-stack/ontology-storage";
 import { Deferred, Effect, Fiber } from "effect";
 import { expect, test, vi } from "vite-plus/test";

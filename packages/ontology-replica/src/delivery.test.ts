@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, fieldExpression, inArray, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Scope, Stream, Deferred, Fiber, Schema, PubSub } from "effect";

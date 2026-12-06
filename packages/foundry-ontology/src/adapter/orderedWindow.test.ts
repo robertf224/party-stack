@@ -17,7 +17,7 @@ import type { Order, Query } from "@party-stack/ontology-storage";
 // recorded, so a test can state how many rows a load asked Foundry for.
 
 const mocks = vi.hoisted(() => ({ search: vi.fn() }));
-vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectsV2: { search: mocks.search } }));
+vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectSets: { load: mocks.search } }));
 
 const ir: OntologyIR = {
     types: [],
@@ -112,9 +112,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
         async (
             _client: unknown,
             _ontology: string,
-            _type: string,
             body: {
-                where?: SearchJsonQueryV2;
+                objectSet: { type: string; where?: SearchJsonQueryV2 };
                 orderBy?: SearchOrderByV2;
                 pageSize: number;
                 pageToken?: string;
@@ -124,7 +123,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
             const unsortable = body.orderBy?.fields.find((term) => ordering.unsortable?.includes(term.field));
             if (unsortable)
                 throw { errorName: "PropertiesNotSortable", parameters: { properties: [unsortable.field] } };
-            const found = data.filter((row) => matches(row, body.where));
+            const where = body.objectSet.type === "filter" ? body.objectSet.where : undefined;
+            const found = data.filter((row) => matches(row, where));
             if (body.orderBy)
                 found.sort((a, b) => {
                     for (const term of body.orderBy!.fields) {
@@ -136,7 +136,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
             const start = Number(body.pageToken ?? 0);
             const page = found.slice(start, start + body.pageSize);
             requests.push({
-                where: body.where,
+                where,
                 orderBy: body.orderBy,
                 pageSize: body.pageSize,
                 select: body.select,

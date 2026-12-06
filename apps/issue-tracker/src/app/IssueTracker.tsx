@@ -39,6 +39,7 @@ import {
 import { Temporal } from "temporal-polyfill";
 import { FormInput, FormSelect, FormTextarea } from "../components/FormControls";
 import { objects as trackerObjects } from "../ontology/generated/collections";
+import { IssueStats } from "./IssueStats";
 import {
     connectFoundryProfile,
     connectGoogleProfile,
@@ -2146,6 +2147,11 @@ function ConnectedIssueTrackerView({
                             <span className="ml-auto text-xs text-slate-400">{allIssueIds.length}</span>
                         </button>
                     </nav>
+                    <IssueStats
+                        ontology={ontology}
+                        projectId={selectedProjectId || undefined}
+                        version={issues}
+                    />
                     <div className="mt-5 flex items-center justify-between px-4">
                         <span className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
                             Projects

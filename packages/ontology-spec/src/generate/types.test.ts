@@ -230,6 +230,61 @@ describe("generateTypes", () => {
         expect(output).not.toContain("ObjectReferenceTypeDef");
     });
 
+    it("generates each object type's links with their target and cardinality", () => {
+        const objectType = (name: string) => ({
+            name,
+            displayName: name,
+            pluralDisplayName: `${name}s`,
+            primaryKey: "id",
+            properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+        });
+        const side = (objectType: string, name: string) => ({ objectType, name, displayName: name });
+        const ontology: OntologyIR = {
+            types: [],
+            objectTypes: [objectType("Task"), objectType("Project"), objectType("Employee")],
+            linkTypes: [
+                {
+                    source: side("Task", "tasks"),
+                    target: side("Project", "project"),
+                    foreignKey: "projectId",
+                    cardinality: "many",
+                },
+                {
+                    source: side("Project", "managedProject"),
+                    target: side("Employee", "manager"),
+                    foreignKey: "managerId",
+                    cardinality: "one",
+                },
+                // Two links named `owner` on Task: neither is generated.
+                {
+                    source: side("Task", "a"),
+                    target: side("Employee", "owner"),
+                    foreignKey: "a",
+                    cardinality: "many",
+                },
+                {
+                    source: side("Task", "b"),
+                    target: side("Employee", "owner"),
+                    foreignKey: "b",
+                    cardinality: "many",
+                },
+            ],
+            actionTypes: [],
+            queryFunctionTypes: [],
+        };
+
+        const output = generateTypes(ontology, { outputTypeName: "TestOntology" }).replace(/\s+/g, " ");
+
+        expect(output).toContain(
+            'links: { Task: { project: { objectType: "Project"; cardinality: "one" }; }; ' +
+                'Project: { tasks: { objectType: "Task"; cardinality: "many" }; ' +
+                'manager: { objectType: "Employee"; cardinality: "one" }; }; ' +
+                'Employee: { managedProject: { objectType: "Project"; cardinality: "one" }; ' +
+                'a: { objectType: "Task"; cardinality: "many" }; b: { objectType: "Task"; cardinality: "many" }; }; };'
+        );
+        expect(generateTypes({ ...ontology, linkTypes: [] })).toContain("links: Record<never, never>");
+    });
+
     it("generates action parameter types", () => {
         const ontology: OntologyIR = {
             types: [],

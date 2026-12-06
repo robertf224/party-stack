@@ -129,6 +129,14 @@ export type IssueTrackerOntology = {
         Project: Project;
         User: User;
     };
+    links: {
+        Issue: {
+            project: { objectType: "Project"; cardinality: "one" };
+        };
+        Project: {
+            issues: { objectType: "Issue"; cardinality: "many" };
+        };
+    };
     actionTypes: {
         createIssue: {
             parameters: CreateIssueParameters;

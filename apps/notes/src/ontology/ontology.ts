@@ -9,7 +9,7 @@ import {
     literal,
     selectField,
     sub,
-} from "@party-stack/ontology/query";
+} from "@party-stack/ontology/query/ir";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 const text = () => o.string({});

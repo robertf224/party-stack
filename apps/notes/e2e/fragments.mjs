@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createLiveOntology } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
-import { eq, field, literal, selectField, sub } from "@party-stack/ontology/query";
+import { eq, field, literal, selectField, sub } from "@party-stack/ontology/query/ir";
 import { Effect } from "effect";
 import { chromium } from "playwright";
 

@@ -4,7 +4,7 @@ import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { policyView } from "@party-stack/ontology-backend/policy";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { Table, field } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, Arbitrary } from "effect";
 import { expect, test } from "vitest";

@@ -1,6 +1,6 @@
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as q from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, and } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import type { ActionRequest } from "@party-stack/ontology-backend";

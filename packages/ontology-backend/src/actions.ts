@@ -1,4 +1,4 @@
-import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query";
+import { booleanValue, evaluateOperator } from "@party-stack/ontology-spec/query/ir";
 import {
     getAtPath,
     setAtPath,
@@ -278,6 +278,17 @@ export const actionExpressions = (options: {
             }
             case "exists":
                 return yield* failure("EXISTS is not supported in action expressions yet.", "NotImplemented");
+            case "count":
+            case "sum":
+            case "avg":
+            case "min":
+            case "max":
+            case "percentile":
+            case "timeBucket":
+                return yield* failure(
+                    "Aggregates and time buckets are not supported in action expressions.",
+                    "NotImplemented"
+                );
             default: {
                 const nodes =
                     e.kind === "not" || e.kind === "length"

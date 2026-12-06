@@ -31,7 +31,20 @@ export {
     or,
     not,
 } from "./model.js";
-export type { Key, Scalar, Operand, Field, Index, Filter, Order, Cursor, Query, Row } from "./model.js";
+export type {
+    Key,
+    Scalar,
+    Operand,
+    Field,
+    Index,
+    Filter,
+    Order,
+    Cursor,
+    Query,
+    Row,
+    AggregateQuery,
+    AggregateResult,
+} from "./model.js";
 export { cursorOf } from "./query/evaluate.js";
 export { throughCursor } from "./query/cursorFilter.js";
 export {
