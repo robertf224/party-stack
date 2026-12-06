@@ -142,26 +142,24 @@ const numeric = (depth: number): Arbitrary.Arbitrary<Numeric> =>
                 );
             if (kind === "input")
                 return Arbitrary.Constant<Numeric>({ expression: q.input("n"), run: (env) => env.n });
-            return Arbitrary.map(
-                Arbitrary.all([numeric(depth - 1), numeric(depth - 1)]),
-                ([a, b]): Numeric =>
-                    kind === "case"
-                        ? {
-                              expression: q.caseExpression({
-                                  branches: [{ condition: q.input("flag"), result: a.expression }],
-                                  else: b.expression,
-                              }),
-                              run: (env) => (env.flag ? a.run(env) : b.run(env)),
-                          }
-                        : {
-                              expression: q[kind](a.expression, b.expression),
-                              run: (env) =>
-                                  kind === "add"
-                                      ? a.run(env) + b.run(env)
-                                      : kind === "subtract"
-                                        ? a.run(env) - b.run(env)
-                                        : a.run(env) * b.run(env),
-                          }
+            return Arbitrary.map(Arbitrary.all([numeric(depth - 1), numeric(depth - 1)]), ([a, b]): Numeric =>
+                kind === "case"
+                    ? {
+                          expression: q.caseExpression({
+                              branches: [{ condition: q.input("flag"), result: a.expression }],
+                              else: b.expression,
+                          }),
+                          run: (env) => (env.flag ? a.run(env) : b.run(env)),
+                      }
+                    : {
+                          expression: q[kind](a.expression, b.expression),
+                          run: (env) =>
+                              kind === "add"
+                                  ? a.run(env) + b.run(env)
+                                  : kind === "subtract"
+                                    ? a.run(env) - b.run(env)
+                                    : a.run(env) * b.run(env),
+                      }
             );
         }
     );

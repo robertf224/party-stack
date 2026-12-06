@@ -28,8 +28,12 @@ jobs:
             - name: Install test browser
               working-directory: packages/ontology-react
               run: vp exec playwright install --with-deps chromium
+            # Reads the remote task cache that the Publish workflow fills on main.
+            # Pull requests never upload: https://viteplus.dev/guide/remote-caching
             - name: Check, build, and test
               run: vp run ci
+              env:
+                  VP_REMOTE_CACHE: read
             - name: Save Vite Task cache
               if: success()
               uses: actions/cache/save@v6

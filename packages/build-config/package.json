@@ -24,7 +24,7 @@
         "prepare": "vp pack"
     },
     "dependencies": {
-        "@effect/tsgo": "^0.53.4"
+        "@effect/tsgo": "^0.76.0"
     },
     "devDependencies": {
         "@types/node": "^24.10.1",

@@ -11,7 +11,8 @@ jobs:
         permissions:
             contents: write
             pull-requests: write
-            # id-token: write
+            # Lets `vp run` mint a GitHub OIDC token to upload to the remote task cache.
+            id-token: write
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -36,6 +37,8 @@ jobs:
             - name: Check, build, test, and deploy the website
               run: vp run deploy
               env:
+                  # Main is trusted: upload task results for later CI runs to replay.
+                  VP_REMOTE_CACHE: read-write
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
             - name: Save Vite Task cache
               if: success()

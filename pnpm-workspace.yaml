@@ -5,10 +5,10 @@ packages:
 # Shared Vite+ toolchain versions used by catalog: references.
 # https://viteplus.dev/guide/migrate-rules#version-selection
 catalog:
-    "@vitest/browser-playwright": 5.0.4
-    vite: npm:@voidzero-dev/vite-plus-core@1.2.0
-    vite-plus: 1.2.0
-    vitest: 5.0.4
+    "@vitest/browser-playwright": 5.1.2
+    vite: npm:@voidzero-dev/vite-plus-core@8.4.0
+    vite-plus: 1.9.0
+    vitest: 5.1.2
 # Packages allowed to run native build or binary-install scripts.
 # https://pnpm.io/10.x/settings#onlybuiltdependencies
 onlyBuiltDependencies:
@@ -22,8 +22,8 @@ overrides:
     # Keep CLI platform services aligned with Effect until the planned 4.1 upgrade.
     "@effect/platform-node": "4.0.5"
     "@effect/platform-node-shared": "4.0.5"
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.2.0"
-    "vitest@*": "5.0.4"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
+    "vitest@*": "5.1.2"
     # One Vite identity for Vite+, Vitest and Cloudflare's plugin.
     "@voidzero-dev/vite-plus-core>esbuild": "0.28.2"
 # Native pnpm configuration generated from the shared package's patch files.

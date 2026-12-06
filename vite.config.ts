@@ -2,6 +2,12 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
     run: {
+        cache: {
+            // Experimental remote task cache shared by CI jobs (https://viteplus.dev/guide/remote-caching).
+            // Reads are public and default to `read`; only the Publish workflow on main uploads, through
+            // GitHub OIDC. Local runs leave it off: Vite+ does not share entries with developer machines yet.
+            remote: process.env.CI ? { url: "https://cache.partystack.dev/projects/party-stack" } : {},
+        },
         tasks: {
             // Each package test runner also spawns workers; avoid oversubscribing shared CI runners.
             test: { command: process.env.CI ? "vp run --concurrency-limit 2 -r test" : "vp run -r test" },
