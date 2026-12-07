@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { SalesforceApiError } from "./errors.js";
 import type {
     DescribeGlobalResult,
@@ -129,12 +128,12 @@ export function createSalesforceClient(options: CreateSalesforceClientOptions): 
     const fetchImpl = options.fetch ?? fetch;
     const tokenProvider = options.tokenProvider;
 
-    invariant(instanceUrl.length > 0, "Salesforce instanceUrl is required.");
-    invariant(
-        typeof tokenProvider === "function" ||
-            (options.authenticatedFetch === true && options.fetch !== undefined),
-        "Salesforce tokenProvider or authenticated fetch is required."
-    );
+    if (instanceUrl.length === 0) throw new Error("Salesforce instanceUrl is required.");
+    if (
+        typeof tokenProvider !== "function" &&
+        (options.authenticatedFetch !== true || options.fetch === undefined)
+    )
+        throw new Error("Salesforce tokenProvider or authenticated fetch is required.");
 
     const request = async <T>(
         path: string,

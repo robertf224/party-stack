@@ -16,7 +16,6 @@
         }
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@bobbyfidz/urls": "^0.2.1",
         "@osdk/foundry.ontologies": "^2.77.0",
         "@party-stack/foundry-client": "workspace:*",

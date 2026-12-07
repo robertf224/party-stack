@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { o } from "../ir/generated/builders.js";
 import OntologyIRSchema from "../ir/schema.js";
 import type { FieldDef, NamedTypeDef, OntologyIR } from "../ir/generated/types.js";
@@ -16,7 +15,7 @@ const identified = new Set([
 ]);
 const requireId = (type: NamedTypeDef): NamedTypeDef => {
     if (!identified.has(type.name)) return type;
-    invariant(type.type.kind === "struct", `${type.name} must be a struct.`);
+    if (type.type.kind !== "struct") throw new Error(`${type.name} must be a struct.`);
     return {
         ...type,
         type: o.struct({
@@ -40,7 +39,8 @@ function lift(
         objectTypes: schema.types
             .filter((type) => type.name in objectTypes)
             .map((type) => {
-                invariant(type.type.kind === "struct", "Can only lift struct type into object type.");
+                if (type.type.kind !== "struct")
+                    throw new Error("Can only lift struct type into object type.");
                 const { name, primaryKey, displayName, pluralDisplayName } = objectTypes[type.name]!;
                 return {
                     name: name ?? type.name,
