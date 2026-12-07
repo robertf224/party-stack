@@ -1,0 +1,66 @@
+{
+    "name": "@party-stack/vite-plus-remote-cache",
+    "version": "0.0.0",
+    "description": "A Vite+ remote task cache server in Effect, with Cloudflare storage and an Alchemy resource.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/vite-plus-remote-cache"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./memory": {
+            "types": "./lib/Memory.d.ts",
+            "default": "./lib/Memory.js"
+        },
+        "./cloudflare": {
+            "types": "./lib/cloudflare/index.d.ts",
+            "default": "./lib/cloudflare/index.js"
+        },
+        "./alchemy": {
+            "types": "./lib/alchemy/index.d.ts",
+            "default": "./lib/alchemy/index.js"
+        }
+    },
+    "dependencies": {
+        "@effect/sql-sqlite-do": "~4.1.7"
+    },
+    "devDependencies": {
+        "@alchemy.run/cloudflare": "2.0.0-beta.87",
+        "@cloudflare/workers-types": "^5.20260827.1",
+        "@effect/platform-node": "~4.1.7",
+        "@effect/sql-sqlite-node": "~4.1.7",
+        "@effect/vitest": "~4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "alchemy": "2.0.0-beta.87",
+        "cborg": "^7.0.0",
+        "effect": "~4.1.7",
+        "esbuild": "^0.28.1",
+        "miniflare": "^5.20261129.0-beta",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "@alchemy.run/cloudflare": "^2.0.0-beta.87",
+        "alchemy": "^2.0.0-beta.87",
+        "effect": "^4.1.4"
+    },
+    "peerDependenciesMeta": {
+        "@alchemy.run/cloudflare": {
+            "optional": true
+        },
+        "alchemy": {
+            "optional": true
+        }
+    }
+}
