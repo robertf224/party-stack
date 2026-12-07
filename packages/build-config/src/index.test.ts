@@ -32,6 +32,12 @@ describe.each([
             ])
         );
     });
+
+    it("keeps directory listings out of the check task's cache inputs", () => {
+        expect(defineConfig().run?.tasks?.check).toMatchObject({
+            cache: { input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}"] },
+        });
+    });
 });
 
 describe("library config composition", () => {

@@ -12,15 +12,14 @@
             "default": "./lib/index.js"
         },
         "./tsconfig.json": "./tsconfig/library.json",
-        "./react/tsconfig.json": "./tsconfig/react.json",
         "./app/tsconfig.json": "./tsconfig/app.json",
         "./scripts/tsconfig.json": "./tsconfig/scripts.json",
-        "./effect": {
-            "types": "./lib/effect.d.ts",
-            "default": "./lib/effect.js"
+        "./mixins/effect": {
+            "types": "./lib/mixins/effect.d.ts",
+            "default": "./lib/mixins/effect.js"
         },
-        "./effect/tsconfig.json": "./tsconfig/effect-library.json",
-        "./effect/app/tsconfig.json": "./tsconfig/effect-app.json"
+        "./mixins/effect/tsconfig.json": "./tsconfig/mixins/effect.json",
+        "./mixins/react/tsconfig.json": "./tsconfig/mixins/react.json"
     },
     "scripts": {
         "prepare": "vp pack"

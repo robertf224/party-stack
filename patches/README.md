@@ -82,7 +82,7 @@ The root `prepare` script also runs `effect-tsgo patch --oxlint`, supplied by
 `@effect/tsgo@0.53.4`. This patches the installed native TypeScript and Oxlint
 toolchain to provide Effect diagnostics. It is a vendor-provided development
 tooling patch, not a local pnpm patch file or application runtime change. Effect
-lint presets are configured through `@party-stack/build-config/effect`.
+lint presets are configured through `@party-stack/build-config/mixins/effect`.
 
 ## Fragment runtime compatibility adapter
 

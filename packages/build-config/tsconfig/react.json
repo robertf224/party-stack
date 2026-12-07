@@ -1,8 +1,0 @@
-{
-    "extends": "./library.json",
-    "compilerOptions": {
-        "module": "ESNext",
-        "moduleResolution": "bundler",
-        "jsx": "react-jsx"
-    }
-}
