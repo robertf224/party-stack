@@ -25,6 +25,8 @@ export interface DemandPolicy {
      * flight) this long after its last consumer releases it, so a consumer that returns
      * reuses it. Rows stay cached either way; this only decides how long they stay live.
      * Default 5 seconds for live replicas and 0 for one-shot ones; zero releases at once.
+     * A delivery-fed replica that restarts within this window holds its previous run's demand
+     * again, so it resumes with the same view instead of dropping and re-receiving rows.
      * (Zero's query TTL and TanStack's `gcTime` default to 5 minutes, but they also
      * decide when data is dropped; here a longer value mainly keeps upstream work running.) */
     readonly idleRetentionMs?: number;

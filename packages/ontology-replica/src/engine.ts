@@ -895,11 +895,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             accessedAt: yield* Clock.currentTimeMillis,
         });
     });
-    const roots = Table.make<{ owner: string; objectType: string; kind: "remote" | "reader"; query?: Query }>(
-        {
-            name: name("roots"),
-        }
-    );
+    const roots = Table.make<{
+        owner: string;
+        objectType: string;
+        kind: "remote" | "reader";
+        query?: Query;
+        /**
+         * When this remote demand was last released. Its row stays so a restart soon after can
+         * hold the demand again (`previousDemand`); it no longer selects or protects rows.
+         */
+        releasedAt?: number;
+    }>({
+        name: name("roots"),
+    });
     const actionRows = Table.make<{ action: string; objectType: string; key: Key; identity: string }>({
         name: name("action-rows"),
     });
@@ -958,6 +966,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
     };
     let resetFrom: { readonly plan: DefinitionResetPlan } | undefined;
+    // How long released demand stays live; see `DemandPolicy.idleRetentionMs`.
+    const idleRetentionMs =
+        options.demand?.idleRetentionMs ?? (options.startSync === false ? 0 : DEFAULT_IDLE_RETENTION_MS);
+    // The previous run's remote demand that a delivery-fed replica holds idle after a restart:
+    // demand it still held when it stopped, or released within the idle window.
+    let previousDemand: CompiledSubset[] = [];
     const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir)).pipe(
         Effect.withSpan("Replica.make.contractHash")
     );
@@ -1285,7 +1299,17 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         Effect.gen(function* () {
                             const count = rootCounts.get(key) ?? 0;
                             if (count <= 1) {
-                                yield* tables.delete(roots, JSON.stringify([rootOwner, key]));
+                                // Remote demand is released, not forgotten: within the idle
+                                // window, the next run holds it again.
+                                if (kind === "remote" && subset)
+                                    yield* tables.put(roots, JSON.stringify([rootOwner, key]), {
+                                        owner: rootOwner,
+                                        objectType,
+                                        kind,
+                                        query: subset.query,
+                                        releasedAt: yield* Clock.currentTimeMillis,
+                                    });
+                                else yield* tables.delete(roots, JSON.stringify([rootOwner, key]));
                                 rootCounts.delete(key);
                             } else rootCounts.set(key, count - 1);
                             if (kind === "remote" && subset) {
@@ -1753,6 +1777,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 yield* tx.put(metadata, "head", yield* position(tx));
                 // One designated owner opens this namespace. Query/read leases from
                 // a previous incarnation are volatile; pins and outbox roots are separate.
+                const startedAt = yield* Clock.currentTimeMillis;
+                previousDemand = (yield* tx.query(roots))
+                    .filter(
+                        (row) =>
+                            row.value.kind === "remote" &&
+                            (row.value.releasedAt === undefined ||
+                                startedAt - row.value.releasedAt <= idleRetentionMs)
+                    )
+                    .map((row) => ({
+                        objectType: row.value.objectType,
+                        ...(row.value.query ? { query: row.value.query } : {}),
+                    }));
                 yield* tx.clear(roots);
                 yield* tx.ensureIndex(roots, { name: "objectType", field: field("objectType") });
                 yield* tx.ensureIndex(retention, { name: "accessedAt", field: field("accessedAt") });
@@ -4098,7 +4134,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         subsets.set(subsetKey(requested), requested);
                     };
                     for (const row of yield* tx.query(roots, { where: eq(field("owner"), rootOwner) }))
-                        if (row.value.kind === "remote")
+                        if (row.value.kind === "remote" && row.value.releasedAt === undefined)
                             include({
                                 objectType: row.value.objectType,
                                 query: retentionQuery(row.value.query),
@@ -5209,9 +5245,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         // load and watch. A one-shot replica has nothing running to keep.
         policy: {
             ...options.demand,
-            idleRetentionMs:
-                options.demand?.idleRetentionMs ??
-                (options.startSync === false ? 0 : DEFAULT_IDLE_RETENTION_MS),
+            idleRetentionMs,
         },
         acquire: (key) => acquireDemand(demandCodec.decode(key)),
     });
@@ -6780,6 +6814,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     Effect.gen(function* () {
                         // Client demand is owned here through RPC scopes/session leases.
                         // Acquisition and collection share the metadata transaction.
+                        // Released demand past the idle window can no longer be held again.
+                        for (const root of yield* tx.query(roots))
+                            if (
+                                root.value.releasedAt !== undefined &&
+                                root.value.releasedAt <= now - idleRetentionMs
+                            )
+                                yield* tx.delete(roots, root.key);
                         const cursor = (yield* tx.get(sweep, "position"))?.after;
                         const candidates = yield* tx.query(retention, {
                             where: lte(field("accessedAt"), now - age),
@@ -6797,6 +6838,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             for (const root of yield* tx.query(roots, {
                                 where: eq(field("objectType"), objectType),
                             })) {
+                                // Released demand no longer protects its rows.
+                                if (root.value.releasedAt !== undefined) continue;
                                 queries.push(root.value.query ?? {});
                             }
                             for (const root of yield* tx.query(actionQueries, {
@@ -6922,6 +6965,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             return removed;
         }),
     };
+    // A restarted delivery-fed replica resumes with the view it had. The previous run's demand is
+    // held idle, as a released subset is, so its first delivery does not report rows the app is
+    // about to ask for again as gone, and send them once more. Demand nobody claims back expires
+    // after `idleRetentionMs`, and the view shrinks then. A subset that no longer fits the
+    // definition is skipped.
+    if (deliveryActive)
+        for (const subset of previousDemand)
+            yield* Effect.scoped(service.demand(subset)).pipe(Effect.catch(() => Effect.void));
     if (options.startSync !== false && options.source) {
         yield* options.source.subscribe
             ? connectReplicaDelivery(service, options.source, { authentication })
