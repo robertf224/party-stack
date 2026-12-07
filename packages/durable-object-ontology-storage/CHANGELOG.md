@@ -1,5 +1,22 @@
 # @party-stack/durable-object-ontology-storage
 
+## 0.6.0
+
+### Minor Changes
+
+- 973aee5: Move the Alchemy resource to Alchemy 2.0.0-beta.87, whose Cloudflare provider is `@alchemy.run/cloudflare`; import Cloudflare resources from there. The default encryption key's Secrets Store secret takes the logical id `<name>EncryptionSecret`, because Alchemy now requires unique ids across resource types. The key material keeps its id, so a deployment keeps its key, and the Worker reads the secret through the new binding name.
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/ontology-server@0.16.2
+    - @party-stack/ontology-spec@0.8.1
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+    - @party-stack/sql-ontology-storage@0.4.2
+
 ## 0.5.1
 
 ### Patch Changes

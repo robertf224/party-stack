@@ -1,5 +1,12 @@
 # @party-stack/foundry-object-set-watcher
 
+## 0.6.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+    - @party-stack/foundry-client@0.3.1
+
 ## 0.6.1
 
 ### Patch Changes

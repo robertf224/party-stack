@@ -1,0 +1,12 @@
+# @party-stack/versioning
+
+## 0.2.0
+
+### Minor Changes
+
+- 973aee5: Return Effect's `SemVer` instead of a `Version` class. Format it with `SemVer.format`, not `String(version)`, which now gives `SemVer(…)`. Use `SemVer.isPrerelease` for previews and `SemVer.Order` to sort.
+
+### Patch Changes
+
+- Updated dependencies [973aee5]
+    - @party-stack/effect-git@0.1.1

@@ -1,5 +1,11 @@
 # @party-stack/dependency-patches
 
+## 0.3.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+
 ## 0.3.1
 
 ### Patch Changes

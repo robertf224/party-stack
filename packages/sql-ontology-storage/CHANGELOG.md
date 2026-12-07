@@ -1,5 +1,13 @@
 # @party-stack/sql-ontology-storage
 
+## 0.4.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology-storage@0.5.2
+
 ## 0.4.1
 
 ### Patch Changes

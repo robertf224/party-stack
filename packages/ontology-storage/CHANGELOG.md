@@ -1,5 +1,13 @@
 # @party-stack/ontology-storage
 
+## 0.5.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology-spec@0.8.1
+
 ## 0.5.1
 
 ### Patch Changes

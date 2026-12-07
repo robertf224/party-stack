@@ -1,5 +1,15 @@
 # @party-stack/ontology-react
 
+## 0.4.9
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology@0.28.1
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/db-fragments@0.2.0
+
 ## 0.4.8
 
 ### Patch Changes

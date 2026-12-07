@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/tanstack-start-build-config",
-    "version": "0.2.5",
+    "version": "0.2.6",
     "files": [
         "lib",
         "tsconfig"

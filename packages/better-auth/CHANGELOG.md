@@ -1,5 +1,17 @@
 # @party-stack/better-auth
 
+## 0.5.14
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/connect@0.4.11
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/ontology-spec@0.8.1
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+
 ## 0.5.13
 
 ### Patch Changes

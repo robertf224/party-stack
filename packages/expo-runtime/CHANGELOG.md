@@ -1,5 +1,18 @@
 # @party-stack/expo-runtime
 
+## 1.0.5
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/ontology-server@0.16.2
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+    - @party-stack/sql-ontology-storage@0.4.2
+    - @party-stack/expo-worker@0.1.1
+
 ## 1.0.4
 
 ### Patch Changes

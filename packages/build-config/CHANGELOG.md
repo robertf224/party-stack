@@ -1,5 +1,11 @@
 # @party-stack/build-config
 
+## 0.4.0
+
+### Minor Changes
+
+- ef90f17: Add `defineEffectAppConfig` and `@party-stack/build-config/effect/app/tsconfig.json`: the app preset with Effect's lint rules, Vitest integration and language service, like `defineEffectLibraryConfig` for libraries.
+
 ## 0.3.0
 
 ### Minor Changes

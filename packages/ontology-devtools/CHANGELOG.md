@@ -1,5 +1,17 @@
 # @party-stack/ontology-devtools
 
+## 0.9.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology@0.28.1
+    - @party-stack/runtime@0.7.7
+    - @party-stack/design-system@0.1.0
+    - @party-stack/icons@0.2.1
+    - @party-stack/icons-lucide@0.2.1
+
 ## 0.9.1
 
 ### Patch Changes
