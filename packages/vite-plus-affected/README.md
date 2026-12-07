@@ -5,10 +5,10 @@
 ```bash
 vp exec vp-affected deploy                 # in GitHub Actions: since the pull request's base, or the commit a push replaced
 vp exec vp-affected --since main test:e2e  # anywhere: since a revision you name
-vp exec vp-affected --since main --list    # print the changed packages instead
+vp exec vp-affected --since main --list    # print the affected packages instead
 ```
 
-It runs `vp run --filter ...<package> <tasks>` for each changed package, so its dependents run too, through Vite+'s own package graph.
+It finds the packages a change reaches, adds every package that depends on them from Vite+'s own package graph (`vp run --json`), and runs the task with `vp run` in those that define it. When none does, as when a change only touches libraries and the task is `deploy`, it says so and runs nothing. Arguments after the task go to the task, as with `vp run`.
 
 ## What counts as a change
 
