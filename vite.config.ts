@@ -3,10 +3,11 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
     run: {
         cache: {
-            // Experimental remote task cache shared by CI jobs (https://viteplus.dev/guide/remote-caching).
+            // Remote task cache shared by CI jobs (https://viteplus.dev/guide/remote-caching), declared in
+            // apps/build-cache.
             // Reads are public and default to `read`; only the Publish workflow on main uploads, through
             // GitHub OIDC. Local runs leave it off: Vite+ does not share entries with developer machines yet.
-            remote: process.env.CI ? { url: "https://cache.partystack.dev/projects/party-stack" } : {},
+            remote: process.env.CI ? { url: "https://build-cache.partystack.dev/projects/party-stack" } : {},
         },
         tasks: {
             // Each package test runner also spawns workers; avoid oversubscribing shared CI runners.
@@ -34,7 +35,11 @@ export default defineConfig({
             "check-format": { command: "vp fmt --check . '!{packages,apps,old}/**'" },
             ci: { command: [], dependsOn: ["test", "check-versions", "check-format"] },
             // Runs on pushes to main: deploy only after the whole CI graph passes.
-            deploy: { command: "vp run @party-stack/website#deploy", dependsOn: ["ci"], cache: false },
+            deploy: {
+                command: ["vp run @party-stack/website#deploy", "vp run @party-stack/build-cache#deploy"],
+                dependsOn: ["ci"],
+                cache: false,
+            },
         },
     },
     lint: {
