@@ -1,12 +1,17 @@
 import { o, type OntologyIR } from "@party-stack/ontology";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { eq, field, inArray, like } from "@party-stack/ontology-storage";
-import { SalesforceApiError } from "@party-stack/salesforce-client";
+import {
+    apiError,
+    invalidResponse,
+    make as makeTestClient,
+    transportError,
+} from "@party-stack/salesforce-client/testing";
 import { Effect, Fiber } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceOntologyBackend } from "./makeSalesforceOntologyBackend.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
-import type { SalesforceClient } from "@party-stack/salesforce-client";
+import type { SalesforceClientService } from "@party-stack/salesforce-client";
 
 describe("makeSalesforceOntologyBackend", () => {
     const ir: OntologyIR = {
@@ -173,46 +178,34 @@ describe("makeSalesforceOntologyBackend", () => {
 
     function createAdapter(
         options: {
-            client?: Partial<SalesforceClient>;
+            client?: Partial<SalesforceClientService>;
         } = {}
     ) {
         return makeSalesforceOntologyBackend({
             ir,
 
-            client: {
-                instanceUrl: "https://example.my.salesforce.com",
-                apiVersion: "61.0",
-                tokenProvider: () => "token",
-                fetch: vi.fn() as typeof fetch,
-                request: vi.fn(),
-                describeGlobal: vi.fn(),
-                describeSObject: vi.fn(),
+            client: makeTestClient({
                 query,
                 queryMore,
                 createRecord,
                 updateRecord,
                 deleteRecord,
-                listFlowActions: vi.fn(),
-                describeInvocableActions: vi.fn(),
-                describeFlowAction: vi.fn(),
-                describeFlowActions: vi.fn(),
                 invokeFlowAction,
-                listStandardActions: vi.fn(),
-                describeStandardAction: vi.fn(),
-                describeStandardActions: vi.fn(),
                 invokeStandardAction,
                 ...options.client,
-            },
+            }),
         });
     }
 
     it("invokes Flows by API name and invalidates collections on success", async () => {
-        invokeFlowAction.mockResolvedValue([
-            {
-                isSuccess: true,
-                outputValues: { Flow__InterviewStatus: "Finished" },
-            },
-        ]);
+        invokeFlowAction.mockReturnValue(
+            Effect.succeed([
+                {
+                    isSuccess: true,
+                    outputValues: { Flow__InterviewStatus: "Finished" },
+                },
+            ])
+        );
         const adapter = createAdapter();
 
         await applyNative(
@@ -233,12 +226,14 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("does not trigger collection invalidation during native action execution", async () => {
-        invokeFlowAction.mockResolvedValue([
-            {
-                isSuccess: true,
-                outputValues: { Flow__InterviewStatus: "Finished" },
-            },
-        ]);
+        invokeFlowAction.mockReturnValue(
+            Effect.succeed([
+                {
+                    isSuccess: true,
+                    outputValues: { Flow__InterviewStatus: "Finished" },
+                },
+            ])
+        );
         const adapter = createAdapter();
         await applyNative(
             adapter,
@@ -257,11 +252,8 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("normalizes provider validation failures", async () => {
-        invokeFlowAction.mockRejectedValue(
-            new SalesforceApiError("Required fields are missing", {
-                statusCode: 400,
-                errorCode: "REQUIRED_FIELD_MISSING",
-            })
+        invokeFlowAction.mockReturnValue(
+            Effect.fail(apiError(400, "REQUIRED_FIELD_MISSING", "Required fields are missing"))
         );
         const adapter = createAdapter();
 
@@ -271,21 +263,27 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("routes generated CRUD actions through sObject record APIs", async () => {
-        createRecord.mockResolvedValue({
-            success: true,
-            id: "001000000000001",
-            errors: [],
-        });
-        updateRecord.mockResolvedValue({
-            success: true,
-            id: "001000000000001",
-            errors: [],
-        });
-        deleteRecord.mockResolvedValue({
-            success: true,
-            id: "001000000000001",
-            errors: [],
-        });
+        createRecord.mockReturnValue(
+            Effect.succeed({
+                success: true,
+                id: "001000000000001",
+                errors: [],
+            })
+        );
+        updateRecord.mockReturnValue(
+            Effect.succeed({
+                success: true,
+                id: "001000000000001",
+                errors: [],
+            })
+        );
+        deleteRecord.mockReturnValue(
+            Effect.succeed({
+                success: true,
+                id: "001000000000001",
+                errors: [],
+            })
+        );
         const deleteByKey = vi.fn(() => Promise.resolve());
         const refreshByKey = vi.fn().mockResolvedValue(undefined);
         const adapter = createAdapter();
@@ -325,22 +323,26 @@ describe("makeSalesforceOntologyBackend", () => {
 
     it("invokes standard actions and standard functions", async () => {
         invokeStandardAction
-            .mockResolvedValueOnce([
-                {
-                    isSuccess: true,
-                    outputValues: {
-                        meetingStatus: "Confirmed",
+            .mockReturnValueOnce(
+                Effect.succeed([
+                    {
+                        isSuccess: true,
+                        outputValues: {
+                            meetingStatus: "Confirmed",
+                        },
                     },
-                },
-            ])
-            .mockResolvedValueOnce([
-                {
-                    isSuccess: true,
-                    outputValues: {
-                        timeSlots: "10:00 AM",
+                ])
+            )
+            .mockReturnValueOnce(
+                Effect.succeed([
+                    {
+                        isSuccess: true,
+                        outputValues: {
+                            timeSlots: "10:00 AM",
+                        },
                     },
-                },
-            ]);
+                ])
+            );
         const adapter = createAdapter();
 
         await applyNative(adapter, "confirmSalesMeeting", { meetingRequestId: "request-1" }, { objects: {} });
@@ -367,12 +369,14 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("normalizes unsuccessful Flow results", async () => {
-        invokeFlowAction.mockResolvedValue([
-            {
-                isSuccess: false,
-                errors: [{ message: "Flow failed validation" }],
-            },
-        ]);
+        invokeFlowAction.mockReturnValue(
+            Effect.succeed([
+                {
+                    isSuccess: false,
+                    errors: [{ message: "Flow failed validation" }],
+                },
+            ])
+        );
         const adapter = createAdapter();
 
         await expect(
@@ -415,9 +419,9 @@ describe("makeSalesforceOntologyBackend", () => {
     }
 
     it("synthesizes native CRUD receipts without collection reads, reconciliation, or CDC subscriptions", async () => {
-        createRecord.mockResolvedValue({ success: true, id: "new", errors: [] });
-        updateRecord.mockResolvedValue({ success: true, errors: [] });
-        deleteRecord.mockResolvedValue({ success: true, errors: [] });
+        createRecord.mockReturnValue(Effect.succeed({ success: true, id: "new", errors: [] }));
+        updateRecord.mockReturnValue(Effect.succeed({ success: true, errors: [] }));
+        deleteRecord.mockReturnValue(Effect.succeed({ success: true, errors: [] }));
         const adapter = createAdapter();
         await runNative(adapter, (backend) =>
             Effect.gen(function* () {
@@ -445,10 +449,10 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("invokes native flows and functions directly with codec parameters and results", async () => {
-        invokeFlowAction.mockResolvedValue([{ isSuccess: true }]);
-        invokeStandardAction.mockResolvedValue([
-            { isSuccess: true, outputValues: { timeSlots: "10:00 AM" } },
-        ]);
+        invokeFlowAction.mockReturnValue(Effect.succeed([{ isSuccess: true }]));
+        invokeStandardAction.mockReturnValue(
+            Effect.succeed([{ isSuccess: true, outputValues: { timeSlots: "10:00 AM" } }])
+        );
         await runNative(createAdapter(), (backend) =>
             Effect.gen(function* () {
                 expect(
@@ -477,15 +481,19 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("loads all SOQL pages before local filtering, ordering and windowing", async () => {
-        query.mockResolvedValue({
-            done: false,
-            nextRecordsUrl: "/next",
-            records: [
-                { Id: "one", Name: "other" },
-                { Id: "two", Name: "match Z", attributes: { type: "Account" } },
-            ],
-        });
-        queryMore.mockResolvedValue({ done: true, records: [{ Id: "three", Name: "match A" }] });
+        query.mockReturnValue(
+            Effect.succeed({
+                done: false,
+                nextRecordsUrl: "/next",
+                records: [
+                    { Id: "one", Name: "other" },
+                    { Id: "two", Name: "match Z", attributes: { type: "Account" } },
+                ],
+            })
+        );
+        queryMore.mockReturnValue(
+            Effect.succeed({ done: true, records: [{ Id: "three", Name: "match A" }] })
+        );
         const snapshot = await runNative(createAdapter(), (backend) =>
             backend.loadSubset(
                 objectSubset("Account", {
@@ -507,7 +515,7 @@ describe("makeSalesforceOntologyBackend", () => {
 
     it("pushes primary-key batches into shared SOQL reads and escapes literal values", async () => {
         const key = "one' OR Name != '";
-        query.mockResolvedValue({ done: true, records: [{ Id: key, Name: "Acme" }] });
+        query.mockReturnValue(Effect.succeed({ done: true, records: [{ Id: key, Name: "Acme" }] }));
         const snapshot = await runNative(createAdapter(), (backend) =>
             backend.loadSubset(objectSubset("Account", { where: inArray(field("Id"), [key, key]) }))
         );
@@ -536,7 +544,7 @@ describe("makeSalesforceOntologyBackend", () => {
             { done: false, records: [{ Id: "one", Name: "Acme" }] },
             { done: true, records: [{ Name: "No identity" }] },
         ]) {
-            query.mockResolvedValue(response);
+            query.mockReturnValue(Effect.succeed(response));
             const result = await runNative(createAdapter(), (backend) =>
                 Effect.result(backend.loadSubset(objectSubset("Account")))
             );
@@ -549,17 +557,11 @@ describe("makeSalesforceOntologyBackend", () => {
 
     it("distinguishes rejected writes from unknown transport outcomes without retrying submission", async () => {
         for (const [cause, kind] of [
-            [new SalesforceApiError("Invalid request", { statusCode: 400 }), "InvalidRequest"],
-            [
-                new SalesforceApiError("Constraint failed", {
-                    statusCode: 400,
-                    errorCode: "FIELD_CUSTOM_VALIDATION_EXCEPTION",
-                }),
-                "ValidationFailed",
-            ],
-            [new Error("Lost response"), "Unavailable"],
+            [apiError(400, undefined, "Invalid request"), "InvalidRequest"],
+            [apiError(400, "FIELD_CUSTOM_VALIDATION_EXCEPTION", "Constraint failed"), "ValidationFailed"],
+            [transportError("Lost response"), "Unavailable"],
         ] as const) {
-            createRecord.mockRejectedValue(cause);
+            createRecord.mockReturnValue(Effect.fail(cause));
             const result = await runNative(createAdapter(), (backend) =>
                 Effect.result(
                     backend.applyAction({ id: "once", name: "createAccount", parameters: { Name: "Acme" } })
@@ -591,14 +593,18 @@ describe("makeSalesforceOntologyBackend", () => {
         expect(queryMore).not.toHaveBeenCalled();
     });
 
-    it("cancels bound SOQL requests with their Effect fiber", async () => {
-        let signal: AbortSignal | undefined;
-        const transport = { query: vi.fn(() => new Promise<never>(() => {})) };
-        const withSignal = vi.fn((value: AbortSignal) => {
-            signal = value;
-            return transport as unknown as SalesforceClient;
-        });
-        const adapter = createAdapter({ client: { withSignal } });
+    it("cancels SOQL requests with their Effect fiber", async () => {
+        let cancelled = false;
+        query.mockReturnValue(
+            Effect.never.pipe(
+                Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                        cancelled = true;
+                    })
+                )
+            )
+        );
+        const adapter = createAdapter();
         const fiber = Effect.runFork(
             Effect.scoped(
                 Effect.gen(function* () {
@@ -608,16 +614,16 @@ describe("makeSalesforceOntologyBackend", () => {
             )
         );
         try {
-            await vi.waitFor(() => expect(transport.query).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(query).toHaveBeenCalledOnce());
         } finally {
             await Effect.runPromise(Fiber.interrupt(fiber));
         }
-        expect(signal?.aborted).toBe(true);
+        expect(cancelled).toBe(true);
         expect(queryMore).not.toHaveBeenCalled();
     });
     it("does not retry malformed or missing action results", async () => {
         for (const result of [[], [{ isSuccess: "true" }], [{ isSuccess: true }, { isSuccess: true }]]) {
-            invokeFlowAction.mockResolvedValue(result);
+            invokeFlowAction.mockReturnValue(Effect.succeed(result));
             const outcome = await runNative(createAdapter(), (backend) =>
                 Effect.result(backend.applyAction({ id: "once", name: "Create_Account", parameters: {} }))
             );
@@ -627,7 +633,7 @@ describe("makeSalesforceOntologyBackend", () => {
             });
         }
         expect(invokeFlowAction).toHaveBeenCalledTimes(3);
-        createRecord.mockResolvedValue({ id: "maybe-committed" });
+        createRecord.mockReturnValue(Effect.succeed({ id: "maybe-committed" }));
         const outcome = await runNative(createAdapter(), (backend) =>
             Effect.result(backend.applyAction({ id: "once", name: "createAccount", parameters: {} }))
         );
@@ -638,7 +644,9 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("accepts the provider's documented null error list on successful flows", async () => {
-        invokeFlowAction.mockResolvedValue([{ isSuccess: true, errors: null, outputValues: null }]);
+        invokeFlowAction.mockReturnValue(
+            Effect.succeed([{ isSuccess: true, errors: null, outputValues: null }])
+        );
         expect(
             await runNative(createAdapter(), (backend) =>
                 backend.applyAction({ id: "once", name: "Create_Account", parameters: {} })
@@ -651,9 +659,11 @@ describe("makeSalesforceOntologyBackend", () => {
             ["INSUFFICIENT_ACCESS_OR_READONLY", "Forbidden", false],
             ["REQUEST_LIMIT_EXCEEDED", "RateLimited", true],
         ] as const) {
-            invokeFlowAction.mockResolvedValue([
-                { isSuccess: false, errors: [{ statusCode: code, message: "private provider detail" }] },
-            ]);
+            invokeFlowAction.mockReturnValue(
+                Effect.succeed([
+                    { isSuccess: false, errors: [{ statusCode: code, message: "private provider detail" }] },
+                ])
+            );
             const outcome = await runNative(createAdapter(), (backend) =>
                 Effect.result(backend.applyAction({ id: "once", name: "Create_Account", parameters: {} }))
             );
@@ -675,11 +685,7 @@ describe("makeSalesforceOntologyBackend", () => {
                     { name: "unconfigured", displayName: "Unconfigured", parameters: [], logic: [] },
                 ],
             },
-            client: {
-                instanceUrl: "https://example.my.salesforce.com",
-                invokeFlowAction,
-                createRecord,
-            } as unknown as SalesforceClient,
+            client: makeTestClient({ invokeFlowAction, createRecord }),
         });
         for (const [name, kind] of [
             ["missing", "InvalidRequest"],
@@ -698,8 +704,8 @@ describe("makeSalesforceOntologyBackend", () => {
     });
 
     it("rejects repeated or malformed provider pages", async () => {
-        query.mockResolvedValue({ done: false, nextRecordsUrl: "/same", records: [] });
-        queryMore.mockResolvedValue({ done: false, nextRecordsUrl: "/same", records: [] });
+        query.mockReturnValue(Effect.succeed({ done: false, nextRecordsUrl: "/same", records: [] }));
+        queryMore.mockReturnValue(Effect.succeed({ done: false, nextRecordsUrl: "/same", records: [] }));
         const outcome = await runNative(createAdapter(), (backend) =>
             Effect.result(backend.loadSubset(objectSubset("Account")))
         );
@@ -708,11 +714,9 @@ describe("makeSalesforceOntologyBackend", () => {
             failure: { kind: "InvalidResponse", retryable: false },
         });
         expect(queryMore).toHaveBeenCalledOnce();
-        for (const page of [
-            { done: "true", records: [] },
-            { done: true, records: null },
-        ]) {
-            query.mockResolvedValue(page);
+        // The client checks page shapes; a malformed page reaches the backend as InvalidResponse.
+        for (const page of [invalidResponse()]) {
+            query.mockReturnValue(Effect.fail(page));
             expect(
                 await runNative(createAdapter(), (backend) =>
                     Effect.result(backend.loadSubset(objectSubset("Account")))

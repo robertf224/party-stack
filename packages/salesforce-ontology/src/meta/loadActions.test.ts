@@ -1,5 +1,7 @@
 import { createMetaLiveOntology } from "@party-stack/ontology";
+import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { eq, ilike, queryOnce } from "@tanstack/db";
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
 
@@ -7,20 +9,24 @@ describe("Salesforce ActionType metadata queries", () => {
     it("describes an exact action without listing every action", async () => {
         const listFlowActions = vi.fn();
         const listStandardActions = vi.fn();
-        const describeFlowAction = vi.fn().mockResolvedValue({
-            name: "Create_Lead",
-            label: "Create Lead",
-            inputs: [],
-        });
-        const describeStandardAction = vi.fn().mockRejectedValue(new Error("Not a standard action"));
+        const describeFlowAction = vi.fn().mockReturnValue(
+            Effect.succeed({
+                name: "Create_Lead",
+                label: "Create Lead",
+                inputs: [],
+            })
+        );
+        const describeStandardAction = vi.fn().mockReturnValue(Effect.fail(apiError(404, "NOT_FOUND")));
         const meta = await createMetaLiveOntology({
             backend: makeSalesforceMetadataBackend({
-                client: {
-                    listFlowActions,
-                    listStandardActions,
+                client: makeTestClient({
+                    listFlowActions: Effect.suspend(() => listFlowActions()),
+                    listStandardActions: Effect.suspend(() => listStandardActions()),
+                    // Composite isn't available, so each action is described on its own.
+                    describeInvocableActions: () => Effect.fail(apiError(403, "API_DISABLED_FOR_ORG")),
                     describeFlowAction,
                     describeStandardAction,
-                } as never,
+                }),
             }),
         });
 
@@ -46,48 +52,52 @@ describe("Salesforce ActionType metadata queries", () => {
     });
 
     it("lists names then batch-describes only matching actions", async () => {
-        const listFlowActions = vi.fn().mockResolvedValue([
-            {
-                name: "Create_Lead",
-                label: "Create Lead",
-            },
-            {
-                name: "Unrelated_Flow",
-                label: "Unrelated Flow",
-            },
-        ]);
-        const listStandardActions = vi.fn().mockResolvedValue([
-            {
-                name: "confirmSalesMeeting",
-                label: "Confirm Sales Meeting",
-            },
-        ]);
-        const describeFlowActions = vi.fn().mockResolvedValue([
-            {
-                name: "Create_Lead",
-                label: "Create Lead",
-                inputs: [
-                    {
-                        name: "company",
-                        type: "STRING",
-                        required: true,
-                    },
-                ],
-            },
-        ]);
-        const describeStandardActions = vi.fn().mockResolvedValue([]);
+        const listFlowActions = vi.fn().mockReturnValue(
+            Effect.succeed([
+                {
+                    name: "Create_Lead",
+                    label: "Create Lead",
+                },
+                {
+                    name: "Unrelated_Flow",
+                    label: "Unrelated Flow",
+                },
+            ])
+        );
+        const listStandardActions = vi.fn().mockReturnValue(
+            Effect.succeed([
+                {
+                    name: "confirmSalesMeeting",
+                    label: "Confirm Sales Meeting",
+                },
+            ])
+        );
+        const describeInvocableActions = vi.fn().mockReturnValue(
+            Effect.succeed([
+                {
+                    name: "Create_Lead",
+                    label: "Create Lead",
+                    inputs: [
+                        {
+                            name: "company",
+                            type: "STRING",
+                            required: true,
+                        },
+                    ],
+                },
+            ])
+        );
         const describeFlowAction = vi.fn();
         const describeStandardAction = vi.fn();
         const meta = await createMetaLiveOntology({
             backend: makeSalesforceMetadataBackend({
-                client: {
-                    listFlowActions,
-                    listStandardActions,
-                    describeFlowActions,
-                    describeStandardActions,
+                client: makeTestClient({
+                    listFlowActions: Effect.suspend(() => listFlowActions()),
+                    listStandardActions: Effect.suspend(() => listStandardActions()),
+                    describeInvocableActions,
                     describeFlowAction,
                     describeStandardAction,
-                } as never,
+                }),
             }),
         });
 
@@ -110,11 +120,10 @@ describe("Salesforce ActionType metadata queries", () => {
             ]);
             // TanStack can widen the ordered window to confirm that it is exhausted.
             // Every request must still batch only names matching the predicate.
-            expect(describeFlowActions).toHaveBeenCalledWith(["Create_Lead"]);
-            for (const args of describeFlowActions.mock.calls) {
-                expect(args).toEqual([["Create_Lead"]]);
+            expect(describeInvocableActions).toHaveBeenCalledWith([{ kind: "flow", apiName: "Create_Lead" }]);
+            for (const args of describeInvocableActions.mock.calls) {
+                expect(args).toEqual([[{ kind: "flow", apiName: "Create_Lead" }]]);
             }
-            expect(describeStandardActions).not.toHaveBeenCalled();
             expect(describeFlowAction).not.toHaveBeenCalled();
             expect(describeStandardAction).not.toHaveBeenCalled();
         } finally {
@@ -125,36 +134,38 @@ describe("Salesforce ActionType metadata queries", () => {
     it("loads configured CRUD actions without probing invocable action APIs", async () => {
         const describeFlowAction = vi.fn();
         const describeStandardAction = vi.fn();
-        const describeSObject = vi.fn().mockResolvedValue({
-            name: "Task",
-            label: "Task",
-            labelPlural: "Tasks",
-            createable: true,
-            updateable: true,
-            deletable: true,
-            queryable: true,
-            fields: [
-                {
-                    name: "Subject",
-                    label: "Subject",
-                    type: "string",
-                    nillable: false,
-                    createable: true,
-                    updateable: true,
-                    calculated: false,
-                    autoNumber: false,
-                    defaultedOnCreate: false,
-                    picklistValues: [],
-                },
-            ],
-        });
+        const describeSObject = vi.fn().mockReturnValue(
+            Effect.succeed({
+                name: "Task",
+                label: "Task",
+                labelPlural: "Tasks",
+                createable: true,
+                updateable: true,
+                deletable: true,
+                queryable: true,
+                fields: [
+                    {
+                        name: "Subject",
+                        label: "Subject",
+                        type: "string",
+                        nillable: false,
+                        createable: true,
+                        updateable: true,
+                        calculated: false,
+                        autoNumber: false,
+                        defaultedOnCreate: false,
+                        picklistValues: [],
+                    },
+                ],
+            })
+        );
         const meta = await createMetaLiveOntology({
             backend: makeSalesforceMetadataBackend({
-                client: {
+                client: makeTestClient({
                     describeFlowAction,
                     describeStandardAction,
                     describeSObject,
-                } as never,
+                }),
                 crudActionTypes: [
                     {
                         objectType: "Task",

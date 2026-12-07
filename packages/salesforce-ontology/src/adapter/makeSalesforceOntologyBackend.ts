@@ -1,11 +1,13 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { type SalesforceClient } from "@party-stack/salesforce-client";
 import { Effect, Redacted, Schema } from "effect";
 import { getSalesforceActionMetadata } from "../actionMetadata.js";
+import { toBackendError } from "../salesforceErrors.js";
 import { makeSalesforceBackend } from "./backend.js";
 import { createSalesforceCodec } from "./salesforceCodec.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { SalesforceClientService } from "@party-stack/salesforce-client";
+import type { SalesforceError } from "@party-stack/salesforce-client";
 
 const ProviderIssue = Schema.Struct({
     statusCode: Schema.optional(Schema.String),
@@ -35,13 +37,10 @@ const invalidResponse = (operation: string, cause?: unknown) =>
         actionOutcome: "unknown",
         cause: Redacted.make(cause),
     });
-function response<A>(schema: Schema.Decoder<A>, value: unknown, operation: string): A {
-    try {
-        return Schema.decodeUnknownSync(schema)(value);
-    } catch (cause) {
-        throw invalidResponse(operation, cause);
-    }
-}
+const response = <A>(schema: Schema.Decoder<A>, value: unknown, operation: string) =>
+    Schema.decodeUnknownEffect(schema)(value).pipe(
+        Effect.mapError((cause) => invalidResponse(operation, cause))
+    );
 function providerRejection(operation: string, errors: readonly (typeof ProviderIssue.Type)[]): BackendError {
     const classified = classifyBackendFailure(operation, { errorCode: errors[0]?.statusCode });
     const kind = classified.kind === "Unavailable" ? "ValidationFailed" : classified.kind;
@@ -69,21 +68,21 @@ function providerRejection(operation: string, errors: readonly (typeof ProviderI
         cause: Redacted.make(errors),
     });
 }
-function assertSaveSucceeded(value: unknown) {
-    const result = response(SaveResult, value, "salesforce.applyAction");
-    if (!result.success) throw providerRejection("salesforce.applyAction", result.errors);
+const assertSaveSucceeded = Effect.fnUntraced(function* (value: unknown) {
+    const result = yield* response(SaveResult, value, "salesforce.applyAction");
+    if (!result.success) return yield* providerRejection("salesforce.applyAction", result.errors);
     return result;
-}
-function invocableResult(value: unknown, operation: string) {
-    const results = response(InvocableResults, value, operation);
-    if (results.length !== 1) throw invalidResponse(operation);
+});
+const invocableResult = Effect.fnUntraced(function* (value: unknown, operation: string) {
+    const results = yield* response(InvocableResults, value, operation);
+    if (results.length !== 1) return yield* invalidResponse(operation);
     const result = results[0]!;
-    if (!result.isSuccess) throw providerRejection(operation, result.errors ?? []);
+    if (!result.isSuccess) return yield* providerRejection(operation, result.errors ?? []);
     return result;
-}
+});
 
 export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")(function* (opts: {
-    client: SalesforceClient;
+    client: SalesforceClientService;
     ir: OntologyIR;
     context?: Record<string, unknown>;
 }) {
@@ -112,55 +111,62 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
         return codec.encodeValue(type, value);
     };
 
-    async function submitAction(
+    const client = opts.client;
+    const call = <A>(operation: string, effect: Effect.Effect<A, SalesforceError>) =>
+        Effect.mapError(effect, toBackendError(operation));
+
+    const submitAction = Effect.fn("Salesforce.submitAction")(function* (
         name: string,
-        parameters: Record<string, unknown>,
-        client: SalesforceClient = opts.client
-    ): Promise<Pick<ActionReceipt, "affected" | "affectedComplete">> {
+        parameters: Record<string, unknown>
+    ): Effect.fn.Return<Pick<ActionReceipt, "affected" | "affectedComplete">, BackendError> {
         const actionType = opts.ir.actionTypes.find((candidate) => candidate.name === name);
-        if (!actionType) {
-            throw rejected(
+        if (!actionType)
+            return yield* rejected(
                 "salesforce.applyAction",
                 "InvalidRequest",
                 `Unknown Salesforce action type "${name}".`
             );
-        }
 
-        const requestParameters: Record<string, unknown> = {};
-        try {
-            const parameterTypes = new Map(
-                actionType.parameters.map((parameter) => [parameter.name, parameter.type])
-            );
-            for (const [parameterName, value] of Object.entries(parameters)) {
-                if (value === undefined) continue;
-                const parameterType = parameterTypes.get(parameterName);
-                requestParameters[parameterName] = parameterType
-                    ? encodeInvocableParameter(parameterType, value)
-                    : value;
-            }
-        } catch (cause) {
-            throw new BackendError({
-                operation: "salesforce.applyAction",
-                kind: "InvalidRequest",
-                retryable: false,
-                actionOutcome: "not-committed",
-                message: "Invalid action parameters.",
-                cause: Redacted.make(cause),
-            });
-        }
+        const parameterTypes = new Map(
+            actionType.parameters.map((parameter) => [parameter.name, parameter.type])
+        );
+        const requestParameters = yield* Effect.try({
+            try: () => {
+                const encoded: Record<string, unknown> = {};
+                for (const [parameterName, value] of Object.entries(parameters)) {
+                    if (value === undefined) continue;
+                    const parameterType = parameterTypes.get(parameterName);
+                    encoded[parameterName] = parameterType
+                        ? encodeInvocableParameter(parameterType, value)
+                        : value;
+                }
+                return encoded;
+            },
+            catch: (cause) =>
+                new BackendError({
+                    operation: "salesforce.applyAction",
+                    kind: "InvalidRequest",
+                    retryable: false,
+                    actionOutcome: "not-committed",
+                    message: "Invalid action parameters.",
+                    cause: Redacted.make(cause),
+                }),
+        });
 
         const metadata = getSalesforceActionMetadata(actionType);
-        if (!metadata) {
-            throw rejected(
+        if (!metadata)
+            return yield* rejected(
                 "salesforce.applyAction",
                 "InvalidConfiguration",
                 `Salesforce action type "${name}" is missing Salesforce metadata.`
             );
-        }
         if (metadata.kind === "crud") {
             if (metadata.operation === "create") {
-                const result = assertSaveSucceeded(
-                    await client.createRecord(metadata.objectType, requestParameters)
+                const result = yield* assertSaveSucceeded(
+                    yield* call(
+                        "salesforce.applyAction",
+                        client.createRecord(metadata.objectType, requestParameters)
+                    )
                 );
                 return {
                     affected: [
@@ -170,60 +176,61 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
                 };
             }
             const recordId = requestParameters.recordId;
-            if (typeof recordId !== "string" || recordId.length === 0) {
-                throw rejected(
+            if (typeof recordId !== "string" || recordId.length === 0)
+                return yield* rejected(
                     "salesforce.applyAction",
                     "InvalidRequest",
                     `Salesforce ${metadata.operation} action requires recordId.`
                 );
-            }
             if (metadata.operation === "update") {
                 const fields = Object.fromEntries(
                     Object.entries(requestParameters).filter(
                         ([parameterName]) => parameterName !== "recordId"
                     )
                 );
-                const result = await client.updateRecord(metadata.objectType, recordId, fields);
-                assertSaveSucceeded(result);
+                yield* assertSaveSucceeded(
+                    yield* call(
+                        "salesforce.applyAction",
+                        client.updateRecord(metadata.objectType, recordId, fields)
+                    )
+                );
                 return {
                     affected: [{ objectType: metadata.objectType, keys: [recordId] }],
                     affectedComplete: false,
                 };
             }
-            assertSaveSucceeded(await client.deleteRecord(metadata.objectType, recordId));
+            yield* assertSaveSucceeded(
+                yield* call("salesforce.applyAction", client.deleteRecord(metadata.objectType, recordId))
+            );
             return {
                 affected: [{ objectType: metadata.objectType, keys: [recordId] }],
                 affectedComplete: false,
             };
         }
 
-        const actionApiName = metadata.apiName;
-
-        let results;
-        try {
-            results =
-                metadata.kind === "standard"
-                    ? await client.invokeStandardAction(actionApiName, [requestParameters])
-                    : await client.invokeFlowAction(actionApiName, [requestParameters]);
-        } catch (error) {
-            throw classifyBackendFailure("salesforce.applyAction", error);
-        }
-
-        invocableResult(results, "salesforce.applyAction");
+        const results = yield* call(
+            "salesforce.applyAction",
+            metadata.kind === "standard"
+                ? client.invokeStandardAction(metadata.apiName, [requestParameters])
+                : client.invokeFlowAction(metadata.apiName, [requestParameters])
+        );
+        yield* invocableResult(results, "salesforce.applyAction");
 
         // Flows and standard actions can modify records outside their inputs.
         return { affected: opts.ir.objectTypes.map((type) => ({ objectType: type.name })) };
-    }
+    });
 
-    async function runFunction(
+    const runFunction = Effect.fn("Salesforce.runFunction")(function* (
         name: string,
-        parameters: Record<string, unknown>,
-        client: SalesforceClient = opts.client
-    ): Promise<unknown> {
+        parameters: Record<string, unknown>
+    ): Effect.fn.Return<unknown, BackendError> {
         const fn = opts.ir.functions.find((candidate) => candidate.name === name);
-        if (!fn) {
-            throw rejected("salesforce.function", "InvalidRequest", `Unknown Salesforce function "${name}".`);
-        }
+        if (!fn)
+            return yield* rejected(
+                "salesforce.function",
+                "InvalidRequest",
+                `Unknown Salesforce function "${name}".`
+            );
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         const requestParameters: Record<string, unknown> = {};
         for (const [parameterName, value] of Object.entries(parameters)) {
@@ -233,14 +240,16 @@ export const makeSalesforceOntologyBackend = Effect.fn("Salesforce.makeBackend")
                 ? encodeInvocableParameter(parameterType, value)
                 : value;
         }
-        const results = await client.invokeStandardAction(name, [requestParameters]);
-        const result = invocableResult(results, "salesforce.function");
-        try {
-            return codec.decodeValue(fn.returnType, result.outputValues ?? {});
-        } catch (cause) {
-            throw invalidResponse("salesforce.executeFunction", cause);
-        }
-    }
+        const results = yield* call(
+            "salesforce.executeFunction",
+            client.invokeStandardAction(name, [requestParameters])
+        );
+        const result = yield* invocableResult(results, "salesforce.function");
+        return yield* Effect.try({
+            try: () => codec.decodeValue(fn.returnType, result.outputValues ?? {}),
+            catch: (cause) => invalidResponse("salesforce.executeFunction", cause),
+        });
+    });
 
     return makeSalesforceBackend({
         client: opts.client,

@@ -2377,9 +2377,15 @@ importers:
 
   packages/salesforce-client:
     devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
       typescript:
         specifier: ~7.0.2
         version: 7.0.2

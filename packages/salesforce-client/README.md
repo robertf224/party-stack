@@ -1,26 +1,69 @@
 # salesforce-client
 
-Authenticated Salesforce client for Party Stack adapters, backed by [`@jsforce/jsforce-node`](https://github.com/jsforce/jsforce).
-
-Describe/query return jsforce types (`DescribeSObjectResult`, `QueryResult`, `Field`, …). Flow invocable action helpers use hand-typed REST shapes because jsforce has no first-class Actions API.
+`@party-stack/salesforce-client` is an Effect client for the Salesforce REST API: describes, SOQL,
+record writes, and Flow and standard invocable actions. It sends requests through the
+`HttpClient` in context and decodes every response with Schema.
 
 ```ts
-import { createSalesforceClient } from "@party-stack/salesforce-client";
-import type { DescribeSObjectResult, QueryResult } from "@party-stack/salesforce-client";
+import { NodeHttpClient } from "@effect/platform-node";
+import { SalesforceClient } from "@party-stack/salesforce-client";
+import { Effect, Layer, Redacted } from "effect";
 
-const client = createSalesforceClient({
-    instanceUrl: process.env.SALESFORCE_INSTANCE_URL!,
+const SalesforceLive = SalesforceClient.layer({
+    instanceUrl: "https://example.my.salesforce.com",
     apiVersion: "61.0",
-    tokenProvider: async () => process.env.SALESFORCE_ACCESS_TOKEN!,
-});
+    accessToken: Effect.succeed(Redacted.make(process.env.SALESFORCE_ACCESS_TOKEN!)),
+}).pipe(Layer.provide(NodeHttpClient.layerUndici));
 
-const accounts: QueryResult = await client.query("SELECT Id, Name FROM Account LIMIT 10");
-const accountDescribe: DescribeSObjectResult = await client.describeSObject("Account");
+const openTasks = Effect.gen(function* () {
+    const salesforce = yield* SalesforceClient;
+    const page = yield* salesforce.query("SELECT Id, Subject FROM Task WHERE IsClosed = false");
+    return page.records;
+}).pipe(Effect.provide(SalesforceLive));
 ```
 
-The client does not own OAuth flows. Callers supply a `tokenProvider` and an explicit API version.
+The client doesn't run OAuth flows. Give it an `accessToken` effect, or leave that out when the
+`HttpClient` authenticates requests itself: `@party-stack/salesforce-ontology`'s
+`makeSalesforceConnectionClient` runs it over a connection's egress with `toHttpClient` from
+`@party-stack/connect`.
 
-Optional `fetch` replaces jsforce's default undici transport (useful in tests).
+## Operations
+
+`describeGlobal`, `describeSObject`, `query` and `queryMore`, `createRecord`, `updateRecord`
+and `deleteRecord`, `listFlowActions` and `listStandardActions`, `describeFlowAction` and
+`describeStandardAction`, `describeInvocableActions` (Composite Batch requests of up to 25), and
+`invokeFlowAction` and `invokeStandardAction`. `request` reaches any other REST path, decoding its
+response with a schema you pass.
+
+Describes and records keep the fields their schemas don't name, so `describe.keyPrefix` or a
+record's custom fields are still there. Interrupting an operation cancels its request.
+
+## Errors
+
+Operations fail with one `SalesforceError`, whose `reason` is:
+
+- `ApiError`: Salesforce answered with an error status. It has the `status`, Salesforce's
+  `errorCode` (such as `INVALID_SESSION_ID`) and message, and the response body as `details`.
+- `TransportError`: there was no response. Its `cause` is the `HttpClient`'s failure, such as a
+  connection egress reporting that the connection needs signing in again.
+- `InvalidResponse`: the response didn't have the expected shape.
+- `InvalidConfiguration`: the instance URL or API version is unusable.
+
+```ts
+const describe = salesforce
+    .describeSObject("Account")
+    .pipe(
+        Effect.catchReason("SalesforceError", "ApiError", (error) =>
+            error.status === 404 ? Effect.succeed(undefined) : Effect.fail(error)
+        )
+    );
+```
+
+## Testing
+
+`@party-stack/salesforce-client/testing` has `make`, a client with the members you give it and
+every other operation dying with a message that names it, and `apiError`, `transportError` and
+`invalidResponse` to fail stubs with.
 
 ## Real-org smoke test
 
