@@ -1,5 +1,13 @@
 # @party-stack/foundry-object-set-watcher
 
+## 0.6.3
+
+### Patch Changes
+
+- 38c2ef4: Drop the `@bobbyfidz/panic` dependency. Failed checks throw the same errors as before.
+- Updated dependencies [38c2ef4]
+    - @party-stack/foundry-client@0.3.2
+
 ## 0.6.2
 
 ### Patch Changes

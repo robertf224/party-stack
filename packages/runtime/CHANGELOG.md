@@ -1,5 +1,11 @@
 # @party-stack/runtime
 
+## 0.7.8
+
+### Patch Changes
+
+- @party-stack/ontology-storage@0.5.3
+
 ## 0.7.7
 
 ### Patch Changes
