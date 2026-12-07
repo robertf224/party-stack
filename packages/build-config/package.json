@@ -19,7 +19,8 @@
             "types": "./lib/effect.d.ts",
             "default": "./lib/effect.js"
         },
-        "./effect/tsconfig.json": "./tsconfig/effect-library.json"
+        "./effect/tsconfig.json": "./tsconfig/effect-library.json",
+        "./effect/app/tsconfig.json": "./tsconfig/effect-app.json"
     },
     "scripts": {
         "prepare": "vp pack"

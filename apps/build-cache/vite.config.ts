@@ -1,11 +1,10 @@
-import { defineConfig } from "vite-plus";
+import { defineEffectAppConfig } from "@party-stack/build-config/effect";
 
-export default defineConfig({
+export default defineEffectAppConfig({
     run: {
         tasks: {
-            check: { command: "vp check", dependsOn: [{ task: "build", from: ["dependencies"] }] },
-            // Nothing to test beyond the check; this puts it in the root `vp run -r test`.
-            test: { command: [], dependsOn: ["check"] },
+            // Nothing to build ahead of time: Alchemy bundles the Worker when it deploys.
+            build: { command: [] },
             // Deploys the stack to the Cloudflare account that serves partystack.dev. In CI, Alchemy
             // authenticates with CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN, which the Publish
             // workflow passes. Elsewhere it uses the `party-stack` Alchemy profile, never your
