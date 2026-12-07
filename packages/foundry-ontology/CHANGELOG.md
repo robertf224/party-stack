@@ -1,5 +1,21 @@
 # @party-stack/foundry-ontology
 
+## 0.22.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/connect@0.4.11
+    - @party-stack/foundry-object-set-watcher@0.6.2
+    - @party-stack/ontology@0.28.1
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/ontology-spec@0.8.1
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+    - @party-stack/foundry-client@0.3.1
+    - @party-stack/icons-blueprint@0.2.1
+
 ## 0.22.1
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @party-stack/web-runtime
 
+## 0.6.7
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/indexeddb-ontology-storage@0.2.13
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+
 ## 0.6.6
 
 ### Patch Changes

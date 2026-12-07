@@ -1,5 +1,18 @@
 # @party-stack/ontology-server
 
+## 0.16.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+- Updated dependencies [dcb0f82]
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/ontology-replica@0.9.2
+    - @party-stack/ontology-spec@0.8.1
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+
 ## 0.16.1
 
 ### Patch Changes

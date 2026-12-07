@@ -1,5 +1,16 @@
 # @party-stack/duckdb-ontology
 
+## 0.1.2
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/ontology-backend@0.10.1
+    - @party-stack/ontology-spec@0.8.1
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/ontology-sql@0.1.2
+
 ## 0.1.1
 
 ### Patch Changes

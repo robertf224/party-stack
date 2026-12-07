@@ -1,5 +1,12 @@
 # @party-stack/ontology-spec
 
+## 0.8.1
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+    - @party-stack/icons@0.2.1
+
 ## 0.8.0
 
 ### Minor Changes

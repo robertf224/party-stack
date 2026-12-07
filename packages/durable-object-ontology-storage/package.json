@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/durable-object-ontology-storage",
-    "version": "0.5.1",
+    "version": "0.6.0",
     "files": [
         "lib"
     ],

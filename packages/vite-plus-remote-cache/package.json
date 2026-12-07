@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/vite-plus-remote-cache",
-    "version": "0.0.0",
+    "version": "0.1.0",
     "description": "A Vite+ remote task cache server in Effect, with Cloudflare storage and an Alchemy resource.",
     "license": "MIT",
     "repository": {

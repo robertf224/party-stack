@@ -1,5 +1,16 @@
 # @party-stack/node-runtime
 
+## 0.4.13
+
+### Patch Changes
+
+- 973aee5: Require Effect 4.1.
+- Updated dependencies [973aee5]
+    - @party-stack/effect-node-keyring@0.1.1
+    - @party-stack/ontology-storage@0.5.2
+    - @party-stack/runtime@0.7.7
+    - @party-stack/sql-ontology-storage@0.4.2
+
 ## 0.4.12
 
 ### Patch Changes
