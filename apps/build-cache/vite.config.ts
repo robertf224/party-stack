@@ -11,8 +11,7 @@ export default defineConfig({
             deploy: {
                 command:
                     "CLOUDFLARE_ACCOUNT_ID=4428346efc447c5907bda8bbb7140ca7 alchemy deploy alchemy.run.ts --stage production --yes",
-                // Only after the workspace's whole CI graph passes.
-                dependsOn: ["check", "@party-stack/monorepo#ci"],
+                dependsOn: ["check"],
                 cache: false,
             },
         },

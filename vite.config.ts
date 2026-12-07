@@ -34,11 +34,12 @@ export default defineConfig({
             // Package check tasks already run formatting through vp check.
             "check-format": { command: "vp fmt --check . '!{packages,apps,old}/**'" },
             ci: { command: [], dependsOn: ["test", "check-versions", "check-format"] },
-            // Runs on pushes to main. Each app's deploy waits for the whole CI graph; the two run
-            // concurrently.
+            // Runs on pushes to main. Each app deploys once its own checks and tests pass. The whole
+            // CI graph runs alongside, so the Publish workflow still fills the remote cache and stops
+            // before publishing packages if anything fails.
             deploy: {
                 command: [],
-                dependsOn: ["@party-stack/website#deploy", "@party-stack/build-cache#deploy"],
+                dependsOn: ["ci", "@party-stack/website#deploy", "@party-stack/build-cache#deploy"],
             },
         },
     },
