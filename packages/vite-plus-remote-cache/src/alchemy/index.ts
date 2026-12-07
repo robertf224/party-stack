@@ -5,8 +5,8 @@ import {
     Worker,
     type WorkerDomainConfig,
 } from "@alchemy.run/cloudflare/Workers";
-import { Effect, Layer } from "effect";
-import { Jwks } from "../Access.js";
+import { Effect, Layer, Scope } from "effect";
+import { layer as accessLayer } from "../Access.js";
 import * as Cloudflare from "../cloudflare/index.js";
 import { handleRequest, RemoteCacheConfig, type Project } from "../Server.js";
 import type { Limits } from "../Limits.js";
@@ -94,7 +94,9 @@ export const RemoteTaskCache = (name: string, props: RemoteTaskCacheProps) =>
                     const bucket = yield* ReadWriteBucket(objects);
                     const state = yield* DurableObjectState;
                     return Effect.gen(function* () {
-                        const index = Cloudflare.makeIndexObject(state.raw, yield* bucket.raw);
+                        const index = yield* Cloudflare.makeIndexObject(state.raw, yield* bucket.raw).pipe(
+                            Effect.orDie
+                        );
                         return {
                             lookup: index.lookup,
                             publish: index.publish,
@@ -108,7 +110,8 @@ export const RemoteTaskCache = (name: string, props: RemoteTaskCacheProps) =>
             );
             const bucket = yield* ReadWriteBucket(objects);
             const indexes = yield* Index;
-            const jwks = Jwks.make();
+            // Built once per isolate, so GitHub's key set is cached across requests.
+            const access = yield* Layer.buildWithScope(accessLayer, Scope.makeUnsafe()).pipe(Effect.orDie);
             return {
                 fetch: Effect.gen(function* () {
                     const raw = yield* bucket.raw;
@@ -116,7 +119,7 @@ export const RemoteTaskCache = (name: string, props: RemoteTaskCacheProps) =>
                         Effect.provide(
                             Layer.mergeAll(
                                 Layer.succeed(RemoteCacheConfig, config),
-                                Layer.succeed(Jwks, jwks),
+                                Layer.succeedContext(access),
                                 Cloudflare.layer({
                                     bucket: raw,
                                     index: (project) => indexes.getByName(project),

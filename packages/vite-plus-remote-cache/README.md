@@ -71,13 +71,13 @@ Behavior follows the RFCs of the [reference server](https://github.com/voidzero-
 - `CacheIndex`: each project's entries.
 - `ObjectStore`: blobs and values larger than `limits.inlineValue`.
 
-Index logic lives in `makeSqlIndex`, written once against a synchronous SQLite driver.
+Index logic lives in `makeSqlIndex`, written once with Effect SQL against any SQLite `SqlClient`, with its schema in an Effect SQL migration. OIDC verification uses `effect/jose` with GitHub's key set, and token checks use `effect/crypto`.
 
 - **`/cloudflare`:**
     - Each project's index is a SQLite Durable Object, which serializes its writes. Its alarm collects expired entries and deletes their objects.
     - Objects live in R2. A blob of unknown length streams into a multipart upload, sent one 5 MiB part at a time.
 - **`/alchemy`:** `RemoteTaskCache` declares the Worker, the Durable Object and a private R2 bucket. The bucket's lifecycle rule removes objects two days after the longest retention, a backstop for anything collection missed.
-- **`/memory`:** keeps everything in process, on `node:sqlite`, for tests.
+- **`/memory`:** keeps everything in process, on `@effect/sql-sqlite-node` in memory, for tests.
 
 ## Tests
 

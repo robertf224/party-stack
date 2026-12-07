@@ -2527,9 +2527,9 @@ importers:
 
   packages/vite-plus-remote-cache:
     dependencies:
-      jose:
-        specifier: ^6.2.10
-        version: 6.3.0
+      '@effect/sql-sqlite-do':
+        specifier: ~4.1.7
+        version: 4.1.7(effect@4.1.7)
     devDependencies:
       '@alchemy.run/cloudflare':
         specifier: 2.0.0-beta.87
@@ -2540,6 +2540,9 @@ importers:
       '@effect/platform-node':
         specifier: 4.0.5
         version: 4.0.5(effect@4.1.7)(redis@6.3.1)
+      '@effect/sql-sqlite-node':
+        specifier: ~4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/vitest':
         specifier: ~4.1.7
         version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
@@ -4055,15 +4058,20 @@ packages:
     peerDependencies:
       effect: ^4.0.5
 
-  '@effect/sql-sqlite-do@4.0.5':
-    resolution: {integrity: sha512-TGlU65ZJJMa81I7EoicQXxhRsJDxDPz6A/PNOPzMYRgmCdLs6EsTTXIkKZ+8apb7pl2o0OKVcrT6i6mGlluyLg==}
+  '@effect/sql-sqlite-do@4.1.7':
+    resolution: {integrity: sha512-V3UVSFU9Fkvb2eU4EnD0mAm5E9DwH7miuMxgBvHm2C5w23nSSw+GuBo7oQdJrzSBwX45l+O1L+MJlVgUW2jxgA==}
     peerDependencies:
-      effect: ^4.0.5
+      effect: ^4.1.7
 
   '@effect/sql-sqlite-node@4.0.5':
     resolution: {integrity: sha512-SHza5qNwiI4dRtUk45wvUfvZq7vB950DW2wD6npzt2aH/tesFfPlZJSDBIvwhazoK+gvDknBOONfKyFZsIF+tg==}
     peerDependencies:
       effect: ^4.0.5
+
+  '@effect/sql-sqlite-node@4.1.7':
+    resolution: {integrity: sha512-xefsa1OXteTe4zJBFt0ze0B0lE7kHq6OYtyqqgACv8CzwEhuGw/0HDLrms3FbEr2ZDJn8t+HGtUQAjO5dvfcpA==}
+    peerDependencies:
+      effect: ^4.1.7
 
   '@effect/sql-sqlite-react-native@4.0.5':
     resolution: {integrity: sha512-E4s3of3ZUQyaeoNyeByDz7JkRFxTjnHoVm03HOIaIoJFDonDFqcMM6FAsJiDGfL+Mx2ssEWjy5C7RTH7VGhx+w==}
@@ -16203,13 +16211,21 @@ snapshots:
       '@electric-sql/pglite': 0.5.10
       effect: 4.0.5
 
-  '@effect/sql-sqlite-do@4.0.5(effect@4.0.5)':
+  '@effect/sql-sqlite-do@4.1.7(effect@4.0.5)':
     dependencies:
       effect: 4.0.5
+
+  '@effect/sql-sqlite-do@4.1.7(effect@4.1.7)':
+    dependencies:
+      effect: 4.1.7
 
   '@effect/sql-sqlite-node@4.0.5(effect@4.0.5)':
     dependencies:
       effect: 4.0.5
+
+  '@effect/sql-sqlite-node@4.1.7(effect@4.1.7)':
+    dependencies:
+      effect: 4.1.7
 
   '@effect/sql-sqlite-react-native@4.0.5(@op-engineering/op-sqlite@17.1.2(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(effect@4.0.5)':
     dependencies:
@@ -21086,7 +21102,7 @@ snapshots:
       '@distilled.cloud/turso': 1.0.0-rc.15(effect@4.0.5)
       '@distilled.cloud/zerossl': 1.0.0-rc.15(effect@4.0.5)
       '@effect/sql-d1': 4.0.5(effect@4.0.5)
-      '@effect/sql-sqlite-do': 4.0.5(effect@4.0.5)
+      '@effect/sql-sqlite-do': 4.1.7(effect@4.0.5)
       '@libsql/client': 0.17.4
       '@neon/functions': 0.11.0(hono@4.11.4)
       '@octokit/rest': 22.0.1

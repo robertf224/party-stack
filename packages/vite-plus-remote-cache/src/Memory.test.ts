@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { encode } from "cborg";
 import { describeConformance } from "./testing/conformance.js";
 import { endpoint, makeServer, memoryTarget } from "./testing/harness.js";
+import type { Schema } from "effect";
 
 describeConformance("in-memory server", memoryTarget);
 
@@ -51,7 +52,7 @@ it("public projects take stores only from public repositories", async () => {
 it("stores accept only trusted events on the configured refs", async () => {
     const server = await makeServer();
     const url = endpoint("private");
-    const status = async (claims: Record<string, unknown>, audience = url) =>
+    const status = async (claims: Record<string, Schema.Json>, audience = url) =>
         (
             await server.fetch(
                 new Request(await storeRequest(url, `Bearer ${await server.issuer.sign(audience, claims)}`), {

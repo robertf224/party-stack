@@ -4,12 +4,7 @@ import { makeDurableCacheIndex, type IndexObjectMethods } from "./IndexObject.js
 import { makeR2ObjectStore } from "./R2ObjectStore.js";
 import type { R2Bucket } from "@cloudflare/workers-types";
 
-export {
-    COLLECT_INTERVAL_MS,
-    durableObjectDriver,
-    makeDurableCacheIndex,
-    makeIndexObject,
-} from "./IndexObject.js";
+export { COLLECT_INTERVAL_MS, makeDurableCacheIndex, makeIndexObject } from "./IndexObject.js";
 export type { IndexObjectMethods, IndexObjectState, WireLookup, WirePublication } from "./IndexObject.js";
 export { makeR2ObjectStore, PART_SIZE } from "./R2ObjectStore.js";
 

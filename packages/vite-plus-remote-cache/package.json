@@ -31,12 +31,13 @@
         }
     },
     "dependencies": {
-        "jose": "^6.2.10"
+        "@effect/sql-sqlite-do": "~4.1.7"
     },
     "devDependencies": {
         "@alchemy.run/cloudflare": "2.0.0-beta.87",
         "@cloudflare/workers-types": "^5.20260827.1",
         "@effect/platform-node": "~4.1.7",
+        "@effect/sql-sqlite-node": "~4.1.7",
         "@effect/vitest": "~4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@types/node": "^24.10.1",

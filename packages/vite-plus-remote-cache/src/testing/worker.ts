@@ -1,9 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted, Scope } from "effect";
 import { HttpEffect } from "effect/http";
-import { Jwks, Reads, Writes } from "../Access.js";
+import { layer as accessLayer, Reads, Writes } from "../Access.js";
 import * as Cloudflare from "../cloudflare/index.js";
 import { handleRequest, RemoteCacheConfig } from "../Server.js";
+import { REPOSITORY } from "./issuer.js";
 import { WORKER_LIMITS } from "./workerLimits.js";
 import type { DurableObjectNamespace, DurableObjectState, R2Bucket } from "@cloudflare/workers-types";
 
@@ -17,25 +18,29 @@ interface Env {
     readonly INDEX: DurableObjectNamespace<IndexObject>;
 }
 
-const REPOSITORY = { repositoryId: "1001", repositoryOwnerId: "2002" };
+type IndexObjectImpl = Effect.Success<ReturnType<typeof Cloudflare.makeIndexObject>>;
 
 export class IndexObject extends DurableObject<Env> {
-    readonly #index: ReturnType<typeof Cloudflare.makeIndexObject>;
+    readonly #index: Promise<IndexObjectImpl>;
     constructor(state: DurableObjectState, env: Env) {
         super(state as never, env);
-        this.#index = Cloudflare.makeIndexObject(state, env.OBJECTS);
+        // The SQL client lives as long as the object.
+        this.#index = Effect.runPromise(
+            Cloudflare.makeIndexObject(state, env.OBJECTS).pipe(Scope.provide(Scope.makeUnsafe()))
+        );
+        void state.blockConcurrencyWhile(() => this.#index);
     }
-    lookup(...args: Parameters<Cloudflare.IndexObjectMethods["lookup"]>) {
-        return Effect.runPromise(this.#index.lookup(...args));
+    async lookup(...args: Parameters<Cloudflare.IndexObjectMethods["lookup"]>) {
+        return Effect.runPromise((await this.#index).lookup(...args));
     }
-    publish(...args: Parameters<Cloudflare.IndexObjectMethods["publish"]>) {
-        return Effect.runPromise(this.#index.publish(...args));
+    async publish(...args: Parameters<Cloudflare.IndexObjectMethods["publish"]>) {
+        return Effect.runPromise((await this.#index).publish(...args));
     }
-    override alarm() {
-        return Effect.runPromise(this.#index.alarm);
+    override async alarm() {
+        return Effect.runPromise((await this.#index).alarm);
     }
-    collectNow() {
-        return Effect.runPromise(this.#index.alarm);
+    async collectNow() {
+        return Effect.runPromise((await this.#index).alarm);
     }
 }
 
@@ -64,7 +69,7 @@ export default {
                         },
                     ],
                 }),
-                Jwks.layer,
+                accessLayer,
                 Cloudflare.layer({
                     bucket: env.OBJECTS,
                     index: (project) => {

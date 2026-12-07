@@ -1,5 +1,7 @@
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
-import { createRemoteJWKSet, errors as joseErrors, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { Effect, Layer, Redacted, Schema } from "effect";
+import { Digest, Mac, SecureRandom, Signature } from "effect/crypto";
+import { FetchHttpClient } from "effect/http";
+import { Jwks, Jwt } from "effect/jose";
 import { Forbidden, Unauthenticated, Unavailable } from "./Errors.js";
 
 /** Who may read a project's entries and blobs. */
@@ -47,43 +49,25 @@ export const Writes = {
     }),
 };
 
-/** Fetches signing keys for a JWKS URL. Tests replace it with local keys. */
-export class Jwks extends Context.Service<Jwks, { readonly get: (url: string) => JWTVerifyGetKey }>()(
-    "@party-stack/vite-plus-remote-cache/Access/Jwks"
-) {
-    /** Remote key sets, cached for ten minutes, with a cooldown between refreshes. */
-    static readonly make = (): Jwks["Service"] => {
-        const sets = new Map<string, JWTVerifyGetKey>();
-        return Jwks.of({
-            get: (url) => {
-                let set = sets.get(url);
-                if (!set) {
-                    set = createRemoteJWKSet(new URL(url), {
-                        timeoutDuration: 5_000,
-                        cooldownDuration: 30_000,
-                        cacheMaxAge: 10 * 60_000,
-                    });
-                    sets.set(url, set);
-                }
-                return set;
-            },
-        });
-    };
+export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
+export const GITHUB_JWKS = `${GITHUB_ISSUER}/.well-known/jwks`;
 
-    static readonly layer = Layer.sync(Jwks, Jwks.make);
-}
+/** The services verification uses besides the key set: WebCrypto digests and signatures. */
+export const cryptoLayer = Layer.mergeAll(
+    Signature.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+    Digest.layerWebCrypto
+);
 
-const digest = (value: string) =>
-    Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).pipe(
-        Effect.map((buffer) => new Uint8Array(buffer))
-    );
+/**
+ * Everything verification needs: GitHub's signing keys, cached and refreshed as they rotate,
+ * and WebCrypto. Build it once per process, so the key set is shared between requests.
+ */
+export const layer = Layer.mergeAll(
+    Jwks.layerRemote({ url: GITHUB_JWKS }).pipe(Layer.provide(FetchHttpClient.layer)),
+    cryptoLayer
+);
 
-/** Compares in time independent of where the values differ. */
-const constantTimeEqual = (a: Uint8Array, b: Uint8Array): boolean => {
-    let difference = a.length ^ b.length;
-    for (let i = 0; i < a.length; i++) difference |= a[i]! ^ (b[i] ?? 0);
-    return difference === 0;
-};
+const encoder = new TextEncoder();
 
 /** Checks a request's read credentials against `access`. */
 export const authorizeRead = Effect.fnUntraced(function* (
@@ -91,31 +75,27 @@ export const authorizeRead = Effect.fnUntraced(function* (
     headers: Readonly<Record<string, string | undefined>>
 ) {
     if (access.kind === "public") return;
-    const presented = yield* digest(headers[TOKEN_HEADER] ?? "");
+    const digest = yield* Digest.Digest;
+    // Compare fixed-length digests, so timing reveals neither the length nor the content.
+    const presented = yield* digest.digest(Digest.sha256, encoder.encode(headers[TOKEN_HEADER] ?? ""));
     let matched = false;
     // Check every token, so timing doesn't reveal which one matched.
-    for (const token of access.tokens)
-        matched = constantTimeEqual(presented, yield* digest(Redacted.value(token))) || matched;
+    for (const token of access.tokens) {
+        const expected = yield* digest.digest(Digest.sha256, encoder.encode(Redacted.value(token)));
+        matched = Mac.timingSafeEqual(presented, expected) || matched;
+    }
     if (!matched) return yield* new Unauthenticated({ message: "A valid cache token is required." });
 });
-
-export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
-export const GITHUB_JWKS = `${GITHUB_ISSUER}/.well-known/jwks`;
 
 const GitHubClaims = Schema.Struct({
     repository_id: Schema.String,
     repository_owner_id: Schema.String,
     repository_visibility: Schema.String,
     ref: Schema.String,
-    ref_type: Schema.optional(Schema.String),
     event_name: Schema.String,
     base_ref: Schema.optional(Schema.String),
-    run_id: Schema.optional(Schema.String),
-    sha: Schema.optional(Schema.String),
 });
 export type GitHubClaims = typeof GitHubClaims.Type;
-
-const KEY_LOADING_FAILURES = new Set(["ERR_JOSE_GENERIC", "ERR_JWKS_TIMEOUT", "ERR_JWKS_INVALID"]);
 
 /** Events whose workflows run the code of the ref they're on. */
 const TRUSTED_EVENTS = new Set(["push", "workflow_dispatch", "schedule"]);
@@ -135,24 +115,21 @@ export const authorizeWrite = Effect.fnUntraced(function* (
     const token = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i.exec(authorization ?? "")?.[1];
     if (!token || token.length > 16 * 1024)
         return yield* new Unauthenticated({ message: "A GitHub Actions OIDC token is required." });
-    const jwks = yield* Jwks;
-    const { payload } = yield* Effect.tryPromise({
-        try: () =>
-            jwtVerify(token, jwks.get(GITHUB_JWKS), {
-                issuer: GITHUB_ISSUER,
-                audience,
-                algorithms: ["RS256"],
-                clockTolerance: 30,
-                requiredClaims: ["exp", "iat"],
-            }),
+    const { claims } = yield* Jwt.verifyWithKeySet(GitHubClaims, token, {
+        issuer: GITHUB_ISSUER,
+        audience,
+        algorithms: ["RS256"],
+        clockTolerance: "30 seconds",
+        requiredClaims: ["exp", "iat"],
+    }).pipe(
         // Failing to load keys is an outage, not a bad token.
-        catch: (error) =>
-            error instanceof joseErrors.JOSEError && !KEY_LOADING_FAILURES.has(error.code)
-                ? new Unauthenticated({ message: "The OIDC token is invalid or expired." })
-                : new Unavailable({ message: "Could not load GitHub's signing keys.", cause: error }),
-    });
-    const claims = yield* Schema.decodeUnknownEffect(GitHubClaims)(payload).pipe(
-        Effect.mapError(() => forbidden("The OIDC token lacks repository claims."))
+        Effect.mapError((error) =>
+            error._tag === "JoseError" && error.reason._tag === "KeySetUnavailable"
+                ? new Unavailable({ message: "Could not load GitHub's signing keys.", cause: error })
+                : new Unauthenticated({
+                      message: "The OIDC token is invalid, expired or lacks repository claims.",
+                  })
+        )
     );
     if (claims.repository_id !== write.repositoryId || claims.repository_owner_id !== write.repositoryOwnerId)
         return yield* forbidden("This repository may not store to this project.");

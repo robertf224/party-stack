@@ -1,58 +1,55 @@
-import { DatabaseSync } from "node:sqlite";
-import { Effect, Layer, Option, Stream } from "effect";
+import { SqliteClient } from "@effect/sql-sqlite-node";
+import { Effect, Layer, Option, Scope, Semaphore, Stream } from "effect";
+import { Reactivity } from "effect/reactivity";
+import { SqlClient } from "effect/sql";
 import { concat } from "./Cbor.js";
-import { makeSqlIndex, type SqlDriver, type SqlIndex, type SqlValue } from "./SqlIndex.js";
+import { Unavailable } from "./Errors.js";
+import { makeSqlIndex, type SqlIndex } from "./SqlIndex.js";
 import { CacheIndex, ObjectStore } from "./Storage.js";
 
 /*
- * In-process storage for tests and local experiments, on Node's built-in SQLite. Everything
- * is lost when the process exits.
+ * In-process storage for tests and local experiments: objects in a map, each project's
+ * index in its own in-memory `node:sqlite` database. Everything lives until the process
+ * exits. Index operations are serialized, as a Durable Object serializes them.
  */
-
-const toBytes = (value: unknown) => (value instanceof Uint8Array ? new Uint8Array(value) : value);
-
-/** A `node:sqlite` connection as an index driver. */
-export const nodeSqliteDriver = (database: DatabaseSync): SqlDriver => ({
-    query: <Row extends Record<string, SqlValue>>(sql: string, ...bindings: ReadonlyArray<SqlValue>) => {
-        const statement = database.prepare(sql);
-        const rows = statement.all(...(bindings as Array<SqlValue>)) as Array<Record<string, unknown>>;
-        return rows.map((row) =>
-            Object.fromEntries(Object.entries(row).map(([key, value]) => [key, toBytes(value)]))
-        ) as Row[];
-    },
-    transaction: <A>(body: () => A): A => {
-        if (database.isTransaction) return body();
-        database.exec("BEGIN IMMEDIATE");
-        try {
-            const result = body();
-            database.exec("COMMIT");
-            return result;
-        } catch (error) {
-            database.exec("ROLLBACK");
-            throw error;
-        }
-    },
-});
 
 export interface MemoryStorage {
     readonly objects: Map<string, Uint8Array>;
-    readonly indexes: Map<string, SqlIndex>;
-    readonly index: (project: string) => SqlIndex;
+    /** Runs `use` with `project`'s index, creating it on first use. */
+    readonly withIndex: <A, E>(
+        project: string,
+        use: (index: SqlIndex) => Effect.Effect<A, E>
+    ) => Effect.Effect<A, E | Unavailable>;
 }
+
+/** A project's in-memory index, on its own `node:sqlite` database. */
+export const makeMemoryIndex = makeSqlIndex.pipe(
+    Effect.provideServiceEffect(SqlClient.SqlClient, SqliteClient.make({ filename: ":memory:" })),
+    Effect.provide(Reactivity.layer)
+);
 
 export const makeMemoryStorage = (): MemoryStorage => {
     const objects = new Map<string, Uint8Array>();
     const indexes = new Map<string, SqlIndex>();
-    const index = (project: string) => {
-        let found = indexes.get(project);
-        if (!found) {
-            found = makeSqlIndex(nodeSqliteDriver(new DatabaseSync(":memory:")));
-            indexes.set(project, found);
-        }
-        return found;
+    const scope = Scope.makeUnsafe();
+    const lock = Semaphore.makeUnsafe(1);
+    const index = (project: string) =>
+        Effect.suspend(() => {
+            const found = indexes.get(project);
+            if (found) return Effect.succeed(found);
+            return makeMemoryIndex.pipe(
+                Scope.provide(scope),
+                Effect.tap((created) => Effect.sync(() => indexes.set(project, created))),
+                Effect.mapError((cause) => new Unavailable({ message: "Could not open the index.", cause }))
+            );
+        });
+    return {
+        objects,
+        withIndex: (project, use) => lock.withPermits(1)(Effect.flatMap(index(project), use)),
     };
-    return { objects, indexes, index };
 };
+
+const unavailable = (cause: unknown) => new Unavailable({ message: "The project index failed.", cause });
 
 /** Provides {@link ObjectStore} and {@link CacheIndex} over `storage`. */
 export const layer = (storage: MemoryStorage = makeMemoryStorage()) =>
@@ -92,18 +89,18 @@ export const layer = (storage: MemoryStorage = makeMemoryStorage()) =>
             CacheIndex.of({
                 lookup: (project, key, secondaryKey, settings) =>
                     Effect.clockWith((clock) =>
-                        Effect.sync(() =>
-                            storage
-                                .index(project)
+                        storage.withIndex(project, (index) =>
+                            index
                                 .lookup(key, secondaryKey, clock.currentTimeMillisUnsafe(), settings)
+                                .pipe(Effect.mapError(unavailable))
                         )
                     ),
                 publish: (project, publication, settings) =>
                     Effect.clockWith((clock) =>
-                        Effect.sync(() =>
-                            storage
-                                .index(project)
+                        storage.withIndex(project, (index) =>
+                            index
                                 .publish(publication, clock.currentTimeMillisUnsafe(), settings)
+                                .pipe(Effect.mapError(unavailable))
                         )
                     ),
             })

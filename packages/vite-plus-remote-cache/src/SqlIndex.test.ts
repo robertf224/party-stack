@@ -1,8 +1,7 @@
-import { DatabaseSync } from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
-import { nodeSqliteDriver } from "./Memory.js";
-import { makeSqlIndex, type IndexSettings, type Lookup } from "./SqlIndex.js";
+import { makeMemoryIndex } from "./Memory.js";
+import type { IndexSettings, Lookup } from "./SqlIndex.js";
 
 /*
  * Model-based check of the index: random stores, clock moves and collections against a
@@ -97,15 +96,15 @@ const describe = (lookup: Lookup | undefined): string => {
 };
 
 const run = (scenario: typeof Scenario.Type) =>
-    Effect.sync(() => {
-        const index = makeSqlIndex(nodeSqliteDriver(new DatabaseSync(":memory:")));
+    Effect.gen(function* () {
+        const index = yield* makeMemoryIndex;
         const oracle = makeOracle();
         let now = 1_000_000;
         let next = 0;
         for (const [step, operation] of scenario.entries()) {
             if (operation.kind === "store") {
                 const id = `g${next++}`;
-                index.publish(
+                yield* index.publish(
                     {
                         id,
                         key: Uint8Array.of(operation.key),
@@ -122,20 +121,25 @@ const run = (scenario: typeof Scenario.Type) =>
                 oracle.store(id, operation.key, operation.secondaryKey, operation.bytes, now);
             } else if (operation.kind === "advance") now += operation.hours * HOUR;
             else {
-                index.collect(now, settings, 1_000);
+                yield* index.collect(now, settings, 1_000);
                 oracle.collect(now);
             }
             for (const key of KEYS)
-                for (const secondaryKey of KEYS)
+                for (const secondaryKey of KEYS) {
+                    const lookup = yield* index.lookup(
+                        Uint8Array.of(key),
+                        Uint8Array.of(secondaryKey),
+                        now,
+                        settings
+                    );
                     assert.strictEqual(
-                        describe(
-                            index.lookup(Uint8Array.of(key), Uint8Array.of(secondaryKey), now, settings)
-                        ),
+                        describe(lookup),
                         oracle.lookup(key, secondaryKey, now),
                         `step ${step} (${operation.kind}), key ${key}, secondary key ${secondaryKey}`
                     );
+                }
         }
-    });
+    }).pipe(Effect.scoped);
 
 it.effect.prop(
     "the index answers every lookup as the protocol's rules do",
@@ -148,8 +152,8 @@ it.effect.prop(
 );
 
 it.effect("collection deletes retired objects only after the grace period", () =>
-    Effect.sync(() => {
-        const index = makeSqlIndex(nodeSqliteDriver(new DatabaseSync(":memory:")));
+    Effect.gen(function* () {
+        const index = yield* makeMemoryIndex;
         const publish = (id: string, now: number) =>
             index.publish(
                 {
@@ -164,13 +168,17 @@ it.effect("collection deletes retired objects only after the grace period", () =
                 now,
                 { ...settings, entriesPerKey: 1 }
             );
-        publish("a", 0);
-        publish("b", 1);
-        assert.deepStrictEqual(index.collect(1 + settings.retiredGraceMs - 1, settings, 10).objects, []);
-        assert.deepStrictEqual(index.collect(1 + settings.retiredGraceMs, settings, 10).objects, [
+        yield* publish("a", 0);
+        yield* publish("b", 1);
+        assert.deepStrictEqual(
+            (yield* index.collect(1 + settings.retiredGraceMs - 1, settings, 10)).objects,
+            []
+        );
+        assert.deepStrictEqual((yield* index.collect(1 + settings.retiredGraceMs, settings, 10)).objects, [
             "values/a",
             "blobs/a",
         ]);
-        assert.deepStrictEqual(index.totals(), { liveBytes: 1, liveEntries: 1 });
-    })
+        assert.deepStrictEqual(yield* index.totals, { liveBytes: 1, liveEntries: 1 });
+        assert.isTrue(yield* index.hasGenerations);
+    }).pipe(Effect.scoped)
 );

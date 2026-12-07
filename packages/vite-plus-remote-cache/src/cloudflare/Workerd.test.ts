@@ -2,10 +2,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it } from "@effect/vitest";
 import { encode } from "cborg";
 import { build } from "esbuild";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { GITHUB_ISSUER, GITHUB_JWKS } from "../Access.js";
+import { GITHUB_JWKS } from "../Access.js";
 import { describeConformance } from "../testing/conformance.js";
+import { makeIssuer } from "../testing/issuer.js";
 import { WORKER_LIMITS } from "../testing/workerLimits.js";
 
 /* The conformance suite against the Cloudflare storage, in workerd with local R2 and SQLite Durable Objects. */
@@ -15,24 +15,9 @@ let miniflare: Miniflare;
 let sign: (audience: string) => Promise<string>;
 
 beforeAll(async () => {
-    const { privateKey, publicKey } = await generateKeyPair("RS256");
-    const jwks = JSON.stringify({ keys: [{ ...(await exportJWK(publicKey)), kid: "test", alg: "RS256" }] });
-    sign = (audience) => {
-        const now = Math.floor(Date.now() / 1000);
-        return new SignJWT({
-            repository_id: "1001",
-            repository_owner_id: "2002",
-            repository_visibility: "private",
-            ref: "refs/heads/main",
-            event_name: "push",
-        })
-            .setProtectedHeader({ alg: "RS256", kid: "test" })
-            .setIssuer(GITHUB_ISSUER)
-            .setAudience(audience)
-            .setIssuedAt(now)
-            .setExpirationTime(now + 300)
-            .sign(privateKey);
-    };
+    const issuer = await makeIssuer();
+    const jwks = JSON.stringify(issuer.keySet);
+    sign = (audience) => issuer.sign(audience);
     const bundle = await build({
         entryPoints: [fileURLToPath(new URL("../testing/worker.ts", import.meta.url))],
         bundle: true,

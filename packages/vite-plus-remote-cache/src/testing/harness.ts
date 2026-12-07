@@ -1,49 +1,13 @@
 import { Layer, Redacted } from "effect";
 import { HttpEffect } from "effect/http";
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { GITHUB_ISSUER, GITHUB_JWKS, Jwks, Reads, TOKEN_HEADER, Writes, type ReadAccess } from "../Access.js";
+import { Reads, TOKEN_HEADER, Writes, type ReadAccess } from "../Access.js";
 import * as Memory from "../Memory.js";
 import { handleRequest, RemoteCacheConfig, type Project } from "../Server.js";
+import { makeIssuer, REPOSITORY } from "./issuer.js";
 import type { ConformanceTarget } from "./conformance.js";
 
 export const ORIGIN = "https://cache.test";
 export const READ_TOKEN = "read-token";
-export const REPOSITORY = { repositoryId: "1001", repositoryOwnerId: "2002" };
-
-/** Signs GitHub Actions OIDC tokens that a test {@link Jwks} layer trusts. */
-export const makeIssuer = async () => {
-    const { privateKey, publicKey } = await generateKeyPair("RS256");
-    const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "RS256" };
-    const keys = createLocalJWKSet({ keys: [jwk] });
-    const layer = Layer.succeed(
-        Jwks,
-        Jwks.of({
-            get: (url) => {
-                if (url !== GITHUB_JWKS) throw new Error(`Unexpected JWKS URL: ${url}`);
-                return keys;
-            },
-        })
-    );
-    const sign = (audience: string, claims: Record<string, unknown> = {}) => {
-        const now = Math.floor(Date.now() / 1000);
-        return new SignJWT({
-            repository_id: REPOSITORY.repositoryId,
-            repository_owner_id: REPOSITORY.repositoryOwnerId,
-            repository_visibility: "private",
-            ref: "refs/heads/main",
-            ref_type: "branch",
-            event_name: "push",
-            ...claims,
-        })
-            .setProtectedHeader({ alg: "RS256", kid: "test" })
-            .setIssuer(GITHUB_ISSUER)
-            .setAudience(audience)
-            .setIssuedAt(now)
-            .setExpirationTime(typeof claims.exp === "number" ? claims.exp : now + 300)
-            .sign(privateKey);
-    };
-    return { layer, sign };
-};
 
 export const project = (name: string, read: ReadAccess, overrides: Partial<Project> = {}): Project => ({
     name,
