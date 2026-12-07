@@ -34,10 +34,10 @@ export default defineConfig({
             // Package check tasks already run formatting through vp check.
             "check-format": { command: "vp fmt --check . '!{packages,apps,old}/**'" },
             ci: { command: [], dependsOn: ["test", "check-versions", "check-format"] },
-            // Runs on pushes to main. Each app's deploy waits for ci, then the two run concurrently.
-            // They can't instead wait for their own builds: ci runs tests through a nested
-            // `vp run -r test`, whose builds this run can't share, and two builds of one Vite project
-            // at once fail.
+            // Each app deploys after its own checks and tests, concurrently. The Publish workflow runs
+            // ci as an earlier step, so these deploy only after everything passes and reuse its
+            // builds. ci tests through a nested `vp run -r test`, so running it in the same
+            // `vp run` would build apps twice at once.
             deploy: {
                 command: [],
                 dependsOn: ["@party-stack/website#deploy", "@party-stack/build-cache#deploy"],

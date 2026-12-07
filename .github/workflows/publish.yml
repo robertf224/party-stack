@@ -32,7 +32,13 @@ jobs:
             - name: Install test browser
               working-directory: packages/ontology-react
               run: vp exec playwright install --with-deps chromium
-            - name: Check, build, test, and deploy the website and build cache
+            - name: Check, build, and test
+              run: vp run ci
+              env:
+                  # Main is trusted: upload task results for later CI runs to replay.
+                  VP_REMOTE_CACHE: read-write
+            # Reuses the builds and tests above.
+            - name: Deploy the website and build cache
               run: vp run deploy
               env:
                   # Main is trusted: upload task results for later CI runs to replay.
