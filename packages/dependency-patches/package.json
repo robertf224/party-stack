@@ -15,11 +15,11 @@
         "access": "public"
     },
     "devDependencies": {
-        "@effect/platform-node": "^4.0.5",
-        "@effect/vitest": "^4.0.5",
+        "@effect/platform-node": "^4.1.7",
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@types/node": "^24.10.1",
-        "effect": "^4.0.5",
+        "effect": "^4.1.7",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"

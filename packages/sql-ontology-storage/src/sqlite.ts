@@ -72,6 +72,7 @@ export const makeClient = Effect.fnUntraced(function* (database: SQLiteDatabase)
     const acquirer = Effect.acquireRelease(gate.take(1), () => gate.release(1)).pipe(Effect.as(connection));
     const client = yield* SqlClient.make({
         acquirer,
+        driver: "sqlite",
         compiler: Statement.makeCompilerSqlite(),
         beginTransaction: "BEGIN IMMEDIATE",
         releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,

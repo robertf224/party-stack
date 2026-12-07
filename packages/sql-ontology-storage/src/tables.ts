@@ -12,7 +12,7 @@ import {
     type StoredRow,
 } from "@party-stack/ontology-storage/driver";
 import { Tables, OntologyStorageError, UniqueConstraint } from "@party-stack/ontology-storage/tables";
-import { Effect, Layer, Option, Stream } from "effect";
+import { Array as Arr, Effect, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
 import {
@@ -519,17 +519,20 @@ export const make = Effect.fnUntraced(function* (
                                           Effect.gen(function* () {
                                               // Four parameters a row.
                                               const size = Math.floor(BATCH_PARAMETERS / 4);
-                                              for (let offset = 0; offset < batch.length; offset += size)
+                                              for (let offset = 0; offset < batch.length; offset += size) {
+                                                  const chunk = batch
+                                                      .slice(offset, offset + size)
+                                                      .map((row) => ({
+                                                          table_name: row.table,
+                                                          row_key: row.key,
+                                                          data: row.data,
+                                                          projection: projection(row),
+                                                      }));
+                                                  if (!Arr.isArrayNonEmpty(chunk)) continue;
                                                   yield* run(
-                                                      sql`INSERT INTO ${sql(rows)} ${sql.insert(
-                                                          batch.slice(offset, offset + size).map((row) => ({
-                                                              table_name: row.table,
-                                                              row_key: row.key,
-                                                              data: row.data,
-                                                              projection: projection(row),
-                                                          }))
-                                                      )} ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
+                                                      sql`INSERT INTO ${sql(rows)} ${sql.insert(chunk)} ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
                                                   );
+                                              }
                                           })
                                       ),
                                   owners: (table: string, index: string, values: readonly string[]) =>
