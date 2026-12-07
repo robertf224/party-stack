@@ -5,6 +5,9 @@ type RunConfig = NonNullable<ViteUserConfig["run"]>;
 type TaskDefinition = NonNullable<RunConfig["tasks"]>[string];
 type TaskOptions = Exclude<TaskDefinition, string | string[]>;
 
+/** Tests live beside the code they test, in src/ or in scripts/. */
+const testInclude = ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.{ts,tsx}"];
+
 /** Override individual task options without repeating their command or prerequisites. */
 export type LibraryConfig = Omit<ViteUserConfig, "run"> & {
     run?: Omit<RunConfig, "tasks"> & {
@@ -51,7 +54,7 @@ export function defineLibraryConfig(config: LibraryConfig = {}): ViteUserConfig 
             fixedExtension: false,
             deps: { neverBundle: true },
         },
-        test: { include: ["src/**/*.test.{ts,tsx}"], passWithNoTests: true },
+        test: { include: testInclude, passWithNoTests: true },
     });
     return composeConfig(base, config);
 }
@@ -94,7 +97,7 @@ export function defineAppConfig(config: AppConfig = {}): ViteUserConfig {
             },
             // Preserve Vite 7 browser support after the Vite 8 default target change.
             build: { target: ["chrome107", "edge107", "firefox104", "safari16"] },
-            test: { include: ["src/**/*.test.{ts,tsx}"], passWithNoTests: true },
+            test: { include: testInclude, passWithNoTests: true },
         }),
         config
     );
