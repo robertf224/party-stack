@@ -7,7 +7,12 @@ export default defineAppConfig({
     server: { port: 4000 },
     run: {
         tasks: {
-            deploy: { command: "cf deploy --prebuilt --mode production", dependsOn: ["test"], cache: false },
+            // After the root ci task, which builds and tests every package (see the root deploy).
+            deploy: {
+                command: "cf deploy --prebuilt --mode production",
+                dependsOn: ["@party-stack/monorepo#ci"],
+                cache: false,
+            },
         },
     },
     test: { passWithNoTests: true },
