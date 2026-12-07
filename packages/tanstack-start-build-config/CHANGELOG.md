@@ -1,5 +1,13 @@
 # @party-stack/tanstack-start-build-config
 
+## 0.2.9
+
+### Patch Changes
+
+- Updated dependencies [2a9f8d7]
+    - @party-stack/build-config@0.6.1
+    - @party-stack/vite-plugin-worktree-dev@0.2.0
+
 ## 0.2.8
 
 ### Patch Changes
