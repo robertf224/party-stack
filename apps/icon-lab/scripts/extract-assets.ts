@@ -18,7 +18,7 @@ import { ExpoSymbolNames, MaterialSymbolArchiveNames } from "@party-stack/icons-
 import { LucideIconNames } from "@party-stack/icons-lucide";
 import { SalesforceLightningIconNames } from "@party-stack/icons-salesforce-lightning";
 import { strToU8, unzipSync, zipSync, type Zippable } from "fflate";
-import type { CatalogFile, CatalogIcon, IconProvider } from "../src/shared/types";
+import type { CatalogFile, CatalogIcon, IconProvider } from "../src/shared/types.ts";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

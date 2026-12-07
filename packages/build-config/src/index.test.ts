@@ -33,10 +33,11 @@ describe.each([
         );
     });
 
-    it("finds tests under src, and under scripts for apps", () => {
-        const include = defineConfig().test?.include ?? [];
-        expect(include).toContain("src/**/*.test.{ts,tsx}");
-        expect(include.includes("scripts/**/*.test.{ts,tsx}")).toBe(defineConfig === defineAppConfig);
+    it("finds tests beside the code in src and scripts", () => {
+        expect(defineConfig().test?.include).toEqual([
+            "src/**/*.test.{ts,tsx}",
+            "scripts/**/*.test.{ts,tsx}",
+        ]);
     });
 
     it("keeps directory listings out of the check task's cache inputs", () => {
