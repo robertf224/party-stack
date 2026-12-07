@@ -1,2 +1,0 @@
-# Binaries napi-rs copies here while packaging. lib/ and dist/ are ignored repository-wide.
-*.node

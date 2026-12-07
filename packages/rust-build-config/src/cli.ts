@@ -149,8 +149,8 @@ const publish = Command.make(
     },
     Effect.fnUntraced(function* ({ dryRun }) {
         const pkg = yield* readPackage(process.cwd());
-        yield* napiConfig(pkg);
-        // The same rule as plan: Changesets publishes an unpublished version once none are pending.
+        const config = yield* napiConfig(pkg);
+        // The same rule as github-matrix: Changesets publishes an unpublished version once none are pending.
         if (!dryRun && (yield* pendingChangesets) > 0) {
             return yield* Console.log(`Changesets are pending, so ${pkg.name} is not being released`);
         }
@@ -160,9 +160,21 @@ const publish = Command.make(
         const token = process.env.NPM_TOKEN;
         if (!token && !dryRun) return yield* new ReleaseError({ message: "NPM_TOKEN is not set" });
 
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        // One directory per target, such as dist/npm/darwin-arm64, with its package.json.
         yield* napi(["create-npm-dirs", "--npm-dir", "dist/npm"]);
-        // Fails unless every target in package.json has a binary in dist/.
-        yield* napi(["artifacts", "--output-dir", "dist", "--npm-dir", "dist/npm"]);
+        // Copy each binary into its platform package. napi-rs's own `artifacts` command does this
+        // too, but also writes every binary into the package directory.
+        const platforms = yield* fs.readDirectory("dist/npm");
+        for (const platform of platforms) {
+            const binary = `${config.binaryName}.${platform}.node`;
+            const source = path.resolve("dist", binary);
+            if (!(yield* fs.exists(source))) {
+                return yield* new ReleaseError({ message: `dist/ has no binary for ${platform}: ${binary}` });
+            }
+            yield* fs.copyFile(source, path.resolve("dist/npm", platform, binary));
+        }
         // Points optionalDependencies at the platform packages, for Changesets to publish.
         yield* napi([
             "pre-publish",
@@ -175,11 +187,9 @@ const publish = Command.make(
             "pnpm",
         ]);
 
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
         const userconfig = path.join(yield* fs.makeTempDirectoryScoped(), ".npmrc");
         yield* fs.writeFileString(userconfig, token ? `//registry.npmjs.org/:_authToken=${token}\n` : "");
-        for (const platform of yield* fs.readDirectory("dist/npm")) {
+        for (const platform of platforms) {
             const directory = path.resolve("dist/npm", platform);
             const platformPackage = yield* readPackage(directory);
             if (yield* isPublished(platformPackage.name, platformPackage.version)) {
