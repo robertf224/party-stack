@@ -1,13 +1,16 @@
+import { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
+import { Secret } from "@alchemy.run/cloudflare/SecretsStore";
+import { isDurableObjectExport } from "@alchemy.run/cloudflare/Workers/DurableObject";
+import {
+    DurableObjectState,
+    fromDurableObjectState,
+} from "@alchemy.run/cloudflare/Workers/DurableObjectState";
+import { Worker, WorkerEnvironment } from "@alchemy.run/cloudflare/Workers/Worker";
+import { makeWorkerRuntimeContext } from "@alchemy.run/cloudflare/Workers/WorkerRuntimeContext";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
-import { Bucket } from "alchemy/Cloudflare/R2/Bucket";
-import { Secret } from "alchemy/Cloudflare/SecretsStore";
-import { isDurableObjectExport } from "alchemy/Cloudflare/Workers/DurableObject";
-import { DurableObjectState, fromDurableObjectState } from "alchemy/Cloudflare/Workers/DurableObjectState";
-import { Worker, WorkerEnvironment } from "alchemy/Cloudflare/Workers/Worker";
-import { makeWorkerRuntimeContext } from "alchemy/Cloudflare/Workers/WorkerRuntimeContext";
 import * as Output from "alchemy/Output";
 import { Stack } from "alchemy/Stack";
 import { Redacted } from "effect";
@@ -95,7 +98,7 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OntologyDurab
                     return "cd".repeat(32);
                 },
             },
-            ResourceNotesEncryptionKey: {
+            ResourceNotesEncryptionSecret: {
                 get: async () => {
                     secretReads++;
                     return "ab".repeat(32);
@@ -145,21 +148,23 @@ export const runOntologyResource: (
     const definition = yield* declare(
         bucket,
         disabled ? false : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 }
-    );
+    ).pipe(Effect.orDie);
     const schemaBefore = state.storage.sql
         .exec("SELECT name FROM sqlite_master WHERE name = 'party_tables_rows'")
         .toArray();
     const earlier = Date.now() + 30_000;
     if (!disabled) yield* Effect.promise(() => state.storage.setAlarm(earlier));
+    // Construction failures are test failures; Alchemy 2.0.0-beta.87 types them as unknown.
     const construct = definition.exported.constructor.pipe(
         Effect.provideService(DurableObjectState, fromDurableObjectState(state)),
-        Effect.provideContext(definition.exported.services)
+        Effect.provideContext(definition.exported.services),
+        Effect.orDie
     );
     const inner = yield* construct;
     const shape = yield* withTestRuntime(
         inner.pipe(Effect.provideService(DurableObjectState, fromDurableObjectState(state))),
         bucket
-    );
+    ).pipe(Effect.orDie);
     const firstAlarm = yield* Effect.promise(() => state.storage.getAlarm());
     const fetch = HttpEffect.toWebHandler(
         withTestRuntime(
@@ -207,7 +212,7 @@ export const runOntologyResource: (
         name: "createAsset",
         parameters: { id: "asset", attachment: retained.attachment },
     });
-    if (shape.alarm) yield* withTestRuntime(shape.alarm(), bucket);
+    if (shape.alarm) yield* withTestRuntime(shape.alarm(), bucket).pipe(Effect.orDie);
     const afterAlarm = yield* Effect.promise(() => state.storage.getAlarm());
     const readOrphan = yield* Effect.result(client.operations.attachments.blob(orphan.attachment));
     const blob = yield* client.operations.attachments.blob(retained.attachment);

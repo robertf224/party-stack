@@ -1,0 +1,21 @@
+{
+    "name": "@party-stack/build-cache",
+    "private": true,
+    "description": "party-stack's Vite+ remote task cache, declared with Alchemy.",
+    "type": "module",
+    "dependencies": {
+        "@alchemy.run/cloudflare": "^2.0.0-beta.87",
+        "@party-stack/vite-plus-remote-cache": "workspace:*",
+        "alchemy": "^2.0.0-beta.87",
+        "effect": "^4.1.7"
+    },
+    "devDependencies": {
+        "@cloudflare/workers-types": "^5.20260827.1",
+        "@effect/platform-node": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    }
+}

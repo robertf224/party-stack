@@ -7,7 +7,7 @@ export default defineAppConfig({
     server: { port: 4000 },
     run: {
         tasks: {
-            deploy: { command: "cf deploy --prebuilt --mode production", dependsOn: ["build"], cache: false },
+            deploy: { command: "cf deploy --prebuilt --mode production", dependsOn: ["test"], cache: false },
         },
     },
     test: { passWithNoTests: true },

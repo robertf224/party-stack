@@ -1,5 +1,5 @@
+import { providers, state } from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
-import { providers, state } from "alchemy/Cloudflare";
 import { Effect } from "effect";
 import Worker from "./worker.js";
 

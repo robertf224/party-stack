@@ -69,8 +69,8 @@
     },
     "dependencies": {
         "@bobbyfidz/panic": "^0.1.0",
-        "@effect/platform-browser": "^4.0.5",
-        "@effect/platform-node": "^4.0.5",
+        "@effect/platform-browser": "^4.1.7",
+        "@effect/platform-node": "^4.1.7",
         "@next/env": "^16.1.6",
         "@party-stack/connect": "workspace:*",
         "@party-stack/node-runtime": "workspace:*",
@@ -82,7 +82,7 @@
         "@party-stack/runtime": "workspace:*",
         "@party-stack/sql-ontology-storage": "workspace:*",
         "change-case": "^5.4.4",
-        "effect": "^4.0.5",
+        "effect": "^4.1.7",
         "jiti": "^2.6.1",
         "temporal-polyfill": "^0.3.0",
         "zod": "^4.4.3"

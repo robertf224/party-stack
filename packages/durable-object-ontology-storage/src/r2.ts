@@ -8,7 +8,7 @@ import {
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import { Effect, Exit, Layer, Stream } from "effect";
 import { hashKeyPart, r2Prefix, r2InstallationPrefix } from "./r2Keys.js";
-import type { ReadWriteBucketClient } from "alchemy/Cloudflare/R2/ReadWriteBucket";
+import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 
 export interface R2BytesOptions {
     readonly bucket: ReadWriteBucketClient;

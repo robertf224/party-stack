@@ -31,19 +31,19 @@
         }
     },
     "dependencies": {
-        "@effect/sql-sqlite-do": "~4.1.7"
+        "@effect/sql-sqlite-do": "^4.1.7"
     },
     "devDependencies": {
-        "@alchemy.run/cloudflare": "2.0.0-beta.87",
+        "@alchemy.run/cloudflare": "^2.0.0-beta.87",
         "@cloudflare/workers-types": "^5.20260827.1",
-        "@effect/platform-node": "~4.1.7",
-        "@effect/sql-sqlite-node": "~4.1.7",
-        "@effect/vitest": "~4.1.7",
+        "@effect/platform-node": "^4.1.7",
+        "@effect/sql-sqlite-node": "^4.1.7",
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@types/node": "^24.10.1",
-        "alchemy": "2.0.0-beta.87",
+        "alchemy": "^2.0.0-beta.87",
         "cborg": "^7.0.0",
-        "effect": "~4.1.7",
+        "effect": "^4.1.7",
         "esbuild": "^0.28.1",
         "miniflare": "^5.20261129.0-beta",
         "typescript": "~7.0.2",
@@ -53,7 +53,7 @@
     "peerDependencies": {
         "@alchemy.run/cloudflare": "^2.0.0-beta.87",
         "alchemy": "^2.0.0-beta.87",
-        "effect": "^4.1.4"
+        "effect": "^4.1.7"
     },
     "peerDependenciesMeta": {
         "@alchemy.run/cloudflare": {

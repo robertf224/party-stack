@@ -20,9 +20,21 @@ onlyBuiltDependencies:
 # Apply toolchain versions to transitive dependencies as well.
 # https://viteplus.dev/guide/migrate-rules#vite-and-overrides
 overrides:
-    # Keep CLI platform services aligned with Effect until the planned 4.1 upgrade.
-    "@effect/platform-node": "4.0.5"
-    "@effect/platform-node-shared": "4.0.5"
+    # Keep the Effect family on one reviewed release, for direct and transitive dependencies.
+    "effect": "4.1.7"
+    "@effect/platform-browser": "4.1.7"
+    "@effect/platform-node": "4.1.7"
+    "@effect/platform-node-shared": "4.1.7"
+    "@effect/sql-pg": "4.1.7"
+    "@effect/sql-pglite": "4.1.7"
+    "@effect/sql-sqlite-do": "4.1.7"
+    "@effect/sql-sqlite-node": "4.1.7"
+    "@effect/sql-sqlite-react-native": "4.1.7"
+    "@effect/sql-sqlite-wasm": "4.1.7"
+    "@effect/vitest": "4.1.7"
+    # Alchemy 2.0.0-beta.88 needs Effect 4.2; stay on the last beta for Effect 4.1.
+    "alchemy": "2.0.0-beta.87"
+    "@alchemy.run/cloudflare": "2.0.0-beta.87"
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
     "vitest@*": "5.1.2"
     # One Vite identity for Vite+, Vitest and Cloudflare's plugin.

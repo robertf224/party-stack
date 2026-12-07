@@ -5,12 +5,6 @@
             "label": "Check dependency declarations and the default catalog, not peer ranges or release versions",
             "dependencyTypes": ["!prod", "!dev", "!pnpmCatalog"],
             "isIgnored": true
-        },
-        {
-            "label": "The remote cache's Alchemy resource needs Effect 4.1 and Alchemy's split Cloudflare provider until the workspace moves to them",
-            "packages": ["@party-stack/vite-plus-remote-cache"],
-            "dependencies": ["effect", "@effect/*", "alchemy", "@alchemy.run/*"],
-            "isIgnored": true
         }
     ],
     "semverGroups": [

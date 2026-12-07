@@ -372,7 +372,9 @@ it.effect("automatic bounded collection belongs to the replica scope and preserv
             // Startup delivery shares the table gate with GC. Its first atomic
             // install must finish before virtual sweep deadlines are advanced.
             yield* Deferred.await(deliveryInstalled);
-            yield* TestClock.adjust(100);
+            // One sweep interval at a time: TestClock waits only for work on Effect's
+            // scheduler, so a sweep's next sleep may not exist yet after one long step.
+            for (let sweep = 0; sweep < 10; sweep++) yield* TestClock.adjust(10);
             expect((yield* replica.loadSubset("Row")).map((row) => row.key)).toEqual(["row0"]);
             yield* Scope.close(owner, Exit.void);
             const closedAt = transactions;

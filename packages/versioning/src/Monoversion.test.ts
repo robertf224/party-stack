@@ -1,15 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Git, type GitError, LocalGit } from "@party-stack/effect-git";
 import * as TestRepository from "@party-stack/effect-git/testing";
-import { Array as Arr, Effect, Exit } from "effect";
-import { Monoversion, type Version, VersionOrder } from "./index.js";
+import { Array as Arr, Effect, Exit, SemVer } from "effect";
+import { Monoversion } from "./index.js";
 
 const versionAt = (
     repo: TestRepository.TestRepository,
     options: Partial<Monoversion.Options> = {}
 ): Effect.Effect<string, GitError | Monoversion.VersioningError> =>
     Monoversion.make({ major: 1, mainline: "main", ...options }).pipe(
-        Effect.map(String),
+        Effect.map(SemVer.format),
         Effect.provide(LocalGit.layer({ directory: repo.directory }))
     );
 
@@ -66,7 +66,7 @@ describe("Monoversion", () => {
             yield* repo.commit({ message: "c1", date: "2026-12-06T11:00:00Z" });
             const c2 = yield* repo.commit({ message: "c2", date: "2026-12-06T12:00:00Z" });
             const branch = yield* versionOf(repo, { revision: c2 });
-            assert.strictEqual(String(branch), `1.20261206.2-rc.2.g${c2.slice(0, 8)}`);
+            assert.strictEqual(SemVer.format(branch), `1.20261206.2-rc.2.g${c2.slice(0, 8)}`);
 
             // A pull request's merge commit, as CI checks it out: main plus the branch.
             yield* repo.run(["switch", "--quiet", "--detach", b]);
@@ -75,7 +75,7 @@ describe("Monoversion", () => {
             });
             const merge = yield* repo.run(["rev-parse", "HEAD"]);
             const preview = yield* versionOf(repo);
-            assert.strictEqual(String(preview), `1.20261206.2-rc.3.g${merge.slice(0, 8)}`);
+            assert.strictEqual(SemVer.format(preview), `1.20261206.2-rc.3.g${merge.slice(0, 8)}`);
 
             // Main moves on before the branch merges.
             yield* repo.run(["switch", "--quiet", "main"]);
@@ -87,7 +87,7 @@ describe("Monoversion", () => {
             const next = yield* versionOf(repo, { revision: d });
             const base = yield* versionOf(repo, { revision: b });
             const ordered = [base, branch, preview, next];
-            assert.deepStrictEqual(Arr.sort([...ordered].reverse(), VersionOrder), ordered);
+            assert.deepStrictEqual(Arr.sort([...ordered].reverse(), SemVer.Order), ordered);
         })
     );
 
@@ -132,8 +132,8 @@ describe("Monoversion", () => {
             const version = yield* Monoversion.make({ major: 1 }).pipe(
                 Effect.provide(LocalGit.layer({ directory: repo.directory }))
             );
-            assert.isTrue(version.isPrerelease);
-            assert.strictEqual(String(version).split("-")[0], "1.20261206.1");
+            assert.isTrue(SemVer.isPrerelease(version));
+            assert.strictEqual(SemVer.format(version).split("-")[0], "1.20261206.1");
         })
     );
 
@@ -172,7 +172,7 @@ describe("Monoversion", () => {
         Effect.gen(function* () {
             const repo = yield* TestRepository.make;
             yield* repo.commit({ message: "a", date: "2026-12-06T09:00:00Z" });
-            const program: Effect.Effect<Version, GitError | Monoversion.VersioningError, Git> =
+            const program: Effect.Effect<SemVer.SemVer, GitError | Monoversion.VersioningError, Git> =
                 Monoversion.make({
                     major: 1,
                     mainline: "main",
@@ -180,7 +180,7 @@ describe("Monoversion", () => {
             const version = yield* program.pipe(
                 Effect.provide(LocalGit.layer({ directory: repo.directory }))
             );
-            assert.strictEqual(String(version), "1.20261206.0");
+            assert.strictEqual(SemVer.format(version), "1.20261206.0");
         })
     );
 });

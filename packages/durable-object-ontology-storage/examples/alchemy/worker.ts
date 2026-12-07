@@ -1,4 +1,4 @@
-import { Worker } from "alchemy/Cloudflare/Workers/Worker";
+import { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
 import { Effect } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { Ontology } from "./ontology.js";

@@ -41,10 +41,10 @@
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/runtime": "workspace:*",
-        "effect": "^4.0.5"
+        "effect": "^4.1.7"
     },
     "devDependencies": {
-        "@effect/platform-browser": "^4.0.5",
+        "@effect/platform-browser": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/connect": "workspace:*",
         "@types/node": "^24.10.1",
