@@ -7,7 +7,7 @@ import { Unavailable } from "../Errors.js";
 import { makeSqlIndex, type IndexSettings, type Lookup, type Publication } from "../SqlIndex.js";
 import { CacheIndex, projectObject } from "../Storage.js";
 import { makeR2ObjectStore } from "./R2ObjectStore.js";
-import type { R2Bucket } from "@cloudflare/workers-types";
+import type { DurableObjectStorage, R2Bucket } from "@cloudflare/workers-types";
 
 /*
  * Each project's index lives in its own SQLite Durable Object, named by the project, so a
@@ -104,9 +104,9 @@ const now = Effect.clockWith((clock) => Effect.succeed(clock.currentTimeMillisUn
  * SQL client lives as long as `Scope`.
  */
 export const makeIndexObject = Effect.fnUntraced(function* (state: IndexObjectState, bucket: R2Bucket) {
-    const sql = yield* SqliteClient.make({
-        storage: state.storage as unknown as SqliteClient.SqliteClientConfig["storage"],
-    }).pipe(Effect.provide(Reactivity.layer));
+    const sql = yield* SqliteClient.make({ storage: state.storage as unknown as DurableObjectStorage }).pipe(
+        Effect.provide(Reactivity.layer)
+    );
     const index = yield* makeSqlIndex.pipe(Effect.provideService(SqlClient.SqlClient, sql));
     yield* sql`CREATE TABLE IF NOT EXISTS project (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)`;
     const objects = makeR2ObjectStore(bucket);

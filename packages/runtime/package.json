@@ -21,7 +21,7 @@
     },
     "dependencies": {
         "@party-stack/ontology-storage": "workspace:*",
-        "effect": "^4.1.7"
+        "effect": "^4.0.5"
     },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",

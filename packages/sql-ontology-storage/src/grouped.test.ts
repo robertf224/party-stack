@@ -6,16 +6,10 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Table, field } from "@party-stack/ontology-storage/tables";
-import { Effect, Schema, Arbitrary, Layer } from "effect";
+import { Effect, Schema, Arbitrary } from "effect";
 import { expect, test } from "vitest";
 import { make } from "./tables.js";
 import type { QueryReader } from "@party-stack/ontology-backend/query";
-import type { SqlClient } from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
-
-/** An in-memory database of `dialect`. */
-const dialectLayer = (dialect: string): Layer.Layer<SqlClient, SqlError> =>
-    dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer();
 
 const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
 const ir: OntologyIR = {
@@ -290,7 +284,13 @@ test.each(["sqlite", "pg"] as const)(
                 failure: { reason: { kind: "Closed" } },
             });
         });
-        await Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(dialectLayer(dialect))));
+        await Effect.runPromise(
+            Effect.scoped(program).pipe(
+                Effect.provide(
+                    dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer()
+                )
+            )
+        );
     },
     60000
 );

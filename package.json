@@ -11,7 +11,7 @@
         "@effect/tsgo": "^0.76.0",
         "@party-stack/rust-build-config": "workspace:*",
         "@types/node": "^24.10.1",
-        "effect": "^4.1.7",
+        "effect": "^4.0.5",
         "postcss-import": "^17.0.0",
         "syncpack": "^15.3.3",
         "typescript": "~7.0.2",

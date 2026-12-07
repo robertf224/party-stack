@@ -45,7 +45,7 @@
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/runtime": "workspace:*",
         "change-case": "^5.4.4",
-        "effect": "^4.1.7",
+        "effect": "^4.0.5",
         "temporal-polyfill": "^0.3.0",
         "zod": "^4.4.3"
     },

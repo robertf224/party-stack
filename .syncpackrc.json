@@ -7,9 +7,9 @@
             "isIgnored": true
         },
         {
-            "label": "The remote cache's Alchemy resource uses Alchemy's split Cloudflare provider until durable-object-ontology-storage moves to it",
+            "label": "The remote cache's Alchemy resource needs Effect 4.1 and Alchemy's split Cloudflare provider until the workspace moves to them",
             "packages": ["@party-stack/vite-plus-remote-cache"],
-            "dependencies": ["alchemy", "@alchemy.run/*"],
+            "dependencies": ["effect", "@effect/*", "alchemy", "@alchemy.run/*"],
             "isIgnored": true
         }
     ],

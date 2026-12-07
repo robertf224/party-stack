@@ -1,7 +1,7 @@
 # Versioning
 
 `@party-stack/versioning` computes release versions automatically from git history. A
-strategy is an Effect that returns an Effect `SemVer` and declares what it needs; `Monoversion`
+strategy is an Effect that returns a `Version` and declares what it needs; `Monoversion`
 needs `Git` from `@party-stack/effect-git`.
 
 ```ts
@@ -46,7 +46,7 @@ whole mainline is available. Monoversion fails on a shallow clone rather than mi
 Versions have no build metadata. They often become container image tags, which cannot contain
 `+`, so the commit id is part of the prerelease instead.
 
-## SemVer
+## Version
 
-Strategies return `SemVer` values from `effect`. `SemVer.format` formats one (`String(version)` gives `SemVer(…)`),
-`SemVer.isPrerelease` tells previews apart, and `SemVer.Order` sorts by SemVer precedence.
+`Version` is a `Schema.Class` with `major`, `minor`, `patch` and `prerelease`. `toString()`
+formats it, and `VersionOrder` sorts by SemVer precedence.

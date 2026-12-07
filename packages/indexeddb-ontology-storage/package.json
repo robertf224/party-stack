@@ -20,13 +20,13 @@
         }
     },
     "dependencies": {
-        "@effect/platform-browser": "^4.1.7",
+        "@effect/platform-browser": "^4.0.5",
         "@party-stack/ontology-storage": "workspace:*"
     },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
         "@vitest/browser-playwright": "catalog:",
-        "effect": "^4.1.7",
+        "effect": "^4.0.5",
         "fake-indexeddb": "^6.2.5",
         "playwright": "^1.61.1",
         "typescript": "~7.0.2",
@@ -35,6 +35,6 @@
         "vitest": "catalog:"
     },
     "peerDependencies": {
-        "effect": "^4.1.7"
+        "effect": "^4.0.5"
     }
 }

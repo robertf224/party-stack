@@ -1,6 +1,7 @@
 import { Git, type GitError } from "@party-stack/effect-git";
-import { DateTime, Effect, Option, Schema, SemVer } from "effect";
+import { DateTime, Effect, Option, Schema } from "effect";
 import { type Position, positions } from "./internal/mainline.js";
+import { Version } from "./Version.js";
 
 export class VersioningError extends Schema.TaggedError<VersioningError>()("VersioningError", {
     message: Schema.String,
@@ -46,7 +47,7 @@ const defaultMainline = Effect.gen(function* () {
  */
 export const make = Effect.fnUntraced(function* (
     options: Options
-): Effect.fn.Return<SemVer.SemVer, GitError | VersioningError, Git> {
+): Effect.fn.Return<Version, GitError | VersioningError, Git> {
     if (!Number.isInteger(options.major) || options.major < 0) {
         return yield* new VersioningError({
             message: `Major version must be a non-negative integer: ${options.major}`,
@@ -74,8 +75,8 @@ export const make = Effect.fnUntraced(function* (
         oldestFirst.map((commit) => commit.committerTime),
         timeZone.value
     ).forEach((position, index) => byId.set(oldestFirst[index]!.id, position));
-    const release = (position: Position, prerelease: ReadonlyArray<string | number> = []) =>
-        SemVer.make({ major: options.major, minor: position.date, patch: position.index, prerelease });
+    const release = (position: Position, prerelease: Version["prerelease"] = []) =>
+        new Version({ major: options.major, minor: position.date, patch: position.index, prerelease });
 
     const target = yield* git.commit(options.revision ?? "HEAD");
     const onMainline = byId.get(target.id);

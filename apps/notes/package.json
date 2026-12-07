@@ -8,7 +8,7 @@
     },
     "dependencies": {
         "@base-ui/react": "^1.8.0",
-        "@effect/platform-browser": "^4.1.7",
+        "@effect/platform-browser": "^4.0.5",
         "@party-stack/node-runtime": "workspace:*",
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
@@ -36,7 +36,7 @@
         "@tiptap/starter-kit": "^3.33.0",
         "@tiptap/suggestion": "^3.33.0",
         "better-sqlite3": "^12.9.0",
-        "effect": "^4.1.7",
+        "effect": "^4.0.5",
         "highlight.js": "^11.12.0",
         "lowlight": "^3.3.0",
         "lucide-react": "^1.69.0",
@@ -46,7 +46,7 @@
         "zod": "^4.4.3"
     },
     "devDependencies": {
-        "@effect/sql-sqlite-wasm": "^4.1.7",
+        "@effect/sql-sqlite-wasm": "^4.0.5",
         "@effect/wa-sqlite": "^0.1.2",
         "@party-stack/tanstack-start-build-config": "workspace:*",
         "@types/better-sqlite3": "^7.6.13",

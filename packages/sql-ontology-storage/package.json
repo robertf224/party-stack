@@ -23,21 +23,21 @@
         "@party-stack/ontology-storage": "workspace:*"
     },
     "devDependencies": {
-        "@effect/sql-pg": "^4.1.7",
-        "@effect/sql-pglite": "^4.1.7",
-        "@effect/sql-sqlite-node": "^4.1.7",
-        "@effect/vitest": "^4.1.7",
+        "@effect/sql-pg": "^4.0.5",
+        "@effect/sql-pglite": "^4.0.5",
+        "@effect/sql-sqlite-node": "^4.0.5",
+        "@effect/vitest": "^4.0.5",
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@testcontainers/postgresql": "^12.2.1",
-        "effect": "^4.1.7",
+        "effect": "^4.0.5",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "vitest": "catalog:"
     },
     "peerDependencies": {
-        "effect": "^4.1.7"
+        "effect": "^4.0.5"
     }
 }

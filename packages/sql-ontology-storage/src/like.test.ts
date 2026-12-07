@@ -11,16 +11,10 @@ import {
     or,
     type Query,
 } from "@party-stack/ontology-storage/tables";
-import { Arbitrary, Effect, Schema, Layer } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { expect, test } from "vitest";
 import { compileQuery } from "./compiler.js";
 import { make } from "./tables.js";
-import type { SqlClient } from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
-
-/** An in-memory database of `dialect`. */
-const dialectLayer = (dialect: string): Layer.Layer<SqlClient, SqlError> =>
-    dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer();
 
 test.each(["sqlite", "pg"] as const)(
     "%s native folded projections preserve mixed-value NOT ILIKE and OR across writes and backfill",
@@ -75,7 +69,11 @@ test.each(["sqlite", "pg"] as const)(
                     yield* tables.put(table, data[8].key, data[8].value);
                     yield* verify;
                 }
-            }).pipe(Effect.provide(dialectLayer(dialect)))
+            }).pipe(
+                Effect.provide(
+                    dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer()
+                )
+            )
         );
     },
     30000
@@ -177,7 +175,13 @@ test.each(["sqlite", "pg"] as const)(
             );
             expect(Arbitrary.formatCheckFailure(propertyResult)).toBeUndefined();
         });
-        await Effect.runPromise(program.pipe(Effect.provide(dialectLayer(dialect))));
+        await Effect.runPromise(
+            program.pipe(
+                Effect.provide(
+                    dialect === "sqlite" ? SqliteClient.layer({ filename: ":memory:" }) : PgliteClient.layer()
+                )
+            )
+        );
     },
     60000
 );

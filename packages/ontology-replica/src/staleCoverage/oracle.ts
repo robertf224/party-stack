@@ -978,7 +978,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                         return undefined;
                     }
                     // A replica operation may fail, never die.
-                    if (Exit.isFailure(exit) && Exit.hasDies(exit)) {
+                    if (Exit.hasDies(exit)) {
                         fail(`${label} died: ${Cause.pretty(exit.cause).split("\n")[0]}`);
                         return undefined;
                     }
@@ -991,9 +991,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                 "a read or pass",
                 Effect.forEach([...reads, ...passes], (fiber) =>
                     Effect.flatMap(Fiber.await(fiber), (exit) =>
-                        Exit.isFailure(exit) && Exit.hasDies(exit)
-                            ? Effect.die(Cause.squash(exit.cause))
-                            : Effect.void
+                        Exit.hasDies(exit) ? Effect.die(Cause.squash(exit.cause)) : Effect.void
                     )
                 )
             );

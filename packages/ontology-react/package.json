@@ -19,7 +19,7 @@
         "@party-stack/db-fragments": "workspace:*",
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
-        "effect": "^4.1.7"
+        "effect": "^4.0.5"
     },
     "devDependencies": {
         "@babel/core": "^7.29.7",

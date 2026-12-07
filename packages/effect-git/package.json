@@ -26,16 +26,16 @@
         "@party-stack/gitoxide": "workspace:^"
     },
     "devDependencies": {
-        "@effect/platform-node": "^4.1.7",
-        "@effect/vitest": "^4.1.7",
+        "@effect/platform-node": "^4.0.5",
+        "@effect/vitest": "^4.0.5",
         "@party-stack/build-config": "workspace:*",
         "@types/node": "^24.10.1",
-        "effect": "^4.1.7",
+        "effect": "^4.0.5",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"
     },
     "peerDependencies": {
-        "effect": "^4.1.7"
+        "effect": "^4.0.5"
     }
 }

@@ -15,11 +15,11 @@
         "test:browser": "tsc -p tsconfig.e2e.json && vp test run --config vitest.e2e.config.mjs"
     },
     "dependencies": {
-        "@effect/platform-browser": "^4.1.7",
+        "@effect/platform-browser": "^4.0.5",
         "@party-stack/indexeddb-ontology-storage": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/runtime": "workspace:*",
-        "effect": "^4.1.7"
+        "effect": "^4.0.5"
     },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
