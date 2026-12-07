@@ -5,6 +5,7 @@ import { Config, Console, Effect, Layer, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { affected, AffectedError, type Selection } from "./Affected.js";
+import * as TaskGraph from "./TaskGraph.js";
 
 /**
  * The revision to compare with when `--since` is not given: in GitHub Actions, the pull request's
@@ -36,8 +37,8 @@ const describe = (selection: Selection) =>
         onSome: (reason) => `Every package is affected: ${reason}.`,
         onNone: () =>
             selection.changed.length === 0
-                ? "No package is affected."
-                : `Changed: ${selection.changed.map(({ name }) => name).join(", ")}. Their dependents are affected too.`,
+                ? "No package changed."
+                : `Changed: ${selection.changed.map(({ name }) => name).join(", ")}.`,
     });
 
 const command = Command.make(
@@ -52,30 +53,42 @@ const command = Command.make(
         list: Flag.Boolean("list").pipe(
             Flag.withDefault(false),
             Flag.withDescription(
-                "Print the names of the changed packages, one per line, instead of running tasks."
+                "Print the affected packages, with their dependents, one per line, instead of running a task."
             )
         ),
-        tasks: Argument.String("task").pipe(
+        task: Argument.String("task").pipe(
+            Argument.optional,
+            Argument.withDescription("The task for vp run to run in each affected package that has it.")
+        ),
+        args: Argument.String("args").pipe(
             Argument.variadic(),
-            Argument.withDescription("Tasks for vp run to run in the affected packages and their dependents.")
+            Argument.withDescription("Arguments vp run passes to the task.")
         ),
     },
-    Effect.fnUntraced(function* ({ since, list, tasks }) {
+    Effect.fnUntraced(function* ({ since, list, task, args }) {
         const selection = yield* select(since);
+        const graph = yield* TaskGraph.read;
+        // Dependents come from Vite+'s own package graph, the one vp run follows.
+        const reached = TaskGraph.withDependents(
+            graph,
+            selection.changed.map(({ directory }) => directory)
+        );
         if (list) {
-            for (const { name } of selection.changed) yield* Console.log(name);
+            for (const name of TaskGraph.names(graph, reached)) yield* Console.log(name);
             return;
         }
-        if (tasks.length === 0)
-            return yield* new AffectedError({ message: "Name at least one task to run." });
+        if (Option.isNone(task)) return yield* new AffectedError({ message: "Name a task to run." });
+        const targets = TaskGraph.withTask(graph, reached, task.value);
         yield* Console.error(describe(selection));
-        if (selection.changed.length === 0) return;
-        // "...name" selects a package and every package that depends on it, from Vite+'s own graph.
-        const filters = selection.changed.flatMap(({ name }) => ["--filter", `...${name}`]);
+        if (targets.length === 0) {
+            return yield* Console.error(`No affected package has a ${task.value} task.`);
+        }
+        yield* Console.error(`Running ${task.value} in ${targets.join(", ")}.`);
+        const filters = targets.flatMap((name) => ["--filter", name]);
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const exitCode = yield* spawner
             .exitCode(
-                ChildProcess.make("vp", ["run", ...filters, ...tasks], {
+                ChildProcess.make("vp", ["run", ...filters, task.value, ...args], {
                     stdin: "inherit",
                     stdout: "inherit",
                     stderr: "inherit",
@@ -86,7 +99,7 @@ const command = Command.make(
             return yield* new AffectedError({ message: `vp run exited with code ${exitCode}.` });
         }
     })
-).pipe(Command.withDescription("Run Vite+ tasks only in the packages a change affects."));
+).pipe(Command.withDescription("Run a Vite+ task only in the packages a change affects."));
 
 command.pipe(
     Command.run({ version: "0.0.0" }),
