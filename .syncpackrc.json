@@ -5,6 +5,12 @@
             "label": "Check dependency declarations and the default catalog, not peer ranges or release versions",
             "dependencyTypes": ["!prod", "!dev", "!pnpmCatalog"],
             "isIgnored": true
+        },
+        {
+            "label": "The remote cache's Alchemy resource and party-stack's build cache use Alchemy's split Cloudflare provider until durable-object-ontology-storage moves to it",
+            "packages": ["@party-stack/vite-plus-remote-cache", "@party-stack/build-cache"],
+            "dependencies": ["alchemy", "@alchemy.run/*"],
+            "isIgnored": true
         }
     ],
     "semverGroups": [

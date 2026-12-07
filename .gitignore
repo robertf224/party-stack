@@ -56,3 +56,4 @@ yarn-error.log*
 
 # Cargo build output for the Rust workspace.
 /target
+.alchemy/

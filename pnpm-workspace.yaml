@@ -27,6 +27,7 @@ overrides:
     "@effect/platform-node-shared": "4.1.7"
     "@effect/sql-pg": "4.1.7"
     "@effect/sql-pglite": "4.1.7"
+    "@effect/sql-sqlite-do": "4.1.7"
     "@effect/sql-sqlite-node": "4.1.7"
     "@effect/sql-sqlite-react-native": "4.1.7"
     "@effect/sql-sqlite-wasm": "4.1.7"
