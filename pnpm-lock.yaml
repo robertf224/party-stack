@@ -2590,6 +2590,9 @@ importers:
       '@pnpm/lockfile.walker':
         specifier: ^1100.0.32
         version: 1100.0.32
+      '@pnpm/logger':
+        specifier: ^1100.0.0
+        version: 1100.0.0
       effect:
         specifier: 4.1.7
         version: 4.1.7
