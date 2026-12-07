@@ -1,5 +1,16 @@
 # @party-stack/connections
 
+## 0.4.12
+
+### Patch Changes
+
+- Updated dependencies [38c2ef4]
+- Updated dependencies [9724f3f]
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-storage@0.5.3
+    - @party-stack/runtime@0.7.8
+
 ## 0.4.11
 
 ### Patch Changes

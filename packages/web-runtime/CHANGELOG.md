@@ -1,5 +1,13 @@
 # @party-stack/web-runtime
 
+## 0.6.8
+
+### Patch Changes
+
+- @party-stack/indexeddb-ontology-storage@0.2.14
+- @party-stack/ontology-storage@0.5.3
+- @party-stack/runtime@0.7.8
+
 ## 0.6.7
 
 ### Patch Changes

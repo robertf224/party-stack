@@ -1,5 +1,21 @@
 # @party-stack/salesforce-ontology
 
+## 0.7.3
+
+### Patch Changes
+
+- 38c2ef4: Drop the `@bobbyfidz/panic` dependency. Failed checks throw the same errors as before.
+- Updated dependencies [38c2ef4]
+- Updated dependencies [9724f3f]
+    - @party-stack/ontology@0.28.2
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/salesforce-client@0.1.3
+    - @party-stack/connect@0.4.12
+    - @party-stack/icons-salesforce-lightning@0.2.1
+    - @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-storage@0.5.3
+    - @party-stack/runtime@0.7.8
+
 ## 0.7.2
 
 ### Patch Changes

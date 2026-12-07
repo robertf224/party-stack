@@ -1,5 +1,12 @@
 # @party-stack/vite-plus-affected
 
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [1785c28]
+    - @party-stack/effect-git@0.3.0
+
 ## 0.1.1
 
 ### Patch Changes
