@@ -1,6 +1,6 @@
 {
     "extends": [
         "@party-stack/build-config/app/tsconfig.json",
-        "@party-stack/build-config/react/tsconfig.json"
+        "@party-stack/build-config/mixins/react/tsconfig.json"
     ]
 }

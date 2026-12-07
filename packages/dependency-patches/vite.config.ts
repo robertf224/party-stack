@@ -1,5 +1,5 @@
 import { defineLibraryConfig } from "@party-stack/build-config";
-import { withEffect } from "@party-stack/build-config/effect";
+import { withEffect } from "@party-stack/build-config/mixins/effect";
 
 // Config dependencies cannot have runtime dependencies. Bundle the Effect CLI;
 // pnpm itself consumes the separate, unchanged patch files during installation.

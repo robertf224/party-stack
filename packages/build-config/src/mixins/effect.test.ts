@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
+import { defineAppConfig, defineLibraryConfig } from "../index.js";
 import { withEffect } from "./effect.js";
-import { defineAppConfig, defineLibraryConfig } from "./index.js";
 
 it("Effect test helpers share Vite+'s runner without changing base libraries", () => {
     const config = defineLibraryConfig(withEffect());

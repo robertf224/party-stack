@@ -16,18 +16,22 @@ export default defineLibraryConfig();
 
 There are two base presets, chosen by what a package produces: `defineLibraryConfig`
 with `tsconfig.json`, and `defineAppConfig` with `app/tsconfig.json`. Features that
-either kind may need are mixins on top of a base, never presets of their own:
+either kind may need are mixins on top of a base, never presets of their own. Each
+mixin lives under `mixins/`:
 
-| Feature                                         | Vite         | TSConfig               |
-| ----------------------------------------------- | ------------ | ---------------------- |
-| React and Expo (JSX, bundler module resolution) | none         | `react/tsconfig.json`  |
-| Effect                                          | `withEffect` | `effect/tsconfig.json` |
+| Feature                                         | Vite         | TSConfig                      |
+| ----------------------------------------------- | ------------ | ----------------------------- |
+| React and Expo (JSX, bundler module resolution) | none         | `mixins/react/tsconfig.json`  |
+| Effect                                          | `withEffect` | `mixins/effect/tsconfig.json` |
 
 A TSConfig mixin goes after its base in `extends`, which TypeScript applies in order:
 
 ```json
 {
-    "extends": ["@party-stack/build-config/tsconfig.json", "@party-stack/build-config/react/tsconfig.json"]
+    "extends": [
+        "@party-stack/build-config/tsconfig.json",
+        "@party-stack/build-config/mixins/react/tsconfig.json"
+    ]
 }
 ```
 
@@ -46,7 +50,7 @@ Apps use `defineAppConfig` from the same package. It provides check/build/test/d
 tasks, browser targets, and `.test.ts`/`.test.tsx` discovery. Supply framework
 plugins and app-specific settings in the caller. Apps extend
 `@party-stack/build-config/app/tsconfig.json` for strict checks with bundler module
-resolution and no emit; React apps add `react/tsconfig.json`.
+resolution and no emit; React apps add `mixins/react/tsconfig.json`.
 TanStack Start apps use `@party-stack/tanstack-start-build-config` for framework
 plugins, React Compiler, Tailwind, and the app TSConfig together.
 
@@ -64,14 +68,17 @@ Effect packages mix Effect into either base preset; packages without Effect are 
 
 ```ts
 import { defineLibraryConfig } from "@party-stack/build-config";
-import { withEffect } from "@party-stack/build-config/effect";
+import { withEffect } from "@party-stack/build-config/mixins/effect";
 
 export default defineLibraryConfig(withEffect());
 ```
 
 ```json
 {
-    "extends": ["@party-stack/build-config/tsconfig.json", "@party-stack/build-config/effect/tsconfig.json"]
+    "extends": [
+        "@party-stack/build-config/tsconfig.json",
+        "@party-stack/build-config/mixins/effect/tsconfig.json"
+    ]
 }
 ```
 

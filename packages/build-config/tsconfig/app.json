@@ -1,7 +1,7 @@
 {
     "extends": "./library.json",
     "compilerOptions": {
-        // Apps are bundled. React apps add the React mixin for JSX.
+        // Apps are bundled. React apps add mixins/react/tsconfig.json for JSX.
         "module": "ESNext",
         "moduleResolution": "bundler",
         "rootDir": "${configDir}",

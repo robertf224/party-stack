@@ -25,7 +25,7 @@ party-stack is open source. Everything committed or posted here is public: code,
 - Fix test or type errors until the suite is green.
 - After moving files or changing imports, run `vp run <project_name>#build` to verify checks and published outputs.
 - Add or update tests for code changes when appropriate.
-- Property tests use Effect `Arbitrary`, not fast-check. Use `@effect/vitest`'s `it.effect.prop` with test services or `it.live.prop` for real IO/time. Wrap Effect test packages' config in `withEffect` from `@party-stack/build-config/effect` so Vitest shares Vite+'s runner. Use `Arbitrary.checkEffect` inside an existing shared fixture; convert assertion defects into typed failures there so shrinking can run. Acquire fresh state per generated scenario, retain independent oracles, and preserve replay tokens for failures.
+- Property tests use Effect `Arbitrary`, not fast-check. Use `@effect/vitest`'s `it.effect.prop` with test services or `it.live.prop` for real IO/time. Wrap Effect test packages' config in `withEffect` from `@party-stack/build-config/mixins/effect` so Vitest shares Vite+'s runner. Use `Arbitrary.checkEffect` inside an existing shared fixture; convert assertion defects into typed failures there so shrinking can run. Acquire fresh state per generated scenario, retain independent oracles, and preserve replay tokens for failures.
 - Pair each safety property ("nothing wrong is ever observed") with a progress property under continuous interference ("every read, load or action still completes while polls, invalidations, edits and slow responses keep arriving"). Model latency in clock time, not only as holds released all at once, and check progress before the interference stops: a convergence check after everything is released cannot detect starvation or livelock.
 - Mutation-check a new invariant: break the code it guards (by hand, temporarily) and confirm the property fails, then restore it.
 - Read a package's own `AGENTS.md` before changing it, when one exists (for example `packages/ontology-replica/AGENTS.md` for the replica's scheduling oracle).
@@ -63,5 +63,5 @@ guide doesn't cover, search through the source code in `node_modules/effect/src`
 Official Effect skills are vendored under `.agents/skills`. Use `effect-ts` for
 setup and local guidance; use `effect-v3-to-v4` only for an actual v3-to-v4 migration.
 For this repo, Effect's build and lint settings are mixins: `withEffect` from
-`@party-stack/build-config/effect` and the `effect/tsconfig.json` tsconfig. Application rows need no mandatory
+`@party-stack/build-config/mixins/effect` and `mixins/effect/tsconfig.json`. Application rows need no mandatory
 Effect Schema; schema validation at infrastructure/storage boundaries is separate.

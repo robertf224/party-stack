@@ -1,6 +1,6 @@
 import { recommended } from "@effect/tsgo/oxlint-presets";
 import { mergeConfig } from "vite-plus";
-import type { LibraryConfig } from "./index.js";
+import type { LibraryConfig } from "../index.js";
 
 /**
  * Mix Effect's type-aware lint rules and its Vitest integration into a package's config.

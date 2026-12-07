@@ -1,5 +1,5 @@
 import { defineLibraryConfig } from "@party-stack/build-config";
-import { withEffect } from "@party-stack/build-config/effect";
+import { withEffect } from "@party-stack/build-config/mixins/effect";
 
 const config = defineLibraryConfig(withEffect());
 // These tests import Vite+'s test API directly. Aliasing its Vitest re-export

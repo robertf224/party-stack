@@ -1,7 +1,7 @@
 {
     "extends": [
         "../../packages/build-config/tsconfig/library.json",
-        "../../packages/build-config/tsconfig/effect.json"
+        "../../packages/build-config/tsconfig/mixins/effect.json"
     ],
     "compilerOptions": {
         "rootDir": "../..",

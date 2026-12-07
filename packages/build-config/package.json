@@ -14,12 +14,12 @@
         "./tsconfig.json": "./tsconfig/library.json",
         "./app/tsconfig.json": "./tsconfig/app.json",
         "./scripts/tsconfig.json": "./tsconfig/scripts.json",
-        "./effect": {
-            "types": "./lib/effect.d.ts",
-            "default": "./lib/effect.js"
+        "./mixins/effect": {
+            "types": "./lib/mixins/effect.d.ts",
+            "default": "./lib/mixins/effect.js"
         },
-        "./react/tsconfig.json": "./tsconfig/react.json",
-        "./effect/tsconfig.json": "./tsconfig/effect.json"
+        "./mixins/effect/tsconfig.json": "./tsconfig/mixins/effect.json",
+        "./mixins/react/tsconfig.json": "./tsconfig/mixins/react.json"
     },
     "scripts": {
         "prepare": "vp pack"
