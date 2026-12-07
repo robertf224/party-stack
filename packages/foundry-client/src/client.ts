@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { createFetchOrThrow } from "@osdk/shared.net.fetch";
 import { createFoundryFetch, createFoundryWebSocket } from "./network.js";
 import type { SharedClient, SharedClientContext } from "@osdk/shared.client2";
@@ -67,7 +66,7 @@ export function fromOsdkClient(client: SharedClient): OntologyClient {
             ontologyRid: string;
         }
     ).ontologyRid;
-    invariant(ontologyRid, "Ontology rid not found on OSDK client, this should never happen.");
+    if (!ontologyRid) throw new Error("Ontology rid not found on OSDK client, this should never happen.");
     return {
         ...context,
         ontologyRid,

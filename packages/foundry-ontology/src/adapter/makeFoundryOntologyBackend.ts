@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { MediaSets } from "@osdk/foundry.mediasets";
 import {
     Actions,
@@ -251,14 +250,12 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             }: { target?: import("@party-stack/ontology-spec").AttachmentTypeDef; signal?: AbortSignal },
             client = opts.client
         ) => {
-            invariant(
-                target,
-                "A property target must be passed to materializeAttachment in the Foundry adapter so that we know whether to target attachments or media."
-            );
-            invariant(
-                getAttachmentProviderType(target) === "attachment",
-                "Foundry media references must be uploaded during action execution."
-            );
+            if (!target)
+                throw new Error(
+                    "A property target must be passed to materializeAttachment in the Foundry adapter so that we know whether to target attachments or media."
+                );
+            if (getAttachmentProviderType(target) !== "attachment")
+                throw new Error("Foundry media references must be uploaded during action execution.");
             const filename = byteSource(input).name ?? "";
             if (!isFoundryAttachmentRid(attachment.id)) {
                 const uploaded = await uploadFoundryAttachment(client, input, { filename, signal });

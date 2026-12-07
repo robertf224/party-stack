@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { foundryAttachmentMeta } from "./foundryAttachmentMetadata.js";
 import type {
     ObjectPropertyType,
@@ -36,7 +35,7 @@ export function convertFoundryValueTypeFieldType(
                 kind: "list",
                 value: {
                     elementType: (() => {
-                        invariant(type.subType, "Expected Foundry array subtype.");
+                        if (!type.subType) throw new Error("Expected Foundry array subtype.");
                         return convertFoundryValueTypeFieldType(type.subType);
                     })(),
                 },
@@ -46,7 +45,7 @@ export function convertFoundryValueTypeFieldType(
                 kind: "optional",
                 value: {
                     type: (() => {
-                        invariant(type.wrappedType, "Expected Foundry optional type.");
+                        if (!type.wrappedType) throw new Error("Expected Foundry optional type.");
                         return convertFoundryValueTypeFieldType(type.wrappedType);
                     })(),
                 },
@@ -56,11 +55,11 @@ export function convertFoundryValueTypeFieldType(
                 kind: "map",
                 value: {
                     keyType: (() => {
-                        invariant(type.keyType, "Expected Foundry map key type.");
+                        if (!type.keyType) throw new Error("Expected Foundry map key type.");
                         return convertFoundryValueTypeFieldType(type.keyType);
                     })(),
                     valueType: (() => {
-                        invariant(type.valueType, "Expected Foundry map value type.");
+                        if (!type.valueType) throw new Error("Expected Foundry map value type.");
                         return convertFoundryValueTypeFieldType(type.valueType);
                     })(),
                 },
@@ -73,10 +72,10 @@ export function convertFoundryValueTypeFieldType(
                         name: field.name ?? `field${index + 1}`,
                         displayName: field.name ?? `Field ${index + 1}`,
                         type: (() => {
-                            invariant(
-                                field.fieldType,
-                                `Expected Foundry struct field "${field.name ?? index}" type.`
-                            );
+                            if (!field.fieldType)
+                                throw new Error(
+                                    `Expected Foundry struct field "${field.name ?? index}" type.`
+                                );
                             return convertFoundryValueTypeFieldType(field.fieldType);
                         })(),
                     })),
@@ -146,7 +145,7 @@ export function convertFoundryObjectPropertyType(type: ObjectPropertyType): Type
                 kind: "list",
                 value: {
                     elementType: (() => {
-                        invariant(type.subType, "Expected Foundry array subtype.");
+                        if (!type.subType) throw new Error("Expected Foundry array subtype.");
                         return convertFoundryObjectPropertyType(type.subType);
                     })(),
                 },

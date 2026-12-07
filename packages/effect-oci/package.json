@@ -1,0 +1,38 @@
+{
+    "name": "@party-stack/effect-oci",
+    "version": "0.0.0",
+    "description": "Push and pull container images, artifacts and Helm charts with OCI registries, in Effect.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/effect-oci"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./testing": {
+            "types": "./lib/testing/index.d.ts",
+            "default": "./lib/testing/index.js"
+        }
+    },
+    "devDependencies": {
+        "@effect/platform-node": "^4.1.7",
+        "@effect/vitest": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "effect": "^4.1.7",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "effect": "^4.1.7"
+    }
+}

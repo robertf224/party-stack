@@ -15,9 +15,6 @@
         "demo": "pnpm --filter @party-stack/salesforce-task-manager demo",
         "smoke": "pnpm --filter @party-stack/salesforce-task-manager client:smoke"
     },
-    "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0"
-    },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
         "typescript": "~7.0.2",

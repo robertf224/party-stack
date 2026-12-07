@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { bulkLoadOntologyEntities, type Condition, type ConditionValue } from "@osdk/client.unstable";
 import { GroupMemberships, Users } from "@osdk/foundry.admin";
 import {
@@ -67,7 +66,8 @@ export async function loadFoundrySubmissionCriteria(options: {
         typeGroups: [],
     });
     const loaded = response.actionTypes[0];
-    invariant(loaded, `Foundry action type "${options.actionTypeName}" was not returned by metadata.`);
+    if (!loaded)
+        throw new Error(`Foundry action type "${options.actionTypeName}" was not returned by metadata.`);
     return Object.values(loaded.actionType.actionTypeLogic.validation.actionTypeLevelValidation.rules).map(
         (rule) => ({
             condition: rule.condition,

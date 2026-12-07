@@ -68,7 +68,6 @@
         "ontology": "vpx ./src/cli/index.ts"
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@effect/platform-browser": "^4.1.7",
         "@effect/platform-node": "^4.1.7",
         "@next/env": "^16.1.6",

@@ -69,7 +69,6 @@
         "generate:meta": "vpx ./src/cli/index.ts generate --ontology ./src/meta/ontology.ts --outDir ./src/meta/generated --namespace Meta --no-live"
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@effect/platform-node": "^4.1.7",
         "@party-stack/icons": "workspace:*",
         "change-case": "^5.4.4",

@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import type {
     LinkTypeSideCardinality,
     LinkTypeSideV2,
@@ -55,7 +54,7 @@ function convertFoundryMetaLinkType(id: string, sides: LinkTypeSideV2[]): MetaLi
             displayName: forward.displayName,
         },
         foreignKey: (() => {
-            invariant(forward.foreignKeyPropertyApiName, "Expected Foundry link foreign key.");
+            if (!forward.foreignKeyPropertyApiName) throw new Error("Expected Foundry link foreign key.");
             return forward.foreignKeyPropertyApiName;
         })(),
         cardinality: convertFoundryLinkCardinality(reverse.cardinality),
