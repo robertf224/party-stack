@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json.schemastore.org/tsconfig",
+    // A mixin: list it after a base in "extends", for example after the library or app config.
+    // Editor diagnostics are off because Vite+'s patched Oxlint already reports them.
+    "compilerOptions": {
+        "plugins": [
+            {
+                "name": "@effect/language-service",
+                "diagnostics": false
+            }
+        ]
+    }
+}

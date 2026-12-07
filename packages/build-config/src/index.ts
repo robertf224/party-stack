@@ -67,6 +67,8 @@ export function defineAppConfig(config: AppConfig = {}): ViteUserConfig {
                 tasks: {
                     check: {
                         command: "vp check",
+                        // As for libraries: package directory listings must not invalidate checks.
+                        cache: { input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}"] },
                         dependsOn: [{ task: "build", from: ["dependencies", "devDependencies"] }],
                     },
                     build: {

@@ -1,6 +1,9 @@
 {
-    "extends": "./react.json",
+    "extends": "./library.json",
     "compilerOptions": {
+        // Apps are bundled. React apps add the React mixin for JSX.
+        "module": "ESNext",
+        "moduleResolution": "bundler",
         "rootDir": "${configDir}",
         "noEmit": true,
         // App scripts run with vpx and may import each other by their .ts paths.

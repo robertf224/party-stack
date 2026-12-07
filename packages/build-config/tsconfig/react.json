@@ -1,5 +1,7 @@
 {
-    "extends": "./library.json",
+    "$schema": "https://json.schemastore.org/tsconfig",
+    // A mixin: list it after a base in "extends", for example after the library or app config.
+    // React packages are consumed by bundlers, so they resolve modules the way bundlers do.
     "compilerOptions": {
         "module": "ESNext",
         "moduleResolution": "bundler",

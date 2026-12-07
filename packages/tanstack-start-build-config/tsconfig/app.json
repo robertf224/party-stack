@@ -1,3 +1,6 @@
 {
-    "extends": "@party-stack/build-config/app/tsconfig.json"
+    "extends": [
+        "@party-stack/build-config/app/tsconfig.json",
+        "@party-stack/build-config/react/tsconfig.json"
+    ]
 }

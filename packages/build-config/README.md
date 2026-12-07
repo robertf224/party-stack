@@ -14,8 +14,25 @@ export default defineLibraryConfig();
 }
 ```
 
-React and Expo libraries use `@party-stack/build-config/react/tsconfig.json` for
-JSX and bundler module resolution. They use the same Vite helper.
+There are two base presets, chosen by what a package produces: `defineLibraryConfig`
+with `tsconfig.json`, and `defineAppConfig` with `app/tsconfig.json`. Features that
+either kind may need are mixins on top of a base, never presets of their own:
+
+| Feature                                         | Vite         | TSConfig               |
+| ----------------------------------------------- | ------------ | ---------------------- |
+| React and Expo (JSX, bundler module resolution) | none         | `react/tsconfig.json`  |
+| Effect                                          | `withEffect` | `effect/tsconfig.json` |
+
+A TSConfig mixin goes after its base in `extends`, which TypeScript applies in order:
+
+```json
+{
+    "extends": ["@party-stack/build-config/tsconfig.json", "@party-stack/build-config/react/tsconfig.json"]
+}
+```
+
+Only a framework preset that brings its own plugins and dependencies, such as
+`@party-stack/tanstack-start-build-config`, combines a base and mixins under one name.
 
 The preset provides:
 
@@ -27,8 +44,9 @@ The preset provides:
 
 Apps use `defineAppConfig` from the same package. It provides check/build/test/dev
 tasks, browser targets, and `.test.ts`/`.test.tsx` discovery. Supply framework
-plugins and app-specific settings in the caller. Apps can extend
-`@party-stack/build-config/app/tsconfig.json` for strict checks without emitting.
+plugins and app-specific settings in the caller. Apps extend
+`@party-stack/build-config/app/tsconfig.json` for strict checks with bundler module
+resolution and no emit; React apps add `react/tsconfig.json`.
 TanStack Start apps use `@party-stack/tanstack-start-build-config` for framework
 plugins, React Compiler, Tailwind, and the app TSConfig together.
 
@@ -40,21 +58,24 @@ The package builds during installation. After editing it, run
 `vp run @party-stack/build-config#build`. If its `lib` output is missing, bootstrap
 with `pnpm exec vp -C packages/build-config pack`.
 
-## Effect libraries
+## Effect
 
-Effect packages opt in to separate presets; the ordinary library preset is unchanged:
+Effect packages mix Effect into either base preset; packages without Effect are unchanged:
 
 ```ts
-import { defineEffectLibraryConfig } from "@party-stack/build-config/effect";
+import { defineLibraryConfig } from "@party-stack/build-config";
+import { withEffect } from "@party-stack/build-config/effect";
 
-export default defineEffectLibraryConfig();
+export default defineLibraryConfig(withEffect());
 ```
 
 ```json
 {
-    "extends": "@party-stack/build-config/effect/tsconfig.json"
+    "extends": ["@party-stack/build-config/tsconfig.json", "@party-stack/build-config/effect/tsconfig.json"]
 }
 ```
+
+An app uses `defineAppConfig(withEffect({...}))` and puts `app/tsconfig.json` first.
 
 This adds Effect's recommended type-aware lint rules and language-service plugin.
 The root prepare hook patches workspace TypeScript 7 and Vite+'s bundled Oxlint via
@@ -77,9 +98,9 @@ Reusable Effect functions use `Effect.fnUntraced` unless a named tracing boundar
 is useful. Infrastructure errors use `Schema.TaggedError`; application records
 are not required to use Schema.
 
-The Effect preset maps `vitest` to `vite-plus/test` and inlines `@effect/vitest`,
+`withEffect` maps `vitest` to `vite-plus/test` and inlines `@effect/vitest`,
 so Effect's test helpers use Vite+'s runner instead of registering with a second
 Vitest instance. Install `@effect/vitest` in packages that use it. `it.effect`
 provides Effect test services; use `it.live` for integration tests that need real
-time or native I/O. The ordinary library preset does not add these defaults.
+time or native I/O. The base presets do not add these defaults.
 Caller test aliases and inlined dependencies are merged with the Effect defaults.

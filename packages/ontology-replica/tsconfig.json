@@ -1,1 +1,1 @@
-{ "extends": "@party-stack/build-config/effect/tsconfig.json" }
+{ "extends": ["@party-stack/build-config/tsconfig.json", "@party-stack/build-config/effect/tsconfig.json"] }
