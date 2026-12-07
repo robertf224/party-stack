@@ -4,13 +4,14 @@ export default defineConfig({
     run: {
         tasks: {
             check: { command: "vp check", dependsOn: [{ task: "build", from: ["dependencies"] }] },
-            // Deploys the stack to the Cloudflare account that serves partystack.dev, the website's
-            // (apps/website/cloudflare.config.ts). In CI, Alchemy authenticates with
-            // CLOUDFLARE_API_TOKEN; elsewhere, with its Cloudflare login. `--yes` lets a first run
-            // create Alchemy's state store in the account.
+            // Deploys the stack to the Cloudflare account that serves partystack.dev. In CI, Alchemy
+            // authenticates with CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN, which the Publish
+            // workflow passes. Elsewhere it uses the `party-stack` Alchemy profile, never your
+            // default one, which may belong to another account; create it once with
+            // `alchemy profile create party-stack`. `--yes` lets a first run create Alchemy's state
+            // store in the account.
             deploy: {
-                command:
-                    "CLOUDFLARE_ACCOUNT_ID=4428346efc447c5907bda8bbb7140ca7 alchemy deploy alchemy.run.ts --stage production --yes",
+                command: "alchemy deploy alchemy.run.ts --stage production --profile party-stack --yes",
                 dependsOn: ["check"],
                 cache: false,
             },
