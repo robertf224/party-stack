@@ -94,7 +94,11 @@ export function defineAppConfig(config: AppConfig = {}): ViteUserConfig {
             },
             // Preserve Vite 7 browser support after the Vite 8 default target change.
             build: { target: ["chrome107", "edge107", "firefox104", "safari16"] },
-            test: { include: ["src/**/*.test.{ts,tsx}"], passWithNoTests: true },
+            // App scripts are part of the app's TSConfig, so their tests run with the app's.
+            test: {
+                include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.{ts,tsx}"],
+                passWithNoTests: true,
+            },
         }),
         config
     );

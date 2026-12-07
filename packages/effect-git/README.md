@@ -30,27 +30,21 @@ a separate service: `LocalRepository` gives the `.git` directory and work tree, 
 ## Build context
 
 `GitBuildContext` describes the checkout being built: its commit, branch, pull request, base commit
-(what the build's changes are measured against), and hosted repository. Code that publishes previews or tags releases reads it instead of CI environment
-variables. Layers decide where it comes from:
+(what the build's changes are measured against), and hosted repository. Code that publishes
+previews or tags releases reads it instead of CI environment variables. Layers decide where it
+comes from:
 
 - `LocalBuildContext.layer` reads HEAD through `Git`. There is no pull request outside CI.
 - `GitHubActions.layer` reads a GitHub Actions run's variables and event payload. It needs a
   `FileSystem`, such as `NodeServices.layer`.
 
-Choose one where the program starts:
+`CurrentBuildContext.layer` chooses for you: the run's context in GitHub Actions, otherwise the
+checkout's. Provide it where the program starts:
 
 ```ts
 import { NodeServices } from "@effect/platform-node";
-import { GitBuildContext, GitHubActions, LocalBuildContext, LocalGit } from "@party-stack/effect-git";
-import { Config, Effect, Layer, Option } from "effect";
-
-const BuildContextLive = Layer.unwrap(
-    Effect.map(Config.Boolean("GITHUB_ACTIONS").pipe(Config.withDefault(false)), (onGitHub) =>
-        onGitHub
-            ? GitHubActions.layer.pipe(Layer.provide(NodeServices.layer))
-            : LocalBuildContext.layer.pipe(Layer.provide(LocalGit.layer()))
-    )
-);
+import { CurrentBuildContext, GitBuildContext, LocalGit } from "@party-stack/effect-git";
+import { Effect, Layer, Option } from "effect";
 
 const previewName = Effect.gen(function* () {
     const context = yield* GitBuildContext;
@@ -58,7 +52,14 @@ const previewName = Effect.gen(function* () {
         onNone: () => "local",
         onSome: (pullRequest) => `pr-${pullRequest.number}`,
     });
-}).pipe(Effect.provide(BuildContextLive));
+}).pipe(
+    Effect.provide(
+        CurrentBuildContext.layer.pipe(
+            Layer.provideMerge(LocalGit.layer()),
+            Layer.provide(NodeServices.layer)
+        )
+    )
+);
 ```
 
 ## Errors
