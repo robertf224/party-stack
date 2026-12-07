@@ -3,9 +3,10 @@
 `@party-stack/rust-build-config` gives Rust crates in a Vite+ workspace their tasks, and builds and
 publishes napi-rs packages with the `napi-packages` command.
 
-Each crate is a workspace package with a `package.json` and is listed in the root Cargo workspace,
-which shares `Cargo.lock`, `rust-toolchain.toml` and `target/`. Cargo runs in the package's
-directory, so no task needs the crate's name.
+Each crate is a workspace package with a `package.json` and is part of the root Cargo workspace,
+which shares `Cargo.lock`, `rust-toolchain.toml` and `target/`. Rust-only crates live under
+`crates/`; a napi-rs crate lives inside the npm package it builds, under `packages/`. Cargo runs in
+the package's directory, so no task needs the crate's name.
 
 ```ts
 // vite.config.ts of a Rust-only crate: check (vp check, cargo fmt, cargo clippy) and test.

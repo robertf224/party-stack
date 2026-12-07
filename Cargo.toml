@@ -1,5 +1,8 @@
-# Every Rust crate is also a workspace package under packages/, with a package.json and Vite+
-# tasks that run cargo for it. List it here too, so crates share one lockfile and target directory.
+# Every crate is also a pnpm workspace package, with a package.json and Vite+ tasks that run cargo
+# for it, and shares this lockfile and target directory. Rust-only crates live under crates/. A
+# napi-rs crate lives inside the npm package it builds, under packages/, and is listed here by
+# path: a packages/* glob would also match packages that have no Cargo.toml. Add "crates/*" with
+# the first Rust-only crate; Cargo rejects a glob that matches nothing.
 [workspace]
 resolver = "3"
 members = ["packages/gitoxide"]
