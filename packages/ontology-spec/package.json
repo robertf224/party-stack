@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/ontology-spec",
     "version": "0.8.1",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-spec"
+    },
     "bin": {
         "ontology-spec": "./lib/cli/index.js"
     },

@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/foundry-client",
     "version": "0.3.1",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/foundry-client"
+    },
     "files": [
         "lib"
     ],

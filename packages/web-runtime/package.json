@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/web-runtime",
     "version": "0.6.7",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/web-runtime"
+    },
     "files": [
         "lib"
     ],

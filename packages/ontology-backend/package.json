@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/ontology-backend",
     "version": "0.10.1",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-backend"
+    },
     "files": [
         "lib"
     ],
