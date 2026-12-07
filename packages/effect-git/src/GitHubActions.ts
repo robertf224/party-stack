@@ -7,15 +7,19 @@ import {
 } from "./GitBuildContext.js";
 
 // The parts of the event payload this reads. https://docs.github.com/en/webhooks/webhook-events-and-payloads
-const PullRequestEvent = Schema.Struct({
+const Event = Schema.Struct({
     pull_request: Schema.optional(
         Schema.Struct({
             number: Schema.Int,
-            base: Schema.Struct({ ref: Schema.String }),
+            base: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
             head: Schema.Struct({ ref: Schema.String }),
         })
     ),
+    // Push events: the commit the branch pointed to before the push, all zeros for a new branch.
+    before: Schema.optional(Schema.String),
 });
+
+const noCommit = /^0+$/;
 
 const environment = Config.all({
     sha: Config.String("GITHUB_SHA"),
@@ -45,18 +49,12 @@ export const layer: Layer.Layer<GitBuildContext, GitBuildContextError, FileSyste
             )
         );
         const fs = yield* FileSystem.FileSystem;
-        const pullRequest = yield* Option.match(nonEmpty(env.eventPath), {
-            onNone: () => Effect.succeed(Option.none<PullRequest>()),
+        const event = yield* Option.match(nonEmpty(env.eventPath), {
+            onNone: () => Effect.succeed(Option.none<typeof Event.Type>()),
             onSome: (path) =>
                 fs.readFileString(path).pipe(
-                    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(PullRequestEvent))),
-                    Effect.map((event) =>
-                        Option.map(Option.fromNullishOr(event.pull_request), (pr) => ({
-                            number: pr.number,
-                            baseBranch: pr.base.ref,
-                            headBranch: pr.head.ref,
-                        }))
-                    ),
+                    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Event))),
+                    Effect.map(Option.some),
                     Effect.mapError(
                         (error) =>
                             new GitBuildContextError({
@@ -65,6 +63,16 @@ export const layer: Layer.Layer<GitBuildContext, GitBuildContextError, FileSyste
                     )
                 ),
         });
+        const pullRequestEvent = Option.flatMap(event, (event) => Option.fromNullishOr(event.pull_request));
+        const pullRequest = Option.map(pullRequestEvent, (pr): PullRequest => ({
+            number: pr.number,
+            baseBranch: pr.base.ref,
+            headBranch: pr.head.ref,
+        }));
+        const baseCommit = Option.orElse(
+            Option.map(pullRequestEvent, (pr) => pr.base.sha),
+            () => Option.flatMap(event, (event) => Option.fromNullishOr(event.before))
+        ).pipe(Option.filter((sha) => sha.length > 0 && !noCommit.test(sha)));
         const branch = Option.orElse(nonEmpty(env.headRef), () =>
             Option.getOrUndefined(env.refType) === "branch" ? nonEmpty(env.refName) : Option.none()
         );
@@ -75,6 +83,6 @@ export const layer: Layer.Layer<GitBuildContext, GitBuildContextError, FileSyste
                 return owner && name && rest.length === 0 ? Option.some({ owner, name }) : Option.none();
             }
         );
-        return GitBuildContext.of({ commit: env.sha, branch, pullRequest, repository });
+        return GitBuildContext.of({ commit: env.sha, branch, pullRequest, baseCommit, repository });
     })
 );

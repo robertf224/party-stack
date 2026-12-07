@@ -399,6 +399,35 @@ impl Repository {
         .await
     }
 
+    /// Paths whose entries differ between two revisions' trees, relative to the repository root
+    /// and sorted: added, deleted or modified files, symlinks and submodules. A rename lists both
+    /// paths.
+    #[napi]
+    pub async fn changed_files(
+        &self,
+        from: String,
+        to: String,
+    ) -> napi::Result<Either<Vec<String>, GitFailure>> {
+        let repo = self.inner.clone();
+        blocking(move || {
+            let repo = repo.to_thread_local();
+            let old = peel_commit(&repo, &from)?.tree()?;
+            let new = peel_commit(&repo, &to)?.tree()?;
+            // The default options track full paths and leave rename tracking off, so a rename is a
+            // deletion and an addition, and no blob is read to compare contents.
+            let changes = repo.diff_tree_to_tree(&old, &new, gix::diff::Options::default())?;
+            let mut paths: Vec<String> = changes
+                .iter()
+                .filter(|change| !change.entry_mode().is_tree())
+                .map(|change| change.location().to_string())
+                .collect();
+            paths.sort();
+            paths.dedup();
+            Ok(paths)
+        })
+        .await
+    }
+
     /// Look up a reference by full or short name, or `null` when it does not exist.
     #[napi]
     pub async fn reference(

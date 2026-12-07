@@ -42,6 +42,14 @@ export default defineConfig({
                 command: [],
                 dependsOn: ["@party-stack/website#deploy", "@party-stack/build-cache#deploy"],
             },
+            // Runs tasks only where a change since the base commit reaches: `vp run affected deploy`.
+            // The workspace's own build of @party-stack/vite-plus-affected, since pnpm links a
+            // workspace package's binary before it is built.
+            affected: {
+                command: "node packages/vite-plus-affected/lib/bin.js",
+                dependsOn: ["@party-stack/vite-plus-affected#build"],
+                cache: false,
+            },
         },
     },
     lint: {

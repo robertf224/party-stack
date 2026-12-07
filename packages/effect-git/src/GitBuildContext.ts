@@ -25,6 +25,11 @@ export interface GitBuildContextService {
     /** The branch being built, without `refs/heads/`. None for a detached checkout. */
     readonly branch: Option.Option<string>;
     readonly pullRequest: Option.Option<PullRequest>;
+    /**
+     * The commit this build's changes are measured against: a pull request's base commit, or the
+     * commit a push replaced. None when there is none, as for a new branch or a local build.
+     */
+    readonly baseCommit: Option.Option<string>;
     /** Where the repository is hosted, when known. */
     readonly repository: Option.Option<HostedRepository>;
 }

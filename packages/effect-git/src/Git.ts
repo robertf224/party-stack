@@ -68,6 +68,12 @@ export interface GitService {
     readonly isAncestor: (ancestor: string, descendant: string) => Effect.Effect<boolean, GitError>;
     /** The file at `path` in a revision's tree. None when there is no file. */
     readonly readFile: (revision: string, path: string) => Effect.Effect<Option.Option<Uint8Array>, GitError>;
+    /**
+     * Paths whose entries differ between two revisions' trees, relative to the repository root and
+     * sorted: added, deleted or modified files, symlinks and submodules. A rename lists both paths.
+     * Compares the trees directly, like `git diff --name-only from to`, not from a merge base.
+     */
+    readonly changedFiles: (from: string, to: string) => Effect.Effect<ReadonlyArray<string>, GitError>;
     /** A reference by full or short name. None when it does not exist. */
     readonly reference: (name: string) => Effect.Effect<Option.Option<Reference>, GitError>;
 }

@@ -12,8 +12,8 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
-# Only revision parsing and history walks for now: no network, worktree, or index support.
-gix = { workspace = true, features = ["revision", "sha1", "max-performance"] }
+# Revision parsing, history walks and tree diffs: no network, worktree, or index support.
+gix = { workspace = true, features = ["revision", "blob-diff", "sha1", "max-performance"] }
 napi = { workspace = true, features = ["napi6", "async"] }
 napi-derive.workspace = true
 tokio = { workspace = true, features = ["rt"] }
