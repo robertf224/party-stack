@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,10 +12,19 @@ afterEach(async () => {
 });
 const cli = fileURLToPath(new URL("../../lib/cli/index.js", import.meta.url));
 
+/** A temporary project with Vite+ installed, whose formatter the generator uses, as in a real one. */
+async function project(prefix: string): Promise<string> {
+    const cwd = await mkdtemp(join(tmpdir(), prefix));
+    directories.push(cwd);
+    await mkdir(join(cwd, "node_modules"));
+    const vitePlus = await realpath(fileURLToPath(new URL("../../node_modules/vite-plus", import.meta.url)));
+    await symlink(vitePlus, join(cwd, "node_modules", "vite-plus"), "dir");
+    return cwd;
+}
+
 describe("standalone spec codegen", () => {
     it("bootstraps the self-hosted IR deterministically without live ontology", async () => {
-        const cwd = await mkdtemp(join(tmpdir(), "ontology-spec-bootstrap-"));
-        directories.push(cwd);
+        const cwd = await project("ontology-spec-bootstrap-");
         const schema = fileURLToPath(new URL("../ir/schema.ts", import.meta.url));
         const run = () =>
             execute(process.execPath, [cli, "generate", "--ontology", schema, "--outDir", "generated"], {
@@ -33,8 +42,7 @@ describe("standalone spec codegen", () => {
         expect(before[0]).not.toContain('"@party-stack/ontology/');
     }, 20000);
     it("generates ontology models with attachments, references, and Temporal without live factories", async () => {
-        const cwd = await mkdtemp(join(tmpdir(), "ontology-spec-model-"));
-        directories.push(cwd);
+        const cwd = await project("ontology-spec-model-");
         const string = { kind: "string", value: {} };
         const property = (name: string, type: object) => ({ name, displayName: name, type });
         const schema = {
