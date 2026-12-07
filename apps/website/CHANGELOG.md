@@ -1,5 +1,20 @@
 # @party-stack/website
 
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [38c2ef4]
+- Updated dependencies [9724f3f]
+    - @party-stack/ontology@0.28.2
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/design-system@0.1.0
+    - @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-devtools@0.9.3
+    - @party-stack/ontology-react@0.4.10
+    - @party-stack/ontology-storage@0.5.3
+    - @party-stack/web-runtime@0.6.8
+
 ## 0.0.23
 
 ### Patch Changes

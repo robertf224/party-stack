@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology-spec",
-    "version": "0.8.1",
+    "version": "0.9.0",
     "bin": {
         "ontology-spec": "./lib/cli/index.js"
     },

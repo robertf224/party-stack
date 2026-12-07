@@ -1,5 +1,16 @@
 # @party-stack/ontology-spec
 
+## 0.9.0
+
+### Minor Changes
+
+- 9724f3f: `ontology generate` formats generated code with the project's own Vite+ (`vite-plus/fmt`), still in the generator's fixed style, instead of depending on oxfmt. oxfmt's optional `vite-plus` peer made every ontology package's install identity depend on each app's dev tooling, so workspace libraries and the apps using them could load different copies. Without Vite+ in the project, generated files are written unformatted, with a warning.
+
+### Patch Changes
+
+- 38c2ef4: Drop the `@bobbyfidz/panic` dependency. Failed checks throw the same errors as before.
+    - @party-stack/icons@0.2.1
+
 ## 0.8.1
 
 ### Patch Changes

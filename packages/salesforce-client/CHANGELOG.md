@@ -1,5 +1,11 @@
 # @party-stack/salesforce-client
 
+## 0.1.3
+
+### Patch Changes
+
+- 38c2ef4: Drop the `@bobbyfidz/panic` dependency. Failed checks throw the same errors as before.
+
 ## 0.1.2
 
 ### Patch Changes
