@@ -57,15 +57,15 @@
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {
-        "@effect/vitest": "^4.0.5",
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
-        "effect": "^4.0.5",
+        "effect": "^4.1.7",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "vitest": "catalog:"
     },
     "peerDependencies": {
-        "effect": "^4.0.5"
+        "effect": "^4.1.7"
     }
 }

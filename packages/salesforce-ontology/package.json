@@ -33,7 +33,7 @@
         "@party-stack/ontology-storage": "workspace:*",
         "@party-stack/runtime": "workspace:*",
         "@party-stack/salesforce-client": "workspace:*",
-        "effect": "^4.0.5",
+        "effect": "^4.1.7",
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {

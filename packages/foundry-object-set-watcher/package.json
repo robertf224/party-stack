@@ -20,7 +20,7 @@
         "@bobbyfidz/urls": "^0.2.1",
         "@osdk/foundry.ontologies": "^2.77.0",
         "@party-stack/foundry-client": "workspace:*",
-        "effect": "^4.0.5"
+        "effect": "^4.1.7"
     },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",

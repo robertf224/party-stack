@@ -70,7 +70,7 @@
     },
     "dependencies": {
         "@bobbyfidz/panic": "^0.1.0",
-        "@effect/platform-node": "^4.0.5",
+        "@effect/platform-node": "^4.1.7",
         "@party-stack/icons": "workspace:*",
         "change-case": "^5.4.4",
         "jiti": "^2.6.1",
@@ -79,16 +79,16 @@
         "ts-morph": "^27.0.2"
     },
     "devDependencies": {
-        "@effect/vitest": "^4.0.5",
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
-        "effect": "^4.0.5",
+        "effect": "^4.1.7",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:",
         "vitest": "catalog:"
     },
     "peerDependencies": {
-        "effect": "^4.0.5"
+        "effect": "^4.1.7"
     },
     "peerDependenciesMeta": {
         "effect": {

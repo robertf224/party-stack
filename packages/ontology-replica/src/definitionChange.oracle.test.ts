@@ -306,7 +306,8 @@ const run = (scenario: typeof Scenario.Type) =>
                         return undefined;
                     }
                     const exit = yield* Fiber.join(fiber);
-                    if (Exit.hasDies(exit)) fail(`${label} died: ${Cause.pretty(exit.cause).split("\n")[0]}`);
+                    if (Exit.isFailure(exit) && Exit.hasDies(exit))
+                        fail(`${label} died: ${Cause.pretty(exit.cause).split("\n")[0]}`);
                     return exit;
                 });
             const progress = Effect.gen(function* () {
