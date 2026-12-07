@@ -50,7 +50,11 @@ the state involved. Each fact below cites where to verify it.
   stream passed through. A view sent before its subscription opens (over RPC the stream
   opens a round trip later) is kept and applied when it does. A source without
   `updateView` makes the child subscribe again; `demand.idleRetentionMs` (5 seconds by
-  default for live replicas) keeps released demand across that gap. Opening the new
+  default for live replicas) keeps released demand across that gap. It also spans a restart:
+  released remote demand keeps its `roots` row with `releasedAt`, and a delivery-fed replica
+  that opens within the window holds that demand idle again before it subscribes, so it resumes
+  with the same view. Released rows select and protect nothing, and collection prunes them once
+  the window passes. Opening the new
   subscription before closing the old does not work: both would resume the same
   `streamId`, and the delivery manager allows one producer per stream.
 - **Coverage.** A `coverage` row records that a subset was loaded completely, when

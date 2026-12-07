@@ -4,7 +4,7 @@ import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
-import { Effect, Exit, Scope, Stream } from "effect";
+import { Effect, Exit, Schedule, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { replicaStateSource } from "./infrastructure.js";
 import { makeReplica as makeFollowingReplica } from "./make.js";
@@ -33,13 +33,22 @@ const labelled = (ir: OntologyIR) =>
 // Item gains a property; Other is unchanged.
 const v2 = definition([{ name: "label", displayName: "Label", type: o.string({}) }]);
 
-// Known bug: a child that closes and reopens subscribes to its parent before the app re-registers
-// its demand. The parent's first capture sees the smaller view, tells the child that Other's rows
-// left it, and sends them again once the demand returns. Effect 4.1's scheduling runs that capture
-// first. The fix keeps a restarted replica's released demand idle across the restart; this flips
-// back to `test` with it.
-test.fails("after its parent reopens under a new definition, a child receives only the changed types again", async () => {
-    await Effect.runPromise(
+// A reopened child holds the demand its previous run released for `idleRetentionMs`, so it
+// resumes with the same view: the parent re-sends only the types the definition changed, not rows
+// the child is about to ask for again.
+/**
+ * A child receives a parent's rows, closes, and reopens with the same demand after the parent
+ * reopens under a definition that changes only Item. Returns what the second child was sent.
+ */
+const reopen = (
+    options: {
+        readonly idleRetentionMs?: number;
+        readonly pauseMs?: number;
+        /** Whether the second child demands anything. Default true. */
+        readonly demandAgain?: boolean;
+    } = {}
+) =>
+    Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const rows = (ir: OntologyIR, objectType: string) =>
@@ -110,7 +119,7 @@ test.fails("after its parent reopens under a new definition, a child receives on
                 });
 
                 const childTables = yield* Memory.make();
-                const openChild = (ir: OntologyIR) =>
+                const openChild = (ir: OntologyIR, demand = true) =>
                     Effect.gen(function* () {
                         const scope = yield* Scope.make();
                         const child = yield* Scope.provide(
@@ -121,12 +130,18 @@ test.fails("after its parent reopens under a new definition, a child receives on
                                 source,
                                 execute: () => Effect.void,
                                 onDefinitionChange: "reset",
+                                ...(options.idleRetentionMs === undefined
+                                    ? {}
+                                    : { demand: { idleRetentionMs: options.idleRetentionMs } }),
                             }),
                             scope
                         );
-                        for (const objectType of ["Item", "Other"])
-                            yield* Scope.provide(child.demand({ objectType }), scope);
-                        for (const objectType of ["Item", "Other"]) yield* child.syncSubset({ objectType });
+                        if (demand) {
+                            for (const objectType of ["Item", "Other"])
+                                yield* Scope.provide(child.demand({ objectType }), scope);
+                            for (const objectType of ["Item", "Other"])
+                                yield* child.syncSubset({ objectType });
+                        }
                         return { child, close: Scope.close(scope, Exit.void) };
                     });
 
@@ -134,27 +149,64 @@ test.fails("after its parent reopens under a new definition, a child receives on
                 expect((yield* first.child.loadSubset("Other")).length).toBe(2);
                 expect(delivered.filter((entry) => entry.objectType === "Other").length).toBe(2);
                 yield* first.close;
+                if (options.pauseMs) yield* Effect.sleep(options.pauseMs);
 
                 yield* metadata.edit(v2);
                 yield* parent.definition.changes.pipe(Stream.filter(labelled), Stream.runHead);
                 delivered.length = 0;
 
+                if (options.demandAgain === false) {
+                    const openedAt = Date.now();
+                    const idle = yield* openChild(v2, false);
+                    // The parent removes what left the child's view; wait until Other's rows have.
+                    yield* Effect.suspend(() =>
+                        delivered.filter((entry) => entry.objectType === "Other").length >= 2
+                            ? Effect.void
+                            : Effect.fail("waiting" as const)
+                    ).pipe(Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 300 }));
+                    const sent = {
+                        delivered: [...delivered],
+                        streams: streams.size,
+                        removedAfterMs: Date.now() - openedAt,
+                    };
+                    yield* idle.close;
+                    return sent;
+                }
                 const second = yield* openChild(v2);
                 expect((yield* second.child.loadSubset("Item")).map((row) => row.value)).toEqual([
                     { id: "a", label: "a" },
                     { id: "b", label: "b" },
                 ]);
                 expect((yield* second.child.loadSubset("Other")).length).toBe(2);
-                // The child resumed its stream, and only Item's rows travelled again.
-                expect(streams.size).toBe(1);
-                expect(delivered.filter((entry) => entry.objectType === "Other")).toEqual([]);
-                // Item's rows went again in the new shape. The parent cleared its own Item rows when it
-                // reopened, so the child may first be told they are gone until the parent has them.
-                expect(
-                    delivered.filter((entry) => entry.objectType === "Item" && entry.kind === "put").length
-                ).toBe(2);
+                const sent = { delivered: [...delivered], streams: streams.size, removedAfterMs: 0 };
                 yield* second.close;
+                return sent;
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
         )
     );
+
+test("after its parent reopens under a new definition, a child receives only the changed types again", async () => {
+    const { delivered, streams } = await reopen();
+    // The child resumed its stream, and only Item's rows travelled again.
+    expect(streams).toBe(1);
+    expect(delivered.filter((entry) => entry.objectType === "Other")).toEqual([]);
+    // Item's rows went again in the new shape. The parent cleared its own Item rows when it
+    // reopened, so the child may first be told they are gone until the parent has them.
+    expect(delivered.filter((entry) => entry.objectType === "Item" && entry.kind === "put").length).toBe(2);
+});
+
+test("a child that reopens after its idle window no longer holds its previous demand", async () => {
+    // The released demand expired before the child reopened, so its view starts empty: the parent
+    // removes Other's rows at once. Demand held again by mistake would keep them in view for the
+    // idle window first.
+    const { delivered, removedAfterMs } = await reopen({
+        idleRetentionMs: 1_500,
+        pauseMs: 1_600,
+        demandAgain: false,
+    });
+    expect(removedAfterMs).toBeLessThan(1_000);
+    expect(delivered.filter((entry) => entry.objectType === "Other").map((entry) => entry.kind)).toEqual([
+        "remove",
+        "remove",
+    ]);
 });
