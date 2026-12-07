@@ -57,5 +57,9 @@ jobs:
               with:
                   publish: pnpm changeset publish
               env:
+                  # Changesets publishes packages in parallel, and publishing would rerun each one's
+                  # prepare build. Everything is already built, and a rebuild of one package can
+                  # delete files another is loading, so skip lifecycle scripts.
+                  npm_config_ignore_scripts: "true"
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

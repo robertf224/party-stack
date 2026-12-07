@@ -228,6 +228,8 @@ const publish = Command.make(
             "--tag-style",
             "npm",
             "--skip-optional-publish",
+            // napi-rs would also create a GitHub release for the version; we publish to npm only.
+            "--no-gh-release",
             "--root-publisher",
             "pnpm",
         ]);
