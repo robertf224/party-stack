@@ -74,7 +74,6 @@
         "@party-stack/icons": "workspace:*",
         "change-case": "^5.4.4",
         "jiti": "^2.6.1",
-        "oxfmt": "^0.72.0",
         "temporal-polyfill": "^0.3.0",
         "ts-morph": "^27.0.2"
     },

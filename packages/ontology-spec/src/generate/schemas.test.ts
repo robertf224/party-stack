@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatGeneratedFile } from "../cli/format.js";
+import { formatGeneratedFile, projectFormatter } from "../cli/format.js";
 import { o } from "../ir/generated/builders.js";
 import selfSchema from "../ir/schema.js";
 import { generateEffectSchemas } from "./schemas.js";
@@ -41,7 +41,10 @@ async function checkGenerated(ir: OntologyIR, script: string) {
         }),
         "consumer.ts": script,
     }))
-        await writeFile(join(cwd, name), await formatGeneratedFile(name, source));
+        await writeFile(
+            join(cwd, name),
+            await formatGeneratedFile(name, source, await projectFormatter(import.meta.dirname))
+        );
     await writeFile(join(cwd, "ontology.json"), JSON.stringify(ir));
     try {
         await execute(
