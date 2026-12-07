@@ -43,7 +43,9 @@ async function checkGenerated(ir: OntologyIR, script: string) {
     }))
         await writeFile(
             join(cwd, name),
-            await formatGeneratedFile(name, source, await projectFormatter(import.meta.dirname))
+            await formatGeneratedFile(name, source, {
+                formatter: await projectFormatter(import.meta.dirname),
+            })
         );
     await writeFile(join(cwd, "ontology.json"), JSON.stringify(ir));
     try {

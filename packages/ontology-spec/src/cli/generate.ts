@@ -10,7 +10,7 @@ import { generateConstants } from "../generate/constants.js";
 import { generateLive } from "../generate/live.js";
 import { generateEffectSchemas } from "../generate/schemas.js";
 import { generateTypeDefinitions, generateTypes } from "../generate/types.js";
-import { type Formatter, formatGeneratedFile, projectFormatter } from "./format.js";
+import { formatGeneratedFile } from "./format.js";
 import type { OntologyIR } from "../ir/generated/types.js";
 
 function toModuleSpecifier(path: string): string {
@@ -74,26 +74,8 @@ function resolveValuesImportPath(outDir: string): string {
     return formatImportSpecifier(relative(outDir, workspaceValuesPath), true);
 }
 
-const formatters = new Map<string, Promise<Formatter | undefined>>();
-
-/** The formatter of the project a generated file lands in, looked up once per directory. */
-function formatterFor(filePath: string): Promise<Formatter | undefined> {
-    const directory = dirname(filePath);
-    let formatter = formatters.get(directory);
-    if (formatter === undefined) {
-        formatter = projectFormatter(directory).then((format) => {
-            if (format === undefined) {
-                console.warn(`No Vite+ found for ${directory}, so generated files are written unformatted.`);
-            }
-            return format;
-        });
-        formatters.set(directory, formatter);
-    }
-    return formatter;
-}
-
 async function formatAndWrite(filePath: string, content: string): Promise<void> {
-    const formatted = await formatGeneratedFile(filePath, content, await formatterFor(filePath));
+    const formatted = await formatGeneratedFile(filePath, content);
     writeFileSync(filePath, formatted, "utf-8");
 }
 

@@ -26,7 +26,9 @@ describe("generated file formatting", () => {
         expect(format).toBeTypeOf("function");
         const directory = await createDirectory();
         expect(
-            await formatGeneratedFile(join(directory, "types.ts"), "export const a={b:1}", undefined)
+            await formatGeneratedFile(join(directory, "types.ts"), "export const a={b:1}", {
+                formatter: false,
+            })
         ).toBe("// Auto-generated file - do not edit manually\n\nexport const a={b:1}");
     });
 
@@ -35,11 +37,15 @@ describe("generated file formatting", () => {
         const app = join(directory, "app");
         await mkdir(app);
         const input = "export const value = {\nname: 'test',\n};";
-        const before = await formatGeneratedFile(join(app, "generated/types.ts"), input, format);
+        const before = await formatGeneratedFile(join(app, "generated/types.ts"), input, {
+            formatter: format,
+        });
         await writeFile(join(directory, "vite.config.ts"), "throw new Error('must not load Vite config');");
         await writeFile(join(app, ".oxfmtrc.json"), JSON.stringify({ tabWidth: 2, singleQuote: true }));
         await writeFile(join(app, ".editorconfig"), "[*]\nindent_size = 8\n");
-        const after = await formatGeneratedFile(join(app, "generated/types.ts"), input, format);
+        const after = await formatGeneratedFile(join(app, "generated/types.ts"), input, {
+            formatter: format,
+        });
         expect(after).toBe(before);
         expect(after).toContain('    name: "test",');
         expect(after).toMatch(/^\/\/ Auto-generated file - do not edit manually\n\nexport/);
@@ -52,7 +58,7 @@ describe("generated file formatting", () => {
             `import type { Z } from "z";
 import { A } from "a";
 export const value = A;`,
-            format
+            { formatter: format }
         );
         expect(output.indexOf("import type { Z }")).toBeLessThan(output.indexOf("import { A }"));
     });
@@ -60,7 +66,7 @@ export const value = A;`,
     it("rejects invalid generated TypeScript instead of writing unformatted output", async () => {
         const directory = await createDirectory();
         await expect(
-            formatGeneratedFile(join(directory, "types.ts"), "export const = ;", format)
+            formatGeneratedFile(join(directory, "types.ts"), "export const = ;", { formatter: format })
         ).rejects.toThrow("Could not format generated file");
     });
 });

@@ -66,15 +66,34 @@ export async function projectFormatter(directory: string): Promise<Formatter | u
         : undefined;
 }
 
+const formatters = new Map<string, Promise<Formatter | undefined>>();
+
+/** The formatter of the project a generated file lands in, looked up once per directory. */
+function formatterFor(filePath: string): Promise<Formatter | undefined> {
+    const directory = dirname(filePath);
+    let formatter = formatters.get(directory);
+    if (formatter === undefined) {
+        formatter = projectFormatter(directory).then((format) => {
+            if (format === undefined) {
+                console.warn(`No Vite+ found for ${directory}, so generated files are written unformatted.`);
+            }
+            return format;
+        });
+        formatters.set(directory, formatter);
+    }
+    return formatter;
+}
+
 /**
- * Prefix generated code with its header and format it in the generator's own style. Without a
- * formatter, the code is written as printed.
+ * Prefix generated code with its header and format it in the generator's own style, with the
+ * formatter of the project it lands in. Pass `formatter` to choose one, or `false` for none.
  */
 export async function formatGeneratedFile(
     filePath: string,
     content: string,
-    format: Formatter | undefined
+    { formatter }: { readonly formatter?: Formatter | false } = {}
 ): Promise<string> {
+    const format = formatter === false ? undefined : (formatter ?? (await formatterFor(filePath)));
     if (format === undefined) return `${header}${content}`;
     const result = await format(filePath, `${header}${content}`, options);
     if (result.errors.length > 0) {
