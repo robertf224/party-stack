@@ -1,10 +1,13 @@
+import { makeHelpers } from "@alchemy.run/cloudflare/R2/BucketBinding";
+import { makeReadWrite } from "@alchemy.run/cloudflare/R2/ReadWriteBucketBinding";
+import {
+    DurableObjectState,
+    fromDurableObjectState,
+} from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { o, makeStorageOntologyBackend } from "@party-stack/ontology";
 import { BackendError } from "@party-stack/ontology-backend";
 import { collectByteBlob, byteChunks } from "@party-stack/ontology-storage/blobs";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
-import { makeHelpers } from "alchemy/Cloudflare/R2/BucketBinding";
-import { makeReadWrite } from "alchemy/Cloudflare/R2/ReadWriteBucketBinding";
-import { DurableObjectState, fromDurableObjectState } from "alchemy/Cloudflare/Workers/DurableObjectState";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import { DurableObject } from "cloudflare:workers";
 import { Deferred, Effect, Fiber, Result, Stream } from "effect";
@@ -13,8 +16,8 @@ import { makeDurableObjectOntologyStorage, makeR2Bytes } from "../src/index.js";
 import { r2Prefix } from "../src/r2Keys.js";
 import { testBucket, withTestRuntime } from "./bindings.js";
 import { runOntologyResource, type ResourceResult } from "./resource.js";
+import type { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import type { StorageBackendOptions } from "@party-stack/ontology-backend/storage";
-import type { Bucket } from "alchemy/Cloudflare/R2/Bucket";
 
 interface Environment {
     BLOBS: R2Bucket;

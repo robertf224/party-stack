@@ -21,9 +21,9 @@ For example, inside a scoped Effect with Alchemy's RuntimeContext available:
 import { makeDurableObjectOntologyStorage, makeR2Bytes } from "@party-stack/durable-object-ontology-storage";
 import { makeStorageOntologyBackend } from "@party-stack/ontology";
 import { Effect } from "effect";
+import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 import type { DurableObjectSQLiteStorage } from "@party-stack/durable-object-ontology-storage";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { ReadWriteBucketClient } from "alchemy/Cloudflare/R2/ReadWriteBucket";
 
 export const openPrimaryBackend = Effect.fn("Project.openPrimaryBackend")(function* (options: {
     readonly ir: OntologyIR;
@@ -49,15 +49,15 @@ export const openPrimaryBackend = Effect.fn("Project.openPrimaryBackend")(functi
 Supply another `BlobBytes` service to use another byte store. The SQL and R2
 layers can also be composed independently; attachment metadata always belongs to
 the same Tables service as application rows. One Durable Object hosts one ontology.
-This package targets `alchemy@2.0.0-beta.83` and Effect 4.
+This package targets `alchemy@2.0.0-beta.87` with `@alchemy.run/cloudflare`, and Effect 4.1.
 
 ## Alchemy construction
 
 `@party-stack/durable-object-ontology-storage/alchemy` provides a DO resource factory:
 
 ```ts
+import { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import { OntologyDurableObject } from "@party-stack/durable-object-ontology-storage/alchemy";
-import { Bucket } from "alchemy/Cloudflare/R2/Bucket";
 import { authenticateRequest } from "./authorization.js";
 import { ir } from "./ontology.js";
 

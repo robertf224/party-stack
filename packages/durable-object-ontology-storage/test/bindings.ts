@@ -1,8 +1,8 @@
-import { makeHelpers } from "alchemy/Cloudflare/R2/BucketBinding";
-import { makeReadWrite } from "alchemy/Cloudflare/R2/ReadWriteBucketBinding";
+import { makeHelpers } from "@alchemy.run/cloudflare/R2/BucketBinding";
+import { makeReadWrite } from "@alchemy.run/cloudflare/R2/ReadWriteBucketBinding";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import { Effect } from "effect";
-import type { Bucket } from "alchemy/Cloudflare/R2/Bucket";
+import type { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 
 // Test-only resource descriptor: the normal Alchemy deployment creates this binding.
 export const testBucket = (bucket: R2Bucket) =>

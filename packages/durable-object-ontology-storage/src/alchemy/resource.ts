@@ -1,10 +1,10 @@
+import { ReadWriteBucket } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
+import { ReadWriteBucketBinding } from "@alchemy.run/cloudflare/R2/ReadWriteBucketBinding";
+import { ReadSecret, ReadSecretBinding, Secret, Store } from "@alchemy.run/cloudflare/SecretsStore";
+import { DurableObject } from "@alchemy.run/cloudflare/Workers/DurableObject";
+import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { ReadWriteBucket } from "alchemy/Cloudflare/R2/ReadWriteBucket";
-import { ReadWriteBucketBinding } from "alchemy/Cloudflare/R2/ReadWriteBucketBinding";
-import { ReadSecret, ReadSecretBinding, Secret, Store } from "alchemy/Cloudflare/SecretsStore";
-import { DurableObject } from "alchemy/Cloudflare/Workers/DurableObject";
-import { DurableObjectState } from "alchemy/Cloudflare/Workers/DurableObjectState";
 import { Random } from "alchemy/Random";
 import { Stack } from "alchemy/Stack";
 import { Redacted } from "effect";
@@ -12,12 +12,12 @@ import { Clock, Effect, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { makeAlchemyOntology } from "./backend.js";
 import type { AlchemyOntologyOptions } from "./backend.js";
+import type { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
+import type { ReadSecretClient } from "@alchemy.run/cloudflare/SecretsStore";
+import type { DurableObjectShape } from "@alchemy.run/cloudflare/Workers/DurableObject";
+import type { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
 import type { OntologyAuthenticate, OntologyInternalAccess } from "@party-stack/ontology-server";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
-import type { Bucket } from "alchemy/Cloudflare/R2/Bucket";
-import type { ReadSecretClient } from "alchemy/Cloudflare/SecretsStore";
-import type { DurableObjectShape } from "alchemy/Cloudflare/Workers/DurableObject";
-import type { Worker } from "alchemy/Cloudflare/Workers/Worker";
 import type { PlatformServices } from "alchemy/Platform";
 
 export interface AlchemyEncryptionKeys {
@@ -84,7 +84,13 @@ export function OntologyDurableObject(
                     crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity))
                 );
                 const secretName = `party-stack-${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-                return yield* Secret(`${name}EncryptionKey`, { name: secretName, store, value: random.text });
+                // Logical ids are unique across resource types. The key material keeps its id,
+                // so existing deployments keep their key; the secret takes its own.
+                return yield* Secret(`${name}EncryptionSecret`, {
+                    name: secretName,
+                    store,
+                    value: random.text,
+                });
             });
             const clients = new Map<string, ReadSecretClient>();
             if (!options.encryptionKeyring)

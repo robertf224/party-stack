@@ -1,12 +1,12 @@
+import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeStorageBackend, type StorageBackendOptions } from "@party-stack/ontology-backend/storage";
-import { DurableObjectState } from "alchemy/Cloudflare/Workers/DurableObjectState";
 import { Effect } from "effect";
 import { makeDurableObjectOntologyStorage } from "../index.js";
 import { makeR2Bytes } from "../r2.js";
+import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
-import type { ReadWriteBucketClient } from "alchemy/Cloudflare/R2/ReadWriteBucket";
 
 export interface AlchemyOntologyOptions {
     readonly ir: OntologyIR;
