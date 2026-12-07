@@ -38,7 +38,7 @@ party-stack is open source. Everything committed or posted here is public: code,
 ## Toolchain
 
 - Vite+ owns workspace scheduling and caching through `vp run`.
-- CI also shares task results through the experimental Vite+ remote cache at `cache.partystack.dev`, a Cloudflare Worker deployed from `voidzero-dev/vite-plus-remote-cache-cloudflare`. Pull requests read it, and only the Publish workflow on `main` uploads, through GitHub OIDC. Its reads and cached task logs are public, so give any task whose output or logs could hold a secret `cache: { remote: false }`. Local runs don't use it.
+- CI also shares task results through the Vite+ remote cache at `build-cache.partystack.dev`, which `apps/build-cache` declares with `@party-stack/vite-plus-remote-cache` and the Publish workflow deploys from `main`. Pull requests read it, and only the Publish workflow on `main` uploads, through GitHub OIDC. Its reads and cached task logs are public, so give any task whose output or logs could hold a secret `cache: { remote: false }`. Local runs don't use it.
 - Shared lint, format, and staged-file settings live in the root `vite.config.ts`; library and app task defaults live in `@party-stack/build-config`, with package overrides and framework plugins in `vite.config.ts`.
 - Package `check` tasks wait for upstream builds. Package `build` tasks wait for their checks and upstream builds; tests wait for the package build.
 - Library builds use `vp pack` with unbundled ESM and declarations in `lib`; app builds use `vp build`.
