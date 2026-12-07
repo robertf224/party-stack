@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { runnerFor } from "./release.js";
+import { affectsNativePackages, runnerFor } from "./release.js";
 import { defineNapiConfig, defineRustCrateConfig } from "./index.js";
 
 describe("presets", () => {
@@ -35,4 +35,32 @@ describe("runnerFor", () => {
             assert.isTrue(Exit.isFailure(yield* Effect.exit(runnerFor("riscv64gc-unknown-linux-gnu"))));
         })
     );
+});
+
+describe("affectsNativePackages", () => {
+    const directories = ["packages/gitoxide/", "packages/effect-git/"];
+
+    it("counts Rust, Cargo, workflow, and native or dependent package changes", () => {
+        for (const file of [
+            "packages/other-crate/src/lib.rs",
+            "packages/other-crate/Cargo.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".github/workflows/native.yml",
+            "packages/effect-git/src/LocalGit.ts",
+            "packages/gitoxide/package.json",
+        ]) {
+            assert.isTrue(affectsNativePackages([file], directories), file);
+        }
+    });
+
+    it("ignores packages that don't use a binary, including ones whose names share a prefix", () => {
+        assert.isFalse(
+            affectsNativePackages(
+                ["packages/design-system/README.md", "packages/effect-git-extras/src/index.ts", "README.md"],
+                directories
+            )
+        );
+    });
 });

@@ -273,6 +273,13 @@ impl Repository {
         .await
     }
 
+    /// Whether this is a shallow clone, whose history stops at commits whose parents are missing.
+    #[napi]
+    pub async fn is_shallow(&self) -> napi::Result<Either<bool, GitFailure>> {
+        let repo = self.inner.clone();
+        blocking(move || Ok(repo.to_thread_local().is_shallow()?)).await
+    }
+
     #[napi]
     pub async fn head(&self) -> napi::Result<Either<Head, GitFailure>> {
         let repo = self.inner.clone();

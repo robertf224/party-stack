@@ -48,6 +48,11 @@ export interface GitService {
     /** The object a revision names, or None when it names nothing. Malformed revisions fail. */
     readonly resolve: (revision: string) => Effect.Effect<Option.Option<string>, GitError>;
     readonly head: Effect.Effect<Head, GitError>;
+    /**
+     * Whether history is truncated, as in a shallow clone. Walks then stop at commits whose parents
+     * are missing, so counts and ancestry checks only see part of the history.
+     */
+    readonly isShallow: Effect.Effect<boolean, GitError>;
     /** The commit a revision resolves to, peeling tags. Fails with NotFound when there is none. */
     readonly commit: (revision: string) => Effect.Effect<Commit, GitError>;
     /**

@@ -214,6 +214,20 @@ describe("LocalGit", () => {
         })
     );
 
+    it.effect("reports whether the clone is shallow", () =>
+        Effect.gen(function* () {
+            const { repo } = yield* history;
+            const isShallow = (directory: string) =>
+                withGit(
+                    directory,
+                    Git.use((git) => git.isShallow)
+                );
+            assert.isFalse(yield* isShallow(repo.directory));
+            yield* repo.run(["clone", "--quiet", "--depth", "1", `file://${repo.directory}`, "shallow"]);
+            assert.isTrue(yield* isShallow(`${repo.directory}/shallow`));
+        })
+    );
+
     it.effect("discovers the repository from a subdirectory and reports where it is", () =>
         Effect.gen(function* () {
             const { repo } = yield* history;

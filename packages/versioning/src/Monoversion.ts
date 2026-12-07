@@ -58,6 +58,13 @@ export const make = Effect.fnUntraced(function* (
         return yield* new VersioningError({ message: `Unknown time zone: ${options.timeZone}` });
     }
     const git = yield* Git;
+    // A shallow clone hides older commits, so counts would restart and versions could repeat.
+    if (yield* git.isShallow) {
+        return yield* new VersioningError({
+            message:
+                "The repository is a shallow clone, so its history is incomplete. Fetch full history, such as actions/checkout with fetch-depth: 0.",
+        });
+    }
     const mainline = options.mainline ?? (yield* defaultMainline);
 
     // Newest first. The whole chain is walked so that skewed timestamps are clamped consistently.
@@ -80,14 +87,20 @@ export const make = Effect.fnUntraced(function* (
         return yield* new VersioningError({ message: `Mainline ${mainline} has no commits` });
     }
     // Usually the merge base is on the mainline. When it is not, as for a commit from a branch
-    // that was merged in, fall back to the newest mainline commit the target contains.
+    // that was merged in, fall back to the latest mainline commit among the target's ancestors.
     const mergeBase = yield* git.mergeBase(target.id, tip.id);
     let base = Option.flatMap(mergeBase, (id) => Option.fromNullishOr(byId.get(id)));
     if (Option.isNone(base)) {
-        for (const commit of chain) {
-            if (yield* git.isAncestor(commit.id, target.id)) {
-                base = Option.some(byId.get(commit.id)!);
-                break;
+        const ancestors = yield* git.log({ from: target.id });
+        for (const ancestor of ancestors) {
+            const position = byId.get(ancestor.id);
+            if (
+                position &&
+                (Option.isNone(base) ||
+                    position.date > base.value.date ||
+                    (position.date === base.value.date && position.index > base.value.index))
+            ) {
+                base = Option.some(position);
             }
         }
     }

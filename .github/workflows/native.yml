@@ -1,18 +1,11 @@
 name: Native
 on:
     # Packages that ship native binaries need one build per platform; today those are napi-rs
-    # packages. CI checks and tests every Rust crate on Linux. Any Rust change can affect a binary,
-    # so build them all on every platform.
+    # packages. On pull requests, the plan builds and tests them only when something that affects the
+    # binaries or the packages using them changed.
     pull_request:
         branches:
             - main
-        paths:
-            - "**/Cargo.toml"
-            - "**/*.rs"
-            - Cargo.lock
-            - rust-toolchain.toml
-            - packages/rust-build-config/**
-            - .github/workflows/native.yml
     # Publish calls this to build the packages it is about to release.
     workflow_call:
         outputs:
@@ -28,13 +21,16 @@ jobs:
         steps:
             - name: Checkout
               uses: actions/checkout@v4
+              with:
+                  # A pull request's merge commit and its first parent, the base branch, to compare.
+                  fetch-depth: 2
             - name: Set up Vite+
               uses: voidzero-dev/setup-vp@v1.21.1
               with:
                   cache: true
             - name: Plan
               id: plan
-              run: vp run native-matrix --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all' || '' }}
+              run: vp run native-matrix --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all --changed-since HEAD^1' || '' }}
     build:
         name: Build ${{ matrix.target }}
         needs: plan

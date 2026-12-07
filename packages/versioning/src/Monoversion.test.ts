@@ -152,6 +152,22 @@ describe("Monoversion", () => {
         })
     );
 
+    it.effect("refuses a shallow clone, whose counts would be wrong", () =>
+        Effect.gen(function* () {
+            const repo = yield* TestRepository.make;
+            yield* repo.commit({ message: "a", date: "2026-12-06T09:00:00Z" });
+            yield* repo.commit({ message: "b", date: "2026-12-06T10:00:00Z" });
+            yield* repo.run(["clone", "--quiet", "--depth", "1", `file://${repo.directory}`, "shallow"]);
+            const error = yield* Effect.flip(
+                Monoversion.make({ major: 1, mainline: "origin/main" }).pipe(
+                    Effect.provide(LocalGit.layer({ directory: `${repo.directory}/shallow` }))
+                )
+            );
+            assert.strictEqual(error._tag, "VersioningError");
+            assert.match(error.message, /shallow clone/);
+        })
+    );
+
     it.effect("only needs the Git service, so any layer can provide history", () =>
         Effect.gen(function* () {
             const repo = yield* TestRepository.make;

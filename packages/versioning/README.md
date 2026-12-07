@@ -41,7 +41,7 @@ Options:
 - `timeZone`: decides which date a commit falls on. Defaults to UTC.
 
 CI must check out full history, such as `actions/checkout` with `fetch-depth: 0`, so that the
-whole mainline is available.
+whole mainline is available. Monoversion fails on a shallow clone rather than miscount.
 
 Versions have no build metadata. They often become container image tags, which cannot contain
 `+`, so the commit id is part of the prerelease instead.

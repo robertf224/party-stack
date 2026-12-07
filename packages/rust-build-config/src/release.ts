@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
+import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 export class ReleaseError extends Schema.TaggedError<ReleaseError>()("ReleaseError", {
@@ -78,17 +79,19 @@ export const napiConfig = (pkg: NapiPackage) =>
         onSome: Effect.succeed,
     });
 
+/** Whether `name@version` is on the npm registry, asked over HTTP rather than through a CLI. */
 export const isPublished = Effect.fnUntraced(function* (name: string, version: string) {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const exitCode = yield* spawner
-        .exitCode(
-            ChildProcess.make("npm", ["view", `${name}@${version}`, "version"], {
-                stdout: "ignore",
-                stderr: "ignore",
-            })
+    const url = `https://registry.npmjs.org/${name.replace("/", "%2F")}/${encodeURIComponent(version)}`;
+    const response = yield* HttpClient.get(url).pipe(
+        Effect.mapError(
+            (error) => new ReleaseError({ message: `Could not reach the npm registry: ${error.message}` })
         )
-        .pipe(Effect.mapError((error) => new ReleaseError({ message: `npm: ${error.message}` })));
-    return exitCode === ChildProcessSpawner.ExitCode(0);
+    );
+    if (response.status === 200) return true;
+    if (response.status === 404) return false;
+    return yield* new ReleaseError({
+        message: `The npm registry answered ${response.status} for ${name}@${version}`,
+    });
 });
 
 export const hostTarget = Effect.gen(function* () {
@@ -115,8 +118,18 @@ export const workspaceRoot = Effect.gen(function* () {
 });
 
 /** Every workspace package with a napi field, with its directory. */
-export const napiPackages = Effect.gen(function* () {
+const WorkspaceManifest = Schema.Struct({
+    name: Schema.optional(Schema.String),
+    napi: Schema.optional(Schema.Unknown),
+    dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    devDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+
+/** Every workspace package, with its directory. Some, like the root, have no name or version. */
+export const workspacePackages = Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const root = yield* workspaceRoot;
     const listing = yield* spawner
         .string(ChildProcess.make("pnpm", ["ls", "--recursive", "--depth", "-1", "--json"], { cwd: root }))
@@ -124,22 +137,70 @@ export const napiPackages = Effect.gen(function* () {
     const projects = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(Schema.Array(Schema.Struct({ path: Schema.String })))
     )(listing);
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    // Most workspace packages have no napi field, and some have no version, so check loosely first.
-    const napiProjects = yield* Effect.filter(projects, (project) =>
+    return yield* Effect.forEach(projects, (project) =>
         fs.readFileString(path.join(project.path, "package.json")).pipe(
-            Effect.flatMap(
-                Schema.decodeUnknownEffect(
-                    Schema.fromJsonString(Schema.Struct({ napi: Schema.optional(Schema.Unknown) }))
-                )
-            ),
-            Effect.map((pkg) => pkg.napi !== undefined)
+            Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(WorkspaceManifest))),
+            Effect.map((manifest) => ({ directory: project.path, manifest }))
         )
     );
-    return yield* Effect.forEach(napiProjects, (project) =>
-        Effect.map(readPackage(project.path), (pkg) => ({ directory: project.path, pkg }))
+});
+
+/** Every workspace package with a napi field, with its directory. */
+export const napiPackages = Effect.gen(function* () {
+    const packages = yield* workspacePackages;
+    return yield* Effect.forEach(
+        packages.filter(({ manifest }) => manifest.napi !== undefined),
+        ({ directory }) => Effect.map(readPackage(directory), (pkg) => ({ directory, pkg }))
     );
+});
+
+/** The directories of napi packages and of every package that depends on one, directly or not. */
+export const napiDependentDirectories = Effect.gen(function* () {
+    const packages = yield* workspacePackages;
+    const affected = new Set(
+        packages.filter(({ manifest }) => manifest.napi !== undefined).map(({ manifest }) => manifest.name)
+    );
+    let grew = true;
+    while (grew) {
+        grew = false;
+        for (const { manifest } of packages) {
+            if (!manifest.name || affected.has(manifest.name)) continue;
+            const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
+            if (deps.some((dep) => affected.has(dep))) {
+                affected.add(manifest.name);
+                grew = true;
+            }
+        }
+    }
+    return packages
+        .filter(({ manifest }) => manifest.name !== undefined && affected.has(manifest.name))
+        .map(({ directory }) => directory);
+});
+
+/**
+ * Whether a change to these files, relative to the workspace root, could affect a native binary
+ * or the tests of packages that use one. `directories` are workspace-relative and end in `/`.
+ */
+export const affectsNativePackages = (files: ReadonlyArray<string>, directories: ReadonlyArray<string>) =>
+    files.some(
+        (file) =>
+            file.endsWith(".rs") ||
+            file === "Cargo.toml" ||
+            file.endsWith("/Cargo.toml") ||
+            file === "Cargo.lock" ||
+            file === "rust-toolchain.toml" ||
+            file.startsWith(".github/workflows/") ||
+            directories.some((directory) => file.startsWith(directory))
+    );
+
+/** Files changed between `revision` and HEAD, relative to the workspace root. */
+export const changedFiles = Effect.fnUntraced(function* (revision: string) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    return yield* spawner
+        .lines(
+            ChildProcess.make("git", ["diff", "--name-only", revision, "HEAD"], { cwd: yield* workspaceRoot })
+        )
+        .pipe(Effect.mapError((error) => new ReleaseError({ message: `git diff: ${error.message}` })));
 });
 
 /** Changesets publishes only when no changesets are pending. */

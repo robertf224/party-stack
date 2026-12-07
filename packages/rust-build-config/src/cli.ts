@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Console, Effect, FileSystem, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { FetchHttpClient } from "effect/http";
 import {
     hostTarget,
     isPublished,
@@ -20,7 +21,22 @@ import {
     run,
     runnerFor,
     workspaceRoot,
+    affectsNativePackages,
+    changedFiles,
+    napiDependentDirectories,
 } from "./release.js";
+
+/** Whether any change since `revision` could affect a napi package's binary or its dependents' tests. */
+const changedNativePackages = Effect.fnUntraced(function* (revision: string) {
+    const path = yield* Path.Path;
+    const root = yield* workspaceRoot;
+    const directories = [
+        ...(yield* napiDependentDirectories),
+        // This package's own tasks and commands.
+        path.join(import.meta.dirname, ".."),
+    ].map((directory) => `${path.relative(root, directory).split(path.sep).join("/")}/`);
+    return affectsNativePackages(yield* changedFiles(revision), directories);
+});
 
 const githubMatrix = Command.make(
     "github-matrix",
@@ -29,22 +45,34 @@ const githubMatrix = Command.make(
             Flag.withDescription("Build every napi package's targets, not only those being released"),
             Flag.withDefault(false)
         ),
+        changedSince: Flag.String("changed-since").pipe(
+            Flag.withDescription(
+                "Build nothing unless files that affect the binaries or their dependents changed since this revision"
+            ),
+            Flag.optional
+        ),
         output: Flag.String("output").pipe(
             Flag.withDescription("Append the results to this file, such as $GITHUB_OUTPUT"),
             Flag.optional
         ),
     },
-    Effect.fnUntraced(function* ({ all, output }) {
+    Effect.fnUntraced(function* ({ all, changedSince, output }) {
         const packages = yield* napiPackages;
+        const relevant = yield* Option.match(changedSince, {
+            onNone: () => Effect.succeed(true),
+            onSome: (revision) => changedNativePackages(revision),
+        });
         const pending = yield* pendingChangesets;
         // Changesets publishes a version that is not on npm yet, once no changesets are pending.
-        const releasing = all
-            ? packages
-            : pending > 0
-              ? []
-              : yield* Effect.filter(packages, ({ pkg }) =>
-                    Effect.map(isPublished(pkg.name, pkg.version), (published) => !published)
-                );
+        const releasing = !relevant
+            ? []
+            : all
+              ? packages
+              : pending > 0
+                ? []
+                : yield* Effect.filter(packages, ({ pkg }) =>
+                      Effect.map(isPublished(pkg.name, pkg.version), (published) => !published)
+                  );
         const targets = [...new Set(releasing.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
         // Pull requests also run the tests of packages that use the binaries, on each platform
         // whose runner can execute its own build.
@@ -105,6 +133,25 @@ const artifact = Command.make(
         if (!config.targets.includes(target)) {
             return yield* Console.log(`${pkg.name} does not build ${target}`);
         }
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        // dist/ may hold other targets' binaries, so note what's there to find this build's output.
+        const binaries = Effect.gen(function* () {
+            if (!(yield* fs.exists("dist"))) return new Map<string, number>();
+            const files = (yield* fs.readDirectory("dist")).filter((file) => file.endsWith(".node"));
+            const entries = yield* Effect.forEach(files, (file) =>
+                Effect.map(
+                    fs.stat(path.join("dist", file)),
+                    (info) =>
+                        [
+                            file,
+                            Option.match(info.mtime, { onNone: () => 0, onSome: (date) => date.getTime() }),
+                        ] as const
+                )
+            );
+            return new Map(entries);
+        });
+        const before = yield* binaries;
         yield* run("rustup", ["target", "add", target]);
         yield* napi([
             "build",
@@ -123,10 +170,8 @@ const artifact = Command.make(
         ]);
         // A binary can build and still fail to load, such as against a missing system library.
         if (target === (yield* hostTarget)) {
-            const fs = yield* FileSystem.FileSystem;
-            const path = yield* Path.Path;
-            const binaries = (yield* fs.readDirectory("dist")).filter((file) => file.endsWith(".node"));
-            for (const binary of binaries) {
+            const built = [...(yield* binaries)].filter(([file, mtime]) => before.get(file) !== mtime);
+            for (const [binary] of built) {
                 const file = path.resolve("dist", binary);
                 yield* Effect.try({
                     try: () => createRequire(import.meta.url)(file),
@@ -187,37 +232,35 @@ const publish = Command.make(
             "pnpm",
         ]);
 
-        const userconfig = path.join(yield* fs.makeTempDirectoryScoped(), ".npmrc");
-        yield* fs.writeFileString(userconfig, token ? `//registry.npmjs.org/:_authToken=${token}\n` : "");
         for (const platform of platforms) {
             const directory = path.resolve("dist/npm", platform);
             const platformPackage = yield* readPackage(directory);
             if (yield* isPublished(platformPackage.name, platformPackage.version)) {
                 yield* Console.log(`${platformPackage.name}@${platformPackage.version} is already published`);
-            } else {
-                yield* run(
-                    "npm",
-                    [
-                        "publish",
-                        "--access",
-                        "public",
-                        "--userconfig",
-                        userconfig,
-                        ...(dryRun ? ["--dry-run"] : []),
-                    ],
-                    {
-                        cwd: directory,
-                    }
-                );
+                continue;
             }
+            // The package manager packs and publishes, as it does for Changesets. npm never packs a
+            // package's .npmrc, so the token stays out of the tarball.
+            if (token)
+                yield* fs.writeFileString(
+                    path.join(directory, ".npmrc"),
+                    `//registry.npmjs.org/:_authToken=${token}\n`
+                );
+            yield* run(
+                "pnpm",
+                ["publish", "--access", "public", "--no-git-checks", ...(dryRun ? ["--dry-run"] : [])],
+                {
+                    cwd: directory,
+                }
+            );
         }
-    }, Effect.scoped)
+    })
 ).pipe(Command.withDescription("Publish one npm package per platform from dist/, before the package itself"));
 
 Command.make("napi-packages").pipe(
     Command.withDescription("Build and publish napi-rs packages"),
     Command.withSubcommands([githubMatrix, build, artifact, publish, test]),
     Command.run({ version: "0.1.0" }),
-    Effect.provide(NodeServices.layer),
+    Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
     NodeRuntime.runMain
 );

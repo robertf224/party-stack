@@ -101,6 +101,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 referenceName: Option.fromNullishOr(head.referenceName),
             }))
         ),
+        isShallow: call("isShallow", () => repo.isShallow()),
         commit: (revision) => call("commit", () => repo.commit(revision)).pipe(Effect.map(toCommit)),
         log: (options) =>
             call("log", () => repo.log(toLogOptions(options))).pipe(
