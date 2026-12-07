@@ -1,5 +1,11 @@
 # @party-stack/website
 
+## 0.0.25
+
+### Patch Changes
+
+- @party-stack/ontology-devtools@0.9.4
+
 ## 0.0.24
 
 ### Patch Changes

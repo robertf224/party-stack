@@ -1,5 +1,11 @@
 # @party-stack/salesforce-task-manager
 
+## 0.1.43
+
+### Patch Changes
+
+- @party-stack/ontology-devtools@0.9.4
+
 ## 0.1.42
 
 ### Patch Changes

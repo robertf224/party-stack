@@ -1,5 +1,12 @@
 # @party-stack/ontology-devtools
 
+## 0.9.4
+
+### Patch Changes
+
+- Updated dependencies [c682216]
+    - @party-stack/icons-lucide@0.2.2
+
 ## 0.9.3
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @party-stack/remote-notes
 
+## 0.2.41
+
+### Patch Changes
+
+- @party-stack/ontology-devtools@0.9.4
+
 ## 0.2.40
 
 ### Patch Changes
