@@ -35,6 +35,16 @@ A TSConfig mixin goes after its base in `extends`, which TypeScript applies in o
 }
 ```
 
+A package's `scripts/`, app or library, gets its own TSConfig, since scripts are Node programs run
+with `vpx` rather than part of the app or the library:
+
+```json
+// scripts/tsconfig.json
+{ "extends": "@party-stack/build-config/scripts/tsconfig.json" }
+```
+
+Tests live beside their code, under `src/` or `scripts/`.
+
 Only a framework preset that brings its own plugins and dependencies, such as
 `@party-stack/tanstack-start-build-config`, combines a base and mixins under one name.
 

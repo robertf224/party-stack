@@ -7,9 +7,8 @@ type RelatedNameForLink<Link, SourceObjectType extends string> = Link extends {
     source: { objectType: infer Source extends string; name: infer SourceName extends string };
     target: { objectType: infer Target extends string; name: infer TargetName extends string };
 }
-    ?
-          | (SourceObjectType extends Source ? TargetName : never)
-          | (SourceObjectType extends Target ? SourceName : never)
+    ? | (SourceObjectType extends Source ? TargetName : never)
+      | (SourceObjectType extends Target ? SourceName : never)
     : never;
 
 export type RelatedName<
@@ -21,9 +20,8 @@ type RelatedTargetForLink<Link, SourceObjectType extends string, Name extends st
     source: { objectType: infer Source extends string; name: infer SourceName extends string };
     target: { objectType: infer Target extends string; name: infer TargetName extends string };
 }
-    ?
-          | (SourceObjectType extends Source ? (Name extends TargetName ? Target : never) : never)
-          | (SourceObjectType extends Target ? (Name extends SourceName ? Source : never) : never)
+    ? | (SourceObjectType extends Source ? (Name extends TargetName ? Target : never) : never)
+      | (SourceObjectType extends Target ? (Name extends SourceName ? Source : never) : never)
     : never;
 
 export type RelatedTargetObjectType<
@@ -36,9 +34,8 @@ type RelatedLinkForLink<Link, SourceObjectType extends string, Name extends stri
     source: { objectType: infer Source extends string; name: infer SourceName extends string };
     target: { objectType: infer Target extends string; name: infer TargetName extends string };
 }
-    ?
-          | (SourceObjectType extends Source ? (Name extends TargetName ? Link : never) : never)
-          | (SourceObjectType extends Target ? (Name extends SourceName ? Link : never) : never)
+    ? | (SourceObjectType extends Source ? (Name extends TargetName ? Link : never) : never)
+      | (SourceObjectType extends Target ? (Name extends SourceName ? Link : never) : never)
     : never;
 
 export type RelatedLink<

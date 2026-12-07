@@ -222,13 +222,11 @@ function encodeValue(ir: OntologyIR, type: TypeDef, value: unknown): unknown {
             };
         case "timestamp":
         case "date":
-            if (
-                !(
-                    typeof value === "object" &&
-                    value !== null &&
-                    typeof (value as { toString?: unknown }).toString === "function"
-                )
-            )
+            if (!(
+                typeof value === "object" &&
+                value !== null &&
+                typeof (value as { toString?: unknown }).toString === "function"
+            ))
                 throw new Error(`Expected ${resolvedType.kind} value.`);
             return (value as { toString: () => string }).toString();
         case "unknown":

@@ -33,6 +33,13 @@ describe.each([
         );
     });
 
+    it("finds tests beside the code in src and scripts", () => {
+        expect(defineConfig().test?.include).toEqual([
+            "src/**/*.test.{ts,tsx}",
+            "scripts/**/*.test.{ts,tsx}",
+        ]);
+    });
+
     it("keeps directory listings out of the check task's cache inputs", () => {
         expect(defineConfig().run?.tasks?.check).toMatchObject({
             cache: { input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}"] },
