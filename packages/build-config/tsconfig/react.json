@@ -4,6 +4,5 @@
         "module": "ESNext",
         "moduleResolution": "bundler",
         "jsx": "react-jsx"
-    },
-    "include": ["${configDir}/src/**/*.ts", "${configDir}/src/**/*.tsx"]
+    }
 }

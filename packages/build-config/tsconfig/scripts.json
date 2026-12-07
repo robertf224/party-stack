@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json.schemastore.org/tsconfig",
+    // For a package's scripts/ directory, in scripts/tsconfig.json. Scripts run with vpx and are
+    // never built, so they get their own program: library declarations keep rootDir at src.
+    "extends": "./library.json",
+    "compilerOptions": {
+        "rootDir": "${configDir}/..",
+        "noEmit": true,
+        // vpx runs TypeScript directly, so scripts import each other by their .ts paths.
+        "allowImportingTsExtensions": true,
+        "declaration": false,
+        "declarationMap": false
+    },
+    "include": ["${configDir}/**/*.ts"]
+}

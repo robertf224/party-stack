@@ -1,0 +1,22 @@
+[package]
+name = "party-stack-gitoxide"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# Only revision parsing and history walks for now: no network, worktree, or index support.
+gix = { workspace = true, features = ["revision", "sha1", "max-performance"] }
+napi = { workspace = true, features = ["napi6", "async"] }
+napi-derive.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[build-dependencies]
+napi-build.workspace = true

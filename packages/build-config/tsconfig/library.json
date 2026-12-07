@@ -18,5 +18,5 @@
         "moduleResolution": "NodeNext",
         "skipLibCheck": true
     },
-    "include": ["${configDir}/src/**/*.ts"]
+    "include": ["${configDir}/src/**/*.ts", "${configDir}/src/**/*.tsx"]
 }

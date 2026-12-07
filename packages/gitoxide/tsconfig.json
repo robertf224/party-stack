@@ -1,0 +1,6 @@
+{
+    "$schema": "https://json.schemastore.org/tsconfig",
+    "extends": "@party-stack/build-config/tsconfig.json",
+    "include": ["${configDir}/vite.config.ts"],
+    "compilerOptions": { "rootDir": "${configDir}", "noEmit": true }
+}
