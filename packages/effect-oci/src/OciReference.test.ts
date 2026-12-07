@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Result } from "effect";
-import { parseResult } from "./Reference.js";
+import { parseResult } from "./OciReference.js";
 
 const parsed = (input: string) => {
     const result = parseResult(input);
@@ -8,7 +8,7 @@ const parsed = (input: string) => {
     return Result.getOrThrow(result);
 };
 
-describe("Reference", () => {
+describe("OciReference", () => {
     it("reads registries, repositories, tags and digests", () => {
         const digest = `sha256:${"a".repeat(64)}`;
         const cases: Array<[string, string, string, string | undefined, string | undefined]> = [

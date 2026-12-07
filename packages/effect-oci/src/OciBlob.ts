@@ -1,13 +1,13 @@
 import { Effect, FileSystem, Stream } from "effect";
 import { OciRegistry } from "./OciRegistry.js";
 import * as Sha256 from "./Sha256.js";
-import type { Descriptor } from "./Manifest.js";
 import type { OciError } from "./OciError.js";
-import type { Reference } from "./Reference.js";
+import type { Descriptor } from "./OciManifest.js";
+import type { OciReference } from "./OciReference.js";
 
 /** Upload bytes unless the repository already has them, and describe them as `mediaType`. */
-export const pushBytes = Effect.fn("Blob.pushBytes")(function* (
-    reference: Reference,
+export const pushBytes = Effect.fn("OciBlob.pushBytes")(function* (
+    reference: OciReference,
     bytes: Uint8Array,
     mediaType: string
 ) {
@@ -24,7 +24,7 @@ export const pushBytes = Effect.fn("Blob.pushBytes")(function* (
 
 /** A blob's bytes, in memory. For configs and other small blobs. */
 export const readBytes = (
-    reference: Reference,
+    reference: OciReference,
     descriptor: Pick<Descriptor, "digest" | "size">
 ): Effect.Effect<Uint8Array, OciError, OciRegistry> =>
     Effect.gen(function* () {
@@ -47,9 +47,9 @@ export const concat = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
  * Make a blob of `from`'s repository available in `to`'s: nothing when it is there already, a
  * mount within one registry, and otherwise a streamed copy.
  */
-export const copy = Effect.fn("Blob.copy")(function* (
-    from: Reference,
-    to: Reference,
+export const copy = Effect.fn("OciBlob.copy")(function* (
+    from: OciReference,
+    to: OciReference,
     descriptor: Descriptor
 ) {
     const registry = yield* OciRegistry;
@@ -64,8 +64,8 @@ export const copy = Effect.fn("Blob.copy")(function* (
 });
 
 /** Upload a file whose digest is known, unless the repository already has it. */
-export const pushFile = Effect.fn("Blob.pushFile")(function* (
-    reference: Reference,
+export const pushFile = Effect.fn("OciBlob.pushFile")(function* (
+    reference: OciReference,
     file: { readonly path: string; readonly digest: string; readonly size: number },
     mediaType: string
 ) {
@@ -81,7 +81,7 @@ export const pushFile = Effect.fn("Blob.pushFile")(function* (
 });
 
 /** The digest and size of a file, read as a stream. */
-export const digestFile = Effect.fn("Blob.digestFile")(function* (path: string) {
+export const digestFile = Effect.fn("OciBlob.digestFile")(function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     const hasher = Sha256.make();
     let size = 0;

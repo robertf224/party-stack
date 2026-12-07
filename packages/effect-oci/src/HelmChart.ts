@@ -1,12 +1,12 @@
 import { Effect, FileSystem, Glob, Path, Schema, Stream } from "effect";
 import { Tar, Yaml } from "effect/encoding";
 import * as Archive from "./Archive.js";
-import * as Blob from "./Blob.js";
-import * as Manifest from "./Manifest.js";
-import * as MediaType from "./MediaType.js";
+import * as OciBlob from "./OciBlob.js";
 import { OciError, Unsupported, Validation } from "./OciError.js";
+import * as OciManifest from "./OciManifest.js";
+import * as OciMediaType from "./OciMediaType.js";
+import * as OciReference from "./OciReference.js";
 import { OciRegistry } from "./OciRegistry.js";
-import * as Reference from "./Reference.js";
 
 /*
  * Helm charts as `helm package` and `helm push` make them, without the helm binary: a gzipped
@@ -142,11 +142,11 @@ export const push = Effect.fn("HelmChart.push")(function* (options: PushOptions)
     const { metadata, bytes } = yield* pack(options);
     const repository = options.repository.replace(/^oci:\/\//, "").replace(/\/+$/, "");
     // OCI tags can't hold `+`, so Helm writes semver build metadata with `_`.
-    const to = yield* Reference.parse(
+    const to = yield* OciReference.parse(
         `${repository}/${metadata.name}:${metadata.version.replaceAll("+", "_")}`
     );
-    const config = yield* Blob.pushBytes(to, Manifest.encode(metadata), MediaType.HelmConfig);
-    const layer = yield* Blob.pushBytes(to, bytes, MediaType.HelmChartContent);
+    const config = yield* OciBlob.pushBytes(to, OciManifest.encode(metadata), OciMediaType.HelmConfig);
+    const layer = yield* OciBlob.pushBytes(to, bytes, OciMediaType.HelmChartContent);
     const annotations: Record<string, string> = {
         ...metadata.annotations,
         "org.opencontainers.image.title": metadata.name,
@@ -159,15 +159,15 @@ export const push = Effect.fn("HelmChart.push")(function* (options: PushOptions)
             ? {}
             : { "org.opencontainers.image.source": metadata.sources[0] }),
     };
-    const manifest: Manifest.ImageManifest = {
+    const manifest: OciManifest.ImageManifest = {
         schemaVersion: 2,
-        mediaType: MediaType.OciManifest,
+        mediaType: OciMediaType.OciManifest,
         config,
         layers: [layer],
         annotations,
     };
     return yield* registry.putManifest(to, {
-        mediaType: MediaType.OciManifest,
-        bytes: Manifest.encode(manifest),
+        mediaType: OciMediaType.OciManifest,
+        bytes: OciManifest.encode(manifest),
     });
 });

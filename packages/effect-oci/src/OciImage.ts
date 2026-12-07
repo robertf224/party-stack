@@ -1,11 +1,11 @@
 import { Effect, Predicate, Stream } from "effect";
 import * as Archive from "./Archive.js";
-import * as Blob from "./Blob.js";
-import * as Manifest from "./Manifest.js";
-import * as MediaType from "./MediaType.js";
+import * as OciBlob from "./OciBlob.js";
 import { OciError, Unsupported, Validation } from "./OciError.js";
+import * as OciManifest from "./OciManifest.js";
+import * as OciMediaType from "./OciMediaType.js";
+import * as OciReference from "./OciReference.js";
 import { OciRegistry } from "./OciRegistry.js";
-import * as Reference from "./Reference.js";
 
 /** A directory or file to add to an image, as one layer. */
 export interface Copy {
@@ -105,17 +105,17 @@ const appendLayers = (config: Json, layers: ReadonlyArray<{ diffId: string; crea
 };
 
 const invalid = (target: string, message: string) =>
-    new OciError({ operation: "Image.publish", target, reason: new Validation({ message }) });
+    new OciError({ operation: "OciImage.publish", target, reason: new Validation({ message }) });
 
 /**
  * Build an image from a base image: add layers, change its config, and push it with the base
  * image's layers. Base layers are mounted when both images are in one registry, and copied
  * through otherwise. Returns the pushed manifest's descriptor.
  */
-export const publish = Effect.fn("Image.publish")(function* (options: PublishOptions) {
+export const publish = Effect.fn("OciImage.publish")(function* (options: PublishOptions) {
     const registry = yield* OciRegistry;
-    const from = yield* Reference.parse(options.from);
-    const to = yield* Reference.parse(options.to);
+    const from = yield* OciReference.parse(options.from);
+    const to = yield* OciReference.parse(options.to);
     for (const copy of options.copy ?? [])
         if (!copy.destination.startsWith("/"))
             return yield* Effect.fail(
@@ -124,40 +124,40 @@ export const publish = Effect.fn("Image.publish")(function* (options: PublishOpt
 
     let base = yield* registry.getManifest(from);
     let baseReference = from;
-    if (MediaType.isIndex(base.descriptor.mediaType)) {
-        const index = yield* Manifest.decodeIndex(base.bytes, from);
-        const entry = yield* Manifest.selectPlatform(
+    if (OciMediaType.isIndex(base.descriptor.mediaType)) {
+        const index = yield* OciManifest.decodeIndex(base.bytes, from);
+        const entry = yield* OciManifest.selectPlatform(
             index,
-            Manifest.parsePlatform(options.platform ?? "linux/amd64"),
+            OciManifest.parsePlatform(options.platform ?? "linux/amd64"),
             from
         );
         baseReference = from.withDigest(entry.digest);
         base = yield* registry.getManifest(baseReference);
     }
-    if (!MediaType.isManifest(base.descriptor.mediaType))
+    if (!OciMediaType.isManifest(base.descriptor.mediaType))
         return yield* Effect.fail(
             new OciError({
-                operation: "Image.publish",
+                operation: "OciImage.publish",
                 target: options.from,
                 reason: new Unsupported({
                     message: `${base.descriptor.mediaType} is not an image manifest.`,
                 }),
             })
         );
-    const manifest = yield* Manifest.decodeManifest(base.bytes, baseReference);
-    const docker = base.descriptor.mediaType === MediaType.DockerManifest;
+    const manifest = yield* OciManifest.decodeManifest(base.bytes, baseReference);
+    const docker = base.descriptor.mediaType === OciMediaType.DockerManifest;
     if (docker && options.annotations !== undefined)
         return yield* Effect.fail(
             new OciError({
-                operation: "Image.publish",
+                operation: "OciImage.publish",
                 target: options.from,
                 reason: new Unsupported({
                     message: "Docker manifests have no annotations; use an OCI base image.",
                 }),
             })
         );
-    const layerType = docker ? MediaType.DockerLayerTarGzip : MediaType.OciLayerTarGzip;
-    const baseConfig = yield* Blob.readBytes(baseReference, manifest.config);
+    const layerType = docker ? OciMediaType.DockerLayerTarGzip : OciMediaType.OciLayerTarGzip;
+    const baseConfig = yield* OciBlob.readBytes(baseReference, manifest.config);
     const parsedConfig = yield* Effect.try({
         try: () => record(JSON.parse(new TextDecoder().decode(baseConfig))),
         catch: () => invalid(options.from, "The base image's config is not JSON."),
@@ -177,11 +177,11 @@ export const publish = Effect.fn("Image.publish")(function* (options: PublishOpt
         })
     );
 
-    yield* Effect.forEach(manifest.layers, (layer) => Blob.copy(baseReference, to, layer), {
+    yield* Effect.forEach(manifest.layers, (layer) => OciBlob.copy(baseReference, to, layer), {
         concurrency: 4,
         discard: true,
     });
-    const layers = yield* Effect.forEach(added, ({ archive }) => Blob.pushFile(to, archive, layerType), {
+    const layers = yield* Effect.forEach(added, ({ archive }) => OciBlob.pushFile(to, archive, layerType), {
         concurrency: 4,
     });
 
@@ -189,9 +189,13 @@ export const publish = Effect.fn("Image.publish")(function* (options: PublishOpt
         applyConfig(parsedConfig, options.config ?? {}),
         added.map(({ archive, createdBy }) => ({ diffId: archive.diffId, createdBy }))
     );
-    const configDescriptor = yield* Blob.pushBytes(to, Manifest.encode(config), manifest.config.mediaType);
+    const configDescriptor = yield* OciBlob.pushBytes(
+        to,
+        OciManifest.encode(config),
+        manifest.config.mediaType
+    );
     const annotations = { ...manifest.annotations, ...options.annotations };
-    const next: Manifest.ImageManifest = {
+    const next: OciManifest.ImageManifest = {
         schemaVersion: 2,
         mediaType: base.descriptor.mediaType,
         config: configDescriptor,
@@ -200,6 +204,6 @@ export const publish = Effect.fn("Image.publish")(function* (options: PublishOpt
     };
     return yield* registry.putManifest(to, {
         mediaType: base.descriptor.mediaType,
-        bytes: Manifest.encode(next),
+        bytes: OciManifest.encode(next),
     });
 }, Effect.scoped);

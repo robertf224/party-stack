@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
-import * as MediaType from "./MediaType.js";
 import { OciError, Unsupported, Validation } from "./OciError.js";
-import type { Reference } from "./Reference.js";
+import * as OciMediaType from "./OciMediaType.js";
+import type { OciReference } from "./OciReference.js";
 
 const Annotations = Schema.Record(Schema.String, Schema.String);
 
@@ -54,7 +54,7 @@ export type ImageIndex = typeof ImageIndex.Type;
 
 /** The empty config `{}`, for artifacts without one. */
 export const emptyConfig: Descriptor = {
-    mediaType: MediaType.OciEmpty,
+    mediaType: OciMediaType.OciEmpty,
     digest: "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     size: 2,
     data: "e30=",
@@ -68,7 +68,7 @@ export const encode = (value: unknown): Uint8Array => textEncoder.encode(JSON.st
 
 const decodeJson =
     <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, operation: string) =>
-    (bytes: Uint8Array, reference: Reference): Effect.Effect<S["Type"], OciError> =>
+    (bytes: Uint8Array, reference: OciReference): Effect.Effect<S["Type"], OciError> =>
         Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(textDecoder.decode(bytes)).pipe(
             Effect.mapError(
                 (issue) =>
@@ -103,10 +103,10 @@ export const matchesPlatform = (candidate: Platform | undefined, wanted: Platfor
 export const selectPlatform = (
     index: ImageIndex,
     platform: Platform,
-    reference: Reference
+    reference: OciReference
 ): Effect.Effect<Descriptor, OciError> => {
     const match = index.manifests.find(
-        (entry) => MediaType.isManifest(entry.mediaType) && matchesPlatform(entry.platform, platform)
+        (entry) => OciMediaType.isManifest(entry.mediaType) && matchesPlatform(entry.platform, platform)
     );
     return match === undefined
         ? Effect.fail(

@@ -6,7 +6,7 @@ distribution API over any `HttpClient`, and reads and writes files through `File
 
 ```ts
 import { NodeHttpClient, NodeServices } from "@effect/platform-node";
-import { Artifact, HelmChart, Image, OciRegistry, credentials } from "@party-stack/effect-oci";
+import { HelmChart, OciArtifact, OciImage, OciRegistry, credentials } from "@party-stack/effect-oci";
 import { Effect, Layer } from "effect";
 
 const RegistryLive = OciRegistry.layer({
@@ -17,7 +17,7 @@ const RegistryLive = OciRegistry.layer({
 }).pipe(Layer.provide(NodeHttpClient.layerUndici));
 
 const release = Effect.gen(function* () {
-    yield* Image.publish({
+    yield* OciImage.publish({
         from: "cgr.dev/chainguard/node:latest",
         to: "ghcr.io/acme/app:1.2.3",
         copy: [{ source: "dist/server", destination: "/app" }],
@@ -30,14 +30,17 @@ const release = Effect.gen(function* () {
             labels: { "org.opencontainers.image.source": "https://github.com/acme/app" },
         },
     });
-    yield* Artifact.push({ to: "ghcr.io/acme/app-bundle:1.2.3", paths: ["dist/worker", "wrangler.jsonc"] });
+    yield* OciArtifact.push({
+        to: "ghcr.io/acme/app-bundle:1.2.3",
+        paths: ["dist/worker", "wrangler.jsonc"],
+    });
     yield* HelmChart.push({ directory: "helm-chart", version: "1.2.3", repository: "oci://ghcr.io/acme" });
 }).pipe(Effect.provide(Layer.merge(RegistryLive, NodeServices.layer)));
 ```
 
 ## Images
 
-`Image.publish` is `crane mutate`: it takes a base image, adds a layer per `copy`, changes the
+`OciImage.publish` is `crane mutate`: it takes a base image, adds a layer per `copy`, changes the
 runtime config, and pushes the result with the base image's layers. From a multi-platform base it
 takes one platform, `linux/amd64` unless `platform` says otherwise. Base layers are mounted when
 both images live in one registry and streamed across otherwise, and nothing is uploaded that the
@@ -48,7 +51,7 @@ unless a `copy` sets `uid` and `gid`. Publishing the same files twice gives the 
 
 ## Artifacts
 
-`Artifact.push` and `Artifact.pull` use the ORAS CLI's layout, so either side can be `oras`: each
+`OciArtifact.push` and `OciArtifact.pull` use the ORAS CLI's layout, so either side can be `oras`: each
 path becomes a layer titled with its relative path, a directory as a gzipped tar marked for
 unpacking. Pulling refuses titles and archive entries, symlinks included, that would land outside
 the output directory.
@@ -62,11 +65,11 @@ the output directory.
 ## The registry
 
 `OciRegistry` is the distribution API itself: `resolve`, `getManifest`, `putManifest`, `hasBlob`,
-`getBlob`, `pushBlob` and `mountBlob`, by `Reference`. It logs in the way registries ask, with a
+`getBlob`, `pushBlob` and `mountBlob`, by `OciReference` (parse one with `OciReference.parse`). It logs in the way registries ask, with a
 bearer token from the registry's token endpoint or basic auth, anonymously when it has no
 credentials for a registry, and reuses tokens until they are rejected. Blobs stream, and their
 digests and sizes are checked as they arrive. Loopback registries such as `localhost:5000` are
-spoken to over plain HTTP. `Blob` builds on it: `pushBytes`, `pushFile`, `readBytes` and `copy`.
+spoken to over plain HTTP. `OciBlob` builds on it: `pushBytes`, `pushFile`, `readBytes` and `copy`.
 
 Any `HttpClient` works for pulls. For pushes in Node, use `NodeHttpClient.layerUndici` or
 `layerNodeHttp`: they send a streamed blob with its `Content-Length`, while `fetch` drops the

@@ -1,11 +1,11 @@
 import { Effect, FileSystem, Path, Stream } from "effect";
 import * as Archive from "./Archive.js";
-import * as Blob from "./Blob.js";
-import * as Manifest from "./Manifest.js";
-import * as MediaType from "./MediaType.js";
+import * as OciBlob from "./OciBlob.js";
 import { OciError, Unsupported, Validation } from "./OciError.js";
+import * as OciManifest from "./OciManifest.js";
+import * as OciMediaType from "./OciMediaType.js";
+import * as OciReference from "./OciReference.js";
 import { OciRegistry } from "./OciRegistry.js";
-import * as Reference from "./Reference.js";
 
 /*
  * Artifacts in the layout the ORAS CLI uses, so either can pull what the other pushed: each path
@@ -56,11 +56,11 @@ export const relativeTitle = (title: string): string | undefined => {
 };
 
 /** Push files and directories as an artifact. Returns the pushed manifest's descriptor. */
-export const push = Effect.fn("Artifact.push")(function* (options: PushOptions) {
+export const push = Effect.fn("OciArtifact.push")(function* (options: PushOptions) {
     const registry = yield* OciRegistry;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const to = yield* Reference.parse(options.to);
+    const to = yield* OciReference.parse(options.to);
     const cwd = options.cwd ?? path.resolve(".");
     const layers = yield* Effect.forEach(
         options.paths,
@@ -70,7 +70,7 @@ export const push = Effect.fn("Artifact.push")(function* (options: PushOptions) 
                 if (title === undefined)
                     return yield* Effect.fail(
                         new OciError({
-                            operation: "Artifact.push",
+                            operation: "OciArtifact.push",
                             target: options.to,
                             reason: new Validation({
                                 message: `"${given}" must be a path inside the working directory.`,
@@ -81,7 +81,7 @@ export const push = Effect.fn("Artifact.push")(function* (options: PushOptions) 
                 const info = yield* fs.stat(absolute);
                 if (info.type === "Directory") {
                     const archive = yield* Archive.writeTarGzip(Archive.entries(absolute, title));
-                    const descriptor = yield* Blob.pushFile(to, archive, MediaType.OciLayerTarGzip);
+                    const descriptor = yield* OciBlob.pushFile(to, archive, OciMediaType.OciLayerTarGzip);
                     const annotations: Record<string, string> = {
                         [TITLE]: title,
                         [UNCOMPRESSED_DIGEST]: archive.diffId,
@@ -89,48 +89,48 @@ export const push = Effect.fn("Artifact.push")(function* (options: PushOptions) 
                     };
                     return { ...descriptor, annotations };
                 }
-                const file = { path: absolute, ...(yield* Blob.digestFile(absolute)) };
-                const descriptor = yield* Blob.pushFile(to, file, MediaType.OciLayerTar);
+                const file = { path: absolute, ...(yield* OciBlob.digestFile(absolute)) };
+                const descriptor = yield* OciBlob.pushFile(to, file, OciMediaType.OciLayerTar);
                 const annotations: Record<string, string> = { [TITLE]: title };
                 return { ...descriptor, annotations };
             }),
         { concurrency: 4 }
     );
-    yield* Blob.pushBytes(to, new TextEncoder().encode("{}"), MediaType.OciEmpty);
-    const manifest: Manifest.ImageManifest = {
+    yield* OciBlob.pushBytes(to, new TextEncoder().encode("{}"), OciMediaType.OciEmpty);
+    const manifest: OciManifest.ImageManifest = {
         schemaVersion: 2,
-        mediaType: MediaType.OciManifest,
+        mediaType: OciMediaType.OciManifest,
         artifactType: options.artifactType ?? UNKNOWN_ARTIFACT_TYPE,
-        config: Manifest.emptyConfig,
+        config: OciManifest.emptyConfig,
         layers,
         ...(options.annotations === undefined ? {} : { annotations: options.annotations }),
     };
     return yield* registry.putManifest(to, {
-        mediaType: MediaType.OciManifest,
-        bytes: Manifest.encode(manifest),
+        mediaType: OciMediaType.OciManifest,
+        bytes: OciManifest.encode(manifest),
     });
 }, Effect.scoped);
 
 /** Pull an artifact's titled layers into a directory, unpacking directory archives. Returns their titles. */
-export const pull = Effect.fn("Artifact.pull")(function* (options: PullOptions) {
+export const pull = Effect.fn("OciArtifact.pull")(function* (options: PullOptions) {
     const registry = yield* OciRegistry;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const from = yield* Reference.parse(options.from);
+    const from = yield* OciReference.parse(options.from);
     const fetched = yield* registry.getManifest(from, {
-        accept: [MediaType.OciManifest, MediaType.DockerManifest],
+        accept: [OciMediaType.OciManifest, OciMediaType.DockerManifest],
     });
-    if (!MediaType.isManifest(fetched.descriptor.mediaType))
+    if (!OciMediaType.isManifest(fetched.descriptor.mediaType))
         return yield* Effect.fail(
             new OciError({
-                operation: "Artifact.pull",
+                operation: "OciArtifact.pull",
                 target: options.from,
                 reason: new Unsupported({
                     message: `${fetched.descriptor.mediaType} is not an artifact manifest.`,
                 }),
             })
         );
-    const manifest = yield* Manifest.decodeManifest(fetched.bytes, from);
+    const manifest = yield* OciManifest.decodeManifest(fetched.bytes, from);
     yield* fs.makeDirectory(options.directory, { recursive: true });
     const root = yield* fs.realPath(options.directory);
     const titles: Array<string> = [];
@@ -141,7 +141,7 @@ export const pull = Effect.fn("Artifact.pull")(function* (options: PullOptions) 
         if (title === undefined)
             return yield* Effect.fail(
                 new OciError({
-                    operation: "Artifact.pull",
+                    operation: "OciArtifact.pull",
                     target: options.from,
                     reason: new Validation({
                         message: `The layer title "${given}" leaves the output directory.`,
@@ -159,7 +159,7 @@ export const pull = Effect.fn("Artifact.pull")(function* (options: PullOptions) 
             if (parent !== root && !parent.startsWith(root + path.sep))
                 return yield* Effect.fail(
                     new OciError({
-                        operation: "Artifact.pull",
+                        operation: "OciArtifact.pull",
                         target: options.from,
                         reason: new Validation({
                             message: `"${title}" goes through a link out of the output directory.`,

@@ -7,12 +7,12 @@ import {
     type HttpClientError,
     type HttpClientResponse,
 } from "effect/http";
-import * as MediaType from "./MediaType.js";
 import * as Reasons from "./OciError.js";
 import { OciError, type OciErrorReason } from "./OciError.js";
-import { DOCKER_HUB, type Reference } from "./Reference.js";
+import * as OciMediaType from "./OciMediaType.js";
+import { DOCKER_HUB, type OciReference } from "./OciReference.js";
 import * as Sha256 from "./Sha256.js";
-import type { Descriptor } from "./Manifest.js";
+import type { Descriptor } from "./OciManifest.js";
 
 /** A registry login. */
 export interface Credentials {
@@ -52,29 +52,29 @@ export class OciRegistry extends Context.Service<
     {
         /** The descriptor of a manifest, without downloading it, or `None` when there is none. */
         readonly resolve: (
-            reference: Reference,
+            reference: OciReference,
             options?: { readonly accept?: ReadonlyArray<string> }
         ) => Effect.Effect<Option.Option<Descriptor>, OciError>;
         /** A manifest by tag or digest. Its digest is verified when the reference has one. */
         readonly getManifest: (
-            reference: Reference,
+            reference: OciReference,
             options?: { readonly accept?: ReadonlyArray<string> }
         ) => Effect.Effect<Manifest, OciError>;
         /** Store a manifest under the reference's tag, or its digest when it has no tag. */
         readonly putManifest: (
-            reference: Reference,
+            reference: OciReference,
             manifest: { readonly mediaType: string; readonly bytes: Uint8Array }
         ) => Effect.Effect<Descriptor, OciError>;
         /** Whether the reference's repository has a blob. */
-        readonly hasBlob: (reference: Reference, digest: string) => Effect.Effect<boolean, OciError>;
+        readonly hasBlob: (reference: OciReference, digest: string) => Effect.Effect<boolean, OciError>;
         /** A blob's bytes, checked against its digest and size as they arrive. */
         readonly getBlob: (
-            reference: Reference,
+            reference: OciReference,
             descriptor: Pick<Descriptor, "digest" | "size">
         ) => Stream.Stream<Uint8Array, OciError>;
         /** Upload a blob to the reference's repository. */
         readonly pushBlob: <E = never>(
-            reference: Reference,
+            reference: OciReference,
             blob: BlobUpload<E>
         ) => Effect.Effect<void, OciError | E>;
         /**
@@ -82,9 +82,9 @@ export class OciRegistry extends Context.Service<
          * the registry declined, in which case upload it instead.
          */
         readonly mountBlob: (
-            reference: Reference,
+            reference: OciReference,
             digest: string,
-            from: Reference
+            from: OciReference
         ) => Effect.Effect<boolean, OciError>;
     }
 >()("@party-stack/effect-oci/OciRegistry") {
@@ -183,7 +183,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
     const baseUrl = (registry: string) =>
         `${plainHttp(registry) ? "http" : "https"}://${apiHost(registry)}/v2/`;
-    const url = (reference: Reference, path: string) =>
+    const url = (reference: OciReference, path: string) =>
         `${baseUrl(reference.registry)}${reference.repository}/${path}`;
 
     const failure = (call: Pick<Call, "operation" | "target">, reason: OciErrorReason) =>
@@ -304,7 +304,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         response.headers["content-type"]?.split(";")[0]?.trim();
 
     const getManifest = Effect.fn("OciRegistry.getManifest")(function* (
-        reference: Reference,
+        reference: OciReference,
         options?: { readonly accept?: ReadonlyArray<string> }
     ) {
         const call = {
@@ -314,7 +314,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             scopes: [pull(reference.repository)],
             replayable: true,
             request: HttpClientRequest.get(url(reference, `manifests/${reference.identifier}`), {
-                headers: { accept: (options?.accept ?? MediaType.manifestTypes).join(", ") },
+                headers: { accept: (options?.accept ?? OciMediaType.manifestTypes).join(", ") },
             }),
         };
         const response = yield* send(call);
@@ -326,7 +326,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 failure(call, new Reasons.Corruption({ message: `The manifest's digest is ${digest}.` }))
             );
         let mediaType = contentType(response);
-        if (mediaType === undefined || !MediaType.manifestTypes.includes(mediaType)) {
+        if (mediaType === undefined || !OciMediaType.manifestTypes.includes(mediaType)) {
             // Some registries answer with a generic type; the manifest names its own.
             const parsed = yield* Effect.try({
                 try: () =>
@@ -340,14 +340,14 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 typeof parsed.mediaType === "string"
                     ? parsed.mediaType
                     : Array.isArray(parsed.manifests)
-                      ? MediaType.OciIndex
-                      : MediaType.OciManifest;
+                      ? OciMediaType.OciIndex
+                      : OciMediaType.OciManifest;
         }
         return { descriptor: { mediaType, digest, size: bytes.length }, bytes } satisfies Manifest;
     });
 
     const resolve = Effect.fn("OciRegistry.resolve")(function* (
-        reference: Reference,
+        reference: OciReference,
         options?: { readonly accept?: ReadonlyArray<string> }
     ) {
         const call = {
@@ -357,7 +357,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             scopes: [pull(reference.repository)],
             replayable: true,
             request: HttpClientRequest.head(url(reference, `manifests/${reference.identifier}`), {
-                headers: { accept: (options?.accept ?? MediaType.manifestTypes).join(", ") },
+                headers: { accept: (options?.accept ?? OciMediaType.manifestTypes).join(", ") },
             }),
         };
         const response = yield* send(call);
@@ -372,7 +372,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     });
 
     const putManifest = Effect.fn("OciRegistry.putManifest")(function* (
-        reference: Reference,
+        reference: OciReference,
         manifest: { readonly mediaType: string; readonly bytes: Uint8Array }
     ) {
         const digest = Sha256.digestOf(manifest.bytes);
@@ -391,7 +391,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         return { mediaType: manifest.mediaType, digest, size: manifest.bytes.length } satisfies Descriptor;
     });
 
-    const hasBlob = Effect.fn("OciRegistry.hasBlob")(function* (reference: Reference, digest: string) {
+    const hasBlob = Effect.fn("OciRegistry.hasBlob")(function* (reference: OciReference, digest: string) {
         const call = {
             operation: "hasBlob",
             target: `${reference.name}@${digest}`,
@@ -407,7 +407,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         return yield* unexpected(call, response);
     });
 
-    const getBlob = (reference: Reference, descriptor: Pick<Descriptor, "digest" | "size">) => {
+    const getBlob = (reference: OciReference, descriptor: Pick<Descriptor, "digest" | "size">) => {
         const call = {
             operation: "getBlob",
             target: `${reference.name}@${descriptor.digest}`,
@@ -471,7 +471,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
     const startUpload = Effect.fnUntraced(function* (
         call: Omit<Call, "request" | "replayable">,
-        reference: Reference,
+        reference: OciReference,
         urlParams: ReadonlyArray<readonly [string, string]>
     ) {
         const response = yield* send({
@@ -483,7 +483,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     });
 
     const pushBlob = <E = never>(
-        reference: Reference,
+        reference: OciReference,
         blob: BlobUpload<E>
     ): Effect.Effect<void, OciError | E> =>
         Effect.gen(function* () {
@@ -535,9 +535,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         }).pipe(Effect.withSpan("OciRegistry.pushBlob"));
 
     const mountBlob = Effect.fn("OciRegistry.mountBlob")(function* (
-        reference: Reference,
+        reference: OciReference,
         digest: string,
-        from: Reference
+        from: OciReference
     ) {
         const call = {
             operation: "mountBlob",

@@ -18,7 +18,7 @@ const repositoryPattern = new RegExp(`^${pathComponent}(?:/${pathComponent})*$`)
 export const DOCKER_HUB = "docker.io";
 
 /** A repository in a registry, optionally narrowed to a tag or digest. */
-export class Reference extends Schema.Class<Reference>("@party-stack/effect-oci/Reference")({
+export class OciReference extends Schema.Class<OciReference>("@party-stack/effect-oci/OciReference")({
     /** The registry host, with its port if any, such as `ghcr.io` or `localhost:5000`. */
     registry: Schema.String,
     /** The repository path, such as `library/node` or `my-org/my-app`. */
@@ -42,18 +42,23 @@ export class Reference extends Schema.Class<Reference>("@party-stack/effect-oci/
     }
 
     /** This repository at `tag`, without a digest. */
-    withTag(tag: string): Reference {
-        return new Reference({ registry: this.registry, repository: this.repository, tag });
+    withTag(tag: string): OciReference {
+        return new OciReference({ registry: this.registry, repository: this.repository, tag });
     }
 
     /** This repository at `digest`, keeping the tag for display. */
-    withDigest(digest: string): Reference {
-        return new Reference({ registry: this.registry, repository: this.repository, tag: this.tag, digest });
+    withDigest(digest: string): OciReference {
+        return new OciReference({
+            registry: this.registry,
+            repository: this.repository,
+            tag: this.tag,
+            digest,
+        });
     }
 
     /** Another repository in the same registry. */
-    withRepository(repository: string): Reference {
-        return new Reference({ registry: this.registry, repository });
+    withRepository(repository: string): OciReference {
+        return new OciReference({ registry: this.registry, repository });
     }
 }
 
@@ -61,7 +66,7 @@ const invalid = (input: string, message: string) =>
     new OciError({ operation: "parseReference", target: input, reason: new Validation({ message }) });
 
 /** Parse a reference such as `ghcr.io/org/app:1.0`, `node:24` or `localhost:5000/app@sha256:…`. */
-export const parseResult = (input: string): Result.Result<Reference, OciError> => {
+export const parseResult = (input: string): Result.Result<OciReference, OciError> => {
     let rest = input;
     let digest: string | undefined;
     const at = rest.indexOf("@");
@@ -99,9 +104,9 @@ export const parseResult = (input: string): Result.Result<Reference, OciError> =
                 `Invalid repository "${repository}". Repositories are lowercase, separated by "/".`
             )
         );
-    return Result.succeed(new Reference({ registry, repository, tag, digest }));
+    return Result.succeed(new OciReference({ registry, repository, tag, digest }));
 };
 
 /** Parse a reference such as `ghcr.io/org/app:1.0`, `node:24` or `localhost:5000/app@sha256:…`. */
-export const parse = (input: string): Effect.Effect<Reference, OciError> =>
+export const parse = (input: string): Effect.Effect<OciReference, OciError> =>
     Effect.fromResult(parseResult(input));

@@ -3,14 +3,14 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit, FileSystem, Layer, Option, Path, Stream } from "effect";
 import { Tar } from "effect/encoding";
 import * as Archive from "./Archive.js";
-import * as Artifact from "./Artifact.js";
-import * as Blob from "./Blob.js";
 import * as HelmChart from "./HelmChart.js";
-import * as Image from "./Image.js";
-import * as Manifest from "./Manifest.js";
-import * as MediaType from "./MediaType.js";
+import * as OciArtifact from "./OciArtifact.js";
+import * as OciBlob from "./OciBlob.js";
+import * as OciImage from "./OciImage.js";
+import * as OciManifest from "./OciManifest.js";
+import * as OciMediaType from "./OciMediaType.js";
+import * as OciReference from "./OciReference.js";
 import { credentials, OciRegistry } from "./OciRegistry.js";
-import * as Reference from "./Reference.js";
 import * as MemoryRegistry from "./testing/index.js";
 import type { OciError } from "./OciError.js";
 
@@ -37,17 +37,17 @@ const decoder = new TextDecoder();
 /** A two-platform base image, as public base images are published. */
 const seedBase = Effect.gen(function* () {
     const registry = yield* OciRegistry;
-    const base = yield* Reference.parse("base.test/images/node:24");
+    const base = yield* OciReference.parse("base.test/images/node:24");
     const platforms = yield* Effect.forEach(["amd64", "arm64"], (architecture) =>
         Effect.gen(function* () {
-            const layer = yield* Blob.pushBytes(
+            const layer = yield* OciBlob.pushBytes(
                 base,
                 encoder.encode(`${architecture} rootfs`),
-                MediaType.OciLayerTarGzip
+                OciMediaType.OciLayerTarGzip
             );
-            const config = yield* Blob.pushBytes(
+            const config = yield* OciBlob.pushBytes(
                 base,
-                Manifest.encode({
+                OciManifest.encode({
                     architecture,
                     os: "linux",
                     created: "2026-01-01T00:00:00Z",
@@ -55,13 +55,13 @@ const seedBase = Effect.gen(function* () {
                     rootfs: { type: "layers", diff_ids: [`sha256:${"1".repeat(64)}`] },
                     history: [{ created_by: "base" }],
                 }),
-                MediaType.OciConfig
+                OciMediaType.OciConfig
             );
             const manifest = yield* registry.putManifest(base.withTag(architecture), {
-                mediaType: MediaType.OciManifest,
-                bytes: Manifest.encode({
+                mediaType: OciMediaType.OciManifest,
+                bytes: OciManifest.encode({
                     schemaVersion: 2,
-                    mediaType: MediaType.OciManifest,
+                    mediaType: OciMediaType.OciManifest,
                     config,
                     layers: [layer],
                 }),
@@ -70,8 +70,12 @@ const seedBase = Effect.gen(function* () {
         })
     );
     yield* registry.putManifest(base, {
-        mediaType: MediaType.OciIndex,
-        bytes: Manifest.encode({ schemaVersion: 2, mediaType: MediaType.OciIndex, manifests: platforms }),
+        mediaType: OciMediaType.OciIndex,
+        bytes: OciManifest.encode({
+            schemaVersion: 2,
+            mediaType: OciMediaType.OciIndex,
+            manifests: platforms,
+        }),
     });
     return base;
 });
@@ -110,23 +114,23 @@ const list = (gzipped: Uint8Array) =>
                 type: entry.header.type,
                 mode: entry.header.mode,
                 uid: entry.header.uid,
-                content: decoder.decode(Blob.concat(chunks)),
+                content: decoder.decode(OciBlob.concat(chunks)),
                 linkTarget: entry.header.linkTarget,
             }))
         ),
         Stream.runCollect
     );
 
-const readManifest = (reference: Reference.Reference) =>
+const readManifest = (reference: OciReference.OciReference) =>
     Effect.gen(function* () {
         const registry = yield* OciRegistry;
         const fetched = yield* registry.getManifest(reference);
-        return { fetched, manifest: yield* Manifest.decodeManifest(fetched.bytes, reference) };
+        return { fetched, manifest: yield* OciManifest.decodeManifest(fetched.bytes, reference) };
     });
 
-const readJson = (reference: Reference.Reference, descriptor: Manifest.Descriptor) =>
+const readJson = (reference: OciReference.OciReference, descriptor: OciManifest.Descriptor) =>
     Effect.map(
-        Blob.readBytes(reference, descriptor),
+        OciBlob.readBytes(reference, descriptor),
         (bytes) => JSON.parse(decoder.decode(bytes)) as Record<string, any>
     );
 
@@ -136,7 +140,7 @@ const reasonOf = <A>(exit: Exit.Exit<A, unknown>) => {
     return (Option.getOrThrow(error) as OciError).reason._tag;
 };
 
-describe("Image.publish", () => {
+describe("OciImage.publish", () => {
     it.effect("adds a layer and config to a base image from another registry", () =>
         Effect.gen(function* () {
             const memory = yield* MemoryRegistry.MemoryRegistry;
@@ -150,7 +154,7 @@ describe("Image.publish", () => {
             const path = yield* Path.Path;
             yield* fs.chmod(path.join(app, "start.mjs"), 0o755);
 
-            const published = yield* Image.publish({
+            const published = yield* OciImage.publish({
                 from: base.toString(),
                 to: "ghcr.test/acme/app:1.0.0",
                 copy: [{ source: app, destination: "/srv/app" }],
@@ -164,14 +168,14 @@ describe("Image.publish", () => {
                 },
             });
 
-            const target = yield* Reference.parse("ghcr.test/acme/app:1.0.0");
+            const target = yield* OciReference.parse("ghcr.test/acme/app:1.0.0");
             const { fetched, manifest } = yield* readManifest(target);
             assert.strictEqual(fetched.descriptor.digest, published.digest);
-            assert.strictEqual(manifest.mediaType, MediaType.OciManifest);
+            assert.strictEqual(manifest.mediaType, OciMediaType.OciManifest);
             assert.strictEqual(manifest.layers.length, 2);
-            const [baseLayer, added] = manifest.layers as [Manifest.Descriptor, Manifest.Descriptor];
-            assert.strictEqual(decoder.decode(yield* Blob.readBytes(target, baseLayer)), "amd64 rootfs");
-            assert.strictEqual(added.mediaType, MediaType.OciLayerTarGzip);
+            const [baseLayer, added] = manifest.layers as [OciManifest.Descriptor, OciManifest.Descriptor];
+            assert.strictEqual(decoder.decode(yield* OciBlob.readBytes(target, baseLayer)), "amd64 rootfs");
+            assert.strictEqual(added.mediaType, OciMediaType.OciLayerTarGzip);
 
             const config = yield* readJson(target, manifest.config);
             assert.strictEqual(config.architecture, "amd64");
@@ -187,7 +191,7 @@ describe("Image.publish", () => {
             assert.strictEqual(config.history.length, 2);
             assert.strictEqual(config.created, "2026-01-01T00:00:00Z");
 
-            const entries = yield* list(yield* Blob.readBytes(target, added));
+            const entries = yield* list(yield* OciBlob.readBytes(target, added));
             assert.deepStrictEqual(
                 entries.map((entry) => [entry.path, entry.type]),
                 [
@@ -213,7 +217,7 @@ describe("Image.publish", () => {
             const base = yield* seedBase;
             const app = yield* tree({ "index.js": "1" });
             const publish = (tag: string) =>
-                Image.publish({
+                OciImage.publish({
                     from: base.toString(),
                     to: `ghcr.test/acme/app:${tag}`,
                     copy: [{ source: app, destination: "/app" }],
@@ -227,13 +231,13 @@ describe("Image.publish", () => {
     it.effect("picks the requested platform and keeps labels when only changing config", () =>
         Effect.gen(function* () {
             const base = yield* seedBase;
-            yield* Image.publish({
+            yield* OciImage.publish({
                 from: base.toString(),
                 to: "ghcr.test/acme/proxy:1",
                 platform: "linux/arm64",
                 config: { labels: { team: "infra" } },
             });
-            const target = yield* Reference.parse("ghcr.test/acme/proxy:1");
+            const target = yield* OciReference.parse("ghcr.test/acme/proxy:1");
             const { manifest } = yield* readManifest(target);
             assert.strictEqual(manifest.layers.length, 1);
             const config = yield* readJson(target, manifest.config);
@@ -241,7 +245,7 @@ describe("Image.publish", () => {
             assert.deepStrictEqual(config.config.Cmd, ["node"]);
             assert.deepStrictEqual(config.config.Labels, { team: "infra" });
             const missing = yield* Effect.exit(
-                Image.publish({
+                OciImage.publish({
                     from: base.toString(),
                     to: "ghcr.test/acme/proxy:2",
                     platform: "linux/s390x",
@@ -254,7 +258,7 @@ describe("Image.publish", () => {
     it.effect("requires absolute destinations", () =>
         Effect.gen(function* () {
             const exit = yield* Effect.exit(
-                Image.publish({
+                OciImage.publish({
                     from: "base.test/x:1",
                     to: "ghcr.test/y:1",
                     copy: [{ source: ".", destination: "app" }],
@@ -265,9 +269,9 @@ describe("Image.publish", () => {
     );
 });
 
-describe("Image.applyConfig", () => {
+describe("OciImage.applyConfig", () => {
     it("sets an entrypoint and clears the cmd, as Docker does", () => {
-        const next = Image.applyConfig(
+        const next = OciImage.applyConfig(
             { config: { Cmd: ["node"], Entrypoint: null } },
             { entrypoint: ["/bin/app"] }
         );
@@ -286,27 +290,27 @@ describe("Artifact", () => {
                 "dist/cloudflare/latest": "->worker.js",
                 "wrangler.jsonc": "{ }",
             });
-            yield* Artifact.push({
+            yield* OciArtifact.push({
                 to: "ghcr.test/acme/bundle:7",
                 paths: ["dist/cloudflare", "./wrangler.jsonc"],
                 cwd,
             });
 
-            const target = yield* Reference.parse("ghcr.test/acme/bundle:7");
+            const target = yield* OciReference.parse("ghcr.test/acme/bundle:7");
             const { manifest } = yield* readManifest(target);
-            assert.strictEqual(manifest.artifactType, Artifact.UNKNOWN_ARTIFACT_TYPE);
-            assert.deepStrictEqual(manifest.config, Manifest.emptyConfig);
-            const [directory, file] = manifest.layers as [Manifest.Descriptor, Manifest.Descriptor];
-            assert.strictEqual(directory.mediaType, MediaType.OciLayerTarGzip);
-            assert.strictEqual(directory.annotations?.[Artifact.TITLE], "dist/cloudflare");
-            assert.strictEqual(directory.annotations?.[Artifact.UNPACK], "true");
-            assert.strictEqual(file.mediaType, MediaType.OciLayerTar);
-            assert.deepStrictEqual(file.annotations, { [Artifact.TITLE]: "wrangler.jsonc" });
-            const entries = yield* list(yield* Blob.readBytes(target, directory));
+            assert.strictEqual(manifest.artifactType, OciArtifact.UNKNOWN_ARTIFACT_TYPE);
+            assert.deepStrictEqual(manifest.config, OciManifest.emptyConfig);
+            const [directory, file] = manifest.layers as [OciManifest.Descriptor, OciManifest.Descriptor];
+            assert.strictEqual(directory.mediaType, OciMediaType.OciLayerTarGzip);
+            assert.strictEqual(directory.annotations?.[OciArtifact.TITLE], "dist/cloudflare");
+            assert.strictEqual(directory.annotations?.[OciArtifact.UNPACK], "true");
+            assert.strictEqual(file.mediaType, OciMediaType.OciLayerTar);
+            assert.deepStrictEqual(file.annotations, { [OciArtifact.TITLE]: "wrangler.jsonc" });
+            const entries = yield* list(yield* OciBlob.readBytes(target, directory));
             assert.strictEqual(entries[0]?.path, "dist/cloudflare/");
 
             const out = yield* fs.makeTempDirectoryScoped();
-            const titles = yield* Artifact.pull({ from: "ghcr.test/acme/bundle:7", directory: out });
+            const titles = yield* OciArtifact.pull({ from: "ghcr.test/acme/bundle:7", directory: out });
             assert.deepStrictEqual(titles, ["dist/cloudflare", "wrangler.jsonc"]);
             assert.strictEqual(
                 yield* fs.readFileString(path.join(out, "dist/cloudflare/worker.js")),
@@ -326,7 +330,7 @@ describe("Artifact", () => {
             const cwd = yield* tree({ "a.txt": "a" });
             for (const given of ["../a.txt", "/etc/passwd", "."]) {
                 const exit = yield* Effect.exit(
-                    Artifact.push({ to: "ghcr.test/acme/bundle:1", paths: [given], cwd })
+                    OciArtifact.push({ to: "ghcr.test/acme/bundle:1", paths: [given], cwd })
                 );
                 assert.strictEqual(reasonOf(exit), "Validation", given);
             }
@@ -337,34 +341,34 @@ describe("Artifact", () => {
         Effect.gen(function* () {
             const registry = yield* OciRegistry;
             const fs = yield* FileSystem.FileSystem;
-            const target = yield* Reference.parse("ghcr.test/acme/evil:1");
-            const pushArtifact = (layer: Manifest.Descriptor) =>
+            const target = yield* OciReference.parse("ghcr.test/acme/evil:1");
+            const pushArtifact = (layer: OciManifest.Descriptor) =>
                 Effect.gen(function* () {
-                    yield* Blob.pushBytes(target, encoder.encode("{}"), MediaType.OciEmpty);
+                    yield* OciBlob.pushBytes(target, encoder.encode("{}"), OciMediaType.OciEmpty);
                     yield* registry.putManifest(target, {
-                        mediaType: MediaType.OciManifest,
-                        bytes: Manifest.encode({
+                        mediaType: OciMediaType.OciManifest,
+                        bytes: OciManifest.encode({
                             schemaVersion: 2,
-                            config: Manifest.emptyConfig,
+                            config: OciManifest.emptyConfig,
                             layers: [layer],
                         }),
                     });
                 });
             const pullInto = Effect.flatMap(fs.makeTempDirectoryScoped(), (directory) =>
-                Effect.exit(Artifact.pull({ from: target.toString(), directory }))
+                Effect.exit(OciArtifact.pull({ from: target.toString(), directory }))
             );
 
-            const file = yield* Blob.pushBytes(target, encoder.encode("x"), MediaType.OciLayerTar);
-            yield* pushArtifact({ ...file, annotations: { [Artifact.TITLE]: "../escape.txt" } });
+            const file = yield* OciBlob.pushBytes(target, encoder.encode("x"), OciMediaType.OciLayerTar);
+            yield* pushArtifact({ ...file, annotations: { [OciArtifact.TITLE]: "../escape.txt" } });
             assert.strictEqual(reasonOf(yield* pullInto), "Validation");
 
             const archive = yield* Archive.writeTarGzip(
                 Stream.make(Tar.directory("dir"), Tar.symlink("dir/link", "../../outside"))
             );
-            const tarball = yield* Blob.pushFile(target, archive, MediaType.OciLayerTarGzip);
+            const tarball = yield* OciBlob.pushFile(target, archive, OciMediaType.OciLayerTarGzip);
             yield* pushArtifact({
                 ...tarball,
-                annotations: { [Artifact.TITLE]: "dir", [Artifact.UNPACK]: "true" },
+                annotations: { [OciArtifact.TITLE]: "dir", [OciArtifact.UNPACK]: "true" },
             });
             assert.strictEqual(reasonOf(yield* pullInto), "Validation");
         }).pipe(Effect.scoped, Effect.provide(TestLayer))
@@ -418,12 +422,12 @@ describe("HelmChart", () => {
                 version: "1.2.3+build.4",
                 repository: "oci://ghcr.test/acme",
             });
-            const target = yield* Reference.parse("ghcr.test/acme/app-chart:1.2.3_build.4");
+            const target = yield* OciReference.parse("ghcr.test/acme/app-chart:1.2.3_build.4");
             const { manifest } = yield* readManifest(target);
-            assert.strictEqual(manifest.config.mediaType, MediaType.HelmConfig);
+            assert.strictEqual(manifest.config.mediaType, OciMediaType.HelmConfig);
             assert.deepStrictEqual(
                 manifest.layers.map((layer) => layer.mediaType),
-                [MediaType.HelmChartContent]
+                [OciMediaType.HelmChartContent]
             );
             assert.deepStrictEqual(manifest.annotations, {
                 team: "infra",
