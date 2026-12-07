@@ -1,0 +1,9 @@
+{
+    "$schema": "https://json.schemastore.org/tsconfig",
+    "extends": "@party-stack/build-config/effect/tsconfig.json",
+    "compilerOptions": {
+        "rootDir": ".",
+        "types": ["node", "@cloudflare/workers-types"]
+    },
+    "include": ["src/**/*.ts", "examples/**/*.ts"]
+}
