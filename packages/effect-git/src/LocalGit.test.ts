@@ -184,6 +184,42 @@ describe("LocalGit", () => {
         })
     );
 
+    it.effect("lists the files that differ between two revisions", () =>
+        Effect.gen(function* () {
+            const { repo, a, b, c2, m, d } = yield* history;
+            yield* repo.run(["mv", "docs/guide.md", "docs/manual.md"]);
+            yield* repo.run(["rm", "--quiet", "README.md"]);
+            const e = yield* repo.commit({
+                message: "e",
+                date: "2026-03-07T10:00:00Z",
+                files: { "src/deep/new.ts": "export {};\n" },
+            });
+            yield* withGit(
+                repo.directory,
+                Effect.gen(function* () {
+                    const git = yield* Git;
+                    assert.deepStrictEqual(yield* git.changedFiles(a, d), ["README.md"]);
+                    // Empty commits and merges change nothing in the tree.
+                    assert.deepStrictEqual(yield* git.changedFiles(b, m), []);
+                    assert.deepStrictEqual(yield* git.changedFiles(c2, c2), []);
+                    // A rename lists both paths; directories themselves are never listed.
+                    assert.deepStrictEqual(yield* git.changedFiles(d, e), [
+                        "README.md",
+                        "docs/guide.md",
+                        "docs/manual.md",
+                        "src/deep/new.ts",
+                    ]);
+                    // The trees are compared directly, so the order of revisions does not matter.
+                    assert.deepStrictEqual(yield* git.changedFiles(e, d), yield* git.changedFiles(d, e));
+                    assert.strictEqual(
+                        reasonOf(yield* Effect.exit(git.changedFiles("nope", "HEAD"))),
+                        "NotFound"
+                    );
+                })
+            );
+        })
+    );
+
     it.effect("follows symbolic references", () =>
         Effect.gen(function* () {
             const { repo, d } = yield* history;

@@ -37,6 +37,7 @@ describe("LocalBuildContext", () => {
                 commit: id,
                 branch: Option.some("main"),
                 pullRequest: Option.none(),
+                baseCommit: Option.none(),
                 repository: Option.none(),
             });
             yield* repo.run(["switch", "--quiet", "--detach"]);
@@ -59,21 +60,37 @@ describe("LocalBuildContext", () => {
 describe("GitHubActions", () => {
     const run = { GITHUB_SHA: "abc123", GITHUB_REPOSITORY: "acme/widgets" };
 
-    it.effect("reads a push to a branch", () =>
+    it.effect("reads a push to a branch, measured against the commit it replaced", () =>
         Effect.gen(function* () {
             const context = yield* Effect.provide(
                 readContext,
                 gitHubActions(
                     { ...run, GITHUB_REF_NAME: "main", GITHUB_REF_TYPE: "branch" },
-                    { ref: "refs/heads/main" }
+                    { ref: "refs/heads/main", before: "def456" }
                 )
             );
             assert.deepStrictEqual(context, {
                 commit: "abc123",
                 branch: Option.some("main"),
                 pullRequest: Option.none(),
+                baseCommit: Option.some("def456"),
                 repository: Option.some({ owner: "acme", name: "widgets" }),
             });
+        })
+    );
+
+    it.effect("has no base commit for a new branch or an event without one", () =>
+        Effect.gen(function* () {
+            const branch = { ...run, GITHUB_REF_NAME: "topic", GITHUB_REF_TYPE: "branch" };
+            const created = yield* Effect.provide(
+                readContext,
+                gitHubActions(branch, { ref: "refs/heads/topic", before: "0".repeat(40) })
+            );
+            assert.deepStrictEqual(created.baseCommit, Option.none());
+            const dispatched = yield* Effect.provide(readContext, gitHubActions(branch, { inputs: {} }));
+            assert.deepStrictEqual(dispatched.baseCommit, Option.none());
+            const withoutPayload = yield* Effect.provide(readContext, gitHubActions(branch));
+            assert.deepStrictEqual(withoutPayload.baseCommit, Option.none());
         })
     );
 
@@ -88,7 +105,14 @@ describe("GitHubActions", () => {
                         GITHUB_REF_NAME: "12/merge",
                         GITHUB_REF_TYPE: "branch",
                     },
-                    { pull_request: { number: 12, base: { ref: "main" }, head: { ref: "topic" } } }
+                    {
+                        pull_request: {
+                            number: 12,
+                            base: { ref: "main", sha: "base789" },
+                            head: { ref: "topic" },
+                        },
+                        before: "ignored",
+                    }
                 )
             );
             assert.deepStrictEqual(context.branch, Option.some("topic"));
@@ -96,6 +120,8 @@ describe("GitHubActions", () => {
                 context.pullRequest,
                 Option.some({ number: 12, baseBranch: "main", headBranch: "topic" })
             );
+            // A pull request is measured against its base, even when the payload has a `before`.
+            assert.deepStrictEqual(context.baseCommit, Option.some("base789"));
         })
     );
 

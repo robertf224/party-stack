@@ -1,0 +1,43 @@
+{
+    "name": "@party-stack/vite-plus-affected",
+    "version": "0.0.0",
+    "description": "Run Vite+ tasks only in the packages a change affects, including through pnpm lockfile changes.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/vite-plus-affected"
+    },
+    "bin": {
+        "vp-affected": "./lib/bin.js"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        }
+    },
+    "dependencies": {
+        "@effect/platform-node": "^4.1.7",
+        "@party-stack/effect-git": "workspace:^",
+        "@pnpm/lockfile.fs": "^1100.2.20",
+        "@pnpm/lockfile.walker": "^1100.0.32",
+        "@pnpm/logger": "^1100.0.0",
+        "effect": "^4.1.7"
+    },
+    "devDependencies": {
+        "@effect/vitest": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "engines": {
+        "node": ">= 20"
+    }
+}

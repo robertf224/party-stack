@@ -5,7 +5,7 @@ import { GitError, NotFound } from "./GitError.js";
 
 /**
  * Read the build context from the repository through `Git`: HEAD's commit and branch. There is
- * no pull request or hosted repository outside CI.
+ * no pull request, base commit or hosted repository outside CI.
  */
 export const layer: Layer.Layer<GitBuildContext, GitError, Git> = Layer.effect(
     GitBuildContext,
@@ -28,6 +28,7 @@ export const layer: Layer.Layer<GitBuildContext, GitError, Git> = Layer.effect(
                 name.startsWith("refs/heads/") ? Option.some(name.slice("refs/heads/".length)) : Option.none()
             ),
             pullRequest: Option.none(),
+            baseCommit: Option.none(),
             repository: Option.none(),
         });
     })

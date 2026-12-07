@@ -117,6 +117,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                     Option.fromNullishOr(buffer).pipe(Option.map((data) => new Uint8Array(data)))
                 )
             ),
+        changedFiles: (from, to) => call("changedFiles", () => repo.changedFiles(from, to)),
         reference: (name) =>
             call("reference", () => repo.reference(name)).pipe(
                 Effect.map((reference) =>

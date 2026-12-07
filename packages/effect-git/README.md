@@ -18,8 +18,8 @@ const program = Effect.gen(function* () {
 ## The service
 
 `Git` names commits by revision (`HEAD~2`, `origin/main`, a commit id) and offers `resolve`,
-`head`, `commit`, `log`, `countCommits`, `mergeBase`, `isAncestor`, `readFile` and
-`reference`. Absence that callers expect, like an unknown revision in `resolve` or a missing
+`head`, `commit`, `log`, `countCommits`, `mergeBase`, `isAncestor`, `readFile`,
+`changedFiles` and `reference`. Absence that callers expect, like an unknown revision in `resolve` or a missing
 file in `readFile`, is an `Option`.
 
 Every operation could also be served without a checkout, through a hosting provider's API,
@@ -29,8 +29,8 @@ a separate service: `LocalRepository` gives the `.git` directory and work tree, 
 
 ## Build context
 
-`GitBuildContext` describes the checkout being built: its commit, branch, pull request, and hosted
-repository. Code that publishes previews or tags releases reads it instead of CI environment
+`GitBuildContext` describes the checkout being built: its commit, branch, pull request, base commit
+(what the build's changes are measured against), and hosted repository. Code that publishes previews or tags releases reads it instead of CI environment
 variables. Layers decide where it comes from:
 
 - `LocalBuildContext.layer` reads HEAD through `Git`. There is no pull request outside CI.

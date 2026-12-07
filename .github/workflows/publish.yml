@@ -24,7 +24,9 @@ jobs:
             - name: Checkout
               uses: actions/checkout@v7
               with:
-                  fetch-depth: 2
+                  # vp run affected compares with the commit the push replaced, which can be any
+                  # number of commits back.
+                  fetch-depth: 0
             - name: Set up Vite+
               uses: voidzero-dev/setup-vp@v1.21.1
               with:
@@ -37,9 +39,10 @@ jobs:
               env:
                   # Main is trusted: upload task results for later CI runs to replay.
                   VP_REMOTE_CACHE: read-write
+            # Deploys only the apps this push changes, through their files or their dependencies.
             # Reuses the builds and tests above.
-            - name: Deploy the website and build cache
-              run: vp run deploy
+            - name: Deploy affected apps
+              run: vp run affected deploy
               env:
                   # Main is trusted: upload task results for later CI runs to replay.
                   VP_REMOTE_CACHE: read-write
