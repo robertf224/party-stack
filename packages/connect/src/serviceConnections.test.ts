@@ -736,7 +736,10 @@ test.each(["verified", "Provider"] as const)(
                     const first = yield* fetch;
                     yield* Deferred.await(started);
                     const rest = yield* Effect.all([fetch, fetch]);
-                    yield* Effect.sleep(50);
+                    // Let the other requests run until they queue on the check in flight. Yielding
+                    // to the scheduler puts them ahead of this fiber however busy the machine is;
+                    // a sleep could let the reply overtake them. They need two turns today.
+                    for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
                     yield* Deferred.succeed(reply, undefined);
                     const results = yield* Effect.forEach([first, ...rest], Fiber.join);
                     expect(verifications).toBe(1);
