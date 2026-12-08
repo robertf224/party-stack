@@ -19,7 +19,7 @@ const run = (
         pause: Effect.void,
     }).pipe(Effect.provide(Layer.mergeAll(npm.layer, fakeRegistry({ versions }))));
 
-it.effect("reserves new packages, trusts those without a publisher, then disallows tokens for each", () =>
+it.effect("reserves new packages, then trusts and disallows tokens for those without a publisher", () =>
     Effect.gen(function* () {
         const npm = fakeNpmCli({ trust: { "@acme/done": trustedBy("acme/tools", "publish.yml") } });
         const result = yield* run(["@acme/done", "@acme/existing", "@acme/new"], npm, {
@@ -27,7 +27,6 @@ it.effect("reserves new packages, trusts those without a publisher, then disallo
             "@acme/existing": ["1.0.0"],
         });
         assert.deepStrictEqual(npm.calls, [
-            "disallow tokens @acme/done",
             "trust @acme/existing",
             "disallow tokens @acme/existing",
             "placeholder @acme/new",
@@ -35,20 +34,20 @@ it.effect("reserves new packages, trusts those without a publisher, then disallo
             "disallow tokens @acme/new",
         ]);
         assert.deepStrictEqual(result.alreadyTrusted, ["@acme/done"]);
-        assert.deepStrictEqual(result.tokensDisallowed, ["@acme/done", "@acme/existing", "@acme/new"]);
+        assert.deepStrictEqual(result.tokensDisallowed, ["@acme/existing", "@acme/new"]);
         assert.deepStrictEqual(result.trusted, ["@acme/existing", "@acme/new"]);
         assert.deepStrictEqual(result.placeholders, ["@acme/new"]);
     })
 );
 
-it.effect("only disallows tokens again on a second run, since npm can't report that setting", () =>
+it.effect("changes nothing on a second run", () =>
     Effect.gen(function* () {
         const npm = fakeNpmCli();
         const versions = { "@acme/existing": ["1.0.0"] };
         yield* run(["@acme/existing"], npm, versions);
         npm.calls.length = 0;
         const result = yield* run(["@acme/existing"], npm, versions);
-        assert.deepStrictEqual(npm.calls, ["disallow tokens @acme/existing"]);
+        assert.deepStrictEqual(npm.calls, []);
         assert.deepStrictEqual(result.alreadyTrusted, ["@acme/existing"]);
     })
 );
