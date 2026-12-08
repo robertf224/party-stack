@@ -47,7 +47,12 @@ jobs:
               uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
               with:
                   cache: true
-            # Each app lists itself in the comment first, then builds, tests and deploys.
+            # Lists the affected apps in the comment before they build.
+            - name: Start the preview comment
+              run: vp run start-preview-comment
+              env:
+                  VP_REMOTE_CACHE: read
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
             - name: Deploy previews of affected apps
               run: vp run affected deploy-preview
               env:
@@ -58,7 +63,7 @@ jobs:
             # Marks a preview whose deploy never finished as failed.
             - name: Finish the preview comment
               if: always()
-              run: vp run affected finish-preview-comment
+              run: vp run finish-preview-comment
               env:
                   VP_REMOTE_CACHE: read
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

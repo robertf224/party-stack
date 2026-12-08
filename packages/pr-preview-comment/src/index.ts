@@ -1,3 +1,4 @@
+export { application, applicationId, readApplications } from "./Application.js";
 export * as Comment from "./Comment.js";
 export { PreviewComment, PreviewCommentError, type Target } from "./PreviewComment.js";
 export {

@@ -3,41 +3,34 @@ import { NodeHttpClient, NodeRuntime, NodeServices } from "@effect/platform-node
 import { CurrentBuildContext, LocalGit } from "@party-stack/effect-git";
 import { Effect, Layer, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { PreviewComment, PreviewCommentError } from "./PreviewComment.js";
+import { readApplications } from "./Application.js";
+import { PreviewComment } from "./PreviewComment.js";
 import { PullRequestComments } from "./PullRequestComments.js";
 
 const start = Command.make(
     "start",
     {
-        targets: Argument.String("target").pipe(
+        applications: Argument.String("package").pipe(
             Argument.variadic(),
             Argument.withDescription(
-                "A preview to list, as id=Label, such as studio=Studio. Listed in this order."
+                "An application's package name, such as @acme/studio. Its id is the name without the scope, and its label its package.json's displayName, or the id. Listed in this order."
             )
         ),
     },
-    Effect.fnUntraced(function* ({ targets }) {
-        const parsed = [];
-        for (const target of targets) {
-            const at = target.indexOf("=");
-            if (at <= 0)
-                return yield* new PreviewCommentError({
-                    message: `Give each target as id=Label, not ${target}.`,
-                });
-            parsed.push({ id: target.slice(0, at), label: target.slice(at + 1) });
-        }
-        yield* (yield* PreviewComment).start(parsed);
+    Effect.fnUntraced(function* ({ applications }) {
+        const targets = yield* readApplications(applications);
+        yield* (yield* PreviewComment).start(targets);
     })
 ).pipe(
     Command.withDescription(
-        "Begin a run: list the applications, after any already listed, each keeping its last status until it reports."
+        "Begin a run: list the applications, after any already listed, each keeping its last status until it reports. With none, and no comment yet, it posts nothing."
     )
 );
 
 const report = Command.make(
     "report",
     {
-        id: Argument.String("id").pipe(Argument.withDescription("The preview's id, as start listed it.")),
+        id: Argument.String("id").pipe(Argument.withDescription("The application's id, as start listed it.")),
         status: Flag.Literals("status", ["building", "ready", "failed"]).pipe(
             Flag.withDescription("Where the deploy stands.")
         ),
@@ -78,7 +71,8 @@ Command.make("pr-preview-comment").pipe(
     Effect.provide(
         PreviewComment.layer.pipe(
             Layer.provide(PullRequestComments.layerGitHub),
-            Layer.provide(CurrentBuildContext.layer.pipe(Layer.provide(LocalGit.layer()))),
+            Layer.provide(CurrentBuildContext.layer),
+            Layer.provideMerge(LocalGit.layer()),
             Layer.provideMerge(Layer.merge(NodeServices.layer, NodeHttpClient.layerUndici))
         )
     ),

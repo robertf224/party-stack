@@ -183,7 +183,7 @@ const qrCell = (preview: Preview): string => {
         : undefined;
     const text = !image && preview.url ? textQrCode(preview.url) : undefined;
     const code = image ?? (text ? `<pre>${escape(text)}</pre>` : undefined);
-    return code ? `<details><summary>📱 QR code</summary>${code}</details>` : "";
+    return code ? `<details><summary>📱 View</summary>${code}</details>` : "";
 };
 
 /** What follows the heading: the commit this run is for, and the CI run where its deploys' logs are. */
@@ -206,8 +206,10 @@ export const render = (state: State): string => {
     const line = summary(state);
     const lines = [
         marker,
-        line ? `## 🚀 Previews <sub>${line}</sub>` : "## 🚀 Previews",
+        // A third-level heading, since GitHub rules a line under the first two.
+        "### 🚀 Previews",
         "",
+        ...(line ? [`<sub>${line}</sub>`, ""] : []),
         "<table>",
         "<tr><th>Application</th><th>Status</th><th>Link</th><th>QR code</th></tr>",
         ...rows,

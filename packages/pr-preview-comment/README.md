@@ -6,11 +6,13 @@ and QR code, and updates it in place as deploys run. It replaces a GitHub deploy
 On a pull request whose web app redeployed, whose API failed to, and whose docs weren't redeployed, it looks
 like this:
 
-> ## 🚀 Previews <sub><a href="https://github.com/acme/app/commit/4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"><code>4f2a9c1</code></a> · 🛠️ <a href="https://github.com/acme/app/actions/runs/123">Build logs</a></sub>
+> ### 🚀 Previews
+>
+> <sub><a href="https://github.com/acme/app/commit/4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"><code>4f2a9c1</code></a> · 🛠️ <a href="https://github.com/acme/app/actions/runs/123">Build logs</a></sub>
 >
 > <table>
 > <tr><th>Application</th><th>Status</th><th>Link</th><th>QR code</th></tr>
-> <tr><td><b>Web app</b></td><td>✅ Ready</td><td><a href="https://pr-42-web-2.acme.dev">Open</a></td><td><details><summary>📱 QR code</summary><pre>█████████████████████████████
+> <tr><td><b>Web app</b></td><td>✅ Ready</td><td><a href="https://pr-42-web-2.acme.dev">Open</a></td><td><details><summary>📱 View</summary><pre>█████████████████████████████
 > ██ ▄▄▄▄▄ █▄▄▄ ▀▀▄█▄█ ▄▄▄▄▄ ██
 > ██ █   █ ██▄▀ ▀  █ █ █   █ ██
 > ██ █▄▄▄█ ██▀▄  ▀██▄█ █▄▄▄█ ██
@@ -25,7 +27,7 @@ like this:
 > ██ █▄▄▄█ █▀█▀ ██▀ ██▀▀ ▄   ██
 > ██▄▄▄▄▄▄▄█▄██▄▄██▄▄▄▄██▄██▄██
 > █████████████████████████████</pre></details></td></tr>
-> <tr><td><b>API</b></td><td>❌ Failed<br><sub>The upload was refused.</sub></td><td><a href="https://pr-42-api.acme.dev">Open</a></td><td><details><summary>📱 QR code</summary><pre>█████████████████████████████
+> <tr><td><b>API</b></td><td>❌ Failed<br><sub>The upload was refused.</sub></td><td><a href="https://pr-42-api.acme.dev">Open</a></td><td><details><summary>📱 View</summary><pre>█████████████████████████████
 > ██ ▄▄▄▄▄ ██▄▄ ▀▀ █ █ ▄▄▄▄▄ ██
 > ██ █   █ █▀▄  █▀█ ▀█ █   █ ██
 > ██ █▄▄▄█ █▄▀ █▄███▄█ █▄▄▄█ ██
@@ -40,7 +42,7 @@ like this:
 > ██ █▄▄▄█ █▀███▄▄▄ ▀ ▀▀▀▄▄█ ██
 > ██▄▄▄▄▄▄▄█▄█▄▄▄██▄▄▄▄██▄██▄██
 > █████████████████████████████</pre></details></td></tr>
-> <tr><td><b>Docs</b></td><td>✅ Ready<br><sub>from <a href="https://github.com/acme/app/commit/9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"><code>9e8d7c6</code></a></sub></td><td><a href="https://pr-42-docs.acme.dev">Open</a></td><td><details><summary>📱 QR code</summary><pre>█████████████████████████████
+> <tr><td><b>Docs</b></td><td>✅ Ready<br><sub>from <a href="https://github.com/acme/app/commit/9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"><code>9e8d7c6</code></a></sub></td><td><a href="https://pr-42-docs.acme.dev">Open</a></td><td><details><summary>📱 View</summary><pre>█████████████████████████████
 > ██ ▄▄▄▄▄ █▀▄█▀ ▀█ ██ ▄▄▄▄▄ ██
 > ██ █   █ █▄   ▄█▄ ▄█ █   █ ██
 > ██ █▄▄▄█ █ ▀█▀██▄  █ █▄▄▄█ ██
@@ -67,7 +69,7 @@ like this:
 >
 > <sub>Powered by <a href="https://github.com/robertf224/party-stack/tree/main/packages/pr-preview-comment">@party-stack/pr-preview-comment</a></sub>
 
-Beside the heading are the commit the run is for and a link to its build logs. Under it is a table with one row
+Under the heading are the commit the run is for and a link to its build logs, then a table with one row
 per application:
 
 - **Status:** not deployed, building, ready or failed, with the error when a deploy fails. A preview that a
@@ -85,14 +87,24 @@ The `pr-preview-comment` command needs `GITHUB_TOKEN` with `pull-requests: write
 and commit from the GitHub Actions run. Outside a pull request, such as on a push to `main`, it does nothing.
 
 ```yaml
-- run: vp exec pr-preview-comment start studio=Studio gateway=Gateway mobile=Mobile website=Website
+- run: vp exec pr-preview-comment start @acme/studio @acme/gateway
 - run: vp run --filter "./apps/*" publish
 - if: always()
   run: vp exec pr-preview-comment finish
 ```
 
-- `start <id=Label>...` lists the applications, adding ones the comment doesn't list yet at the end. Each keeps its
-  last status until it reports. It's optional: a deploy that reports without it gets a row, labeled with its id.
+To list only the applications a change affects, pass `start` the packages that
+[`vp-affected`](../vite-plus-affected) selects. A change that affects none gets no comment:
+
+```bash
+apps=$(vp exec vp-affected --list deploy-preview) && vp exec pr-preview-comment start $apps
+```
+
+- `start <package>...` lists the applications, adding ones the comment doesn't list yet at the end. It finds each
+  package among the pnpm workspace's packages. An application's id is its package name without the scope, such as
+  `studio`, and its label is its package.json's `displayName`, or the id. Each keeps its last status until it
+  reports. With no packages, and no comment yet, it posts nothing. `start` is optional: a deploy that reports
+  without it gets a row, labeled with its id.
 - `report <id> --status building|ready|failed [--url <url>] [--qr-image <url>] [--error <message>]` records
   what a deploy reports.
 - `finish` marks any preview still building as failed, since its deploy never finished.

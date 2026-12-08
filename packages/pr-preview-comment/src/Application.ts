@@ -1,0 +1,76 @@
+import { LocalRepository } from "@party-stack/effect-git";
+import { Effect, FileSystem, Option, Path, Schema } from "effect";
+import { Yaml } from "effect/encoding";
+import { PreviewCommentError, type Target } from "./PreviewComment.js";
+
+const PackageJson = Schema.fromJsonString(
+    Schema.Struct({ name: Schema.optional(Schema.String), displayName: Schema.optional(Schema.String) })
+);
+
+const Workspace = Schema.Struct({ packages: Schema.optional(Schema.Array(Schema.String)) });
+
+/** An application's id in the comment: its package name without the scope, such as `studio` for `@acme/studio`. */
+export const applicationId = (packageName: string): string => packageName.replace(/^@[^/]+\//, "");
+
+/** The comment's row for a package: its id, and its package.json's `displayName` as the label, or the id. */
+export const application = (packageJson: {
+    readonly name: string;
+    readonly displayName?: string;
+}): Target => {
+    const id = applicationId(packageJson.name);
+    return { id, label: packageJson.displayName ?? id };
+};
+
+const failure = (message: string) => () => new PreviewCommentError({ message });
+
+/** The package.json files of the pnpm workspace at `root`: its own and those its `packages` globs match. */
+const workspacePackageFiles = Effect.fnUntraced(function* (root: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const file = path.join(root, "pnpm-workspace.yaml");
+    const text = yield* fs.readFileString(file).pipe(Effect.mapError(failure(`Couldn't read ${file}.`)));
+    const { packages = [] } = yield* Effect.try({
+        try: () => Yaml.parse(text),
+        catch: failure(`${file} isn't valid YAML.`),
+    }).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Workspace)),
+        Effect.mapError(failure(`${file} has no list of packages.`))
+    );
+    // As in pnpm, a pattern starting with ! leaves out the directories it matches.
+    const include = packages.filter((pattern) => !pattern.startsWith("!"));
+    const exclude = [
+        "**/node_modules/**",
+        ...packages.flatMap((p) => (p.startsWith("!") ? [p.slice(1)] : [])),
+    ];
+    const matched = yield* Effect.forEach(include, (pattern) =>
+        fs.glob(`${pattern.replace(/\/$/, "")}/package.json`, { root, exclude })
+    ).pipe(Effect.mapError(failure(`Couldn't find the packages ${file} lists.`)));
+    return ["package.json", ...matched.flat()].map((match) => path.join(root, match));
+});
+
+/** The comment's rows for the pnpm workspace's packages named `names`, in order. */
+export const readApplications = Effect.fnUntraced(function* (names: ReadonlyArray<string>) {
+    if (names.length === 0) return [];
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* LocalRepository.useSync(({ workTree }) => workTree).pipe(
+        Effect.flatMap(
+            Option.match({ onNone: failure("The repository has no checkout."), onSome: Effect.succeed })
+        )
+    );
+    const packages = yield* Effect.forEach(yield* workspacePackageFiles(root), (file) =>
+        fs
+            .readFileString(file)
+            .pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(PackageJson)),
+                Effect.mapError(failure(`Couldn't read ${file}.`))
+            )
+    );
+    return yield* Effect.forEach(names, (name) => {
+        const found = packages.find((pkg) => pkg.name === name);
+        return found
+            ? Effect.succeed(application({ ...found, name }))
+            : Effect.fail(
+                  new PreviewCommentError({ message: `No package in the workspace is named ${name}.` })
+              );
+    });
+});

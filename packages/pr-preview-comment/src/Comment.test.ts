@@ -134,7 +134,7 @@ describe("Comment rendering", () => {
         })
     );
 
-    it("puts the run beside the heading, linking commits when it knows the repository", () => {
+    it("puts the run under the heading, linking commits when it knows the repository", () => {
         let state = Comment.start(Comment.empty, targets);
         state = Comment.report(state, "studio", "abcdef123456", {
             status: "ready",
@@ -147,7 +147,7 @@ describe("Comment rendering", () => {
             runUrl: "https://github.com/acme/app/actions/runs/1",
         });
         expect(body).toContain(
-            '## 🚀 Previews <sub><a href="https://github.com/acme/app/commit/abcdef123456"><code>abcdef1</code></a> · 🛠️ <a href="https://github.com/acme/app/actions/runs/1">Build logs</a></sub>'
+            '### 🚀 Previews\n\n<sub><a href="https://github.com/acme/app/commit/abcdef123456"><code>abcdef1</code></a> · 🛠️ <a href="https://github.com/acme/app/actions/runs/1">Build logs</a></sub>'
         );
     });
 });

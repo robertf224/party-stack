@@ -50,6 +50,20 @@ export default defineConfig({
                 dependsOn: ["@party-stack/vite-plus-affected#build"],
                 cache: false,
             },
+            // A pull request's preview comment, around each affected app's deploy-preview task. start
+            // lists the affected apps that have one, so a change that affects none gets no comment;
+            // finish marks a preview still building as failed. Both use the workspace's own builds.
+            "start-preview-comment": {
+                command:
+                    "apps=$(node packages/vite-plus-affected/lib/bin.js --list deploy-preview) && node packages/pr-preview-comment/lib/bin.js start $apps",
+                dependsOn: ["@party-stack/pr-preview-comment#build", "@party-stack/vite-plus-affected#build"],
+                cache: false,
+            },
+            "finish-preview-comment": {
+                command: "node packages/pr-preview-comment/lib/bin.js finish",
+                dependsOn: ["@party-stack/pr-preview-comment#build"],
+                cache: false,
+            },
             // Reserves each public package's name on npm and gives it a trusted publisher for the
             // Publish workflow. It needs a maintainer's npm login and 2FA, so people run it, not CI.
             "npm-trusted-publishing-setup": {

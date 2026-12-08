@@ -1,5 +1,6 @@
 {
     "name": "@party-stack/website",
+    "displayName": "Docs site",
     "version": "0.0.27",
     "private": true,
     "type": "module",
