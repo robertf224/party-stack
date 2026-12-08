@@ -12,6 +12,7 @@ import {
     Schedule,
     Schema,
 } from "effect";
+import { currentApplication } from "./Application.js";
 import * as Comment from "./Comment.js";
 import { CommentError, PullRequestComments, type PullRequestRef } from "./PullRequestComments.js";
 
@@ -23,6 +24,11 @@ export class PreviewCommentError extends Schema.TaggedError<PreviewCommentError>
 export interface Target {
     readonly id: string;
     readonly label: string;
+}
+
+export interface ReportOptions {
+    /** The application's id, such as its package name. By default, the working directory's package. */
+    readonly id?: string | undefined;
 }
 
 /**
@@ -37,14 +43,23 @@ export class PreviewComment extends Context.Service<
     {
         /** Begin a run: list `targets` after any already listed, each keeping its last status until it reports. */
         readonly start: (targets: ReadonlyArray<Target>) => Effect.Effect<void, PreviewCommentError>;
-        /** Record what the deploy of `id` reports. */
-        readonly report: (id: string, report: Comment.Report) => Effect.Effect<void, PreviewCommentError>;
+        /**
+         * Record what a deploy reports. It's for the application `id`, or by default the one whose package
+         * contains the working directory.
+         */
+        readonly report: (
+            report: Comment.Report,
+            options?: ReportOptions
+        ) => Effect.Effect<void, PreviewCommentError>;
         /** End a run: a preview still building didn't finish, so it failed. */
         readonly finish: Effect.Effect<void, PreviewCommentError>;
-        /** Report building, run `deploy`, then report ready with its result, or failed with its error. */
+        /**
+         * Report building, run `deploy`, then report ready with its result, or failed with its error. Like
+         * `report`, it's for the application `id`, or by default the working directory's.
+         */
         readonly track: <E, R>(
-            id: string,
-            deploy: Effect.Effect<Omit<Comment.Report, "status">, E, R>
+            deploy: Effect.Effect<Omit<Comment.Report, "status">, E, R>,
+            options?: ReportOptions
         ) => Effect.Effect<void, E | PreviewCommentError, R>;
     }
 >()("@party-stack/pr-preview-comment/PreviewComment") {
@@ -73,7 +88,7 @@ export class PreviewComment extends Context.Service<
                     start: () => skip,
                     report: () => skip,
                     finish: skip,
-                    track: (_, deploy) => Effect.asVoid(deploy),
+                    track: (deploy) => Effect.asVoid(deploy),
                 });
             }
             const pr = pullRequest.value;
@@ -137,20 +152,38 @@ export class PreviewComment extends Context.Service<
                     )
                 );
 
-            const report = (id: string, update: Comment.Report) =>
-                change((state) => Comment.report(state, id, commit, update));
+            // An explicit id is its own label until start lists it; the working directory's package has one.
+            const target = (options: ReportOptions | undefined) =>
+                options?.id === undefined
+                    ? currentApplication.pipe(
+                          Effect.provideService(FileSystem.FileSystem, fs),
+                          Effect.provideService(Path.Path, path)
+                      )
+                    : Effect.succeed({ id: options.id, label: options.id });
+            const reportFor = ({ id, label }: Target, update: Comment.Report) =>
+                change((state) => Comment.report(state, id, commit, update, label));
 
             return PreviewComment.of({
                 start: (targets) => change((state) => Comment.start(state, targets)),
-                report,
+                report: (update, options) =>
+                    target(options).pipe(Effect.flatMap((application) => reportFor(application, update))),
                 finish: change(Comment.finish),
-                track: (id, deploy) =>
-                    report(id, { status: "building" }).pipe(
-                        Effect.andThen(deploy),
-                        Effect.tapError((error) =>
-                            report(id, { status: "failed", error: errorMessage(error) }).pipe(Effect.ignore)
-                        ),
-                        Effect.flatMap((result) => report(id, { ...result, status: "ready" }))
+                track: (deploy, options) =>
+                    target(options).pipe(
+                        Effect.flatMap((application) =>
+                            reportFor(application, { status: "building" }).pipe(
+                                Effect.andThen(deploy),
+                                Effect.tapError((error) =>
+                                    reportFor(application, {
+                                        status: "failed",
+                                        error: errorMessage(error),
+                                    }).pipe(Effect.ignore)
+                                ),
+                                Effect.flatMap((result) =>
+                                    reportFor(application, { ...result, status: "ready" })
+                                )
+                            )
+                        )
                     ),
             });
         })

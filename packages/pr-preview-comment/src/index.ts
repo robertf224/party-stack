@@ -1,6 +1,6 @@
-export { application, readApplications } from "./Application.js";
+export { application, currentApplication, readApplications } from "./Application.js";
 export * as Comment from "./Comment.js";
-export { PreviewComment, PreviewCommentError, type Target } from "./PreviewComment.js";
+export { PreviewComment, PreviewCommentError, type ReportOptions, type Target } from "./PreviewComment.js";
 export {
     type Comment as PullRequestComment,
     CommentError,

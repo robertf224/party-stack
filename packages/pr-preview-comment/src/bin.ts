@@ -30,7 +30,12 @@ const start = Command.make(
 const report = Command.make(
     "report",
     {
-        id: Argument.String("id").pipe(Argument.withDescription("The application's id, as start listed it.")),
+        id: Argument.String("id").pipe(
+            Argument.optional,
+            Argument.withDescription(
+                "The application's id, its package name. By default, the package of the directory this runs in."
+            )
+        ),
         status: Flag.Literals("status", ["building", "ready", "failed"]).pipe(
             Flag.withDescription("Where the deploy stands.")
         ),
@@ -45,12 +50,16 @@ const report = Command.make(
         ),
     },
     Effect.fnUntraced(function* ({ id, status, url, qrImage, error }) {
-        yield* (yield* PreviewComment).report(id, {
-            status,
-            url: Option.getOrUndefined(url),
-            qrImage: Option.getOrUndefined(qrImage),
-            error: Option.getOrUndefined(error),
-        });
+        const comment = yield* PreviewComment;
+        yield* comment.report(
+            {
+                status,
+                url: Option.getOrUndefined(url),
+                qrImage: Option.getOrUndefined(qrImage),
+                error: Option.getOrUndefined(error),
+            },
+            { id: Option.getOrUndefined(id) }
+        );
     })
 ).pipe(Command.withDescription("Record what a preview's deploy reports."));
 

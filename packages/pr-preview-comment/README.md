@@ -104,21 +104,23 @@ apps=$(vp exec vp-affected --list deploy-preview) && vp exec pr-preview-comment 
   package among the pnpm workspace's packages. An application's id is its package name, such as `@acme/studio`, and its label is its package.json's `displayName`, or the name without its scope, such as `studio`. Each keeps its last status until it
   reports. With no packages, and no comment yet, it posts nothing. `start` is optional: a deploy that reports
   without it gets a row, labeled with its id.
-- `report <id> --status building|ready|failed [--url <url>] [--qr-image <url>] [--error <message>]` records
-  what a deploy reports.
+- `report [id] --status building|ready|failed [--url <url>] [--qr-image <url>] [--error <message>]` records
+  what a deploy reports. The id is a package name, and by default the package of the directory it runs in.
 - `finish` marks any preview still building as failed, since its deploy never finished.
 
 ## From an Effect program
 
 Deploy scripts written with Effect use the `PreviewComment` service. `track` reports building, runs the deploy,
-then reports ready with its link, or failed with its error:
+then reports ready with its link, or failed with its error. It's for the package of the directory the script runs
+in, which is the app's own for a package's task; pass `{ id }` to report for another:
 
 ```ts
 import { PreviewComment, PullRequestComments } from "@party-stack/pr-preview-comment";
 
 const publish = Effect.gen(function* () {
+    const comment = yield* PreviewComment;
     // deployPreview: an Effect that deploys and returns the preview's URL.
-    yield* (yield* PreviewComment).track("@acme/studio", deployPreview.pipe(Effect.map((url) => ({ url }))));
+    yield* comment.track(deployPreview.pipe(Effect.map((url) => ({ url }))));
 }).pipe(Effect.provide(PreviewComment.layer.pipe(Layer.provide(PullRequestComments.layerGitHub))));
 ```
 

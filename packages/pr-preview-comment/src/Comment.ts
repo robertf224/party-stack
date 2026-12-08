@@ -86,11 +86,18 @@ export const start = (
  * Record what the deploy of `id` at `commit` reports. A new ready link moves the old one to `earlier`.
  * The comment's own commit is the run's, which whoever writes the comment sets.
  */
-export const report = (state: State, id: string, commit: string, update: Report): State => {
+export const report = (
+    state: State,
+    id: string,
+    commit: string,
+    update: Report,
+    /** The row's label, if start didn't list it. */
+    label: string = id
+): State => {
     const index = state.previews.findIndex((preview) => preview.id === id);
     const previous = state.previews[index];
     // A deploy that start didn't declare still gets a row, after the declared ones.
-    const current: Preview = previous ?? { id, label: id, status: "pending" };
+    const current: Preview = previous ?? { id, label, status: "pending" };
     const next: Preview = {
         id,
         label: current.label,

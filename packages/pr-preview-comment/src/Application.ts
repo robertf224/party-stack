@@ -26,6 +26,30 @@ export const application = (packageJson: {
 
 const failure = (message: string) => () => new PreviewCommentError({ message });
 
+/**
+ * The application whose package contains the working directory: the nearest package.json at or above it.
+ * Vite+ and package managers run a package's tasks in its directory, so a deploy task finds its own.
+ */
+export const currentApplication = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const start = path.resolve(".");
+    for (let directory = start; ; directory = path.dirname(directory)) {
+        const file = path.join(directory, "package.json");
+        const text = yield* fs.readFileString(file).pipe(Effect.option);
+        if (Option.isSome(text)) {
+            const { name, displayName } = yield* Schema.decodeUnknownEffect(PackageJson)(text.value).pipe(
+                Effect.mapError(failure(`Couldn't read ${file}.`))
+            );
+            if (name === undefined) return yield* Effect.fail(failure(`${file} has no package name.`)());
+            return application({ name, ...(displayName === undefined ? {} : { displayName }) });
+        }
+        if (path.dirname(directory) === directory) {
+            return yield* Effect.fail(failure(`No package.json at or above ${start}.`)());
+        }
+    }
+});
+
 /** The package.json files of the pnpm workspace at `root`: its own and those its `packages` globs match. */
 const workspacePackageFiles = Effect.fnUntraced(function* (root: string) {
     const fs = yield* FileSystem.FileSystem;

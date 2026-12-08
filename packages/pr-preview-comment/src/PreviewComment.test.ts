@@ -61,7 +61,7 @@ describe("PreviewComment", () => {
                 { id: "studio", label: "Studio" },
                 { id: "gateway", label: "Gateway" },
             ]);
-            yield* comment.report("studio", { status: "ready", url: "https://studio.example" });
+            yield* comment.report({ status: "ready", url: "https://studio.example" }, { id: "studio" });
             const { previews } = yield* state;
             assert.deepStrictEqual(summary(previews), [
                 { id: "studio", status: "ready", url: "https://studio.example", error: undefined },
@@ -83,7 +83,7 @@ describe("PreviewComment", () => {
             yield* comment.start(ids.map((id) => ({ id, label: id })));
             yield* Effect.forEach(
                 ids,
-                (id) => comment.report(id, { status: "ready", url: `https://${id}.example` }),
+                (id) => comment.report({ status: "ready", url: `https://${id}.example` }, { id }),
                 { concurrency: "unbounded" }
             );
             const { previews } = yield* state;
@@ -101,9 +101,9 @@ describe("PreviewComment", () => {
                 { id: "studio", label: "Studio" },
                 { id: "gateway", label: "Gateway" },
             ]);
-            yield* comment.track("studio", Effect.succeed({ url: "https://studio.example" }));
+            yield* comment.track(Effect.succeed({ url: "https://studio.example" }), { id: "studio" });
             const failed = yield* comment
-                .track("gateway", Effect.fail({ message: "upload refused" }))
+                .track(Effect.fail({ message: "upload refused" }), { id: "gateway" })
                 .pipe(Effect.flip);
             assert.deepStrictEqual(failed, { message: "upload refused" });
             const { previews } = yield* state;
@@ -118,11 +118,24 @@ describe("PreviewComment", () => {
         Effect.gen(function* () {
             const comment = yield* PreviewComment;
             yield* comment.start([{ id: "studio", label: "Studio" }]);
-            yield* comment.report("studio", { status: "building" });
+            yield* comment.report({ status: "building" }, { id: "studio" });
             yield* comment.finish;
             const { previews } = yield* state;
             assert.strictEqual(previews[0]?.status, "failed");
             assert.strictEqual(previews[0]?.error, "The deploy didn't finish.");
+        }).pipe(Effect.provide(services()))
+    );
+
+    it.effect("reports for the working directory's package when no id is given", () =>
+        Effect.gen(function* () {
+            const comment = yield* PreviewComment;
+            yield* comment.track(Effect.succeed({ url: "https://self.example" }));
+            const { previews } = yield* state;
+            // Tests run in this package's directory, and it has no displayName.
+            assert.deepStrictEqual(
+                previews.map(({ id, label, status }) => ({ id, label, status })),
+                [{ id: "@party-stack/pr-preview-comment", label: "pr-preview-comment", status: "ready" }]
+            );
         }).pipe(Effect.provide(services()))
     );
 
@@ -139,11 +152,11 @@ describe("PreviewComment", () => {
             yield* comment.start([{ id: "studio", label: "Studio" }]);
             let ran = false;
             yield* comment.track(
-                "studio",
                 Effect.sync(() => {
                     ran = true;
                     return { url: "https://studio.example" };
-                })
+                }),
+                { id: "studio" }
             );
             assert.isTrue(ran);
             assert.isTrue(Option.isNone(yield* (yield* PullRequestComments).find(pr, Comment.marker)));
