@@ -46,9 +46,7 @@ jobs:
             # Stops before publishing when npm wouldn't accept a package through trusted publishing.
             - name: Check trusted publishing
               run: vp run npm-trusted-publishing-check
-            # Before Changesets publishes the packages that depend on them. Check, build, and test built
-            # every napi package's release targets into dist/, or restored them from the task cache.
-            # Each package publishes only a version being released.
+            # Before Changesets publishes the packages that depend on them.
             - name: Publish native platform packages
               run: vp run -r publish-platforms
               env:
