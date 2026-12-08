@@ -18,7 +18,7 @@ Pathnames.join("a/", "/b", "c"); // "/a/b/c"
 `Urls.extend` merges search parameters, joins pathnames, and replaces the other parts. It takes a
 `URL` or a string and returns a new `URL`; an invalid string throws, as `new URL` does.
 
-## Imports
+## Tree shaking
 
-`Urls` and `Pathnames` are module namespaces, as in Effect. For the best tree shaking, import a
-module directly: `import * as Urls from "@party-stack/urls/Urls"`. The package has no side effects.
+`Urls` and `Pathnames` are module namespaces, as in Effect: bundlers keep only the functions you
+use. The package has no side effects.
