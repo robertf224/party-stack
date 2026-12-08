@@ -1,5 +1,22 @@
 # @party-stack/salesforce-task-manager
 
+## 0.1.44
+
+### Patch Changes
+
+- Updated dependencies [64cdb0b]
+    - @party-stack/salesforce-ontology@0.8.0
+    - @party-stack/connect@0.5.0
+    - @party-stack/node-runtime@0.4.14
+    - @party-stack/ontology@0.28.3
+    - @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-devtools@0.9.5
+    - @party-stack/ontology-replica@0.9.4
+    - @party-stack/ontology-server@0.16.4
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/runtime@0.7.8
+    - @party-stack/web-runtime@0.6.8
+
 ## 0.1.43
 
 ### Patch Changes

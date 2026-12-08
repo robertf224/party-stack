@@ -1,5 +1,15 @@
 # @party-stack/ontology-server
 
+## 0.16.4
+
+### Patch Changes
+
+- @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-replica@0.9.4
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/ontology-storage@0.5.3
+    - @party-stack/runtime@0.7.8
+
 ## 0.16.3
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @party-stack/rust-build-config
 
+## 0.1.3
+
+### Patch Changes
+
+- 597b9f9: `napi-packages publish` no longer requires `NPM_TOKEN`, so platform packages can publish through npm's trusted publishing.
+
 ## 0.1.2
 
 ### Patch Changes
