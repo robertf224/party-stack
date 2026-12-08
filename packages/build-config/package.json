@@ -34,9 +34,12 @@
         "prepare": "vp pack"
     },
     "dependencies": {
-        "@effect/tsgo": "^0.76.0"
+        "@effect/platform-node": "^4.1.7",
+        "@effect/tsgo": "^0.76.0",
+        "effect": "^4.1.7"
     },
     "devDependencies": {
+        "@effect/vitest": "^4.1.7",
         "@types/node": "^24.10.1",
         "typescript": "~7.0.2",
         "vite": "catalog:",
