@@ -83,28 +83,20 @@ a retryable error after the renewal, for the outbox or sync to retry. If the
 credential cannot be renewed, the connection moves to `needs-auth`. Connectors never
 refresh credentials themselves.
 
-### Egress
-
-`access.egress` is the connection's way out to its service. `fetch` and `createWebSocket`
-are web-standard, for SDKs that take them. `http` is an Effect `HttpClient` and `socket` opens
-an Effect `Socket`, both built on those two, so Effect clients run on a connection directly:
+`access.egress` is the connection's raw way out: web-standard `fetch` and `createWebSocket`,
+in Effect. SDKs that want Promises take them through `toWebEgress`, and Effect clients that
+take an `HttpClient` run on `toHttpClient(access.egress)`:
 
 ```ts
 const salesforce =
     yield *
     SalesforceClient.make({ instanceUrl, apiVersion }).pipe(
-        Effect.provideService(HttpClient.HttpClient, access.egress.http)
+        Effect.provideService(HttpClient.HttpClient, toHttpClient(access.egress))
     );
-const socket =
-    yield *
-    access.egress.socket("wss://example.my.salesforce.com/stream", {
-        disableReconnects: true,
-    });
 ```
 
 An egress failure, such as a connection that needs authentication, is the cause of the
-`HttpClient`'s `TransportError` or the `Socket`'s open error. Whatever provides egress
-implements only `fetch` and `createWebSocket`; `makeConnectionEgress` adds the views.
+`HttpClient`'s `TransportError`.
 
 Pass `access.authentication` to the replica that syncs the connection. Besides the
 connection state, it can renew a credential that a source rejects after egress has

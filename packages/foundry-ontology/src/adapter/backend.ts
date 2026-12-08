@@ -1,4 +1,4 @@
-import { makeObjectSetWatcher } from "@party-stack/foundry-object-set-watcher";
+import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -16,8 +16,7 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
     ObjectSetSubscriptionMessage,
     WatcherError,
-    WatcherOptions,
-} from "@party-stack/foundry-object-set-watcher";
+} from "@party-stack/foundry-client/object-set-watcher";
 import type {
     OntologyBackendService,
     ActionRequest,
@@ -224,7 +223,6 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     ir: OntologyIR;
     context: Record<string, unknown>;
     watch?: boolean;
-    watchSocket?: WatcherOptions["socket"];
     users?: {
         objectType: string;
         loadSubset: (query: Query, signal: AbortSignal) => Promise<BackendSnapshot>;
@@ -250,9 +248,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     const watcher =
         options.watch === false
             ? undefined
-            : yield* makeObjectSetWatcher(options.client, { socket: options.watchSocket }).pipe(
-                  Effect.mapError(unavailable)
-              );
+            : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
     return makeOntologyBackend({
         ir: options.ir,
         context: options.context,

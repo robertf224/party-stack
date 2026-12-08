@@ -1460,6 +1460,9 @@ importers:
 
   packages/foundry-client:
     dependencies:
+      '@osdk/foundry.ontologies':
+        specifier: ^2.77.0
+        version: 2.77.0
       '@osdk/shared.client2':
         specifier: ^1.0.0
         version: 1.0.0
@@ -1473,43 +1476,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
-      typescript:
-        specifier: ~7.0.2
-        version: 7.0.2
-      vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
-        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
-      vite-plus:
-        specifier: 'catalog:'
-        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
-
-  packages/foundry-object-set-watcher:
-    dependencies:
-      '@bobbyfidz/urls':
-        specifier: ^0.2.1
-        version: 0.2.1
-      '@osdk/foundry.ontologies':
-        specifier: ^2.77.0
-        version: 2.77.0
-      '@party-stack/foundry-client':
-        specifier: workspace:*
-        version: link:../foundry-client
       effect:
         specifier: 4.1.7
         version: 4.1.7
-    devDependencies:
-      '@party-stack/build-config':
-        specifier: workspace:*
-        version: link:../build-config
-      '@types/node':
-        specifier: ^24.10.1
-        version: 24.10.1
-      '@types/react':
-        specifier: ^19.3.0
-        version: 19.3.0
-      react:
-        specifier: ^19.3.0
-        version: 19.3.0
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -1546,9 +1515,6 @@ importers:
       '@party-stack/foundry-client':
         specifier: workspace:*
         version: link:../foundry-client
-      '@party-stack/foundry-object-set-watcher':
-        specifier: workspace:*
-        version: link:../foundry-object-set-watcher
       '@party-stack/icons-blueprint':
         specifier: workspace:*
         version: link:../icons-blueprint

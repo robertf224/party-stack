@@ -35,8 +35,6 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     return yield* makeFoundryOntologyBackend({
         ...options,
         client: yield* makeFoundryConnectionClient(options),
-        // The watcher reconnects itself, so each socket is a single connection.
-        watchSocket: (url) => options.egress.socket(url, { disableReconnects: true }),
         context: options.context,
     });
 });

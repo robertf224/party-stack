@@ -36,7 +36,6 @@ import { classifyFoundryFailure } from "./foundryErrors.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
-import type { WatcherOptions } from "@party-stack/foundry-object-set-watcher";
 import type {
     BackendAttachments,
     BackendSnapshot,
@@ -207,8 +206,6 @@ export interface FoundryOntologyBackendOptions {
     ir: OntologyIR;
     users?: FoundryUsersIntegration;
     watch?: boolean;
-    /** Open the object-set watcher's socket, such as a connection egress's `socket` view. */
-    watchSocket?: WatcherOptions["socket"];
     context?: Record<string, unknown>;
 }
 
@@ -673,7 +670,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         ir: opts.ir,
         context,
         watch: opts.watch,
-        watchSocket: opts.watchSocket,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
         users: opts.users && {
             objectType: opts.users.objectType,

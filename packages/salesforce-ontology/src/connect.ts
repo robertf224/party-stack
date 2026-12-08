@@ -1,3 +1,4 @@
+import { toHttpClient } from "@party-stack/connect";
 import { SalesforceClient } from "@party-stack/salesforce-client";
 import { Effect } from "effect";
 import { HttpClient } from "effect/http";
@@ -21,7 +22,7 @@ export const makeSalesforceConnectionClient = Effect.fnUntraced(function* (
         instanceUrl: options.instanceUrl,
         apiVersion: options.apiVersion,
     }).pipe(
-        Effect.provideService(HttpClient.HttpClient, options.egress.http),
+        Effect.provideService(HttpClient.HttpClient, toHttpClient(options.egress)),
         Effect.mapError(toBackendError("salesforce.connect"))
     );
 });

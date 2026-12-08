@@ -1,10 +1,10 @@
-import { makeConnectionEgress, type ConnectionEgress } from "@party-stack/connect";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { field, literal, like, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { eq, field as storageField } from "@party-stack/ontology-storage";
 import { Deferred, Effect, Fiber } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { foundryPlatformOntology, makeFoundryPlatformBackend } from "./platform.js";
+import type { ConnectionEgress } from "@party-stack/connect";
 
 const ontology = (rid: string, displayName = rid) => ({
     rid,
@@ -23,11 +23,10 @@ const query = {
         }),
     ],
 };
-const egress = (fetch: ConnectionEgress["fetch"]): ConnectionEgress =>
-    makeConnectionEgress({
-        fetch,
-        createWebSocket: () => Effect.die("Platform inventory does not open a socket."),
-    });
+const egress = (fetch: ConnectionEgress["fetch"]): ConnectionEgress => ({
+    fetch,
+    createWebSocket: () => Effect.die("Platform inventory does not open a socket."),
+});
 
 test("platform inventory uses authenticated SDK egress and ordinary residual ordering/windowing", async () => {
     const fetch = vi.fn<ConnectionEgress["fetch"]>(() =>

@@ -5,19 +5,19 @@ import { runWatcherSession } from "./watcher/session.js";
 import type { WatcherOptions } from "./watcher/model.js";
 export { WatcherError } from "./watcher/model.js";
 export type { WatcherOptions } from "./watcher/model.js";
+import type { OntologyClient } from "../client.js";
 import type {
     ObjectSetSubscription,
     ObjectSetSubscriptionMessage,
     ObjectSetSubscriptionsMessage,
 } from "./types.js";
 import type { ObjectSet } from "@osdk/foundry.ontologies";
-import type { OntologyClient } from "@party-stack/foundry-client";
 
 export interface ObjectSetWatcherService {
     subscribe(objectSet: ObjectSet): Stream.Stream<ObjectSetSubscriptionMessage, WatcherError>;
 }
 export class ObjectSetWatcher extends Context.Service<ObjectSetWatcher, ObjectSetWatcherService>()(
-    "@party-stack/foundry-object-set-watcher/ObjectSetWatcher"
+    "@party-stack/foundry-client/ObjectSetWatcher"
 ) {
     static readonly layer = (client: OntologyClient, options?: WatcherOptions) =>
         Layer.effect(ObjectSetWatcher, makeObjectSetWatcher(client, options));
@@ -117,7 +117,6 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
                 publish,
                 heartbeatMs: heartbeat,
                 responseTimeoutMs: timeout,
-                socket: options.socket,
             }),
         disconnected: Effect.suspend(() => publishState("closed")),
         retryDelayMs: retry,

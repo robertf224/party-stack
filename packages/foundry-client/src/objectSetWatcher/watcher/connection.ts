@@ -1,11 +1,11 @@
-import { createFoundryWebSocket } from "@party-stack/foundry-client";
 import { Cause, Clock, Effect, Queue, Schema } from "effect";
 import { Socket } from "effect/socket";
+import { createFoundryWebSocket } from "../../network.js";
 import { bigIntToUuid, convertSubscriptionMessage, errorReason, serializeRequest } from "../protocol.js";
 import { WatcherError } from "./model.js";
+import type { OntologyClient } from "../../client.js";
 import type { ObjectSetSubscription, ObjectSetSubscriptionsMessage } from "../types.js";
 import type { StreamMessage } from "@osdk/foundry.ontologies";
-import type { OntologyClient } from "@party-stack/foundry-client";
 
 export interface WatcherConnectionOptions {
     readonly client: OntologyClient;
@@ -14,7 +14,6 @@ export interface WatcherConnectionOptions {
     readonly publish: (message: ObjectSetSubscriptionsMessage) => Effect.Effect<void>;
     readonly heartbeatMs: number;
     readonly responseTimeoutMs: number;
-    readonly socket?: WatcherSocket;
 }
 
 const ResponseSchema = Schema.Union([
@@ -62,9 +61,6 @@ const MessageSchema = Schema.Union([
 ]);
 type Frame = { type: "close" | "desired" | "tick" } | { type: "message"; data: string };
 
-/** Open sockets to Foundry for a watcher. */
-export type WatcherSocket = (url: string) => Effect.Effect<Socket.Socket>;
-
 const safelyClose = (socket: WebSocket) => {
     try {
         socket.close();
@@ -100,10 +96,13 @@ const openSocket = (create: () => Promise<WebSocket>) =>
         });
     });
 
-/** Sockets through the client's `createWebSocket`, or its token provider when it has none. */
-export const clientSocket =
-    (client: OntologyClient): WatcherSocket =>
-    (url) => {
+/**
+ * A socket through the client's `createWebSocket`, or one authenticated with its token
+ * provider when it has none. Effect's Socket reads and writes it.
+ */
+const clientSocket =
+    (client: OntologyClient) =>
+    (url: string): Effect.Effect<Socket.Socket> => {
         const create = client.createWebSocket ?? createFoundryWebSocket(client);
         // Opening stays interruptible: a socket that arrives after cancellation is closed by openSocket.
         return Socket.fromWebSocket(
@@ -134,7 +133,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
         client.baseUrl
     );
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-    const socket = yield* (options.socket ?? clientSocket(client))(url.toString());
+    const socket = yield* clientSocket(client)(url.toString());
     // Reading opens the socket and waits for it to be open.
     const reader = yield* socket.reader.pipe(Effect.mapError(openFailure));
     const writer = yield* socket.writer;
