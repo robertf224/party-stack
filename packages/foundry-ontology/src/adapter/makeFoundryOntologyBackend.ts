@@ -129,77 +129,67 @@ function getAttachmentProviderType(
     return getFoundryAttachmentKind(target?.meta);
 }
 
-function prepareFoundryActionInvocation(options: {
-    ir: OntologyIR;
-    name: string;
-    parameters: Record<string, unknown>;
-    codec: ReturnType<typeof createFoundryCodec>;
-}): {
+interface FoundryActionInvocation {
     parameters: Record<string, unknown>;
     overrides: {
         uniqueIdentifierLinkIdValues: Record<string, string>;
         actionExecutionTime?: string;
     };
-} {
+}
+
+/** Encode an action's parameters for Foundry, splitting out the ones Foundry takes as overrides. */
+const prepareFoundryActionInvocation = Effect.fnUntraced(function* (options: {
+    ir: OntologyIR;
+    name: string;
+    parameters: Record<string, unknown>;
+    codec: ReturnType<typeof createFoundryCodec>;
+}): Effect.fn.Return<FoundryActionInvocation, BackendError> {
     const actionType = options.ir.actionTypes.find((candidate) => candidate.name === options.name);
-    if (!actionType) {
-        throw new BackendError({
+    if (!actionType)
+        return yield* new BackendError({
             operation: "foundry.prepare",
             kind: "InvalidRequest",
             retryable: false,
             actionOutcome: "not-committed",
             message: `Unknown Foundry action type "${options.name}".`,
         });
-    }
     const overrideMapping = getFoundryActionOverrideParameterMapping(actionType);
     const parameterTypes = new Map(
         actionType.parameters.map((parameter) => [parameter.name, parameter.type])
     );
-    const parameters: Record<string, unknown> = {};
-    const uniqueIdentifierLinkIdValues: Record<string, string> = {};
-    let actionExecutionTime: string | undefined;
-
-    try {
-        for (const [parameterName, value] of Object.entries(options.parameters)) {
-            if (overrideMapping.uuidByParameterName.has(parameterName)) {
-                if (value !== undefined) {
-                    uniqueIdentifierLinkIdValues[overrideMapping.uuidByParameterName.get(parameterName)!] =
-                        serializeOverrideValue(value);
-                }
-                continue;
-            }
-            if (overrideMapping.nowParameterName === parameterName) {
-                if (value !== undefined) {
+    // The codec reports a value it can't encode by throwing.
+    return yield* Effect.try({
+        try: (): FoundryActionInvocation => {
+            const parameters: Record<string, unknown> = {};
+            const uniqueIdentifierLinkIdValues: Record<string, string> = {};
+            let actionExecutionTime: string | undefined;
+            for (const [parameterName, value] of Object.entries(options.parameters)) {
+                if (value === undefined) continue;
+                const uuidName = overrideMapping.uuidByParameterName.get(parameterName);
+                if (uuidName !== undefined)
+                    uniqueIdentifierLinkIdValues[uuidName] = serializeOverrideValue(value);
+                else if (overrideMapping.nowParameterName === parameterName)
                     actionExecutionTime = serializeActionExecutionTime(value);
+                else {
+                    const parameterType = parameterTypes.get(parameterName);
+                    parameters[parameterName] = parameterType
+                        ? options.codec.encodeValue(parameterType, value)
+                        : value;
                 }
-                continue;
             }
-            if (value !== undefined) {
-                const parameterType = parameterTypes.get(parameterName);
-                parameters[parameterName] = parameterType
-                    ? options.codec.encodeValue(parameterType, value)
-                    : value;
-            }
-        }
-    } catch (cause) {
-        throw new BackendError({
-            operation: "foundry.prepare",
-            kind: "InvalidRequest",
-            retryable: false,
-            actionOutcome: "not-committed",
-            message: "Invalid action parameters.",
-            cause: Redacted.make(cause),
-        });
-    }
-
-    return {
-        parameters,
-        overrides: {
-            uniqueIdentifierLinkIdValues,
-            actionExecutionTime,
+            return { parameters, overrides: { uniqueIdentifierLinkIdValues, actionExecutionTime } };
         },
-    };
-}
+        catch: (cause) =>
+            new BackendError({
+                operation: "foundry.prepare",
+                kind: "InvalidRequest",
+                retryable: false,
+                actionOutcome: "not-committed",
+                message: "Invalid action parameters.",
+                cause: Redacted.make(cause),
+            }),
+    });
+});
 
 export interface FoundryOntologyBackendOptions {
     client: OntologyClient;
@@ -240,259 +230,287 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
     const Validation = Schema.Struct({ result: Schema.Literals(["VALID", "INVALID"]) });
     const ActionResponse = Schema.Struct({ validation: Schema.optional(Validation) });
     const ValidationResponse = Schema.Struct({ validation: Validation });
-    const attachments = {
-        materializeAttachment: async (
-            attachment: attachment,
-            input: ByteInput,
-            {
-                target,
-                signal,
-            }: { target?: import("@party-stack/ontology-spec").AttachmentTypeDef; signal?: AbortSignal },
-            client = opts.client
-        ) => {
-            if (!target)
-                throw new Error(
-                    "A property target must be passed to materializeAttachment in the Foundry adapter so that we know whether to target attachments or media."
-                );
-            if (getAttachmentProviderType(target) !== "attachment")
-                throw new Error("Foundry media references must be uploaded during action execution.");
-            const filename = byteSource(input).name ?? "";
-            if (!isFoundryAttachmentRid(attachment.id)) {
-                const uploaded = await uploadFoundryAttachment(client, input, { filename, signal });
-                return {
-                    ...attachment,
-                    id: uploaded.rid,
-                };
-            }
-            try {
-                await Attachments.get(client, attachment.id);
-                return;
-            } catch (error) {
-                if (!isFoundryNotFoundError(error)) {
-                    throw error;
-                }
-            }
-            await uploadFoundryAttachment(client, input, { filename, rid: attachment.id, signal });
-        },
-        getAttachmentContent: async (attachment: attachment, readOptions?: { signal?: AbortSignal }) => {
-            const client = withRequestSignal(opts.client, readOptions?.signal);
-            const userContent = await opts.users?.getAttachmentContent?.(client, attachment);
-            if (userContent) return userContent;
-            const media = decodeFoundryMediaId(attachment.id);
-            if (media) {
-                const source = attachment.source;
-                if (!source)
-                    throw attachmentFailure(
-                        "InvalidRequest",
-                        "Media reads require an object property source."
-                    );
-                const response = await MediaReferenceProperties.getMediaContent(
-                    client,
-                    client.ontologyRid,
-                    source.objectType,
-                    String(source.primaryKey),
-                    source.property,
-                    { preview: true }
-                );
-                if (!response.body)
-                    throw attachmentFailure("InvalidResponse", "Foundry returned no media body.");
-                return readableByteSource(response.body, {
-                    type: response.headers.get("content-type") ?? attachment.type,
-                });
-            }
-            const contents = await Attachments.read(client, attachment.id);
-            if (!contents.body)
-                throw attachmentFailure("InvalidResponse", "Foundry returned no attachment body.");
-            return readableByteSource(contents.body, {
-                type: contents.headers.get("content-type") ?? attachment.type,
-            });
-        },
-        getAttachmentMetadata: async (
-            attachment: attachment,
-            selection: readonly (keyof PartialAttachmentMetadata)[],
-            readOptions?: { signal?: AbortSignal }
-        ): Promise<PartialAttachmentMetadata> => {
-            const client = withRequestSignal(opts.client, readOptions?.signal);
-            const userMetadata = await opts.users?.getAttachmentMetadata?.(client, attachment, selection);
-            if (userMetadata) return userMetadata;
-            const media = decodeFoundryMediaId(attachment.id);
-            if (media) {
-                const result: PartialAttachmentMetadata = {};
-                if (attachment.type !== undefined) {
-                    result.type = attachment.type;
-                }
-                if (selection.includes("dimensions")) {
-                    const detailed = await MediaSets.metadata(client, media.mediaSetRid, media.mediaItemRid);
-                    result.size = detailed.sizeBytes;
-                    if (detailed.type === "imagery" && detailed.dimensions) {
-                        result.dimensions = {
-                            width: detailed.dimensions.width,
-                            height: detailed.dimensions.height,
-                        };
-                    }
-                }
-                const missingMetadata = selection.filter((field) => result[field] === undefined);
-                const needsBasicMetadata = missingMetadata.some((field) => field !== "dimensions");
-                if (!needsBasicMetadata) return result;
+    /**
+     * Call Foundry's SDK with a client whose requests are cancelled when the call is interrupted,
+     * or when `keepUntil` aborts (for a response body read after the call returns).
+     */
+    const call = <A>(
+        run: (client: OntologyClient, signal: AbortSignal) => Promise<A>,
+        onError: (cause: unknown) => BackendError,
+        keepUntil?: AbortSignal
+    ): Effect.Effect<A, BackendError> =>
+        Effect.tryPromise({
+            try: (interrupted) => {
+                const signal = keepUntil ? AbortSignal.any([interrupted, keepUntil]) : interrupted;
+                return run(withRequestSignal(opts.client, signal), signal);
+            },
+            catch: onError,
+        });
 
-                const source = attachment.source;
-                if (!source)
-                    throw attachmentFailure(
-                        "InvalidRequest",
-                        "Media reads require an object property source."
-                    );
-                const info = await MediaReferenceProperties.getMediaMetadata(
+    /** Upload an attachment Foundry doesn't have yet. Returns its new ID when Foundry assigned one. */
+    const materializeAttachment = Effect.fnUntraced(function* (
+        value: attachment,
+        input: ByteInput,
+        target: import("@party-stack/ontology-spec").AttachmentTypeDef | undefined,
+        onError: (cause: unknown) => BackendError
+    ): Effect.fn.Return<attachment | undefined, BackendError> {
+        if (!target)
+            return yield* attachmentFailure(
+                "InvalidRequest",
+                "Foundry attachments need a property target to choose between attachments and media."
+            );
+        if (getAttachmentProviderType(target) !== "attachment")
+            return yield* new BackendError({
+                operation: "foundry.attachment",
+                kind: "NotImplemented",
+                retryable: false,
+                message: "Foundry media references must be uploaded during action execution.",
+            });
+        const filename = byteSource(input).name ?? "";
+        if (!isFoundryAttachmentRid(value.id)) {
+            const uploaded = yield* call(
+                (client, signal) => uploadFoundryAttachment(client, input, { filename, signal }),
+                onError
+            );
+            return { ...value, id: uploaded.rid };
+        }
+        const exists = yield* Effect.tryPromise({
+            try: (signal) => Attachments.get(withRequestSignal(opts.client, signal), value.id),
+            catch: (cause) => cause,
+        }).pipe(
+            Effect.as(true),
+            Effect.catch((cause) =>
+                isFoundryNotFoundError(cause) ? Effect.succeed(false) : Effect.fail(onError(cause))
+            )
+        );
+        if (!exists)
+            yield* call(
+                (client, signal) =>
+                    uploadFoundryAttachment(client, input, { filename, rid: value.id, signal }),
+                onError
+            );
+        return undefined;
+    });
+
+    /** An attachment's bytes. `keepUntil` keeps the response body readable after this returns. */
+    const getAttachmentContent = Effect.fnUntraced(function* (
+        value: attachment,
+        operation: string,
+        keepUntil?: AbortSignal
+    ): Effect.fn.Return<ByteInput, BackendError> {
+        const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
+        const users = opts.users;
+        if (users?.getAttachmentContent) {
+            const userContent = yield* call(
+                (client) => users.getAttachmentContent!(client, value),
+                onError,
+                keepUntil
+            );
+            if (userContent) return userContent;
+        }
+        const media = decodeFoundryMediaId(value.id);
+        if (media) {
+            const source = value.source;
+            if (!source)
+                return yield* attachmentFailure(
+                    "InvalidRequest",
+                    "Media reads require an object property source."
+                );
+            const response = yield* call(
+                (client) =>
+                    MediaReferenceProperties.getMediaContent(
+                        client,
+                        client.ontologyRid,
+                        source.objectType,
+                        String(source.primaryKey),
+                        source.property,
+                        { preview: true }
+                    ),
+                onError,
+                keepUntil
+            );
+            if (!response.body)
+                return yield* attachmentFailure("InvalidResponse", "Foundry returned no media body.");
+            return readableByteSource(response.body, {
+                type: response.headers.get("content-type") ?? value.type,
+            });
+        }
+        const contents = yield* call((client) => Attachments.read(client, value.id), onError, keepUntil);
+        if (!contents.body)
+            return yield* attachmentFailure("InvalidResponse", "Foundry returned no attachment body.");
+        return readableByteSource(contents.body, {
+            type: contents.headers.get("content-type") ?? value.type,
+        });
+    });
+
+    const getAttachmentMetadata = Effect.fnUntraced(function* (
+        value: attachment,
+        selection: readonly (keyof PartialAttachmentMetadata)[],
+        operation: string
+    ): Effect.fn.Return<PartialAttachmentMetadata, BackendError> {
+        const onError = (cause: unknown) => classifyFoundryFailure(operation, cause);
+        const users = opts.users;
+        if (users?.getAttachmentMetadata) {
+            const userMetadata = yield* call(
+                (client) => users.getAttachmentMetadata!(client, value, selection),
+                onError
+            );
+            if (userMetadata) return userMetadata;
+        }
+        const media = decodeFoundryMediaId(value.id);
+        if (!media) {
+            const metadata = yield* call((client) => Attachments.get(client, value.id), onError);
+            return { size: Number(metadata.sizeBytes), type: metadata.mediaType, name: metadata.filename };
+        }
+        const result: PartialAttachmentMetadata = {};
+        if (value.type !== undefined) result.type = value.type;
+        if (selection.includes("dimensions")) {
+            const detailed = yield* call(
+                (client) => MediaSets.metadata(client, media.mediaSetRid, media.mediaItemRid),
+                onError
+            );
+            result.size = detailed.sizeBytes;
+            if (detailed.type === "imagery" && detailed.dimensions)
+                result.dimensions = { width: detailed.dimensions.width, height: detailed.dimensions.height };
+        }
+        const missingMetadata = selection.filter((field) => result[field] === undefined);
+        if (!missingMetadata.some((field) => field !== "dimensions")) return result;
+        const source = value.source;
+        if (!source)
+            return yield* attachmentFailure(
+                "InvalidRequest",
+                "Media reads require an object property source."
+            );
+        const info = yield* call(
+            (client) =>
+                MediaReferenceProperties.getMediaMetadata(
                     client,
                     client.ontologyRid,
                     source.objectType,
                     String(source.primaryKey),
                     source.property,
                     { preview: true }
-                );
-                return {
-                    ...result,
-                    size: Number(info.sizeBytes),
-                    type: info.mediaType,
-                    name: info.path,
-                };
-            }
-            const metadata = await Attachments.get(client, attachment.id);
-            return {
-                size: Number(metadata.sizeBytes),
-                type: metadata.mediaType,
-                name: metadata.filename,
-            };
-        },
-    };
+                ),
+            onError
+        );
+        return { ...result, size: Number(info.sizeBytes), type: info.mediaType, name: info.path };
+    });
 
     // Submission only calls provider APIs; Replica owns read-back and confirmation.
-    const submitAction = async (
+    const submitAction = Effect.fn("Foundry.submitAction")(function* (
         name: string,
         parameters: Record<string, unknown>,
-        context: {
-            attachmentUploads?: readonly import("@party-stack/ontology-backend").AttachmentUpload[];
-            signal?: AbortSignal;
-        },
-        client = opts.client
-    ) => {
+        attachmentUploads: readonly import("@party-stack/ontology-backend").AttachmentUpload[] = []
+    ): Effect.fn.Return<
+        { result: ApplyActionResult; attachmentIdMappings: OntologyAttachmentIdMapping[] },
+        BackendError
+    > {
         if (!opts.ir.actionTypes.some((action) => action.name === name))
-            throw new BackendError({
+            return yield* new BackendError({
                 operation: "foundry.applyAction",
                 kind: "InvalidRequest",
                 retryable: false,
                 actionOutcome: "not-committed",
                 message: "Unknown Foundry action type.",
             });
+        const actionError = (operation: string) => (cause: unknown) =>
+            foundryActionError(operation, cause, opts.ir, name, parameters);
         const mediaReferences = new Map<string, Awaited<ReturnType<typeof MediaSets.uploadMedia>>>();
         const attachmentIdMappings: OntologyAttachmentIdMapping[] = [];
         const attachmentIds = new Map<string, string>();
-        await Promise.all(
-            [
-                ...new Map(
-                    (context.attachmentUploads ?? []).map((upload) => [upload.attachment.id, upload])
-                ).values(),
-            ].map(async (upload) => {
-                if (getAttachmentProviderType(upload.target) !== "media") {
-                    const result = await attachments.materializeAttachment(
-                        upload.attachment,
-                        upload.blob,
-                        {
-                            target: upload.target,
-                            signal: context.signal,
-                        },
-                        client
+        const uploads = [
+            ...new Map(attachmentUploads.map((upload) => [upload.attachment.id, upload])).values(),
+        ];
+        yield* Effect.forEach(
+            uploads,
+            (upload) =>
+                Effect.gen(function* () {
+                    if (getAttachmentProviderType(upload.target) !== "media") {
+                        const result = yield* materializeAttachment(
+                            upload.attachment,
+                            upload.blob,
+                            upload.target,
+                            actionError("foundry.upload")
+                        );
+                        const id = result?.id ?? upload.attachment.id;
+                        attachmentIds.set(upload.attachment.id, id);
+                        if (id !== upload.attachment.id)
+                            attachmentIdMappings.push({ localId: upload.attachment.id, remoteId: id });
+                        return;
+                    }
+                    const reference = yield* call(
+                        (client, signal) =>
+                            uploadFoundryMedia(client, upload.blob, {
+                                filename: getAttachmentName(upload.blob) ?? upload.attachment.id,
+                                signal,
+                            }),
+                        actionError("foundry.upload")
                     );
-                    const id = result?.id ?? upload.attachment.id;
-                    attachmentIds.set(upload.attachment.id, id);
-                    if (id !== upload.attachment.id)
-                        attachmentIdMappings.push({ localId: upload.attachment.id, remoteId: id });
-                    return;
-                }
-                const reference = await uploadFoundryMedia(client, upload.blob, {
-                    filename: getAttachmentName(upload.blob) ?? upload.attachment.id,
-                    signal: context.signal,
-                });
-                mediaReferences.set(upload.attachment.id, reference);
-                attachmentIdMappings.push({
-                    localId: upload.attachment.id,
-                    remoteId: mediaReferenceToFoundryMediaId(reference),
-                });
-            })
-        ).catch((cause) => {
-            const error = foundryActionError("foundry.upload", cause, opts.ir, name, parameters);
-            throw new BackendError({
-                operation: error.operation,
-                kind: error.kind,
-                message: error.message,
-                retryable: error.retryable,
-                issues: error.issues,
-                cause: error.cause,
-                actionOutcome: "not-committed",
-            });
-        });
+                    mediaReferences.set(upload.attachment.id, reference);
+                    attachmentIdMappings.push({
+                        localId: upload.attachment.id,
+                        remoteId: mediaReferenceToFoundryMediaId(reference),
+                    });
+                }),
+            { concurrency: "unbounded", discard: true }
+        ).pipe(
+            // Nothing was submitted when an upload failed.
+            Effect.mapError(
+                (error) =>
+                    new BackendError({
+                        operation: error.operation,
+                        kind: error.kind,
+                        message: error.message,
+                        retryable: error.retryable,
+                        retryAfterMs: error.retryAfterMs,
+                        issues: error.issues,
+                        cause: error.cause,
+                        actionOutcome: "not-committed",
+                    })
+            )
+        );
         const actionCodec = createFoundryCodec(opts.ir, {
             resolveMediaReference: (id) => mediaReferences.get(id),
             resolveAttachmentId: (id) => attachmentIds.get(id),
         });
-        let invocation: ReturnType<typeof prepareFoundryActionInvocation>;
-        try {
-            invocation = prepareFoundryActionInvocation({
-                ir: opts.ir,
-                name,
-                parameters,
-                codec: actionCodec,
-            });
-        } catch (cause) {
-            if (cause instanceof BackendError) throw cause;
-            throw new BackendError({
-                operation: "foundry.prepare",
-                kind: "InvalidRequest",
-                retryable: false,
-                actionOutcome: "not-committed",
-                message: "Invalid action parameters.",
-                cause: Redacted.make(cause),
-            });
-        }
-
-        let result: ApplyActionResult;
-        try {
-            result = await Actions.applyWithOverrides(
-                client,
-                client.ontologyRid,
-                toFoundryActionTypeName(name),
-                {
-                    request: {
-                        options: {
-                            mode: "VALIDATE_AND_EXECUTE",
-                            returnEdits: "ALL_V2_WITH_DELETIONS",
+        const invocation = yield* prepareFoundryActionInvocation({
+            ir: opts.ir,
+            name,
+            parameters,
+            codec: actionCodec,
+        });
+        const result: ApplyActionResult = yield* call(
+            (client) =>
+                Actions.applyWithOverrides(
+                    client,
+                    client.ontologyRid,
+                    toFoundryActionTypeName(name),
+                    {
+                        request: {
+                            options: { mode: "VALIDATE_AND_EXECUTE", returnEdits: "ALL_V2_WITH_DELETIONS" },
+                            parameters: invocation.parameters,
                         },
-                        parameters: invocation.parameters,
+                        overrides: invocation.overrides,
                     },
-                    overrides: invocation.overrides,
-                },
-                // oxlint-disable-next-line typescript/no-unsafe-argument
-                {
-                    preview: true,
-                    // oxlint-disable-next-line typescript/no-explicit-any
-                }
-            );
-        } catch (error) {
-            throw foundryActionError("foundry.applyAction", error, opts.ir, name, parameters);
-        }
-        try {
-            Schema.decodeUnknownSync(ActionResponse)(result);
-        } catch (cause) {
-            throw new BackendError({
-                operation: "foundry.applyAction",
-                kind: "InvalidResponse",
-                retryable: false,
-                actionOutcome: "unknown",
-                message: "Foundry returned an invalid action response.",
-                cause: Redacted.make(cause),
-            });
-        }
-        if (result.validation?.result === "INVALID") {
-            throw new BackendError({
+                    { preview: true }
+                ),
+            actionError("foundry.applyAction")
+        );
+        yield* Schema.decodeUnknownEffect(ActionResponse)(result).pipe(
+            Effect.mapError(
+                (cause) =>
+                    new BackendError({
+                        operation: "foundry.applyAction",
+                        kind: "InvalidResponse",
+                        retryable: false,
+                        actionOutcome: "unknown",
+                        message: "Foundry returned an invalid action response.",
+                        cause: Redacted.make(cause),
+                    })
+            )
+        );
+        if (result.validation?.result === "INVALID")
+            return yield* new BackendError({
                 operation: "foundry.applyAction",
                 kind: "ValidationFailed",
                 message: "Submission failed validation.",
@@ -500,60 +518,62 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 retryable: false,
                 actionOutcome: "not-committed",
             });
-        }
         return { result, attachmentIdMappings };
-    };
+    });
 
-    const runFunction = async (name: string, parameters: Record<string, unknown>, client = opts.client) => {
+    const runFunction = Effect.fn("Foundry.runFunction")(function* (
+        name: string,
+        parameters: Record<string, unknown>
+    ): Effect.fn.Return<unknown, BackendError> {
         const fn = opts.ir.functions.find((candidate) => candidate.name === name);
-        if (!fn) {
-            throw new BackendError({
+        if (!fn)
+            return yield* new BackendError({
                 operation: "foundry.executeFunction",
                 kind: "InvalidRequest",
                 retryable: false,
                 message: `Unknown Foundry function "${name}".`,
             });
-        }
-
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
-        const requestParameters: Record<string, unknown> = {};
-        for (const [parameterName, value] of Object.entries(parameters)) {
-            if (value === undefined) continue;
-            const parameterType = parameterTypes.get(parameterName);
-            requestParameters[parameterName] = parameterType
-                ? codec.encodeValue(parameterType, value)
-                : value;
-        }
-
-        const result = await Queries.execute(client, client.ontologyRid, name, {
-            parameters: requestParameters,
+        const requestParameters = yield* Effect.try({
+            try: () => {
+                const encoded: Record<string, unknown> = {};
+                for (const [parameterName, value] of Object.entries(parameters)) {
+                    if (value === undefined) continue;
+                    const parameterType = parameterTypes.get(parameterName);
+                    encoded[parameterName] = parameterType ? codec.encodeValue(parameterType, value) : value;
+                }
+                return encoded;
+            },
+            catch: (cause) =>
+                new BackendError({
+                    operation: "foundry.executeFunction",
+                    kind: "InvalidRequest",
+                    retryable: false,
+                    message: "Invalid function parameters.",
+                    cause: Redacted.make(cause),
+                }),
         });
-
-        try {
-            return codec.decodeValue(fn.returnType, result.value);
-        } catch (cause) {
-            throw new BackendError({
-                operation: "foundry.executeFunction",
-                kind: "InvalidResponse",
-                retryable: false,
-                message: "Foundry returned an invalid query result.",
-                cause: Redacted.make(cause),
-            });
-        }
-    };
-    const attempt = <A>(operation: string, run: (signal: AbortSignal) => Promise<A>) =>
-        Effect.tryPromise({
-            try: run,
-            catch: (cause) => classifyFoundryFailure(operation, cause),
+        const result = yield* call(
+            (client) => Queries.execute(client, client.ontologyRid, name, { parameters: requestParameters }),
+            (cause) => classifyFoundryFailure("foundry.executeFunction", cause)
+        );
+        return yield* Effect.try({
+            try: () => codec.decodeValue(fn.returnType, result.value),
+            catch: (cause) =>
+                new BackendError({
+                    operation: "foundry.executeFunction",
+                    kind: "InvalidResponse",
+                    retryable: false,
+                    message: "Foundry returned an invalid query result.",
+                    cause: Redacted.make(cause),
+                }),
         });
+    });
     const validateAction = Effect.fn("Foundry.validateAction")(function* (
         name: string,
         parameters: Record<string, unknown>
     ): Effect.fn.Return<ValidationReport, BackendError> {
-        const invocation = yield* Effect.try({
-            try: () => prepareFoundryActionInvocation({ ir: opts.ir, name, parameters, codec }),
-            catch: (cause) => foundryActionError("foundry.validateAction", cause, opts.ir, name, parameters),
-        });
+        const invocation = yield* prepareFoundryActionInvocation({ ir: opts.ir, name, parameters, codec });
         const result = yield* Effect.tryPromise({
             try: (signal) =>
                 Actions.applyWithOverrides(
@@ -675,39 +695,25 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             objectType: opts.users.objectType,
             loadSubset: (query, signal) => opts.users!.loadSubset(opts.client, query, signal),
         },
-        submitAction: (invocation, signal) =>
-            submitAction(
-                invocation.name,
-                invocation.parameters,
-                {
-                    signal,
-                    attachmentUploads: invocation.attachmentUploads
-                        ? [...invocation.attachmentUploads]
-                        : undefined,
-                },
-                withRequestSignal(opts.client, signal)
-            ),
+        submitAction: (invocation) =>
+            submitAction(invocation.name, invocation.parameters, invocation.attachmentUploads),
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
         decodeValue: (type, value) => codec.decodeValue(type, value),
-        executeFunction: (name, parameters, signal) =>
-            runFunction(name, parameters, withRequestSignal(opts.client, signal)),
+        executeFunction: runFunction,
         attachments: {
             stage: (value, blob, settings) =>
-                attempt("attachment.stage", async (signal) => {
+                Effect.gen(function* () {
                     const target = settings?.target;
                     if (!target || getAttachmentProviderType(target) === "media")
-                        throw new BackendError({
+                        return yield* new BackendError({
                             operation: "attachment.stage",
                             kind: "NotImplemented",
                             retryable: false,
                             message: "This attachment target must be uploaded during action execution.",
                         });
                     return (
-                        (await attachments.materializeAttachment(
-                            value,
-                            blob,
-                            { target, signal },
-                            withRequestSignal(opts.client, signal)
+                        (yield* materializeAttachment(value, blob, target, (cause) =>
+                            classifyFoundryFailure("attachment.stage", cause)
                         )) ?? value
                     );
                 }),
@@ -732,11 +738,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                             Effect.sync(() => new AbortController()),
                             (controller) => Effect.sync(() => controller.abort())
                         );
-                        const blob = yield* attempt("attachment.read", (signal) =>
-                            attachments.getAttachmentContent(value, {
-                                signal: AbortSignal.any([signal, download.signal]),
-                            })
-                        );
+                        const blob = yield* getAttachmentContent(value, "attachment.read", download.signal);
                         return range
                             ? sliceByteSource(blob, range.offset ?? 0, range.length)
                             : byteSource(blob);
@@ -744,14 +746,10 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 ),
             metadata: (value, settings) =>
                 Effect.gen(function* () {
-                    const meta = yield* attempt(
-                        "attachment.metadata",
-                        async (signal) =>
-                            (await attachments.getAttachmentMetadata?.(
-                                value,
-                                settings?.select ?? ["size", "type", "name"],
-                                { signal }
-                            )) ?? {}
+                    const meta = yield* getAttachmentMetadata(
+                        value,
+                        settings?.select ?? ["size", "type", "name"],
+                        "attachment.metadata"
                     );
                     if (settings?.select || (meta.size !== undefined && meta.type !== undefined))
                         return {
@@ -765,11 +763,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                         Effect.sync(() => new AbortController()),
                         (controller) => Effect.sync(() => controller.abort())
                     );
-                    const blob = yield* attempt("attachment.read", (signal) =>
-                        attachments.getAttachmentContent(value, {
-                            signal: AbortSignal.any([signal, download.signal]),
-                        })
-                    );
+                    const blob = yield* getAttachmentContent(value, "attachment.read", download.signal);
                     const source = byteSource(blob);
                     const size =
                         source.size ??

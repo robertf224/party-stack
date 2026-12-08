@@ -1491,9 +1491,6 @@ importers:
 
   packages/foundry-ontology:
     dependencies:
-      '@bobbyfidz/urls':
-        specifier: ^0.2.1
-        version: 0.2.1
       '@osdk/client.unstable':
         specifier: ^2.65.0
         version: 2.65.0
@@ -2521,6 +2518,21 @@ importers:
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
+
+  packages/urls:
+    devDependencies:
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
