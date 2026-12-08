@@ -58,19 +58,29 @@ export interface Report {
 }
 
 /**
- * Begin a run: the comment shows `targets` in their order, and each keeps its last status until this
- * run reports one, since its last preview is still up.
+ * Begin a run: list `targets`, adding the ones the comment doesn't list yet at the end, in order. Each keeps
+ * its last status until this run reports one, since its last preview is still up. Rows that `targets` leaves
+ * out stay, so deploys can each list themselves.
  */
 export const start = (
     state: State,
     targets: ReadonlyArray<{ readonly id: string; readonly label: string }>
-): State => ({
-    ...state,
-    previews: targets.map(({ id, label }) => {
-        const previous = state.previews.find((preview) => preview.id === id);
-        return previous ? { ...previous, label } : { id, label, status: "pending" as const };
-    }),
-});
+): State => {
+    const labels = new Map(targets.map(({ id, label }) => [id, label]));
+    const listed = new Set(state.previews.map(({ id }) => id));
+    return {
+        ...state,
+        previews: [
+            ...state.previews.map((preview) => ({
+                ...preview,
+                label: labels.get(preview.id) ?? preview.label,
+            })),
+            ...targets
+                .filter(({ id }) => !listed.has(id))
+                .map(({ id, label }) => ({ id, label, status: "pending" as const })),
+        ],
+    };
+};
 
 /**
  * Record what the deploy of `id` at `commit` reports. A new ready link moves the old one to `earlier`.
@@ -173,25 +183,14 @@ const qrCell = (preview: Preview): string => {
         : undefined;
     const text = !image && preview.url ? textQrCode(preview.url) : undefined;
     const code = image ?? (text ? `<pre>${escape(text)}</pre>` : undefined);
-    return code ? `<details><summary>📱 QR</summary>${code}</details>` : "";
+    return code ? `<details><summary>📱 QR code</summary>${code}</details>` : "";
 };
 
-const counts: ReadonlyArray<readonly [Status, string]> = [
-    ["ready", "✅ {n} ready"],
-    ["building", "⏳ {n} building"],
-    ["failed", "❌ {n} failed"],
-    ["pending", "⚪ {n} not deployed"],
-];
-
-/** The line under the heading: the commit, how many previews are in each state, and the CI run. */
+/** What follows the heading: the commit this run is for, and the CI run where its deploys' logs are. */
 const summary = (state: State): string => {
-    const parts = counts.flatMap(([status, text]) => {
-        const n = state.previews.filter((preview) => preview.status === status).length;
-        return n > 0 ? [text.replace("{n}", String(n))] : [];
-    });
-    const commit = state.commit ? [`📦 ${commitLink(state.commit, state.repositoryUrl)}`] : [];
-    const run = state.runUrl ? [`🧾 <a href="${escape(state.runUrl)}">CI run</a>`] : [];
-    return [...commit, ...parts, ...run].join(" · ");
+    const commit = state.commit ? [commitLink(state.commit, state.repositoryUrl)] : [];
+    const run = state.runUrl ? [`🛠️ <a href="${escape(state.runUrl)}">Build logs</a>`] : [];
+    return [...commit, ...run].join(" · ");
 };
 
 const packageUrl = "https://github.com/robertf224/party-stack/tree/main/packages/pr-preview-comment";
@@ -201,17 +200,16 @@ export const render = (state: State): string => {
     const rows = state.previews.map(
         (preview) =>
             `<tr><td><b>${escape(preview.label)}</b></td><td>${statusCell(preview, state)}</td><td>${
-                preview.url ? `<a href="${escape(preview.url)}">🔗 Open</a>` : ""
+                preview.url ? `<a href="${escape(preview.url)}">Open</a>` : ""
             }</td><td>${qrCell(preview)}</td></tr>`
     );
     const line = summary(state);
     const lines = [
         marker,
-        "## 🚀 Previews",
+        line ? `## 🚀 Previews <sub>${line}</sub>` : "## 🚀 Previews",
         "",
-        ...(line ? [`<sub>${line}</sub>`, ""] : []),
         "<table>",
-        "<tr><th>Preview</th><th>Status</th><th>Link</th><th>QR</th></tr>",
+        "<tr><th>Application</th><th>Status</th><th>Link</th><th>QR code</th></tr>",
         ...rows,
         "</table>",
     ];
@@ -221,10 +219,10 @@ export const render = (state: State): string => {
             "<details><summary>🕰️ Earlier previews</summary>",
             "",
             "<table>",
-            "<tr><th>Preview</th><th>Commit</th><th>Link</th></tr>",
+            "<tr><th>Application</th><th>Commit</th><th>Link</th></tr>",
             ...state.earlier.map(
                 (entry) =>
-                    `<tr><td>${escape(entry.label)}</td><td>${commitLink(entry.commit, state.repositoryUrl)}</td><td><a href="${escape(entry.url)}">🔗 Open</a></td></tr>`
+                    `<tr><td>${escape(entry.label)}</td><td>${commitLink(entry.commit, state.repositoryUrl)}</td><td><a href="${escape(entry.url)}">Open</a></td></tr>`
             ),
             "</table>",
             "</details>"
@@ -232,7 +230,7 @@ export const render = (state: State): string => {
     }
     lines.push(
         "",
-        `<sub>Kept up to date by <a href="${packageUrl}">pr-preview-comment</a>.</sub>`,
+        `<sub>Powered by <a href="${packageUrl}">@party-stack/pr-preview-comment</a></sub>`,
         "",
         `${statePrefix}${Buffer.from(encodeState(state), "utf8").toString("base64url")} -->`
     );

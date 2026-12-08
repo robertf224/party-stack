@@ -126,6 +126,13 @@ describe("PreviewComment", () => {
         }).pipe(Effect.provide(services()))
     );
 
+    it.effect("doesn't post a comment when a run finishes before anything started", () =>
+        Effect.gen(function* () {
+            yield* (yield* PreviewComment).finish;
+            assert.isTrue(Option.isNone(yield* (yield* PullRequestComments).find(pr, Comment.marker)));
+        }).pipe(Effect.provide(services()))
+    );
+
     it.effect("leaves comments alone outside a pull request, but still runs the deploy", () =>
         Effect.gen(function* () {
             const comment = yield* PreviewComment;

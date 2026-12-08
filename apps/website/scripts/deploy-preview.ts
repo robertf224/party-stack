@@ -53,9 +53,8 @@ const program = Effect.gen(function* () {
     if (Option.isNone(build.pullRequest)) {
         return yield* Effect.log("Not a pull request, so there's no preview to deploy.");
     }
-    const comment = yield* PreviewComment;
-    yield* comment.start([{ id: "website", label: "Docs site" }]);
-    yield* comment.track(
+    // The start-preview-comment task already listed the site, so this only tracks its deploy.
+    yield* (yield* PreviewComment).track(
         "website",
         deploy(`pr-${build.pullRequest.value.number}`).pipe(Effect.map((url) => ({ url })))
     );

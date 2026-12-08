@@ -35,7 +35,7 @@ export interface Target {
 export class PreviewComment extends Context.Service<
     PreviewComment,
     {
-        /** Begin a run: list `targets`, each keeping its last status until it reports. */
+        /** Begin a run: list `targets` after any already listed, each keeping its last status until it reports. */
         readonly start: (targets: ReadonlyArray<Target>) => Effect.Effect<void, PreviewCommentError>;
         /** Record what the deploy of `id` reports. */
         readonly report: (id: string, report: Comment.Report) => Effect.Effect<void, PreviewCommentError>;
@@ -116,15 +116,17 @@ export class PreviewComment extends Context.Service<
                                 onSome: (comment) =>
                                     Option.getOrElse(Comment.parse(comment.body), () => Comment.empty),
                             });
+                            const next = f(state);
                             // Every write is from this run, so the comment's commit and CI run are this run's.
-                            const body = Comment.render({
-                                ...f(state),
-                                commit,
-                                repositoryUrl,
-                                runUrl: ciRun,
-                            });
-                            if (Option.isSome(existing)) yield* comments.update(existing.value.id, body);
-                            else yield* comments.create(pr, body);
+                            const body = Comment.render({ ...next, commit, repositoryUrl, runUrl: ciRun });
+                            if (Option.isSome(existing)) {
+                                if (existing.value.body !== body) {
+                                    yield* comments.update(existing.value.id, body);
+                                }
+                            } else if (next.previews.length > 0) {
+                                // A comment with no previews, as from finish before anything started, shows nothing.
+                                yield* comments.create(pr, body);
+                            }
                         }),
                     () => unlock
                 ).pipe(

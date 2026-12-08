@@ -29,7 +29,9 @@ const start = Command.make(
         yield* (yield* PreviewComment).start(parsed);
     })
 ).pipe(
-    Command.withDescription("Begin a run: list the previews, each keeping its last status until it reports.")
+    Command.withDescription(
+        "Begin a run: list the applications, after any already listed, each keeping its last status until it reports."
+    )
 );
 
 const report = Command.make(

@@ -14,10 +14,23 @@ export default defineAppConfig(
                     dependsOn: ["test"],
                     cache: false,
                 },
+                // Lists the site in the pull request's preview comment as soon as its preview starts,
+                // before the site builds.
+                "start-preview-comment": {
+                    command: "pr-preview-comment start 'website=Docs site'",
+                    dependsOn: ["@party-stack/pr-preview-comment#build"],
+                    cache: false,
+                },
                 // A Workers Preview for the pull request, shown in its preview comment.
                 "deploy-preview": {
                     command: "vpx scripts/deploy-preview.ts",
-                    dependsOn: ["test"],
+                    dependsOn: ["test", "start-preview-comment"],
+                    cache: false,
+                },
+                // Marks the preview failed if its deploy never finished. CI runs it even after a failure.
+                "finish-preview-comment": {
+                    command: "pr-preview-comment finish",
+                    dependsOn: ["@party-stack/pr-preview-comment#build"],
                     cache: false,
                 },
             },

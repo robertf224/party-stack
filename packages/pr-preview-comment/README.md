@@ -3,13 +3,77 @@
 `@party-stack/pr-preview-comment` keeps one comment on a pull request that shows each preview deploy's status, link
 and QR code, and updates it in place as deploys run. It replaces a GitHub deployment or comment per deploy.
 
-The comment has a heading with a summary line: the commit, how many previews are ready, building,
-failed or not deployed, and a link to the CI run. Under it is a table with one row per preview:
+On a pull request whose web app redeployed, whose API failed to, and whose docs weren't redeployed, it looks
+like this:
+
+> ## 🚀 Previews <sub><a href="https://github.com/acme/app/commit/4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"><code>4f2a9c1</code></a> · 🛠️ <a href="https://github.com/acme/app/actions/runs/123">Build logs</a></sub>
+>
+> <table>
+> <tr><th>Application</th><th>Status</th><th>Link</th><th>QR code</th></tr>
+> <tr><td><b>Web app</b></td><td>✅ Ready</td><td><a href="https://pr-42-web-2.acme.dev">Open</a></td><td><details><summary>📱 QR code</summary><pre>█████████████████████████████
+> ██ ▄▄▄▄▄ █▄▄▄ ▀▀▄█▄█ ▄▄▄▄▄ ██
+> ██ █   █ ██▄▀ ▀  █ █ █   █ ██
+> ██ █▄▄▄█ ██▀▄  ▀██▄█ █▄▄▄█ ██
+> ██▄▄▄▄▄▄▄█ ▀▄▀▄▀ █ █▄▄▄▄▄▄▄██
+> ██▄▄█▄ █▄█▀▄▀▀█▀▀ ▄▀▄▀▀▀▀▀▄██
+> ██▄█▀▄  ▄█▄▄█ █▄█ ▄ ▄█▄ ▀▀ ██
+> ██ ▀█▀██▄██▄  ▄▀▀ ▀▄▄█▀██▀▄██
+> ██ ▄▀▀█ ▄ ▀█ █▄▄█▄█ ▀▀▄  ▄ ██
+> ██▄█▄█▄▄▄█▀▀ ▄▄▄██ ▄▄▄ █  ███
+> ██ ▄▄▄▄▄ ██▀▀ ▄▀▄█ █▄█ ███ ██
+> ██ █   █ █ ▀█  ▀ ▄▄▄ ▄▄██ ▀██
+> ██ █▄▄▄█ █▀█▀ ██▀ ██▀▀ ▄   ██
+> ██▄▄▄▄▄▄▄█▄██▄▄██▄▄▄▄██▄██▄██
+> █████████████████████████████</pre></details></td></tr>
+> <tr><td><b>API</b></td><td>❌ Failed<br><sub>The upload was refused.</sub></td><td><a href="https://pr-42-api.acme.dev">Open</a></td><td><details><summary>📱 QR code</summary><pre>█████████████████████████████
+> ██ ▄▄▄▄▄ ██▄▄ ▀▀ █ █ ▄▄▄▄▄ ██
+> ██ █   █ █▀▄  █▀█ ▀█ █   █ ██
+> ██ █▄▄▄█ █▄▀ █▄███▄█ █▄▄▄█ ██
+> ██▄▄▄▄▄▄▄█▄▀▄█ █ █▄█▄▄▄▄▄▄▄██
+> ██▄ █▀█ ▄▄█▄ █▄▄  ▄▀█▀  ▀▀███
+> ██▄█   ▀▄▄ ▄▀ ▄▄▀▄▄█▄██ █▄ ██
+> ██▀▀████▄▀▄  █ ▀█  ▄▄▀███▀▄██
+> ██ █▀▄▄█▄█ █ ▀▄█▄▄▄ ▀ ▄ ▀▄ ██
+> ██▄█████▄█▀▀ ▀█▄▄█ ▄▄▄ █▄████
+> ██ ▄▄▄▄▄ █ ██▄█▄▀█ █▄█ ███▄██
+> ██ █   █ ██▄▄▀▄ ▀▄▄▄ ▄▄█▄▀▀██
+> ██ █▄▄▄█ █▀███▄▄▄ ▀ ▀▀▀▄▄█ ██
+> ██▄▄▄▄▄▄▄█▄█▄▄▄██▄▄▄▄██▄██▄██
+> █████████████████████████████</pre></details></td></tr>
+> <tr><td><b>Docs</b></td><td>✅ Ready<br><sub>from <a href="https://github.com/acme/app/commit/9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"><code>9e8d7c6</code></a></sub></td><td><a href="https://pr-42-docs.acme.dev">Open</a></td><td><details><summary>📱 QR code</summary><pre>█████████████████████████████
+> ██ ▄▄▄▄▄ █▀▄█▀ ▀█ ██ ▄▄▄▄▄ ██
+> ██ █   █ █▄   ▄█▄ ▄█ █   █ ██
+> ██ █▄▄▄█ █ ▀█▀██▄  █ █▄▄▄█ ██
+> ██▄▄▄▄▄▄▄█ ▀▄█ █▄█▄█▄▄▄▄▄▄▄██
+> ██▄ ▀ ▀▀▄ ██ ▀▄ ▄▄ █ ▄▄█▄▄▀██
+> ██▄▀▄▀▄▄▄▀▄▄▄▀  ▄▀▀█   ██▄▄██
+> ██▄▄▄█▀▄▄ ██▀█▀▄██▄▀  █ ▀▄ ██
+> ██▄▀  ▄▄▄ ▀▄  ▀ ▀▀▀██▄ █▄▀▄██
+> ██▄▄▄▄▄█▄▄▀█▄▀ █▀  ▄▄▄  ▄█▀██
+> ██ ▄▄▄▄▄ █▄▀ ▀ █▀  █▄█  ▀▄ ██
+> ██ █   █ █▀ ▄▄  ▄▀  ▄   ▀▄███
+> ██ █▄▄▄█ █▀▄▀▀  ██▀ █▄▄▀▄█▄██
+> ██▄▄▄▄▄▄▄█▄██▄▄▄▄█▄█▄▄███▄▄██
+> █████████████████████████████</pre></details></td></tr>
+> </table>
+>
+> <details><summary>🕰️ Earlier previews</summary>
+>
+> <table>
+> <tr><th>Application</th><th>Commit</th><th>Link</th></tr>
+> <tr><td>Web app</td><td><a href="https://github.com/acme/app/commit/9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"><code>9e8d7c6</code></a></td><td><a href="https://pr-42-web.acme.dev">Open</a></td></tr>
+> </table>
+> </details>
+>
+> <sub>Powered by <a href="https://github.com/robertf224/party-stack/tree/main/packages/pr-preview-comment">@party-stack/pr-preview-comment</a></sub>
+
+Beside the heading are the commit the run is for and a link to its build logs. Under it is a table with one row
+per application:
 
 - **Status:** not deployed, building, ready or failed, with the error when a deploy fails. A preview that a
   run doesn't redeploy keeps its last status, marked with the commit it came from.
 - **Link:** the preview's URL. A preview being rebuilt keeps its last link until the new one is ready.
-- **QR:** a collapsed QR code for the link, so a phone can open it from a desktop screen. A deploy that hosts its own
+- **QR code:** a collapsed QR code for the link, so a phone can open it from a desktop screen. A deploy that hosts its own
   QR code image, such as an Expo update, can pass that instead.
 
 When a preview's link changes, its previous link moves to a collapsed **Earlier previews** section, which keeps the
@@ -27,7 +91,8 @@ and commit from the GitHub Actions run. Outside a pull request, such as on a pus
   run: vp exec pr-preview-comment finish
 ```
 
-- `start <id=Label>...` lists the previews in order. Each keeps its last status until it reports.
+- `start <id=Label>...` lists the applications, adding ones the comment doesn't list yet at the end. Each keeps its
+  last status until it reports. It's optional: a deploy that reports without it gets a row, labeled with its id.
 - `report <id> --status building|ready|failed [--url <url>] [--qr-image <url>] [--error <message>]` records
   what a deploy reports.
 - `finish` marks any preview still building as failed, since its deploy never finished.

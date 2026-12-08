@@ -16,6 +16,16 @@ describe("Comment state", () => {
         ]);
     });
 
+    it("adds targets after the ones already listed, so deploys can each list themselves", () => {
+        let state = Comment.start(Comment.empty, [{ id: "mobile", label: "Mobile" }]);
+        state = Comment.start(state, [{ id: "studio", label: "Studio" }]);
+        state = Comment.start(state, [{ id: "mobile", label: "Mobile app" }]);
+        expect(state.previews.map(({ id, label }) => [id, label])).toEqual([
+            ["mobile", "Mobile app"],
+            ["studio", "Studio"],
+        ]);
+    });
+
     it("keeps a target's last preview until the new run reports", () => {
         let state = Comment.start(Comment.empty, targets);
         state = Comment.report(state, "studio", "aaaaaaa1", { status: "ready", url: "https://one.example" });
@@ -124,7 +134,7 @@ describe("Comment rendering", () => {
         })
     );
 
-    it("summarizes the run under the heading, linking commits when it knows the repository", () => {
+    it("puts the run beside the heading, linking commits when it knows the repository", () => {
         let state = Comment.start(Comment.empty, targets);
         state = Comment.report(state, "studio", "abcdef123456", {
             status: "ready",
@@ -136,9 +146,8 @@ describe("Comment rendering", () => {
             repositoryUrl: "https://github.com/acme/app",
             runUrl: "https://github.com/acme/app/actions/runs/1",
         });
-        expect(body).toContain("## 🚀 Previews");
         expect(body).toContain(
-            '<sub>📦 <a href="https://github.com/acme/app/commit/abcdef123456"><code>abcdef1</code></a> · ✅ 1 ready · ⚪ 1 not deployed · 🧾 <a href="https://github.com/acme/app/actions/runs/1">CI run</a></sub>'
+            '## 🚀 Previews <sub><a href="https://github.com/acme/app/commit/abcdef123456"><code>abcdef1</code></a> · 🛠️ <a href="https://github.com/acme/app/actions/runs/1">Build logs</a></sub>'
         );
     });
 });
