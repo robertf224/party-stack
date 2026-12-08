@@ -157,5 +157,27 @@ export function validatePolicy(ir: OntologyIR): ValidationIssue[] {
         if (rule.additionalObjects)
             validate(rule.additionalObjects, [...path, "additionalObjects"], "entity", query.parameters);
     }
+    const models = new Set<string>();
+    for (const [index, rule] of (policy.models ?? []).entries()) {
+        const path = ["policy", "models", index];
+        if (!(ir.models ?? []).some((model) => model.name === rule.model) || models.has(rule.model)) {
+            add("Model policy references an unknown or duplicate model.", path);
+            continue;
+        }
+        models.add(rule.model);
+        // A model check reads the trusted context only: requests aren't its inputs.
+        validate(
+            {
+                select: [
+                    {
+                        kind: "field",
+                        value: { name: "check", expression: o.Expression.not({ expression: rule.check }) },
+                    },
+                ],
+            },
+            path,
+            "projection"
+        );
+    }
     return issues;
 }

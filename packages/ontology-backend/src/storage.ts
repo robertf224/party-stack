@@ -126,6 +126,7 @@ export const makeStorageBackend = Effect.fn("StorageOntology.make")(function* (
             ...options.mutators,
         },
         functions: options.functions,
+        models: options.models,
         prepareUploads: Effect.fn("StorageOntology.prepareUploads")((invocation) =>
             Effect.succeed(
                 boundary(

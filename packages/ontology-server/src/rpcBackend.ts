@@ -148,6 +148,25 @@ export function makeRpcBackend(
             client
                 .ExecuteFunction({ name, parameters })
                 .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
+        // Attachment parts are staged on the parent first, keeping their handles, so the request
+        // carries handles only and the parent reads the bytes from its own attachments.
+        generate: Effect.fn("OntologyBackend.generateRemote")(function* (request, inputs) {
+            for (const input of inputs) {
+                const { attachment: staged } = yield* operations.attachments.create(input.blob, {
+                    id: input.attachment.id,
+                });
+                if (staged.id !== input.attachment.id)
+                    return yield* new BackendError({
+                        operation: "generate.upload",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "This transport requires attachment staging to preserve its handle.",
+                    });
+            }
+            return yield* client
+                .Generate(request)
+                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.generate", cause)));
+        }),
         validateAction: (name, parameters, settings) =>
             client
                 .ValidateAction({ name, parameters, knownParameters: settings?.knownParameters })

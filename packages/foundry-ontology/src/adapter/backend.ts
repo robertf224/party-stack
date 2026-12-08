@@ -25,7 +25,7 @@ import type {
     SubsetWatchChange,
     SubsetWatchEvent,
 } from "@party-stack/ontology-backend";
-import type { BackendSnapshot } from "@party-stack/ontology-backend";
+import type { BackendSnapshot, GenerateHandler } from "@party-stack/ontology-backend";
 import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
@@ -238,6 +238,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         name: string,
         parameters: Record<string, unknown>
     ) => Effect.Effect<unknown, BackendError>;
+    /** Generation with the definition's models; requests are checked and output decoded around it. */
+    generateOutput?: GenerateHandler;
     attachments?: OntologyBackendService["attachments"];
     encrypted?: OntologyBackendService["encrypted"];
     decodeObject: (objectType: string, value: Record<string, unknown>) => Record<string, unknown>;
@@ -267,6 +269,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                   ),
         attachments: options.attachments,
         encrypted: options.encrypted,
+        generateOutput: options.generateOutput,
         aggregateSubset: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
             const name = subset.from.source.objectType;
             yield* Effect.annotateCurrentSpan("objectType", name);

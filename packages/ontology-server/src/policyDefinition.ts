@@ -141,9 +141,11 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
     const queries = [];
     for (const rule of policy.functions ?? [])
         if ((yield* condition(rule.check)) !== false) queries.push(rule);
+    const models = [];
+    for (const rule of policy.models ?? []) if ((yield* condition(rule.check)) !== false) models.push(rule);
     const specialized: OntologyIR = {
         ...ir,
-        policy: { ...policy, objects, actions, functions: queries },
+        policy: { ...policy, objects, actions, functions: queries, ...(policy.models && { models }) },
     };
     const properties = policyProperties(specialized);
     const fixed: FixedActionParameterValues = Object.fromEntries(
@@ -166,6 +168,7 @@ export const projectPolicyDefinition = Effect.fnUntraced(function* (options: {
         filterSchemaByAuthorization: true,
         visibleActionTypes: actions.map((a) => a.actionType),
         visibleFunctions: queries.map((q) => q.function),
+        visibleModels: models.map((rule) => rule.model),
     });
     visible.objectTypes = visible.objectTypes.map((object) => ({
         ...object,

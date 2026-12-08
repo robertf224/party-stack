@@ -38,6 +38,10 @@ export const policyTypes: NamedTypeDef[] = [
             field("additionalObjects", optional(ref("QueryDocument"))),
         ]
     ),
+    struct("ModelPolicy", "Authorizes generation with one model. Its check reads the trusted context.", [
+        field("model", o.string({})),
+        field("check", ref("Expression")),
+    ]),
     struct(
         "PolicyDef",
         "One effective policy for an ontology view; grants are evaluated under its trusted context.",
@@ -45,6 +49,7 @@ export const policyTypes: NamedTypeDef[] = [
             field("objects", ref("QueryDocument")),
             field("actions", optional(list("ActionPolicy"))),
             field("functions", optional(list("FunctionPolicy"))),
+            field("models", optional(list("ModelPolicy"))),
         ]
     ),
     struct(

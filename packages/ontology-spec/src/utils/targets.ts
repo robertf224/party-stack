@@ -1,5 +1,5 @@
 import type { OntologyIR } from "../ir/generated/types.js";
-import type { ActionTypeName, ObjectTypeName, FunctionName, TypeName } from "./typeNames.js";
+import type { ActionTypeName, ObjectTypeName, FunctionName, ModelName, TypeName } from "./typeNames.js";
 
 // TODO: allow more nested targets
 
@@ -34,8 +34,15 @@ export type OntologyAttachmentBindingTarget<IR extends OntologyIR = OntologyIR> 
     | OntologyObjectPropertyTarget<IR>
     | OntologyActionParameterTarget<IR>;
 
+/** An image for a generation request, checked against the model's input media types. */
+export type OntologyGenerateInputTarget<IR extends OntologyIR = OntologyIR> = {
+    kind: "generateInput";
+    model: ModelName<IR>;
+};
+
 export type OntologyAttachmentCreateTarget<IR extends OntologyIR = OntologyIR> =
-    OntologyAttachmentBindingTarget<IR>;
+    | OntologyAttachmentBindingTarget<IR>
+    | OntologyGenerateInputTarget<IR>;
 
 export type OntologyFunctionParametersTarget<IR extends OntologyIR = OntologyIR> = {
     kind: "functionParameters";

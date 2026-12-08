@@ -1310,6 +1310,52 @@ export default {
             }),
         },
         {
+            name: "ModelDef",
+            description: "A language model the ontology can generate text or typed values with.",
+            type: o.struct({
+                fields: [
+                    {
+                        name: "id",
+                        displayName: "ID",
+                        type: o.optional({ type: o.string({}) }),
+                        description:
+                            "A stable identifier for this model, assigned by its provider: it survives renames. Defaults to its name.",
+                    },
+                    {
+                        name: "name",
+                        displayName: "Name",
+                        type: o.string({}),
+                        description: "The model's programmatic name.",
+                    },
+                    {
+                        name: "displayName",
+                        displayName: "Display name",
+                        type: o.string({}),
+                        description: "Human-readable name.",
+                    },
+                    {
+                        name: "inputMediaTypes",
+                        displayName: "Input media types",
+                        type: o.optional({
+                            type: o.list({ elementType: o.ref({ name: "ImageMediaType" }) }),
+                        }),
+                        description: "Media types accepted as attachment parts. Omitted or empty: text only.",
+                    },
+                    {
+                        name: "description",
+                        displayName: "Description",
+                        type: o.optional({ type: o.string({}) }),
+                        description: "Optional description.",
+                    },
+                    {
+                        name: "deprecated",
+                        displayName: "Deprecated?",
+                        type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
+                    },
+                ],
+            }),
+        },
+        {
             name: "MoveLensOp",
             description: "Moves a property from one path to another.",
             type: o.struct({
@@ -1397,6 +1443,12 @@ export default {
                         displayName: "Functions",
                         type: o.list({ elementType: o.ref({ name: "FunctionDef" }) }),
                         description: "Function definitions.",
+                    },
+                    {
+                        name: "models",
+                        displayName: "Models",
+                        type: o.optional({ type: o.list({ elementType: o.ref({ name: "ModelDef" }) }) }),
+                        description: "Language model definitions. Omitted: none.",
                     },
                     {
                         name: "displayName",

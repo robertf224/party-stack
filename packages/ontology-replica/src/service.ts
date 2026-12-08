@@ -34,6 +34,7 @@ import type { ClientPolicy } from "@party-stack/ontology-backend/clients";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
 import type { OntologySource, PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { GenerateRequest, GenerateResult } from "@party-stack/ontology-spec/models";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Encrypted, attachment } from "@party-stack/ontology-spec/values";
 import type { Key, Row, Query } from "@party-stack/ontology-storage";
@@ -200,6 +201,9 @@ export interface ReplicaService extends ReplicaReads {
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
     readonly executeFunction: OntologyBackendService["executeFunction"];
+    /** One generation with a model in the definition, against the upstream backend. The bytes of
+     * attachment parts are read from this replica's attachment store. Nothing is cached. */
+    readonly generate: (request: GenerateRequest) => Effect.Effect<GenerateResult, BackendError>;
     /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
      * cached or synced. Grouped queries are aggregated where the source supports it. */
     readonly query: OntologyBackendService["query"];
@@ -717,6 +721,24 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           message: "This replica has no function backend.",
                       })
                   ),
+        generate: Effect.fn("Replica.generate")(function* (request: GenerateRequest) {
+            const backend = options.backend;
+            if (!backend?.generate)
+                return yield* new BackendError({
+                    operation: "generate",
+                    kind: "NotImplemented",
+                    retryable: false,
+                    message: "This replica's source can't generate.",
+                });
+            const parts = new Map<string, attachment>();
+            for (const message of request.messages)
+                for (const part of message.content)
+                    if (part.kind === "attachment") parts.set(part.attachment.id, part.attachment);
+            const inputs = yield* Effect.forEach([...parts.values()], (value) =>
+                Effect.map(attachments.blob(value), (blob) => ({ attachment: value, blob }))
+            );
+            return yield* backend.generate(request, inputs);
+        }),
         confirmed: reads(true),
         observeSubset: (subset) =>
             Stream.unwrap(

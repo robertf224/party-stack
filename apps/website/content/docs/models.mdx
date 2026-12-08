@@ -1,0 +1,112 @@
+---
+title: Models
+description: Generate text or typed values with a language model.
+---
+
+## Fill a form from a photo
+
+```ts
+import { o } from "@party-stack/ontology";
+
+const { attachment } = await ontology.attachments.create(photo, {
+    target: { kind: "generateInput", model: "reader" },
+});
+const result = await ontology.generate(
+    {
+        model: "reader",
+        instructions: "Read the visit form. Leave out anything you can't read.",
+        messages: [
+            {
+                role: "user",
+                content: [
+                    { kind: "attachment", attachment },
+                    { kind: "text", text: "Fill the fields." },
+                ],
+            },
+        ],
+        output: o.struct({
+            fields: [
+                { name: "patient", displayName: "Patient", type: o.optional({ type: o.string({}) }) },
+                { name: "visitDate", displayName: "Visit date", type: o.optional({ type: o.date({}) }) },
+            ],
+        }),
+    },
+    { signal }
+);
+// result.value: { patient?: string; visitDate?: Temporal.PlainDate }
+```
+
+`generate` runs one request against a model in the definition's `models` and
+resolves to `{ value, issues, usage }`. Without `output`, `value` is the text. With
+it, the model is asked for JSON of that type, and the JSON is decoded against it:
+
+- an invalid value under an `optional` is dropped, with an issue at its path;
+- an invalid list element drops the whole list;
+- an invalid value at a required position invalidates its parent, up to the nearest
+  `optional`;
+- fields the type doesn't declare are dropped, each with an issue.
+
+Only an invalid root fails the call, with `ValidationFailed`. Enum and regex
+constraints hold, and dates and timestamps decode to Temporal values. An output
+type can't contain attachments, encrypted values, object references, results or
+`unknown`.
+
+Images are attachments created with the `generateInput` target, which checks their
+type against the model's `inputMediaTypes`. A view over a server stages them there
+first, so the request itself carries handles only. Nothing is cached. Aborting the
+signal cancels the call at its source.
+
+## Declare models
+
+```ts
+defineOntology({
+    // ...
+    models: [{ name: "reader", displayName: "Reader", inputMediaTypes: ["image/jpeg", "image/png"] }],
+});
+```
+
+A pulled definition takes models by name only: pass `modelNames`. Omitted or empty
+selects none, and a name the metadata doesn't have is left out rather than failing
+the pull, so an app can tell that a model isn't connected and say so.
+
+## Run a model in your own backend
+
+```ts
+makeOwnedBackend({
+    // ...
+    models: {
+        reader: (request, inputs) => Effect.promise(() => callYourModel(request, inputs)),
+    },
+});
+```
+
+A handler returns `{ output, usage? }`: the completion text, or parsed JSON. The
+backend checks each request against the model before the handler runs and decodes
+the output after, so every backend validates the same way. Storage backends built
+with `createLiveOntology` take Promise handlers under the same `models` key. A
+local sandbox can register a fixed model to test flows that generate without a
+provider.
+
+Provider adapters pass their handler to `makeOntologyBackend` as `generateOutput`.
+
+## Authorize models
+
+```ts
+policy: {
+    // ...
+    models: [{ model: "reader", check: q.eq(q.context("role"), q.literal("member")) }],
+},
+```
+
+Under a policy, a model without a rule is denied and left out of the definition
+clients see. A check reads the trusted context only. Through a policy server, an
+attachment part must be readable through the caller's policy view; images staged
+only for generation are refused there for now.
+
+## Foundry
+
+Foundry finds a model by its `<model>.CreateChatCompletion` function in the
+Functions API, and takes images when `<model>.CreateChatVisionCompletion` exists
+too (JPEG, PNG and WebP). Requests with images go to the vision function. Typed
+output is described to the model as JSON Schema in the system message. Rate limits
+and unavailability are retried up to three attempts.

@@ -257,6 +257,14 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
             inputDefinitions: query.parameters,
         })).tx;
     });
+    // A model check reads the trusted context only; a model without a rule is denied.
+    const modelCheck = Effect.fnUntraced(function* (source: QueryReader, model: string) {
+        const rule = boundIr.policy?.models?.find((candidate) => candidate.model === model);
+        if (!rule || !(ir.models ?? []).some((candidate) => candidate.name === model))
+            return yield* unavailable("generate");
+        const check = yield* queryExecutor({ reader: source, context }).evaluate(rule.check);
+        if (!permitted(check)) return yield* unavailable("generate");
+    });
     const projected: OntologyBackendService = {
         name: backend.name,
         sourceId: backend.sourceId,
@@ -479,6 +487,21 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                     );
                 })
             ),
+        ...(backend.generate && {
+            generate: (request, inputs) =>
+                expose(
+                    request.model,
+                    Effect.gen(function* () {
+                        yield* withRead((source) => modelCheck(source, request.model));
+                        return yield* backend.generate!(request, inputs).pipe(
+                            Effect.provideService(
+                                CurrentExecutionContext,
+                                execution === "owned" ? context : undefined
+                            )
+                        );
+                    })
+                ),
+        }),
         watchSubset:
             backend.watchSubset || backend.changes?.watch
                 ? (subset) => {
@@ -613,6 +636,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                 "ValidateAction",
                 "ResolveActionParameters",
                 "ExecuteFunction",
+                "Generate",
                 "ReadAttachment",
                 "AttachmentMetadata",
                 "Decrypt",

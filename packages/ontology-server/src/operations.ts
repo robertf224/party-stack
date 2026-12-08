@@ -11,6 +11,8 @@ import {
 } from "@party-stack/ontology-backend";
 import {
     ActionRequestSchema,
+    GenerateRequestSchema,
+    GenerateResultSchema,
     ObjectSubsetCodec,
     protocolValueCodec,
 } from "@party-stack/ontology-backend/protocol";
@@ -122,6 +124,11 @@ const HelperRpcs = RpcGroup.make(
         success: protocolValueCodec(Schema.Unknown),
         error: BackendError,
     }),
+    Rpc.make("Generate", {
+        payload: protocolValueCodec(GenerateRequestSchema),
+        success: protocolValueCodec(GenerateResultSchema),
+        error: BackendError,
+    }),
     Rpc.make("ResolveActionParameters", {
         payload: protocolValueCodec(Schema.Struct({ name: Schema.NonEmptyString, parameters: Parameters })),
         success: protocolValueCodec(Parameters),
@@ -192,6 +199,10 @@ export type OntologyOperationRequest =
           readonly name: string;
           readonly parameters: Record<string, unknown>;
           readonly knownParameters?: readonly string[];
+      }
+    | {
+          readonly operation: "Generate";
+          readonly request: import("@party-stack/ontology-spec/models").GenerateRequest;
       }
     | {
           readonly operation: "CreateAttachment";
@@ -435,6 +446,39 @@ export const ontologyOperationHandlers = <R>(
                 }
                 return yield* missing(request.name);
             }),
+        Generate: (request, context) =>
+            Effect.gen(function* () {
+                yield* authorize({ operation: "Generate", request }, context.headers);
+                yield* options.ready ?? Effect.void;
+                if (options.backend) {
+                    const backend = options.backend;
+                    if (!backend.generate) return yield* missing("Generate");
+                    // A caller stages attachment parts here first, so their bytes are read back
+                    // from this server's attachments rather than sent with the request.
+                    const parts = new Map<string, attachment>();
+                    for (const message of request.messages)
+                        for (const part of message.content)
+                            if (part.kind === "attachment") parts.set(part.attachment.id, part.attachment);
+                    if (parts.size && !backend.attachments?.read) return yield* missing("Generate");
+                    const inputs = yield* Effect.forEach([...parts.values()], (value) =>
+                        Effect.scoped(
+                            backend.attachments!.read(value).pipe(
+                                Effect.flatMap((bytes) =>
+                                    collectByteBlob(bytes).pipe(
+                                        Effect.mapError((cause) =>
+                                            classifyBackendFailure("generate.attachment", cause)
+                                        )
+                                    )
+                                ),
+                                Effect.map((blob) => ({ attachment: value, blob }))
+                            )
+                        )
+                    );
+                    return yield* backend.generate(request, inputs);
+                }
+                if (!options.replica) return yield* missing("Generate");
+                return yield* options.replica.generate(request);
+            }),
         ValidateAction: (request, context) =>
             Effect.gen(function* () {
                 yield* authorize({ operation: "ValidateAction", ...request }, context.headers);
@@ -584,6 +628,9 @@ export interface OntologyOperationsClient {
         name: string,
         parameters: Record<string, unknown>
     ) => Effect.Effect<unknown, BackendError>;
+    readonly generate: (
+        request: import("@party-stack/ontology-spec/models").GenerateRequest
+    ) => Effect.Effect<import("@party-stack/ontology-spec/models").GenerateResult, BackendError>;
     readonly resolveActionParameters: (
         name: string,
         parameters: Record<string, unknown>
@@ -782,6 +829,7 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
         releaseOwner: client.ReleaseOwner(undefined, { discard: true }).pipe(Effect.mapError(failure)),
         executeFunction: (name, parameters) =>
             client.ExecuteFunction({ name, parameters }).pipe(Effect.mapError(failure)),
+        generate: (request) => client.Generate(request).pipe(Effect.mapError(failure)),
         resolveActionParameters: (name, parameters) =>
             client.ResolveActionParameters({ name, parameters }).pipe(Effect.mapError(failure)),
         validate: (name, parameters, knownParameters) =>

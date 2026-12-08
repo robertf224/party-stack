@@ -17,6 +17,7 @@ import type {
     ActionType,
     ObjectType,
     Function as MetaFunction,
+    Model as MetaModel,
     TypeDef,
     Ontology as OntologyDescriptor,
 } from "@party-stack/ontology-spec/meta";
@@ -68,6 +69,12 @@ export interface PullOptions {
     objectTypeNames?: string[];
     actionTypeNames?: string[];
     functionNames?: string[];
+    /**
+     * Models are pulled by name only: omitted or empty selects none. A name the metadata doesn't
+     * have is left out rather than failing the pull, so an app can tell that a model isn't
+     * connected and say so.
+     */
+    modelNames?: string[];
     /** App-specific definition edits, applied before invalid definitions are omitted. */
     transform?: (ontology: OntologyIR) => OntologyIR | Promise<OntologyIR>;
     /** Resolve to `{ ontology, omitted }` instead of the IR alone. */
@@ -96,7 +103,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             .find((type) => type.name === objectType)!
             .properties.map((property) => q.selectField(property.name, q.field("row", property.name))),
     });
-    const { objectTypeNames, actionTypeNames, functionNames } = options;
+    const { objectTypeNames, actionTypeNames, functionNames, modelNames } = options;
     const result = yield* backend.query({
         select: [
             q.sub(
@@ -132,6 +139,9 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             // query cannot follow. There are few, so read them all in the same request and keep
             // the ones the selection uses.
             q.sub("valueTypes", select("ValueType", {})),
+            ...(modelNames?.length
+                ? [q.sub("models", select("Model", { where: inArray(field("name"), modelNames) }))]
+                : []),
         ],
     });
     // A projection reads every meta property; one a row does not set is absent, not undefined.
@@ -144,6 +154,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     const linkTypes = rows<OntologyIR["linkTypes"][number]>(result.linkTypes);
     const actionTypes = rows<ActionType>(result.actionTypes);
     const functions = rows<MetaFunction>(result.functions);
+    const models = modelNames?.length ? rows<MetaModel>(result.models) : undefined;
     const valueTypes = new Map(
         rows<OntologyIR["types"][number]>(result.valueTypes).map((type) => [type.name, type])
     );
@@ -202,6 +213,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
         linkTypes,
         actionTypes,
         functions,
+        ...(models && { models }),
         ...(descriptor?.displayName === undefined ? {} : { displayName: descriptor.displayName }),
         ...(descriptor?.description === undefined ? {} : { description: descriptor.description }),
         ...(descriptor?.context === undefined ? {} : { context: descriptor.context }),
@@ -343,6 +355,7 @@ export function makeMetadataBackend(
                         LinkType: ir.linkTypes,
                         ActionType: ir.actionTypes,
                         Function: ir.functions,
+                        Model: ir.models ?? [],
                     };
                     const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
                     if (!type)

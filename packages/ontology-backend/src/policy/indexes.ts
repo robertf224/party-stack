@@ -103,6 +103,7 @@ export function policyIndexes(ir: OntologyIR): { objectType: string; index: Inde
             expression(fn.check, new Map());
             if (fn.additionalObjects) selection(fn.additionalObjects.select, new Map());
         }
+        for (const model of ir.policy.models ?? []) expression(model.check, new Map());
     }
     return [...indexes.values()];
 }
