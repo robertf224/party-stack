@@ -61,7 +61,8 @@ export default defineConfig({
             // The Publish workflow's check, before publishing, that npm will accept each package with a
             // version to publish through trusted publishing.
             "npm-check": {
-                command: "node packages/npm-trusted-publishing/lib/bin.js check --setup-command 'vp run npm-setup'",
+                command:
+                    "node packages/npm-trusted-publishing/lib/bin.js check --setup-command 'vp run npm-setup'",
                 dependsOn: ["@party-stack/npm-trusted-publishing#build"],
                 cache: false,
             },
