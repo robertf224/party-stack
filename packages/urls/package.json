@@ -1,0 +1,36 @@
+{
+    "name": "@party-stack/urls",
+    "version": "0.0.0",
+    "description": "Extend URLs and join pathnames without losing a base URL's own path.",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/urls"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./Urls": {
+            "types": "./lib/Urls.d.ts",
+            "default": "./lib/Urls.js"
+        },
+        "./Pathnames": {
+            "types": "./lib/Pathnames.d.ts",
+            "default": "./lib/Pathnames.js"
+        }
+    },
+    "devDependencies": {
+        "@party-stack/build-config": "workspace:*",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    }
+}
