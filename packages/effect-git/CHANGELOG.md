@@ -1,5 +1,13 @@
 # @party-stack/effect-git
 
+## 0.3.1
+
+### Patch Changes
+
+- 125cee3: Declare `sideEffects` in package.json, so bundlers can drop the modules an app imports but doesn't use. `@party-stack/design-system` lists its CSS.
+- Updated dependencies [125cee3]
+    - @party-stack/gitoxide@0.2.1
+
 ## 0.3.0
 
 ### Minor Changes

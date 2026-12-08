@@ -1,5 +1,21 @@
 # @party-stack/ontology
 
+## 0.28.4
+
+### Patch Changes
+
+- 125cee3: Declare `sideEffects` in package.json, so bundlers can drop the modules an app imports but doesn't use. `@party-stack/design-system` lists its CSS.
+- Updated dependencies [125cee3]
+    - @party-stack/connect@0.5.1
+    - @party-stack/node-runtime@0.4.15
+    - @party-stack/ontology-backend@0.10.3
+    - @party-stack/ontology-replica@0.9.5
+    - @party-stack/ontology-server@0.16.5
+    - @party-stack/ontology-spec@0.9.1
+    - @party-stack/ontology-storage@0.5.4
+    - @party-stack/runtime@0.7.9
+    - @party-stack/sql-ontology-storage@0.4.4
+
 ## 0.28.3
 
 ### Patch Changes

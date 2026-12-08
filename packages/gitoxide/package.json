@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/gitoxide",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "Node bindings over gitoxide, for @party-stack/effect-git.",
     "license": "MIT",
     "repository": {

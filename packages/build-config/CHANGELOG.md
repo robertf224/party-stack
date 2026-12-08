@@ -1,5 +1,11 @@
 # @party-stack/build-config
 
+## 0.8.0
+
+### Minor Changes
+
+- 125cee3: The library preset's `check` task also checks the package's package.json, with the new `party-stack-package-check` command. A package with `exports`, `main` or `module` must declare `sideEffects`: `false` if importing its modules only defines exports, or a list of the files whose import runs code, such as CSS or a polyfill.
+
 ## 0.7.0
 
 ### Minor Changes

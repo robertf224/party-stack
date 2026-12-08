@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/salesforce-client",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "An Effect client for the Salesforce REST API: describes, SOQL, records and invocable actions.",
     "license": "MIT",
     "repository": {
