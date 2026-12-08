@@ -9,6 +9,10 @@ jobs:
     native:
         name: Native
         uses: ./.github/workflows/native.yml
+        permissions:
+            contents: read
+            # Lets the native builds store their results in the remote task cache.
+            id-token: write
     publish:
         name: Publish
         needs: native

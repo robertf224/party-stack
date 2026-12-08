@@ -2,11 +2,12 @@ name: Native
 on:
     # Packages that ship native binaries need one build per platform; today those are napi-rs
     # packages. On pull requests, the plan builds and tests them only when something that affects the
-    # binaries or the packages using them changed.
+    # binaries changed.
     pull_request:
         branches:
             - main
-    # Publish calls this to build the packages it is about to release.
+    # Publish calls this to build the packages it is about to release, and to build and test every
+    # platform when a push changes the binaries, which fills each platform's remote task cache.
     workflow_call:
         outputs:
             release:
@@ -22,15 +23,16 @@ jobs:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  # A pull request's merge commit and its first parent, the base branch, to compare.
-                  fetch-depth: 2
+                  # A pull request's merge commit and its first parent, the base branch, or for a push,
+                  # the history back to the commit it replaced.
+                  fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
             - name: Set up Vite+
               uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
               with:
                   cache: true
             - name: Plan
               id: plan
-              run: vp run native-matrix --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all --changed-since HEAD^1' || '' }}
+              run: vp run native-matrix --output "$GITHUB_OUTPUT" ${{ github.event_name == 'pull_request' && '--all --changed-since HEAD^1' || format('--changed-since {0}', github.event.before) }}
     build:
         name: Build ${{ matrix.target }}
         needs: plan
@@ -41,6 +43,11 @@ jobs:
             matrix:
                 include: ${{ fromJSON(needs.plan.outputs.matrix) }}
         runs-on: ${{ matrix.host }}
+        env:
+            # Each platform keeps its own remote cache entries, so main's builds and tests here fill
+            # them for later pull requests. Only runs on main may store, through the GitHub OIDC
+            # token that Publish grants.
+            VP_REMOTE_CACHE: ${{ github.event_name == 'push' && 'read-write' || 'read' }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

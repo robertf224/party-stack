@@ -63,9 +63,16 @@ prints the targets to build as a GitHub Actions matrix, with the runner for each
 - `release=true` says that publishing will need their binaries.
 
 The repository's `native` workflow runs the plan, then `vp run -r build-target <target>` on each
-runner. For pull requests, it passes `--all --changed-since HEAD^1`: build every target, but only
-when the pull request changes Rust or Cargo files, a napi package or a package that depends on one,
-this package, or a workflow. Runners that can execute their own build also run `napi-packages test`.
-It tests every napi package and the packages that depend on it, so code that calls the binaries is
-tested on macOS, Linux and Windows, not only on CI's Linux. The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before
-Changesets. Adding a napi package needs no workflow changes.
+runner. With `--changed-since <revision>`, it also builds and tests every target when the binaries may
+have changed since then: Rust or Cargo files, the toolchain, a napi package, this package, or the
+native workflow changed. Packages that only use a binary are tested in CI against its Linux build, so
+changes to them don't count.
+
+- Pull requests pass `--all --changed-since HEAD^1`: build and test only when the pull request changes
+  the binaries, and release nothing.
+- Publish passes `--changed-since` with the commit the push replaced. Besides the packages being
+  released, a change builds and tests every platform there, with the remote task cache writable, so
+  each platform's cache is filled for the pull requests after it.
+
+Runners that can execute their own build run `napi-packages test`, which tests every napi package.
+The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before Changesets. Adding a napi package needs no workflow changes.

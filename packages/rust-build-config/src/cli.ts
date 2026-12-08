@@ -15,6 +15,7 @@ import {
     napi,
     napiConfig,
     napiPackages,
+    nativeBuildPlan,
     pendingChangesets,
     readPackage,
     ReleaseError,
@@ -24,31 +25,40 @@ import {
     workspaceRoot,
     affectsNativePackages,
     changedFiles,
-    napiDependentDirectories,
 } from "./release.js";
 
-/** Whether any change since `revision` could affect a napi package's binary or its dependents' tests. */
+/**
+ * Whether any change since `revision` could affect a napi package's binary. When `revision` can't be
+ * compared, as after a force push, it assumes so.
+ */
 const changedNativePackages = Effect.fnUntraced(function* (revision: string) {
     const path = yield* Path.Path;
     const root = yield* workspaceRoot;
     const directories = [
-        ...(yield* napiDependentDirectories),
+        ...(yield* napiPackages).map(({ directory }) => directory),
         // This package's own tasks and commands.
         path.join(import.meta.dirname, ".."),
     ].map((directory) => `${path.relative(root, directory).split(path.sep).join("/")}/`);
-    return affectsNativePackages(yield* changedFiles(revision), directories);
+    return yield* changedFiles(revision).pipe(
+        Effect.map((files) => affectsNativePackages(files, directories)),
+        Effect.catch((error) =>
+            Effect.as(Effect.logWarning(`${error.message}; building as if the binaries changed.`), true)
+        )
+    );
 });
 
 const githubMatrix = Command.make(
     "github-matrix",
     {
         all: Flag.Boolean("all").pipe(
-            Flag.withDescription("Build every napi package's targets, not only those being released"),
+            Flag.withDescription(
+                "For pull requests: build and test every napi package's targets, and release nothing"
+            ),
             Flag.withDefault(false)
         ),
         changedSince: Flag.String("changed-since").pipe(
             Flag.withDescription(
-                "Build nothing unless files that affect the binaries or their dependents changed since this revision"
+                "Build and test every target when files that affect the binaries changed since this revision. With --all, build nothing otherwise."
             ),
             Flag.optional
         ),
@@ -59,28 +69,25 @@ const githubMatrix = Command.make(
     },
     Effect.fnUntraced(function* ({ all, changedSince, output }) {
         const packages = yield* napiPackages;
-        const relevant = yield* Option.match(changedSince, {
-            onNone: () => Effect.succeed(true),
+        // Whether the binaries may have changed: always, without a revision to compare with.
+        const changed = yield* Option.match(changedSince, {
+            onNone: () => Effect.succeed(all),
             onSome: (revision) => changedNativePackages(revision),
         });
-        const pending = yield* pendingChangesets;
         // Changesets publishes a version that is not on npm yet, once no changesets are pending.
-        const releasing = !relevant
-            ? []
-            : all
-              ? packages
-              : pending > 0
+        const releasing =
+            all || (yield* pendingChangesets) > 0
                 ? []
                 : yield* Effect.filter(packages, ({ pkg }) =>
                       Effect.map(isPublished(pkg.name, pkg.version), (published) => !published)
                   );
-        const targets = [...new Set(releasing.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
-        // Pull requests also run the tests of packages that use the binaries, on each platform
-        // whose runner can execute its own build.
+        const plan = nativeBuildPlan({ packages, releasing, changed });
+        const targets = [...new Set(plan.building.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
+        // Tests run on each platform whose runner can execute its own build.
         const matrix = yield* Effect.forEach(targets, (target) =>
-            Effect.map(runnerFor(target), ({ host, native }) => ({ host, target, test: all && native }))
+            Effect.map(runnerFor(target), ({ host, native }) => ({ host, target, test: plan.test && native }))
         );
-        const lines = [`matrix=${JSON.stringify(matrix)}`, `release=${!all && releasing.length > 0}`];
+        const lines = [`matrix=${JSON.stringify(matrix)}`, `release=${plan.release}`];
         for (const line of lines) yield* Console.log(line);
         if (Option.isSome(output)) {
             const fs = yield* FileSystem.FileSystem;
@@ -95,13 +102,11 @@ const test = Command.make(
     Effect.fnUntraced(function* () {
         const packages = yield* napiPackages;
         if (packages.length === 0) return yield* Console.log("No napi packages");
-        // "...name" selects a package and every package that depends on it.
-        const filters = packages.flatMap(({ pkg }) => ["--filter", `...${pkg.name}`]);
+        // Packages that use the binaries are tested in CI against the Linux build.
+        const filters = packages.flatMap(({ pkg }) => ["--filter", pkg.name]);
         yield* run("vp", ["run", ...filters, "test"], { cwd: yield* workspaceRoot });
     })
-).pipe(
-    Command.withDescription("Test every napi package and the packages that depend on it, on this machine")
-);
+).pipe(Command.withDescription("Test every napi package on this machine"));
 
 // vp resolves every program in a task's command before running it, so a task that named cargo
 // would fail on a machine without Rust before any check could explain. Tasks run cargo through

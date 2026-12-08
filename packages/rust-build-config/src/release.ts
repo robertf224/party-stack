@@ -175,32 +175,11 @@ export const napiPackages = Effect.gen(function* () {
     );
 });
 
-/** The directories of napi packages and of every package that depends on one, directly or not. */
-export const napiDependentDirectories = Effect.gen(function* () {
-    const packages = yield* workspacePackages;
-    const affected = new Set(
-        packages.filter(({ manifest }) => manifest.napi !== undefined).map(({ manifest }) => manifest.name)
-    );
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const { manifest } of packages) {
-            if (!manifest.name || affected.has(manifest.name)) continue;
-            const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
-            if (deps.some((dep) => affected.has(dep))) {
-                affected.add(manifest.name);
-                grew = true;
-            }
-        }
-    }
-    return packages
-        .filter(({ manifest }) => manifest.name !== undefined && affected.has(manifest.name))
-        .map(({ directory }) => directory);
-});
-
 /**
- * Whether a change to these files, relative to the workspace root, could affect a native binary
- * or the tests of packages that use one. `directories` are workspace-relative and end in `/`.
+ * Whether a change to these files, relative to the workspace root, could affect a native binary:
+ * Rust and Cargo files, the toolchain, the native workflow, or a file in `directories`, the napi
+ * packages and this one, workspace-relative and ending in `/`. Packages that only use a binary are
+ * tested in CI against its Linux build, so changes to them don't count.
  */
 export const affectsNativePackages = (files: ReadonlyArray<string>, directories: ReadonlyArray<string>) =>
     files.some(
@@ -210,7 +189,7 @@ export const affectsNativePackages = (files: ReadonlyArray<string>, directories:
             file.endsWith("/Cargo.toml") ||
             file === "Cargo.lock" ||
             file === "rust-toolchain.toml" ||
-            file.startsWith(".github/workflows/") ||
+            file === ".github/workflows/native.yml" ||
             directories.some((directory) => file.startsWith(directory))
     );
 
@@ -239,3 +218,19 @@ export const runnerFor = (target: string) =>
         onNone: () => Effect.fail(new ReleaseError({ message: `No runner builds ${target}` })),
         onSome: Effect.succeed,
     });
+
+/**
+ * What the native workflow builds. `releasing` are the packages about to be published, which need
+ * their binaries. When the binaries may have `changed`, every package is built and tested on each
+ * platform: on a pull request to check the change everywhere, and on main to fill each platform's
+ * remote task cache.
+ */
+export const nativeBuildPlan = <P>(options: {
+    readonly packages: ReadonlyArray<P>;
+    readonly releasing: ReadonlyArray<P>;
+    readonly changed: boolean;
+}): { readonly building: ReadonlyArray<P>; readonly test: boolean; readonly release: boolean } => ({
+    building: options.changed ? options.packages : options.releasing,
+    test: options.changed,
+    release: options.releasing.length > 0,
+});

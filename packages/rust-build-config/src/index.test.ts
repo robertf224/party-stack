@@ -1,7 +1,14 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { affectsNativePackages, ReleaseError, requireRust, runnerFor, rustupMissing } from "./release.js";
+import {
+    affectsNativePackages,
+    nativeBuildPlan,
+    ReleaseError,
+    requireRust,
+    runnerFor,
+    rustupMissing,
+} from "./release.js";
 import { defineNapiConfig, defineRustCrateConfig } from "./index.js";
 
 describe("presets", () => {
@@ -57,9 +64,9 @@ describe("runnerFor", () => {
 });
 
 describe("affectsNativePackages", () => {
-    const directories = ["packages/gitoxide/", "packages/effect-git/"];
+    const directories = ["packages/gitoxide/", "packages/rust-build-config/"];
 
-    it("counts Rust, Cargo, workflow, and native or dependent package changes", () => {
+    it("counts Rust, Cargo, the native workflow, and napi package changes", () => {
         for (const file of [
             "packages/other-crate/src/lib.rs",
             "packages/other-crate/Cargo.toml",
@@ -67,19 +74,53 @@ describe("affectsNativePackages", () => {
             "Cargo.lock",
             "rust-toolchain.toml",
             ".github/workflows/native.yml",
-            "packages/effect-git/src/LocalGit.ts",
             "packages/gitoxide/package.json",
+            "packages/rust-build-config/src/cli.ts",
         ]) {
             assert.isTrue(affectsNativePackages([file], directories), file);
         }
     });
 
-    it("ignores packages that don't use a binary, including ones whose names share a prefix", () => {
+    it("ignores packages that only use a binary, other workflows, and names that share a prefix", () => {
         assert.isFalse(
             affectsNativePackages(
-                ["packages/design-system/README.md", "packages/effect-git-extras/src/index.ts", "README.md"],
+                [
+                    "packages/effect-git/src/LocalGit.ts",
+                    ".github/workflows/ci.yml",
+                    "packages/gitoxide-extras/src/index.ts",
+                    "README.md",
+                ],
                 directories
             )
         );
+    });
+});
+
+describe("nativeBuildPlan", () => {
+    const packages = ["gitoxide", "other"];
+
+    it("builds and tests everything when the binaries changed, as on a pull request or main", () => {
+        assert.deepStrictEqual(nativeBuildPlan({ packages, releasing: [], changed: true }), {
+            building: packages,
+            test: true,
+            release: false,
+        });
+    });
+
+    it("builds only what's being released when nothing changed, without testing", () => {
+        assert.deepStrictEqual(nativeBuildPlan({ packages, releasing: ["other"], changed: false }), {
+            building: ["other"],
+            test: false,
+            release: true,
+        });
+        assert.deepStrictEqual(nativeBuildPlan({ packages, releasing: [], changed: false }), {
+            building: [],
+            test: false,
+            release: false,
+        });
+    });
+
+    it("still releases when a change also rebuilds everything", () => {
+        assert.isTrue(nativeBuildPlan({ packages, releasing: ["gitoxide"], changed: true }).release);
     });
 });
