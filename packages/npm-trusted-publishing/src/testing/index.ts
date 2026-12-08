@@ -77,6 +77,7 @@ export const fakeNpmCli = (
                     calls.push(`trust ${name}`);
                     trust.set(name, [{ type: "github", repository, file: workflow }]);
                 }),
+            disallowTokens: (name) => Effect.sync(() => void calls.push(`disallow tokens ${name}`)),
             publishPlaceholder: (pkg) => Effect.sync(() => void calls.push(`placeholder ${pkg.name}`)),
         })
     );

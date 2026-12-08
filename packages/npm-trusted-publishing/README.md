@@ -17,8 +17,9 @@ Run it on your machine after adding a public package, or a napi-rs target. It ne
 
 1. publishes a placeholder version, `0.0.0-placeholder` under the `placeholder` dist-tag, when npm doesn't have the package yet. The first real release publishes over it as `latest`.
 2. adds a GitHub Actions trusted publisher for the repository and workflow file, with `npm trust github`, when the package has none.
+3. sets the package's publishing access to "Require two-factor authentication and disallow tokens", with `npm access set mfa=publish`. Trusted publishing and a person with 2FA can still publish; an npm access token can't, even a leaked one. npm can't report this setting, so every run sets it again.
 
-It leaves alone a package that already trusts a different publisher and lists it at the end, so you can revoke that one with `npm trust revoke`. Running it again changes nothing. `--dry-run` lists what it would change.
+It leaves alone a package that already trusts a different publisher, including its publishing access, and lists it at the end, so you can revoke that one with `npm trust revoke`. Running it again changes nothing else. `--dry-run` lists what it would change.
 
 npm asks for 2FA once. Approve with "skip 2FA for the next 5 minutes" so the rest runs without asking again. Prompts need a terminal, so run it yourself rather than from CI or an agent.
 

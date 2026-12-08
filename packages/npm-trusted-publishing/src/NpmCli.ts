@@ -37,6 +37,11 @@ export class NpmCli extends Context.Service<
         /** Runs `npm trust list` in the terminal, where npm can ask for a one-time password. */
         readonly authenticate: (name: string) => Effect.Effect<void, NpmError>;
         readonly trustGitHub: (name: string, publisher: GitHubPublisher) => Effect.Effect<void, NpmError>;
+        /**
+         * Sets the package's publishing access to "Require two-factor authentication and disallow
+         * tokens": only a person with 2FA, or trusted publishing, can publish it.
+         */
+        readonly disallowTokens: (name: string) => Effect.Effect<void, NpmError>;
         /** Publishes a placeholder version that reserves the package's name. */
         readonly publishPlaceholder: (
             pkg: Package,
@@ -146,6 +151,8 @@ export class NpmCli extends Context.Service<
                     "--yes",
                 ]);
 
+            const disallowTokens = (name: string) => interactive(["access", "set", "mfa=publish", name]);
+
             const publishPlaceholder = (pkg: Package, publisher: GitHubPublisher) =>
                 Effect.scoped(
                     Effect.gen(function* () {
@@ -172,7 +179,15 @@ export class NpmCli extends Context.Service<
                     })
                 ).pipe(Effect.mapError((error) => new NpmError({ message: error.message })));
 
-            return NpmCli.of({ version, whoami, trustList, authenticate, trustGitHub, publishPlaceholder });
+            return NpmCli.of({
+                version,
+                whoami,
+                trustList,
+                authenticate,
+                trustGitHub,
+                disallowTokens,
+                publishPlaceholder,
+            });
         })
     );
 }

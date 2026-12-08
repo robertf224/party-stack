@@ -31,13 +31,17 @@ export interface SetupResult {
     readonly placeholders: ReadonlyArray<string>;
     readonly trusted: ReadonlyArray<string>;
     readonly alreadyTrusted: ReadonlyArray<string>;
+    /** Packages that now only accept trusted publishing, or a person with 2FA. */
+    readonly tokensDisallowed: ReadonlyArray<string>;
     readonly conflicts: ReadonlyArray<string>;
 }
 
 /**
  * Gives every package a trusted publisher for `publisher`, first publishing a placeholder version
- * of any package npm doesn't have yet, since npm only trusts publishers of existing packages.
- * Leaves a package alone when it already has a different trusted publisher, and reports it.
+ * of any package npm doesn't have yet, since npm only trusts publishers of existing packages. Then
+ * disallows publishing with tokens, so only trusted publishing or a person with 2FA can publish.
+ * npm can't report that setting, so every run sets it again. Leaves a package alone when it
+ * already has a different trusted publisher, and reports it.
  */
 export const setup = Effect.fnUntraced(function* (options: SetupOptions) {
     const npm = yield* NpmCli;
@@ -78,6 +82,7 @@ export const setup = Effect.fnUntraced(function* (options: SetupOptions) {
     const placeholders: Array<string> = [];
     const trusted: Array<string> = [];
     const alreadyTrusted: Array<string> = [];
+    const tokensDisallowed: Array<string> = [];
     const conflicts: Array<string> = [];
 
     for (const pkg of options.packages) {
@@ -90,31 +95,35 @@ export const setup = Effect.fnUntraced(function* (options: SetupOptions) {
         const configs = !exists && dryRun ? [] : yield* trustList(pkg.name);
         if (configs.some((config) => matches(config, publisher))) {
             alreadyTrusted.push(pkg.name);
-            continue;
-        }
-        if (configs.length > 0) {
+        } else if (configs.length > 0) {
             const existing = configs.map(describe).join("; ");
             conflicts.push(
                 `${pkg.name} trusts ${existing}. Replace it with \`npm trust revoke --id <id> ${pkg.name}\`.`
             );
+            // Disallowing tokens could break whatever publishes it now.
             continue;
+        } else {
+            yield* Console.log(`${pkg.name}: ${would}add trusted publisher`);
+            if (!dryRun) {
+                yield* npm.trustGitHub(pkg.name, publisher);
+                yield* pause;
+            }
+            trusted.push(pkg.name);
         }
-        yield* Console.log(`${pkg.name}: ${would}add trusted publisher`);
-        if (!dryRun) {
-            yield* npm.trustGitHub(pkg.name, publisher);
-            yield* pause;
-        }
-        trusted.push(pkg.name);
+        // Only once trusted publishing can publish it.
+        if (!dryRun) yield* npm.disallowTokens(pkg.name);
+        tokensDisallowed.push(pkg.name);
     }
 
     yield* Console.log(
         `${alreadyTrusted.length} already trusted, ${trusted.length} ${dryRun ? "to trust" : "trusted"}, ` +
-            `${placeholders.length} ${dryRun ? "to reserve" : "reserved"} with a placeholder.`
+            `${placeholders.length} ${dryRun ? "to reserve" : "reserved"} with a placeholder, ` +
+            `${tokensDisallowed.length} ${dryRun ? "to disallow" : "disallowing"} publishing with tokens.`
     );
     if (conflicts.length > 0) {
         return yield* new NpmError({
             message: `Some packages already trust a different publisher:\n${conflicts.join("\n")}`,
         });
     }
-    return { placeholders, trusted, alreadyTrusted, conflicts } satisfies SetupResult;
+    return { placeholders, trusted, alreadyTrusted, tokensDisallowed, conflicts } satisfies SetupResult;
 });
