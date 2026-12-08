@@ -18,6 +18,7 @@ import {
     pendingChangesets,
     readPackage,
     ReleaseError,
+    requireRust,
     run,
     runnerFor,
     workspaceRoot,
@@ -102,10 +103,33 @@ const test = Command.make(
     Command.withDescription("Test every napi package and the packages that depend on it, on this machine")
 );
 
+// vp resolves every program in a task's command before running it, so a task that named cargo
+// would fail on a machine without Rust before any check could explain. Tasks run cargo through
+// these commands instead, which check for it first.
+const cargoLint = Command.make(
+    "cargo-lint",
+    {},
+    Effect.fnUntraced(function* () {
+        yield* requireRust();
+        yield* run("cargo", ["fmt", "--check"]);
+        yield* run("cargo", ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"]);
+    })
+).pipe(Command.withDescription("Check the crate's formatting with rustfmt and lint it with clippy"));
+
+const cargoTest = Command.make(
+    "cargo-test",
+    {},
+    Effect.fnUntraced(function* () {
+        yield* requireRust();
+        yield* run("cargo", ["test", "--locked"]);
+    })
+).pipe(Command.withDescription("Run the crate's Rust tests"));
+
 const build = Command.make(
     "build",
     {},
     Effect.fnUntraced(function* () {
+        yield* requireRust();
         yield* napi([
             "build",
             "--platform",
@@ -133,6 +157,7 @@ const artifact = Command.make(
         if (!config.targets.includes(target)) {
             return yield* Console.log(`${pkg.name} does not build ${target}`);
         }
+        yield* requireRust();
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         // dist/ may hold other targets' binaries, so note what's there to find this build's output.
@@ -261,7 +286,7 @@ const publish = Command.make(
 
 Command.make("napi-packages").pipe(
     Command.withDescription("Build and publish napi-rs packages"),
-    Command.withSubcommands([githubMatrix, build, artifact, publish, test]),
+    Command.withSubcommands([githubMatrix, build, artifact, publish, test, cargoLint, cargoTest]),
     Command.run({ version: "0.1.0" }),
     Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
     NodeRuntime.runMain

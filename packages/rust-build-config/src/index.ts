@@ -18,9 +18,10 @@ const rustInputs = [
 const withTasks = (defaults: Tasks, config: ViteUserConfig): ViteUserConfig =>
     defineConfig({ ...config, run: { ...config.run, tasks: { ...defaults, ...config.run?.tasks } } });
 
-// Cargo runs on the package in its directory, so no task needs the crate's name.
+// Cargo runs on the package in its directory, so no task needs the crate's name. Tasks run it
+// through napi-packages, which first checks that Rust is installed and explains how to install it.
 const check: Tasks[string] = {
-    command: "vp check && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings",
+    command: "vp check && napi-packages cargo-lint",
     cache: { input: [...rustInputs, "*.{json,ts}", "scripts/**"], output: [] },
 };
 
@@ -33,7 +34,7 @@ export const defineRustCrateConfig = (config: ViteUserConfig = {}): ViteUserConf
         {
             check,
             test: {
-                command: "cargo test --locked",
+                command: "napi-packages cargo-test",
                 cache: { input: [...rustInputs, "tests/**"], output: [] },
                 dependsOn: ["check"],
             },

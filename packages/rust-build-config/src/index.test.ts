@@ -1,6 +1,7 @@
+import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { affectsNativePackages, runnerFor } from "./release.js";
+import { affectsNativePackages, ReleaseError, requireRust, runnerFor, rustupMissing } from "./release.js";
 import { defineNapiConfig, defineRustCrateConfig } from "./index.js";
 
 describe("presets", () => {
@@ -19,6 +20,24 @@ describe("presets", () => {
         ]);
         assert.deepInclude(tasks["build-target"], { command: "napi-packages artifact" });
     });
+
+    it("runs Cargo only through napi-packages, which checks that Rust is installed", () => {
+        // vp resolves every program in a command up front, so naming cargo here would fail first.
+        for (const tasks of [defineRustCrateConfig().run?.tasks, defineNapiConfig().run?.tasks]) {
+            for (const task of Object.values(tasks ?? {})) {
+                assert.notMatch((task as { command: string }).command, /(^|&& )cargo /);
+            }
+        }
+    });
+});
+
+describe("requireRust", () => {
+    it.live("explains how to install Rust when cargo isn't on PATH", () =>
+        Effect.gen(function* () {
+            const exit = yield* Effect.exit(requireRust("cargo-that-is-not-installed"));
+            assert.deepStrictEqual(exit, Exit.fail(new ReleaseError({ message: rustupMissing })));
+        }).pipe(Effect.provide(NodeServices.layer))
+    );
 });
 
 describe("runnerFor", () => {
