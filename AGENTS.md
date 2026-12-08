@@ -51,6 +51,12 @@ party-stack is open source. Everything committed or posted here is public: code,
 
 - `@party-stack/build-config` builds its TypeScript presets during installation. If its `lib` outputs are removed, bootstrap them with `pnpm exec vp -C packages/build-config pack` before running workspace tasks.
 
+## Publishing to npm
+
+- The Publish workflow publishes through npm trusted publishing (GitHub OIDC, with provenance). Every public package needs a `repository` field pointing at this repository, with its `directory`, or npm rejects the publish.
+- npm can only trust a publisher for a package it already has. After adding a public package or a napi target, the user runs `vp run npm-setup` once: it reserves new names with a placeholder version and adds the trusted publisher, through `@party-stack/npm-trusted-publishing`. It needs their npm login and 2FA in a terminal, so ask them to run it, and mention it in the PR description. Don't run it yourself, and don't use the npm website.
+- Before publishing, the Publish workflow runs `vp run npm-check`, which names any package npm wouldn't accept and tells the user to run `vp run npm-setup`.
+
 ## Learning more about Effect
 
 This repository uses the Effect Typescript library.

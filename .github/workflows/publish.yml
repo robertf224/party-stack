@@ -50,6 +50,10 @@ jobs:
                   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
                   # The account that token belongs to; Alchemy needs it in CI.
                   CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+            # Stops before publishing when npm wouldn't accept a package through trusted publishing.
+            # While NPM_TOKEN still publishes what isn't set up, --allow-token-fallback only warns.
+            - name: Check trusted publishing
+              run: vp run npm-check --allow-token-fallback
             - name: Download native binaries
               if: needs.native.outputs.release == 'true'
               uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

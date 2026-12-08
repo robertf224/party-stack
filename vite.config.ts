@@ -50,6 +50,21 @@ export default defineConfig({
                 dependsOn: ["@party-stack/vite-plus-affected#build"],
                 cache: false,
             },
+            // Reserves each public package's name on npm and gives it a trusted publisher for the
+            // Publish workflow. It needs a maintainer's npm login and 2FA, so people run it, not CI.
+            "npm-setup": {
+                command:
+                    "node packages/npm-trusted-publishing/lib/bin.js setup --repository robertf224/party-stack --workflow publish.yml",
+                dependsOn: ["@party-stack/npm-trusted-publishing#build"],
+                cache: false,
+            },
+            // The Publish workflow's check, before publishing, that npm will accept each package with a
+            // version to publish through trusted publishing.
+            "npm-check": {
+                command: "node packages/npm-trusted-publishing/lib/bin.js check --setup-command 'vp run npm-setup'",
+                dependsOn: ["@party-stack/npm-trusted-publishing#build"],
+                cache: false,
+            },
         },
     },
     lint: {
