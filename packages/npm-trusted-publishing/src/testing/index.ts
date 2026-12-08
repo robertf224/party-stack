@@ -2,7 +2,7 @@
 import { Effect, Layer, Option } from "effect";
 import { NeedsOtp } from "../Errors.js";
 import { NpmCli, type TrustConfig } from "../NpmCli.js";
-import { type Exchange, GitHubOidc, NpmRegistry } from "../Registry.js";
+import { type Exchange, GitHubOidc, NpmRegistry, type TrustedRelease } from "../Registry.js";
 import type { Package } from "../Packages.js";
 
 /** A published package's description, with defaults for what tests rarely care about. */
@@ -17,15 +17,20 @@ export const testPackage = (name: string, version = "1.0.0"): Package => ({
 /** The ID token `fakeOidc` hands out by default, which `fakeRegistry` accepts. */
 export const TEST_ID_TOKEN = "test-id-token";
 
-/** A registry with `versions` of each package, where jobs may publish the `trusted` packages. */
+/**
+ * A registry with `versions` of each package, where jobs may publish the `trusted` packages, and
+ * whose latest versions came from `releasedBy` through trusted publishing.
+ */
 export const fakeRegistry = (options: {
     readonly versions: Readonly<Record<string, ReadonlyArray<string>>>;
     readonly trusted?: ReadonlyArray<string>;
+    readonly releasedBy?: Readonly<Record<string, TrustedRelease>>;
 }) =>
     Layer.succeed(
         NpmRegistry,
         NpmRegistry.of({
             versions: (name) => Effect.succeed(Option.fromNullishOr(options.versions[name])),
+            trustedRelease: (name) => Effect.succeed(Option.fromNullishOr(options.releasedBy?.[name])),
             exchange: (name, idToken) =>
                 Effect.succeed<Exchange>(
                     idToken === TEST_ID_TOKEN && (options.trusted ?? []).includes(name)
