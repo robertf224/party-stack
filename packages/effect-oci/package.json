@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/effect-oci",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Push and pull container images, artifacts and Helm charts with OCI registries, in Effect.",
     "license": "MIT",
     "repository": {

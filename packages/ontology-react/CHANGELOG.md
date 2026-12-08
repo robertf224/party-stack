@@ -1,5 +1,15 @@
 # @party-stack/ontology-react
 
+## 0.4.12
+
+### Patch Changes
+
+- 125cee3: Declare `sideEffects` in package.json, so bundlers can drop the modules an app imports but doesn't use. `@party-stack/design-system` lists its CSS.
+- Updated dependencies [125cee3]
+    - @party-stack/db-fragments@0.2.1
+    - @party-stack/ontology-backend@0.10.3
+    - @party-stack/ontology@0.28.4
+
 ## 0.4.11
 
 ### Patch Changes

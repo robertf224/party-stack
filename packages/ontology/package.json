@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology",
-    "version": "0.28.3",
+    "version": "0.28.4",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/runtime",
-    "version": "0.7.8",
+    "version": "0.7.9",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

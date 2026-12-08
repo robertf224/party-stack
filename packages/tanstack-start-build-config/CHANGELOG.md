@@ -1,5 +1,15 @@
 # @party-stack/tanstack-start-build-config
 
+## 0.2.11
+
+### Patch Changes
+
+- 125cee3: Declare `sideEffects` in package.json, so bundlers can drop the modules an app imports but doesn't use. `@party-stack/design-system` lists its CSS.
+- Updated dependencies [125cee3]
+- Updated dependencies [125cee3]
+    - @party-stack/build-config@0.8.0
+    - @party-stack/vite-plugin-worktree-dev@0.2.1
+
 ## 0.2.10
 
 ### Patch Changes
