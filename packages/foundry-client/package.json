@@ -14,17 +14,30 @@
         ".": {
             "types": "./lib/index.d.ts",
             "default": "./lib/index.js"
+        },
+        "./object-set-watcher": {
+            "types": "./lib/objectSetWatcher/index.d.ts",
+            "default": "./lib/objectSetWatcher/index.js"
+        },
+        "./object-set-watcher/callback": {
+            "types": "./lib/objectSetWatcher/callback.d.ts",
+            "default": "./lib/objectSetWatcher/callback.js"
         }
     },
     "dependencies": {
+        "@osdk/foundry.ontologies": "^2.77.0",
         "@osdk/shared.client2": "^1.0.0",
         "@osdk/shared.net.fetch": "^1.12.0",
         "jose": "^6.2.10"
     },
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
+        "effect": "^4.1.7",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "effect": "^4.1.7"
     }
 }

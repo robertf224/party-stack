@@ -1,5 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
-import { Effect, Fiber, Stream } from "effect";
+import { Effect, Stream } from "effect";
 import { HttpClient, HttpClientError, type HttpClientRequest, HttpClientResponse } from "effect/http";
 import type { ConnectionEgress, ConnectionEgressHandlers } from "./types.js";
 
@@ -21,41 +20,23 @@ const toBody = (request: HttpClientRequest.HttpClientRequest) =>
     });
 
 /**
- * A connection's egress as an Effect `HttpClient`, for clients built on one. Like
- * `toWebEgress`, requests belong to the acquiring scope: closing it cancels requests in
- * flight, and later requests fail. An egress failure, such as a connection that needs
- * authentication, is the cause of the `TransportError` the client fails with.
+ * An egress's `fetch` as an Effect `HttpClient`, for Effect clients such as
+ * `@party-stack/salesforce-client`. Requests run in the calling fiber, so interrupting one
+ * cancels it. An egress failure, such as a connection that needs authentication, is the
+ * cause of the `TransportError` the client fails with.
  */
-export const toHttpClient = Effect.fnUntraced(function* (
-    egress: ConnectionEgress | ConnectionEgressHandlers
-) {
-    const scope = yield* Effect.scope;
-    const owned = <A>(work: Effect.Effect<A, BackendError>) =>
-        Effect.suspend(() =>
-            scope.state._tag === "Closed"
-                ? Effect.fail(
-                      new BackendError({
-                          operation: "connect.egress",
-                          kind: "Unavailable",
-                          retryable: false,
-                          message: "The selected connection was released.",
-                      })
-                  )
-                : Effect.acquireUseRelease(Effect.forkIn(work, scope), Fiber.join, Fiber.interrupt)
-        );
-    return HttpClient.make((request, url, signal) =>
+export const toHttpClient = (egress: ConnectionEgress | ConnectionEgressHandlers): HttpClient.HttpClient =>
+    HttpClient.make((request, url, signal) =>
         Effect.gen(function* () {
             const body = yield* toBody(request);
-            const response = yield* owned(
-                egress.fetch(
-                    new Request(url, {
-                        method: request.method,
-                        headers: Object.entries(request.headers),
-                        body,
-                        signal,
-                        ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
-                    } as RequestInit)
-                )
+            const response = yield* egress.fetch(
+                new Request(url, {
+                    method: request.method,
+                    headers: Object.entries(request.headers),
+                    body,
+                    signal,
+                    ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+                } as RequestInit)
             );
             return HttpClientResponse.fromWeb(request, response);
         }).pipe(
@@ -71,4 +52,3 @@ export const toHttpClient = Effect.fnUntraced(function* (
             )
         )
     );
-});

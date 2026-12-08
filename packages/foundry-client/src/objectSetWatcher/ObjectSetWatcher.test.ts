@@ -2,8 +2,8 @@ import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeObjectSetWatcher } from "./ObjectSetWatcher.js";
 import { getObjectSetWatcherManager } from "./ObjectSetWatcherManager.js";
+import type { OntologyClient } from "../client.js";
 import type { ObjectSetSubscriptionMessage } from "./types.js";
-import type { OntologyClient } from "@party-stack/foundry-client";
 
 class Socket extends EventTarget {
     readyState = 1;

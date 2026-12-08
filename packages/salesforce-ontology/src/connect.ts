@@ -14,19 +14,15 @@ export interface SalesforceConnectionClientOptions {
     apiVersion: string;
     egress: ConnectionEgress;
 }
-/**
- * A Salesforce client whose requests go through a connection's egress, which authenticates
- * them. Its requests belong to the calling scope, like the egress itself.
- */
+/** A Salesforce client whose requests go through a connection's egress, which authenticates them. */
 export const makeSalesforceConnectionClient = Effect.fnUntraced(function* (
     options: SalesforceConnectionClientOptions
 ) {
-    const http = yield* toHttpClient(options.egress);
     return yield* SalesforceClient.make({
         instanceUrl: options.instanceUrl,
         apiVersion: options.apiVersion,
     }).pipe(
-        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provideService(HttpClient.HttpClient, toHttpClient(options.egress)),
         Effect.mapError(toBackendError("salesforce.connect"))
     );
 });

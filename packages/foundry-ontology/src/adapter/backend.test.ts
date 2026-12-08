@@ -13,7 +13,7 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const mocks = vi.hoisted(() => ({ watcher: vi.fn(), fetch: vi.fn() }));
-vi.mock("@party-stack/foundry-object-set-watcher", () => ({ makeObjectSetWatcher: mocks.watcher }));
+vi.mock("@party-stack/foundry-client/object-set-watcher", () => ({ makeObjectSetWatcher: mocks.watcher }));
 vi.mock("./foundryObjectSearch.js", () => ({ searchFoundryObjects: mocks.fetch }));
 
 const ir: OntologyIR = {
