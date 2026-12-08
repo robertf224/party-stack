@@ -48,15 +48,27 @@ describe("requireRust", () => {
 });
 
 describe("runnerFor", () => {
-    it.effect("maps each target to a GitHub runner, and rejects targets without one", () =>
+    it.effect("cross-compiles each target from x64 Linux, and rejects targets without a way", () =>
         Effect.gen(function* () {
+            assert.deepStrictEqual(yield* runnerFor("x86_64-unknown-linux-gnu"), {
+                host: "ubuntu-latest",
+                native: true,
+                cross: "napi",
+            });
             assert.deepStrictEqual(yield* runnerFor("aarch64-unknown-linux-gnu"), {
                 host: "ubuntu-latest",
                 native: false,
+                cross: "napi",
             });
             assert.deepStrictEqual(yield* runnerFor("aarch64-apple-darwin"), {
-                host: "macos-latest",
-                native: true,
+                host: "ubuntu-latest",
+                native: false,
+                cross: "zig",
+            });
+            assert.deepStrictEqual(yield* runnerFor("x86_64-pc-windows-msvc"), {
+                host: "ubuntu-latest",
+                native: false,
+                cross: "xwin",
             });
             assert.isTrue(Exit.isFailure(yield* Effect.exit(runnerFor("riscv64gc-unknown-linux-gnu"))));
         })

@@ -47,8 +47,8 @@ A napi-rs package is different because it ships compiled code to npm:
   interface. `#[napi]` functions and classes become its JavaScript exports.
 - napi-rs generates the JavaScript loader and TypeScript declarations that pick the binary for the
   current platform.
-- The binary only runs on the OS, CPU and C library it was built for. So every target is built on
-  a matching runner, or cross-compiled, and published as its own npm package. The main package
+- The binary only runs on the OS, CPU and C library it was built for. So every target is built,
+  cross-compiled from x64 Linux, and published as its own npm package. The main package
   lists them as `optionalDependencies`, and npm installs the one that matches.
 - `cargo test` can't run its exports, because they need Node to load them. Test it from
   JavaScript.
@@ -74,5 +74,7 @@ changes to them don't count.
   released, a change builds and tests every platform there, with the remote task cache writable, so
   each platform's cache is filled for the pull requests after it.
 
-Runners that can execute their own build run `napi-packages test`, which tests every napi package.
+Every target cross-compiles on x64 Linux: Linux glibc targets with napi-rs's toolchain, macOS with
+cargo-zigbuild, and Windows with cargo-xwin, which the workflow installs. Only the x64 Linux build can
+load there, so its job runs `napi-packages test`, which tests every napi package.
 The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before Changesets. Adding a napi package needs no workflow changes.

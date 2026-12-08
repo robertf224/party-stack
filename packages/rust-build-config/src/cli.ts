@@ -85,7 +85,12 @@ const githubMatrix = Command.make(
         const targets = [...new Set(plan.building.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
         // Tests run on each platform whose runner can execute its own build.
         const matrix = yield* Effect.forEach(targets, (target) =>
-            Effect.map(runnerFor(target), ({ host, native }) => ({ host, target, test: plan.test && native }))
+            Effect.map(runnerFor(target), ({ host, native, cross }) => ({
+                host,
+                target,
+                cross,
+                test: plan.test && native,
+            }))
         );
         const lines = [`matrix=${JSON.stringify(matrix)}`, `release=${plan.release}`];
         for (const line of lines) yield* Console.log(line);
@@ -182,6 +187,7 @@ const artifact = Command.make(
             return new Map(entries);
         });
         const before = yield* binaries;
+        const { cross } = yield* runnerFor(target);
         yield* run("rustup", ["target", "add", target]);
         yield* napi([
             "build",
@@ -190,8 +196,9 @@ const artifact = Command.make(
             "--target",
             target,
             // napi-rs's cross toolchain links against glibc 2.17, so the binary loads on older
-            // distributions than the build machine.
-            ...(target.endsWith("-linux-gnu") ? ["--use-napi-cross"] : []),
+            // distributions than the build machine. Other targets cross-compile through
+            // cargo-zigbuild (macOS) or cargo-xwin (Windows), which the native workflow installs.
+            ...(cross === "napi" ? ["--use-napi-cross"] : ["--cross-compile"]),
             "--output-dir",
             "dist",
             "--no-js",

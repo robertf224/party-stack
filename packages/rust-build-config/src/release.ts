@@ -20,16 +20,21 @@ const NapiPackage = Schema.Struct({
 export type NapiPackage = typeof NapiPackage.Type;
 
 /**
- * Which GitHub-hosted runner builds each target, and whether that runner can also run it. Linux
- * glibc targets cross-compile from x64; macos-latest is arm64, so it builds x64 but can't test it.
+ * How each target is built, and whether the runner can also run it. Every target cross-compiles
+ * from x64 Linux, which is cheaper and quicker to get than macOS or Windows runners: Linux glibc
+ * targets with napi-rs's own toolchain, macOS with cargo-zigbuild, and Windows with cargo-xwin. Only
+ * the x64 Linux build can be loaded and tested there.
  */
-const runners: Record<string, { readonly host: string; readonly native: boolean }> = {
-    "aarch64-apple-darwin": { host: "macos-latest", native: true },
-    "x86_64-apple-darwin": { host: "macos-latest", native: false },
-    "x86_64-unknown-linux-gnu": { host: "ubuntu-latest", native: true },
-    "aarch64-unknown-linux-gnu": { host: "ubuntu-latest", native: false },
-    "x86_64-pc-windows-msvc": { host: "windows-latest", native: true },
-    "aarch64-pc-windows-msvc": { host: "windows-latest", native: false },
+const runners: Record<
+    string,
+    { readonly host: string; readonly native: boolean; readonly cross: "napi" | "zig" | "xwin" }
+> = {
+    "aarch64-apple-darwin": { host: "ubuntu-latest", native: false, cross: "zig" },
+    "x86_64-apple-darwin": { host: "ubuntu-latest", native: false, cross: "zig" },
+    "x86_64-unknown-linux-gnu": { host: "ubuntu-latest", native: true, cross: "napi" },
+    "aarch64-unknown-linux-gnu": { host: "ubuntu-latest", native: false, cross: "napi" },
+    "x86_64-pc-windows-msvc": { host: "ubuntu-latest", native: false, cross: "xwin" },
+    "aarch64-pc-windows-msvc": { host: "ubuntu-latest", native: false, cross: "xwin" },
 };
 
 /** Run a command with inherited output, failing on a non-zero exit. */
@@ -196,10 +201,18 @@ export const affectsNativePackages = (files: ReadonlyArray<string>, directories:
 /** Files changed between `revision` and HEAD, relative to the workspace root. */
 export const changedFiles = Effect.fnUntraced(function* (revision: string) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    return yield* spawner
-        .lines(
-            ChildProcess.make("git", ["diff", "--name-only", revision, "HEAD"], { cwd: yield* workspaceRoot })
+    const cwd = yield* workspaceRoot;
+    // git diff's output can't tell an unknown revision from no changes, so check it exists first.
+    const known = yield* spawner
+        .exitCode(
+            ChildProcess.make("git", ["cat-file", "-e", `${revision}^{commit}`], { cwd, stderr: "ignore" })
         )
+        .pipe(Effect.mapError((error) => new ReleaseError({ message: `git cat-file: ${error.message}` })));
+    if (known !== ChildProcessSpawner.ExitCode(0)) {
+        return yield* new ReleaseError({ message: `${revision} isn't a commit in this checkout` });
+    }
+    return yield* spawner
+        .lines(ChildProcess.make("git", ["diff", "--name-only", revision, "HEAD"], { cwd }))
         .pipe(Effect.mapError((error) => new ReleaseError({ message: `git diff: ${error.message}` })));
 });
 
@@ -221,9 +234,9 @@ export const runnerFor = (target: string) =>
 
 /**
  * What the native workflow builds. `releasing` are the packages about to be published, which need
- * their binaries. When the binaries may have `changed`, every package is built and tested on each
- * platform: on a pull request to check the change everywhere, and on main to fill each platform's
- * remote task cache.
+ * their binaries. When the binaries may have `changed`, every package's targets are built, and tested
+ * where the runner can load them: on a pull request to check the change, and on main to fill the
+ * remote task cache for the pull requests after it.
  */
 export const nativeBuildPlan = <P>(options: {
     readonly packages: ReadonlyArray<P>;
