@@ -13,7 +13,7 @@ const start = Command.make(
         applications: Argument.String("package").pipe(
             Argument.variadic(),
             Argument.withDescription(
-                "An application's package name, such as @acme/studio. Its id is the name without the scope, and its label its package.json's displayName, or the id. Listed in this order."
+                "An application's package name, such as @acme/studio. It's the application's id, and its label is its package.json's displayName, or the name without its scope. Listed in this order."
             )
         ),
     },

@@ -101,8 +101,7 @@ apps=$(vp exec vp-affected --list deploy-preview) && vp exec pr-preview-comment 
 ```
 
 - `start <package>...` lists the applications, adding ones the comment doesn't list yet at the end. It finds each
-  package among the pnpm workspace's packages. An application's id is its package name without the scope, such as
-  `studio`, and its label is its package.json's `displayName`, or the id. Each keeps its last status until it
+  package among the pnpm workspace's packages. An application's id is its package name, such as `@acme/studio`, and its label is its package.json's `displayName`, or the name without its scope, such as `studio`. Each keeps its last status until it
   reports. With no packages, and no comment yet, it posts nothing. `start` is optional: a deploy that reports
   without it gets a row, labeled with its id.
 - `report <id> --status building|ready|failed [--url <url>] [--qr-image <url>] [--error <message>]` records
@@ -119,7 +118,7 @@ import { PreviewComment, PullRequestComments } from "@party-stack/pr-preview-com
 
 const publish = Effect.gen(function* () {
     // deployPreview: an Effect that deploys and returns the preview's URL.
-    yield* (yield* PreviewComment).track("studio", deployPreview.pipe(Effect.map((url) => ({ url }))));
+    yield* (yield* PreviewComment).track("@acme/studio", deployPreview.pipe(Effect.map((url) => ({ url }))));
 }).pipe(Effect.provide(PreviewComment.layer.pipe(Layer.provide(PullRequestComments.layerGitHub))));
 ```
 

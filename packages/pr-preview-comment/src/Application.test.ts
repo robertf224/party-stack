@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { LocalRepository } from "@party-stack/effect-git";
 import { Effect, FileSystem, Layer, Option, Path } from "effect";
-import { application, applicationId, readApplications } from "./Application.js";
+import { application, readApplications } from "./Application.js";
 
 /**
  * A pnpm workspace with a web app that has a display name and an API that has none. A test fixture's
@@ -32,14 +32,13 @@ const repository = Effect.gen(function* () {
 });
 
 describe("Application", () => {
-    it("takes the id from the package name, without its scope, and the label from displayName", () => {
-        assert.strictEqual(applicationId("@acme/studio"), "studio");
-        assert.strictEqual(applicationId("studio"), "studio");
+    it("takes the id from the package name, and the label from displayName or the unscoped name", () => {
         assert.deepStrictEqual(application({ name: "@acme/web", displayName: "Web app" }), {
-            id: "web",
+            id: "@acme/web",
             label: "Web app",
         });
-        assert.deepStrictEqual(application({ name: "@acme/api" }), { id: "api", label: "api" });
+        assert.deepStrictEqual(application({ name: "@acme/api" }), { id: "@acme/api", label: "api" });
+        assert.deepStrictEqual(application({ name: "docs" }), { id: "docs", label: "docs" });
     });
 
     it.effect("finds the workspace's packages by name, in the order given", () =>
@@ -47,8 +46,8 @@ describe("Application", () => {
             const local = yield* repository;
             const found = yield* readApplications(["@acme/api", "@acme/web"]).pipe(Effect.provide(local));
             assert.deepStrictEqual(found, [
-                { id: "api", label: "api" },
-                { id: "web", label: "Web app" },
+                { id: "@acme/api", label: "api" },
+                { id: "@acme/web", label: "Web app" },
             ]);
             for (const outside of ["@acme/docs", "@acme/fixture"]) {
                 const missing = yield* readApplications([outside]).pipe(Effect.provide(local), Effect.flip);

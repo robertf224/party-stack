@@ -55,7 +55,7 @@ const program = Effect.gen(function* () {
     }
     // CI's start-preview-comment task already listed the site, so this only tracks its deploy.
     yield* (yield* PreviewComment).track(
-        "website",
+        "@party-stack/website",
         deploy(`pr-${build.pullRequest.value.number}`).pipe(Effect.map((url) => ({ url })))
     );
 });

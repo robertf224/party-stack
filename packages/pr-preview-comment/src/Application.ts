@@ -9,17 +9,20 @@ const PackageJson = Schema.fromJsonString(
 
 const Workspace = Schema.Struct({ packages: Schema.optional(Schema.Array(Schema.String)) });
 
-/** An application's id in the comment: its package name without the scope, such as `studio` for `@acme/studio`. */
-export const applicationId = (packageName: string): string => packageName.replace(/^@[^/]+\//, "");
+/** A package name without its scope, such as `studio` for `@acme/studio`. */
+const unscoped = (packageName: string): string => packageName.replace(/^@[^/]+\//, "");
 
-/** The comment's row for a package: its id, and its package.json's `displayName` as the label, or the id. */
+/**
+ * The comment's row for a package. Its id is the package name, which is unique in the workspace, and
+ * its label is its package.json's `displayName`, or the name without its scope.
+ */
 export const application = (packageJson: {
     readonly name: string;
     readonly displayName?: string;
-}): Target => {
-    const id = applicationId(packageJson.name);
-    return { id, label: packageJson.displayName ?? id };
-};
+}): Target => ({
+    id: packageJson.name,
+    label: packageJson.displayName ?? unscoped(packageJson.name),
+});
 
 const failure = (message: string) => () => new PreviewCommentError({ message });
 
