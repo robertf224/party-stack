@@ -3,6 +3,8 @@ import { withEffect } from "@party-stack/build-config/mixins/effect";
 import { defineAppConfig } from "@party-stack/tanstack-start-build-config";
 import { fumadocsMdx } from "fumadocs-mdx/vite";
 
+const previewComment = "node ../../packages/pr-preview-comment/lib/bin.js";
+
 export default defineAppConfig(
     withEffect({
         plugins: [!process.env.VITEST && cloudflare(), fumadocsMdx()],
@@ -15,9 +17,10 @@ export default defineAppConfig(
                     cache: false,
                 },
                 // Lists the site in the pull request's preview comment as soon as its preview starts,
-                // before the site builds.
+                // before the site builds. These run the workspace's own build of pr-preview-comment,
+                // since pnpm links a workspace package's binary only once it is built, and CI installs first.
                 "start-preview-comment": {
-                    command: "pr-preview-comment start 'website=Docs site'",
+                    command: `${previewComment} start 'website=Docs site'`,
                     dependsOn: ["@party-stack/pr-preview-comment#build"],
                     cache: false,
                 },
@@ -29,7 +32,7 @@ export default defineAppConfig(
                 },
                 // Marks the preview failed if its deploy never finished. CI runs it even after a failure.
                 "finish-preview-comment": {
-                    command: "pr-preview-comment finish",
+                    command: `${previewComment} finish`,
                     dependsOn: ["@party-stack/pr-preview-comment#build"],
                     cache: false,
                 },
