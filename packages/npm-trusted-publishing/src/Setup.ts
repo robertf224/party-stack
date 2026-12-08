@@ -1,7 +1,7 @@
 import { Console, Effect, Option, SemVer } from "effect";
 import { NpmError } from "./Errors.js";
 import { type GitHubPublisher, NpmCli, type TrustConfig } from "./NpmCli.js";
-import { NpmRegistry } from "./Registry.js";
+import { NpmRegistry, type TrustedRelease } from "./Registry.js";
 import type { Package } from "./Packages.js";
 
 /** `npm trust` arrived in npm 11.15.0. */
@@ -13,6 +13,11 @@ export const matches = (config: TrustConfig, publisher: GitHubPublisher) =>
     config.repository?.toLowerCase() === publisher.repository.toLowerCase() &&
     config.file?.split("/").pop() === publisher.workflow &&
     config.environment === undefined;
+
+/** Whether a release came through trusted publishing from `publisher`. */
+export const releasedBy = (release: TrustedRelease, publisher: GitHubPublisher) =>
+    release.repository.toLowerCase() === publisher.repository.toLowerCase() &&
+    release.workflow === publisher.workflow;
 
 const describe = (config: TrustConfig) =>
     [config.type, config.repository, config.file, config.environment && `environment ${config.environment}`]
@@ -88,6 +93,18 @@ export const setup = Effect.fnUntraced(function* (options: SetupOptions) {
 
     for (const pkg of options.packages) {
         const exists = Option.isSome(yield* registry.versions(pkg.name));
+        // A package whose latest release came from this workflow through trusted publishing already
+        // trusts it. Its public provenance says so without `npm trust list`, which needs 2FA, so a
+        // run asks only about new packages.
+        if (
+            exists &&
+            Option.exists(yield* registry.trustedRelease(pkg.name), (release) =>
+                releasedBy(release, publisher)
+            )
+        ) {
+            alreadyTrusted.push(pkg.name);
+            continue;
+        }
         if (!exists) {
             yield* Console.log(`${pkg.name}: ${would}publish placeholder so npm can trust a publisher`);
             if (!dryRun) yield* npm.publishPlaceholder(pkg, publisher);

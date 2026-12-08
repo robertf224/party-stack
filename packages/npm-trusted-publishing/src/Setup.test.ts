@@ -10,14 +10,43 @@ const run = (
     packages: ReadonlyArray<string>,
     npm: ReturnType<typeof fakeNpmCli>,
     versions: Record<string, ReadonlyArray<string>>,
-    dryRun = false
+    dryRun = false,
+    releasedBy: Record<string, { readonly repository: string; readonly workflow: string }> = {}
 ) =>
     setup({
         publisher,
         packages: packages.map((name) => testPackage(name)),
         dryRun,
         pause: Effect.void,
-    }).pipe(Effect.provide(Layer.mergeAll(npm.layer, fakeRegistry({ versions }))));
+    }).pipe(Effect.provide(Layer.mergeAll(npm.layer, fakeRegistry({ versions, releasedBy }))));
+
+it.effect("asks npm only about packages this workflow hasn't released, so 2FA is only for those", () =>
+    Effect.gen(function* () {
+        // Reading trust needs 2FA, as it does for a real maintainer.
+        const npm = fakeNpmCli({ needsOtp: true });
+        const result = yield* run(
+            ["@acme/released", "@acme/elsewhere", "@acme/new"],
+            npm,
+            { "@acme/released": ["1.0.0"], "@acme/elsewhere": ["1.0.0"] },
+            false,
+            {
+                "@acme/released": { repository: "Acme/Tools", workflow: "publish.yml" },
+                // Released by another workflow, so npm still decides.
+                "@acme/elsewhere": { repository: "acme/tools", workflow: "release.yml" },
+            }
+        );
+        assert.deepStrictEqual(npm.calls, [
+            "authenticate @acme/elsewhere",
+            "trust @acme/elsewhere",
+            "disallow tokens @acme/elsewhere",
+            "placeholder @acme/new",
+            "trust @acme/new",
+            "disallow tokens @acme/new",
+        ]);
+        assert.deepStrictEqual(result.alreadyTrusted, ["@acme/released"]);
+        assert.deepStrictEqual(result.trusted, ["@acme/elsewhere", "@acme/new"]);
+    })
+);
 
 it.effect("reserves new packages, then trusts and disallows tokens for those without a publisher", () =>
     Effect.gen(function* () {
