@@ -1,4 +1,5 @@
 import { Effect, Exit, Scope, Stream } from "effect";
+import { Socket as EffectSocket } from "effect/socket";
 import { expect, test, vi } from "vite-plus/test";
 import { makeObjectSetWatcher } from "./ObjectSetWatcher.js";
 import { getObjectSetWatcherManager } from "./ObjectSetWatcherManager.js";
@@ -390,4 +391,44 @@ test("new consumers do not receive a closed state left by an earlier connection"
             })
         )
     );
+});
+
+test("a supplied socket, such as a connection egress's, replaces the client's createWebSocket", async () => {
+    const socket = new Socket();
+    const create = vi.fn(async () => new Socket());
+    const urls: string[] = [];
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const watcher = yield* makeObjectSetWatcher(client(create), {
+                    socket: (url) => {
+                        urls.push(url);
+                        return EffectSocket.fromWebSocket(
+                            Effect.succeed(socket as unknown as EffectSocket.WebSocketLike),
+                            { disableReconnects: true }
+                        );
+                    },
+                });
+                const messages: ObjectSetSubscriptionMessage[] = [];
+                yield* Effect.forkScoped(
+                    Stream.runForEach(watcher.subscribe({ type: "base", objectType: "Note" }), (value) =>
+                        Effect.sync(() => {
+                            messages.push(value);
+                        })
+                    )
+                );
+                yield* until(() =>
+                    expect(
+                        messages.some((message) => message.type === "state" && message.status === "open")
+                    ).toBe(true)
+                );
+            })
+        )
+    );
+    expect(create).not.toHaveBeenCalled();
+    expect(urls).toEqual([
+        "wss://example.invalid/api/v2/ontologySubscriptions/ontologies/test-ontology/streamSubscriptions",
+    ]);
+    expect(socket.requests.length).toBeGreaterThan(0);
+    expect(socket.requests.every((request) => request.requests.length === 1)).toBe(true);
 });

@@ -5,6 +5,7 @@ import { accessTokenNeedsRefresh, connectionAccessToken } from "./core/accessTok
 import { connectBackendError } from "./core/backend.js";
 import { connectError } from "./core/errors.js";
 import { createDefaultConnectionEgressHandlers } from "./createDefaultConnectionEgressHandlers.js";
+import { makeConnectionEgress } from "./makeConnectionEgress.js";
 import { connectOntology } from "./spec/index.js";
 import type { ConnectStore } from "./core/store.js";
 import type { ConnectionRef, SavedConnection, ServiceConnector } from "./ServiceConnector.js";
@@ -508,7 +509,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                     return yield* unavailable("The selected connection requires authentication.");
                 return current;
             });
-            const egress: ConnectionEgress = {
+            const egress: ConnectionEgress = makeConnectionEgress({
                 fetch: (input, init) =>
                     owned(
                         Effect.gen(function* () {
@@ -554,7 +555,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                             );
                         })
                     ),
-            };
+            });
             const authentication: ConnectionLifecycle = {
                 get state() {
                     return state;

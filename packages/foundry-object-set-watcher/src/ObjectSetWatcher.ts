@@ -117,6 +117,7 @@ export const makeObjectSetWatcher = Effect.fn("ObjectSetWatcher.make")(function*
                 publish,
                 heartbeatMs: heartbeat,
                 responseTimeoutMs: timeout,
+                socket: options.socket,
             }),
         disconnected: Effect.suspend(() => publishState("closed")),
         retryDelayMs: retry,

@@ -1,4 +1,3 @@
-import { toHttpClient } from "@party-stack/connect";
 import { SalesforceClient } from "@party-stack/salesforce-client";
 import { Effect } from "effect";
 import { HttpClient } from "effect/http";
@@ -14,19 +13,15 @@ export interface SalesforceConnectionClientOptions {
     apiVersion: string;
     egress: ConnectionEgress;
 }
-/**
- * A Salesforce client whose requests go through a connection's egress, which authenticates
- * them. Its requests belong to the calling scope, like the egress itself.
- */
+/** A Salesforce client whose requests go through a connection's egress, which authenticates them. */
 export const makeSalesforceConnectionClient = Effect.fnUntraced(function* (
     options: SalesforceConnectionClientOptions
 ) {
-    const http = yield* toHttpClient(options.egress);
     return yield* SalesforceClient.make({
         instanceUrl: options.instanceUrl,
         apiVersion: options.apiVersion,
     }).pipe(
-        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provideService(HttpClient.HttpClient, options.egress.http),
         Effect.mapError(toBackendError("salesforce.connect"))
     );
 });

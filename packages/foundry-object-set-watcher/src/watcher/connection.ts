@@ -1,5 +1,6 @@
 import { createFoundryWebSocket } from "@party-stack/foundry-client";
 import { Cause, Clock, Effect, Queue, Schema } from "effect";
+import { Socket } from "effect/socket";
 import { bigIntToUuid, convertSubscriptionMessage, errorReason, serializeRequest } from "../protocol.js";
 import { WatcherError } from "./model.js";
 import type { ObjectSetSubscription, ObjectSetSubscriptionsMessage } from "../types.js";
@@ -13,6 +14,7 @@ export interface WatcherConnectionOptions {
     readonly publish: (message: ObjectSetSubscriptionsMessage) => Effect.Effect<void>;
     readonly heartbeatMs: number;
     readonly responseTimeoutMs: number;
+    readonly socket?: WatcherSocket;
 }
 
 const ResponseSchema = Schema.Union([
@@ -58,16 +60,22 @@ const MessageSchema = Schema.Union([
         cause: Schema.optional(Schema.Unknown),
     }),
 ]);
-type Frame = { type: "open" | "close" | "error" | "desired" | "tick" } | { type: "message"; data: unknown };
+type Frame = { type: "close" | "desired" | "tick" } | { type: "message"; data: string };
+
+/** Open sockets to Foundry for a watcher. */
+export type WatcherSocket = (url: string) => Effect.Effect<Socket.Socket>;
+
 const safelyClose = (socket: WebSocket) => {
     try {
         socket.close();
     } catch {
-        /* A failed/closing socket already has no usable session. */
+        /* A failed or closing socket already has no usable session. */
     }
 };
+
+/** Open a socket from a Promise, closing it if it arrives after the open was cancelled. */
 const openSocket = (create: () => Promise<WebSocket>) =>
-    Effect.callback<WebSocket, WatcherError>((resume) => {
+    Effect.callback<WebSocket, Socket.SocketError>((resume) => {
         let cancelled = false;
         void Promise.resolve()
             .then(create)
@@ -77,7 +85,14 @@ const openSocket = (create: () => Promise<WebSocket>) =>
                     else resume(Effect.succeed(socket));
                 },
                 (cause) => {
-                    if (!cancelled) resume(Effect.fail(new WatcherError({ reason: "Open", cause })));
+                    if (!cancelled)
+                        resume(
+                            Effect.fail(
+                                new Socket.SocketError({
+                                    reason: new Socket.SocketOpenError({ kind: "Unknown", cause }),
+                                })
+                            )
+                        );
                 }
             );
         return Effect.sync(() => {
@@ -85,47 +100,62 @@ const openSocket = (create: () => Promise<WebSocket>) =>
         });
     });
 
+/** Sockets through the client's `createWebSocket`, or its token provider when it has none. */
+export const clientSocket =
+    (client: OntologyClient): WatcherSocket =>
+    (url) => {
+        const create = client.createWebSocket ?? createFoundryWebSocket(client);
+        // Opening stays interruptible: a socket that arrives after cancellation is closed by openSocket.
+        return Socket.fromWebSocket(
+            Effect.uninterruptibleMask((restore) =>
+                Effect.tap(restore(openSocket(() => create(url))), (socket) =>
+                    Effect.addFinalizer(() => Effect.sync(() => safelyClose(socket)))
+                )
+            ),
+            { disableReconnects: true }
+        );
+    };
+
+/** Why a socket failed to open: the egress's failure when it has one, such as an expired login. */
+const openFailure = (error: Socket.SocketError) =>
+    new WatcherError({
+        reason: "Open",
+        cause: error.reason._tag === "SocketOpenError" ? error.reason.cause : error,
+    });
+
+const decoder = new TextDecoder();
+
 export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(function* (
     options: WatcherConnectionOptions
 ) {
     const { client, changes, desired, publish, heartbeatMs: heartbeat, responseTimeoutMs: timeout } = options;
-    const create = client.createWebSocket ?? createFoundryWebSocket(client);
     const url = new URL(
         `/api/v2/ontologySubscriptions/ontologies/${encodeURIComponent(client.ontologyRid)}/streamSubscriptions`,
         client.baseUrl
     );
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
-    const socket = yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-            const socket = yield* restore(openSocket(() => create(url.toString())));
-            yield* Effect.addFinalizer(() => Effect.sync(() => safelyClose(socket)));
-            return socket;
-        })
-    );
+    const socket = yield* (options.socket ?? clientSocket(client))(url.toString());
+    // Reading opens the socket and waits for it to be open.
+    const reader = yield* socket.reader.pipe(Effect.mapError(openFailure));
+    const writer = yield* socket.writer;
     const frames = yield* Queue.bounded<Frame, WatcherError>(256);
+    yield* Effect.addFinalizer(() => Queue.shutdown(frames));
     const put = (frame: Frame) => {
         if (!Queue.offerUnsafe(frames, frame))
             Queue.failCauseUnsafe(frames, Cause.fail(new WatcherError({ reason: "Overflow" })));
     };
-    const message = (event: MessageEvent) => put({ type: "message", data: event.data });
-    const opened = () => put({ type: "open" });
-    const ended = () => put({ type: "close" });
-    const error = () => put({ type: "error" });
-    yield* Effect.acquireRelease(
-        Effect.sync(() => {
-            socket.addEventListener("message", message);
-            socket.addEventListener("open", opened);
-            socket.addEventListener("close", ended);
-            socket.addEventListener("error", error);
-        }),
-        () =>
-            Effect.sync(() => {
-                socket.removeEventListener("message", message);
-                socket.removeEventListener("open", opened);
-                socket.removeEventListener("close", ended);
-                socket.removeEventListener("error", error);
-                Queue.shutdownUnsafe(frames);
-            })
+    yield* Effect.forkScoped(
+        Effect.forever(
+            Effect.flatMap(reader.pull, (chunks) =>
+                Effect.sync(() => {
+                    for (const chunk of chunks)
+                        put({
+                            type: "message",
+                            data: typeof chunk === "string" ? chunk : decoder.decode(chunk),
+                        });
+                })
+            )
+        ).pipe(Effect.catch(() => Effect.sync(() => put({ type: "close" }))))
     );
     yield* Effect.forkScoped(
         Effect.forever(
@@ -147,10 +177,9 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
     let pending: { id: string; requests: ObjectSetSubscription[]; sent: number } | undefined;
     let lastSent = 0;
     let dirty = false;
-    let isOpen = socket.readyState === 1;
     let mapping = new Map<string, string>();
     const send = Effect.fnUntraced(function* () {
-        if (!isOpen || pending) {
+        if (pending) {
             dirty = true;
             return;
         }
@@ -160,21 +189,14 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
         lastSent = yield* Clock.currentTimeMillis;
         pending = { id: bigIntToUuid(id), requests, sent: lastSent };
         dirty = false;
-        yield* Effect.try({
-            try: () => socket.send(serializeRequest(id, requests)),
-            catch: (cause) => new WatcherError({ reason: "Closed", cause }),
-        });
+        yield* writer
+            .write(serializeRequest(id, requests))
+            .pipe(Effect.mapError((cause) => new WatcherError({ reason: "Closed", cause })));
     });
-    if (isOpen) yield* send();
+    yield* send();
     for (;;) {
         const frame = yield* Queue.take(frames);
-        if (frame.type === "close" || frame.type === "error")
-            return yield* new WatcherError({ reason: "Closed" });
-        if (frame.type === "open") {
-            isOpen = true;
-            yield* send();
-            continue;
-        }
+        if (frame.type === "close") return yield* new WatcherError({ reason: "Closed" });
         if (frame.type === "desired") {
             yield* send();
             continue;
@@ -188,7 +210,7 @@ export const runWatcherConnection = Effect.fn("ObjectSetWatcher.connection")(fun
         }
         if (frame.type !== "message") continue;
         const message = yield* Effect.try({
-            try: () => Schema.decodeUnknownSync(MessageSchema)(JSON.parse(String(frame.data))),
+            try: () => Schema.decodeUnknownSync(MessageSchema)(JSON.parse(frame.data)),
             catch: (cause) => new WatcherError({ reason: "Protocol", cause }),
         });
         if (message.type === "subscribeResponses") {

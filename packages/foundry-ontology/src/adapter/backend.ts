@@ -13,7 +13,11 @@ import { analyzeSubsetFilter, arrayProperties, nullFreeProperties, subsetFilter 
 import type { WindowResult, WindowSearch } from "./orderedWindow.js";
 import type { Actions } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
-import type { ObjectSetSubscriptionMessage, WatcherError } from "@party-stack/foundry-object-set-watcher";
+import type {
+    ObjectSetSubscriptionMessage,
+    WatcherError,
+    WatcherOptions,
+} from "@party-stack/foundry-object-set-watcher";
 import type {
     OntologyBackendService,
     ActionRequest,
@@ -220,6 +224,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     ir: OntologyIR;
     context: Record<string, unknown>;
     watch?: boolean;
+    watchSocket?: WatcherOptions["socket"];
     users?: {
         objectType: string;
         loadSubset: (query: Query, signal: AbortSignal) => Promise<BackendSnapshot>;
@@ -245,7 +250,9 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     const watcher =
         options.watch === false
             ? undefined
-            : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
+            : yield* makeObjectSetWatcher(options.client, { socket: options.watchSocket }).pipe(
+                  Effect.mapError(unavailable)
+              );
     return makeOntologyBackend({
         ir: options.ir,
         context: options.context,

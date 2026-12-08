@@ -4,11 +4,13 @@ export { withHttpAuthenticationErrors } from "./withHttpAuthenticationErrors.js"
 export type {
     Connection,
     ConnectionEgress,
+    ConnectionEgressCore,
     ConnectionEgressHandlers,
     ConnectionLifecycle,
     ConnectionMonitor,
     ConnectionState,
     ConnectionStatus,
+    SocketOptions,
 } from "./types.js";
 export {
     ConnectManager,
@@ -52,5 +54,5 @@ export type { AuthenticationClient, AccountRef, AccountSummary } from "./authent
 export { acquireConfiguredConnection } from "./acquireConfiguredConnection.js";
 export type { ConnectionAccess } from "./serviceConnections.js";
 
-export { toHttpClient } from "./toHttpClient.js";
+export { makeConnectionEgress } from "./makeConnectionEgress.js";
 export { toWebEgress } from "./toWebEgress.js";
