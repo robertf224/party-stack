@@ -17,7 +17,6 @@ export function withEffect(config: LibraryConfig = {}): LibraryConfig {
         ...config,
         test: mergeConfig(
             {
-                alias: [{ find: /^vitest$/, replacement: "vite-plus/test" }],
                 server: { deps: { inline: ["@effect/vitest"] } },
             },
             config.test ?? {}

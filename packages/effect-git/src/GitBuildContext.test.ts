@@ -5,7 +5,7 @@ import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
 import * as TestRepository from "./testing/index.js";
-import { GitBuildContext, GitHubActions, LocalBuildContext, LocalGit } from "./index.js";
+import { CurrentBuildContext, GitBuildContext, GitHubActions, LocalBuildContext, LocalGit } from "./index.js";
 
 const readContext = GitBuildContext.useSync((context) => context);
 
@@ -150,6 +150,33 @@ describe("GitHubActions", () => {
             );
             assert.strictEqual(malformed._tag, "GitBuildContextError");
             assert.match(malformed.message, /event payload/);
+        })
+    );
+});
+
+describe("CurrentBuildContext", () => {
+    it.effect("reads the run in GitHub Actions and the checkout elsewhere", () =>
+        Effect.gen(function* () {
+            const repo = yield* TestRepository.make;
+            const id = yield* repo.commit({ message: "a", date: "2026-12-06T09:00:00Z" });
+            const current = (env: Record<string, string>) =>
+                CurrentBuildContext.layer.pipe(
+                    Layer.provideMerge(LocalGit.layer({ directory: repo.directory })),
+                    Layer.provide(NodeServices.layer),
+                    Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))
+                );
+            const local = yield* Effect.provide(readContext, current({}));
+            assert.strictEqual(local.commit, id);
+            const onGitHub = yield* Effect.provide(
+                readContext,
+                current({
+                    GITHUB_ACTIONS: "true",
+                    GITHUB_SHA: "abc123",
+                    GITHUB_REF_NAME: "main",
+                    GITHUB_REF_TYPE: "branch",
+                })
+            );
+            assert.strictEqual(onGitHub.commit, "abc123");
         })
     );
 });

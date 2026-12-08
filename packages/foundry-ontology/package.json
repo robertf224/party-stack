@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/foundry-ontology",
-    "version": "0.22.2",
+    "version": "0.22.3",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -33,7 +33,6 @@
         }
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@bobbyfidz/urls": "^0.2.1",
         "@osdk/client.unstable": "^2.65.0",
         "@osdk/foundry.admin": "^2.77.0",

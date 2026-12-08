@@ -33,12 +33,12 @@ function convertSalesforceInvocableMetaActionType(
         }),
         name: toOntologyActionTypeName(describe.name),
         displayName: describe.label ?? describe.name,
-        description: describe.description,
+        description: describe.description ?? undefined,
         icon: fromSalesforceLightningIconName(getSalesforceActionIconName(describe.name)),
         parameters: (describe.inputs ?? []).map((parameter) => ({
             name: parameter.name,
             displayName: parameter.label ?? parameter.name,
-            description: parameter.description,
+            description: parameter.description ?? undefined,
             type: convertSalesforceInvocableParameterType(
                 parameter,
                 (parameter.sobjectType ?? parameter.sObjectType)

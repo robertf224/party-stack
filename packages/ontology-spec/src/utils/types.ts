@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
@@ -14,7 +13,7 @@ export function resolveType(ir: OntologyIR, type: TypeDef): TypeDef {
         return type;
     }
     const resolvedType = ir.types.find((candidate) => candidate.name === type.value.name)?.type;
-    invariant(resolvedType !== undefined, `Unknown type reference "${type.value.name}".`);
+    if (resolvedType === undefined) throw new Error(`Unknown type reference "${type.value.name}".`);
     return resolveType(ir, resolvedType);
 }
 
@@ -51,9 +50,10 @@ function getObjectPropertyValueType(
     target: { objectType: string; property: string }
 ): TypeDef {
     const objectType = ir.objectTypes.find((candidate) => candidate.name === target.objectType);
-    invariant(objectType !== undefined, `Unknown object type "${target.objectType}".`);
+    if (objectType === undefined) throw new Error(`Unknown object type "${target.objectType}".`);
     const property = objectType.properties.find((candidate) => candidate.name === target.property);
-    invariant(property !== undefined, `Unknown property "${target.property}" on "${target.objectType}".`);
+    if (property === undefined)
+        throw new Error(`Unknown property "${target.property}" on "${target.objectType}".`);
     return unwrapValueType(ir, property.type);
 }
 
@@ -62,9 +62,10 @@ function getActionParameterValueType(
     target: { actionType: string; parameter: string }
 ): TypeDef {
     const actionType = ir.actionTypes.find((candidate) => candidate.name === target.actionType);
-    invariant(actionType !== undefined, `Unknown action type "${target.actionType}".`);
+    if (actionType === undefined) throw new Error(`Unknown action type "${target.actionType}".`);
     const parameter = actionType.parameters.find((candidate) => candidate.name === target.parameter);
-    invariant(parameter !== undefined, `Unknown parameter "${target.parameter}" on "${target.actionType}".`);
+    if (parameter === undefined)
+        throw new Error(`Unknown parameter "${target.parameter}" on "${target.actionType}".`);
     return unwrapValueType(ir, parameter.type);
 }
 

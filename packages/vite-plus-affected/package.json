@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/vite-plus-affected",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "description": "Run Vite+ tasks only in the packages a change affects, including through pnpm lockfile changes.",
     "license": "MIT",
     "repository": {

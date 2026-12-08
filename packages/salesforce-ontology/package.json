@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/salesforce-ontology",
-    "version": "0.7.2",
+    "version": "0.7.3",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -29,7 +29,6 @@
         }
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@party-stack/connect": "workspace:*",
         "@party-stack/icons-salesforce-lightning": "workspace:*",
         "@party-stack/ontology": "workspace:*",

@@ -23,11 +23,11 @@ export function convertSalesforceMetaStandardFunction(
         id: salesforceStandardActionTypeId(describe.name),
         name: describe.name,
         displayName: describe.label ?? describe.name,
-        description: describe.description,
+        description: describe.description ?? undefined,
         parameters: (describe.inputs ?? []).map((parameter) => ({
             name: parameter.name,
             displayName: parameter.label ?? parameter.name,
-            description: parameter.description,
+            description: parameter.description ?? undefined,
             type: convertSalesforceInvocableParameterType(
                 parameter,
                 sObjectDescribeFor(parameter, sObjectDescribes)
@@ -39,7 +39,7 @@ export function convertSalesforceMetaStandardFunction(
                 fields: (describe.outputs ?? []).map((output) => ({
                     name: output.name,
                     displayName: output.label ?? output.name,
-                    description: output.description,
+                    description: output.description ?? undefined,
                     type: convertSalesforceInvocableParameterType(
                         output,
                         sObjectDescribeFor(output, sObjectDescribes)

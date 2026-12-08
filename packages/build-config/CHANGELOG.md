@@ -1,5 +1,19 @@
 # @party-stack/build-config
 
+## 0.6.1
+
+### Patch Changes
+
+- 2a9f8d7: `withEffect` no longer aliases `vitest` to `vite-plus/test`. Vitest already resolves `@effect/vitest`'s `vitest` import to the running instance; the alias resolved it from the importing package instead, so a package whose `vite-plus` was a different copy from the one running its tests loaded a second Vitest and found no suite.
+
+## 0.6.0
+
+### Minor Changes
+
+- 1785c28: effect-git's `CurrentBuildContext.layer` provides the build context from the run in GitHub Actions and from the checkout elsewhere, so programs no longer choose between `GitHubActions.layer` and `LocalBuildContext.layer` themselves.
+
+    Scripts get their own TypeScript program in every package: `app/tsconfig.json` no longer includes `scripts/`, so an app with TypeScript scripts adds a `scripts/tsconfig.json` that extends `@party-stack/build-config/scripts/tsconfig.json`, as libraries already do. Scripts are Node programs run with `vpx`, apart from the app's browser and server code. Both presets find tests under `scripts/` as well as `src/`.
+
 ## 0.5.0
 
 ### Minor Changes

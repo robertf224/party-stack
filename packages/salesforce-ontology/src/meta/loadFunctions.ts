@@ -1,3 +1,5 @@
+import { actionSummaries } from "@party-stack/salesforce-client";
+import { Effect } from "effect";
 import { classifySalesforceStandardAction } from "../standardActions.js";
 import { convertSalesforceMetaStandardFunction } from "./convertMetaFunction.js";
 import { matchesMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
@@ -5,48 +7,41 @@ import type { MetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
 import type { Query } from "@party-stack/ontology-storage";
 import type {
-    SalesforceClient,
+    SalesforceClientService,
+    SalesforceError,
     SalesforceInvocableActionDescribe,
     SalesforceInvocableActionSummary,
     SalesforceSObjectDescribe,
 } from "@party-stack/salesforce-client";
 
-async function describeStandardActions(
-    client: SalesforceClient,
+/** Describe standard actions in Composite Batch requests, or one at a time where Composite isn't available. */
+const describeStandardActions = (
+    client: SalesforceClientService,
     names: readonly string[]
-): Promise<Array<SalesforceInvocableActionDescribe | undefined>> {
-    if (typeof client.describeStandardActions === "function") {
-        try {
-            return await client.describeStandardActions(names);
-        } catch {
-            // Fall through when Composite API access is unavailable.
-        }
-    }
-    return Promise.all(
-        names.map(async (name) => {
-            try {
-                return await client.describeStandardAction(name);
-            } catch {
-                return undefined;
-            }
-        })
-    );
-}
+): Effect.Effect<ReadonlyArray<SalesforceInvocableActionDescribe | undefined>> =>
+    names.length === 0
+        ? Effect.succeed([])
+        : client
+              .describeInvocableActions(names.map((apiName) => ({ kind: "standard" as const, apiName })))
+              .pipe(
+                  Effect.catch(() =>
+                      Effect.forEach(
+                          names,
+                          (name) =>
+                              client.describeStandardAction(name).pipe(Effect.orElseSucceed(() => undefined)),
+                          { concurrency: "unbounded" }
+                      )
+                  )
+              );
 
-export async function loadSalesforceFunctions(
-    opts: { client: SalesforceClient; standardFunctionNames?: string[] },
+export const loadSalesforceFunctions = Effect.fnUntraced(function* (
+    opts: { client: SalesforceClientService; standardFunctionNames?: string[] },
     query: MetaNameQuery = { type: "list" },
     window?: Pick<Query, "offset" | "limit">
-): Promise<MetaFunction[]> {
-    let summaries: SalesforceInvocableActionSummary[] | undefined;
-    if (query.type !== "getBatch" && !opts.standardFunctionNames) {
-        const response = await opts.client.listStandardActions();
-        summaries = Array.isArray(response)
-            ? response
-            : Array.isArray(response.actions)
-              ? response.actions
-              : Object.keys(response).map((name) => ({ name }));
-    }
+): Effect.fn.Return<MetaFunction[], SalesforceError> {
+    let summaries: ReadonlyArray<SalesforceInvocableActionSummary> | undefined;
+    if (query.type !== "getBatch" && !opts.standardFunctionNames)
+        summaries = actionSummaries(yield* opts.client.listStandardActions);
     const requestedNames = query.type === "getBatch" ? new Set(query.names) : undefined;
     const candidates = (
         opts.standardFunctionNames ??
@@ -73,7 +68,7 @@ export async function loadSalesforceFunctions(
                   limit === undefined ? undefined : offset + Math.max(0, Math.trunc(limit))
               )
     ).map((candidate) => candidate.name);
-    const describes = (await describeStandardActions(opts.client, names)).filter(
+    const describes = (yield* describeStandardActions(opts.client, names)).filter(
         (describe): describe is SalesforceInvocableActionDescribe => Boolean(describe)
     );
     const sObjectNames = new Set<string>();
@@ -84,9 +79,11 @@ export async function loadSalesforceFunctions(
         }
     }
     const sObjectDescribes = new Map<string, SalesforceSObjectDescribe>(
-        await Promise.all(
-            [...sObjectNames].map(async (name) => [name, await opts.client.describeSObject(name)] as const)
+        yield* Effect.forEach(
+            [...sObjectNames],
+            (name) => Effect.map(opts.client.describeSObject(name), (describe) => [name, describe] as const),
+            { concurrency: "unbounded" }
         )
     );
     return describes.map((describe) => convertSalesforceMetaStandardFunction(describe, sObjectDescribes));
-}
+});

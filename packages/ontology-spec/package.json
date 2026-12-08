@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology-spec",
-    "version": "0.8.1",
+    "version": "0.9.0",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -74,12 +74,10 @@
         "generate:meta": "vpx ./src/cli/index.ts generate --ontology ./src/meta/ontology.ts --outDir ./src/meta/generated --namespace Meta --no-live"
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@effect/platform-node": "^4.1.7",
         "@party-stack/icons": "workspace:*",
         "change-case": "^5.4.4",
         "jiti": "^2.6.1",
-        "oxfmt": "^0.72.0",
         "temporal-polyfill": "^0.3.0",
         "ts-morph": "^27.0.2"
     },

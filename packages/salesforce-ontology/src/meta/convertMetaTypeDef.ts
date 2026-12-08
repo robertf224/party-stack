@@ -1,6 +1,5 @@
 import type { StringConstraint, TypeDef } from "@party-stack/ontology-spec";
 import type {
-    Field,
     SalesforceFieldDescribe,
     SalesforcePicklistValue,
     SalesforceSObjectDescribe,
@@ -10,7 +9,9 @@ function maybeOptional(type: TypeDef, nillable: boolean): TypeDef {
     return nillable && type.kind !== "optional" ? { kind: "optional", value: { type } } : type;
 }
 
-function asPicklistValues(values: Field["picklistValues"] | null | undefined): SalesforcePicklistValue[] {
+function asPicklistValues(
+    values: SalesforceFieldDescribe["picklistValues"] | null | undefined
+): ReadonlyArray<SalesforcePicklistValue> {
     if (!Array.isArray(values)) {
         return [];
     }
@@ -18,7 +19,7 @@ function asPicklistValues(values: Field["picklistValues"] | null | undefined): S
 }
 
 function picklistConstraint(
-    values: Field["picklistValues"] | null | undefined
+    values: SalesforceFieldDescribe["picklistValues"] | null | undefined
 ): StringConstraint | undefined {
     const options = asPicklistValues(values)
         .filter((value) => value.active)
@@ -126,7 +127,7 @@ export function convertSalesforceInvocableParameterType(
         sObjectType?: string | null;
         required?: boolean;
         maxOccurs?: number | null;
-        picklistValues?: SalesforcePicklistValue[] | null;
+        picklistValues?: ReadonlyArray<SalesforcePicklistValue> | null;
     },
     sObjectDescribe?: SalesforceSObjectDescribe
 ): TypeDef {

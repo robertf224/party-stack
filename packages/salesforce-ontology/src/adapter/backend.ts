@@ -1,5 +1,5 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { fieldValues } from "@party-stack/ontology-storage/tables";
@@ -9,29 +9,25 @@ import { quoteSoqlIdentifier, serializeSoqlLiteral } from "./soql.js";
 import type { ActionRequest, ActionReceipt, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
-import type { SalesforceClient } from "@party-stack/salesforce-client";
+import type { SalesforceClientService } from "@party-stack/salesforce-client";
 
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);
 
 /** Native protocol binding. It never acquires private TanStack collections. */
 export function makeSalesforceBackend(options: {
-    readonly client: SalesforceClient;
+    readonly client: SalesforceClientService;
     readonly ir: OntologyIR;
     readonly context?: Record<string, unknown>;
     readonly decodeObject: (objectType: string, object: Record<string, unknown>) => Record<string, unknown>;
     readonly submitAction: (
         name: string,
-        parameters: Record<string, unknown>,
-        client: SalesforceClient
-    ) => Promise<Pick<ActionReceipt, "affected" | "affectedComplete">>;
+        parameters: Record<string, unknown>
+    ) => Effect.Effect<Pick<ActionReceipt, "affected" | "affectedComplete">, BackendError>;
     readonly runFunction: (
         name: string,
-        parameters: Record<string, unknown>,
-        client: SalesforceClient
-    ) => Promise<unknown>;
+        parameters: Record<string, unknown>
+    ) => Effect.Effect<unknown, BackendError>;
 }): OntologyBackendService {
-    const failure = classifyBackendFailure;
-    const clientFor = (signal: AbortSignal) => options.client.withSignal?.(signal) ?? options.client;
     return makeOntologyBackend({
         ir: options.ir,
         context: options.context,
@@ -66,29 +62,22 @@ export function makeSalesforceBackend(options: {
             const keys = candidates?.every(Schema.is(KeySchema))
                 ? (candidates as readonly (string | number)[])
                 : undefined;
-            const values = yield* Effect.tryPromise({
-                try: (signal) =>
-                    searchSalesforceObjects(
-                        options.client,
-                        subset.objectType,
-                        [...new Set([definition.primaryKey, ...definition.properties.map((p) => p.name)])],
-                        {
-                            signal,
-                            where: keys
-                                ? {
-                                      alwaysFalse: keys.length === 0,
-                                      clause: `${quoteSoqlIdentifier(definition.primaryKey)} IN (${[
-                                          ...new Set(keys),
-                                      ]
-                                          .map(serializeSoqlLiteral)
-                                          .join(", ")})`,
-                                  }
-                                : undefined,
-                        },
-                        (value) => options.decodeObject(subset.objectType, value)
-                    ),
-                catch: (cause) => failure("salesforce.loadSubset", cause),
-            });
+            const values = yield* searchSalesforceObjects(
+                options.client,
+                subset.objectType,
+                [...new Set([definition.primaryKey, ...definition.properties.map((p) => p.name)])],
+                {
+                    where: keys
+                        ? {
+                              alwaysFalse: keys.length === 0,
+                              clause: `${quoteSoqlIdentifier(definition.primaryKey)} IN (${[...new Set(keys)]
+                                  .map(serializeSoqlLiteral)
+                                  .join(", ")})`,
+                          }
+                        : undefined,
+                },
+                (value) => options.decodeObject(subset.objectType, value)
+            );
             const rows = yield* Effect.forEach(values, (value) =>
                 Schema.decodeUnknownEffect(KeySchema)(value[definition.primaryKey]).pipe(
                     Effect.map((key) => ({ key, value })),
@@ -121,11 +110,7 @@ export function makeSalesforceBackend(options: {
                     message: "Salesforce attachment uploads are not supported.",
                     retryable: false,
                 });
-            const targets = yield* Effect.tryPromise({
-                try: (signal) =>
-                    options.submitAction(invocation.name, invocation.parameters, clientFor(signal)),
-                catch: (cause) => failure("salesforce.applyAction", cause),
-            });
+            const targets = yield* options.submitAction(invocation.name, invocation.parameters);
             return {
                 operationId: invocation.id,
                 outcome: "committed",
@@ -136,10 +121,7 @@ export function makeSalesforceBackend(options: {
             name: string,
             parameters: Record<string, unknown>
         ) {
-            return yield* Effect.tryPromise({
-                try: (signal) => options.runFunction(name, parameters, clientFor(signal)),
-                catch: (cause) => failure("salesforce.executeFunction", cause),
-            });
+            return yield* options.runFunction(name, parameters);
         }),
         // The client's CDC API cannot yet report stream health/reconnect gaps.
         // Callers can configure Replica polling; this binding does not enable it automatically.

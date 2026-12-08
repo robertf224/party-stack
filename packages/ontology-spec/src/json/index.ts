@@ -1,4 +1,3 @@
-import { invariant } from "@bobbyfidz/panic";
 import { Temporal } from "temporal-polyfill";
 import { resolveType } from "../utils/types.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
@@ -19,34 +18,35 @@ export type JsonTarget<IR extends OntologyIR> =
     | OntologyFunctionReturnTarget<IR>;
 
 function assertRecord(value: unknown): asserts value is OntologyObject {
-    invariant(typeof value === "object" && value !== null && !Array.isArray(value), "Expected JSON object.");
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        throw new Error("Expected JSON object.");
 }
 
 function assertArray(value: unknown): asserts value is unknown[] {
-    invariant(Array.isArray(value), "Expected JSON array.");
+    if (!Array.isArray(value)) throw new Error("Expected JSON array.");
 }
 
 function getNamedType(ir: OntologyIR, name: string): TypeDef {
     const namedType = ir.types.find((candidate) => candidate.name === name);
-    invariant(namedType, `Unknown ontology type "${name}".`);
+    if (!namedType) throw new Error(`Unknown ontology type "${name}".`);
     return namedType.type;
 }
 
 function getObjectType(ir: OntologyIR, name: string): OntologyIR["objectTypes"][number] {
     const objectType = ir.objectTypes.find((candidate) => candidate.name === name);
-    invariant(objectType, `Unknown object type "${name}".`);
+    if (!objectType) throw new Error(`Unknown object type "${name}".`);
     return objectType;
 }
 
 function getActionType(ir: OntologyIR, name: string): OntologyIR["actionTypes"][number] {
     const actionType = ir.actionTypes.find((candidate) => candidate.name === name);
-    invariant(actionType, `Unknown action type "${name}".`);
+    if (!actionType) throw new Error(`Unknown action type "${name}".`);
     return actionType;
 }
 
 function getFunction(ir: OntologyIR, name: string): OntologyIR["functions"][number] {
     const fn = ir.functions.find((candidate) => candidate.name === name);
-    invariant(fn, `Unknown function "${name}".`);
+    if (!fn) throw new Error(`Unknown function "${name}".`);
     return fn;
 }
 
@@ -65,17 +65,18 @@ function resolveTargetType<IR extends OntologyIR>(ir: IR, target: JsonTarget<IR>
 
 function variantType(type: Extract<TypeDef, { kind: "union" | "result" }>, value: OntologyObject): TypeDef {
     if (type.kind === "result") {
-        invariant(value.kind === "ok" || value.kind === "err", "Expected a portable Result variant.");
+        if (!(value.kind === "ok" || value.kind === "err"))
+            throw new Error("Expected a portable Result variant.");
         return value.kind === "ok" ? type.value.okType : type.value.errType;
     }
     const variant = type.value.variants.find((candidate) => candidate.name === value.kind);
-    invariant(variant, "Unknown union variant.");
+    if (!variant) throw new Error("Unknown union variant.");
     return variant.type;
 }
 
 function encryptedHandle(value: unknown): OntologyObject {
     assertRecord(value);
-    invariant(typeof value.ciphertext === "string", "Expected an encrypted value handle.");
+    if (typeof value.ciphertext !== "string") throw new Error("Expected an encrypted value handle.");
     if (value.source === undefined) return { ciphertext: value.ciphertext };
     assertRecord(value.source);
     return {
@@ -111,7 +112,7 @@ export function encodeUnknown(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(encodeUnknown);
     // Other objects (class instances) pass through as before.
     if (!isPlainObject(value)) return value;
-    invariant(!Object.hasOwn(value, TYPE_KEY), `"${TYPE_KEY}" is reserved in unknown values.`);
+    if (Object.hasOwn(value, TYPE_KEY)) throw new Error(`"${TYPE_KEY}" is reserved in unknown values.`);
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, encodeUnknown(entry)]));
 }
 
@@ -120,8 +121,9 @@ export function encodeUnknown(value: unknown): unknown {
  * accepted, so a value written with its declared type (say an integer) reads back too.
  */
 function decodeTypedScalar(kind: unknown, value: unknown): unknown {
-    const expect = (type: string) =>
-        invariant(typeof value === type, `Expected a ${type} value for "${String(kind)}".`);
+    const expect = (type: string) => {
+        if (typeof value !== type) throw new Error(`Expected a ${type} value for "${String(kind)}".`);
+    };
     switch (kind) {
         case "timestamp":
             expect("string");
@@ -220,12 +222,12 @@ function encodeValue(ir: OntologyIR, type: TypeDef, value: unknown): unknown {
             };
         case "timestamp":
         case "date":
-            invariant(
+            if (!(
                 typeof value === "object" &&
-                    value !== null &&
-                    typeof (value as { toString?: unknown }).toString === "function",
-                `Expected ${resolvedType.kind} value.`
-            );
+                value !== null &&
+                typeof (value as { toString?: unknown }).toString === "function"
+            ))
+                throw new Error(`Expected ${resolvedType.kind} value.`);
             return (value as { toString: () => string }).toString();
         case "unknown":
             return encodeUnknown(value);

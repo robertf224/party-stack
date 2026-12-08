@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology",
-    "version": "0.28.1",
+    "version": "0.28.2",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -73,7 +73,6 @@
         "ontology": "vpx ./src/cli/index.ts"
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@effect/platform-browser": "^4.1.7",
         "@effect/platform-node": "^4.1.7",
         "@next/env": "^16.1.6",

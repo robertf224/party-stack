@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/foundry-client",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -17,7 +17,6 @@
         }
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@osdk/shared.client2": "^1.0.0",
         "@osdk/shared.net.fetch": "^1.12.0",
         "jose": "^6.2.10"

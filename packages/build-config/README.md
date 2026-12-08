@@ -35,6 +35,16 @@ A TSConfig mixin goes after its base in `extends`, which TypeScript applies in o
 }
 ```
 
+A package's `scripts/`, app or library, gets its own TSConfig, since scripts are Node programs run
+with `vpx` rather than part of the app or the library:
+
+```json
+// scripts/tsconfig.json
+{ "extends": "@party-stack/build-config/scripts/tsconfig.json" }
+```
+
+Tests live beside their code, under `src/` or `scripts/`.
+
 Only a framework preset that brings its own plugins and dependencies, such as
 `@party-stack/tanstack-start-build-config`, combines a base and mixins under one name.
 
@@ -105,9 +115,9 @@ Reusable Effect functions use `Effect.fnUntraced` unless a named tracing boundar
 is useful. Infrastructure errors use `Schema.TaggedError`; application records
 are not required to use Schema.
 
-`withEffect` maps `vitest` to `vite-plus/test` and inlines `@effect/vitest`,
-so Effect's test helpers use Vite+'s runner instead of registering with a second
-Vitest instance. Install `@effect/vitest` in packages that use it. `it.effect`
+`withEffect` inlines `@effect/vitest`, so Vitest resolves its `vitest` import to
+the running instance and Effect's test helpers register with Vite+'s runner
+instead of a second Vitest. Install `@effect/vitest` in packages that use it. `it.effect`
 provides Effect test services; use `it.live` for integration tests that need real
 time or native I/O. The base presets do not add these defaults.
-Caller test aliases and inlined dependencies are merged with the Effect defaults.
+Caller inlined dependencies are merged with the Effect defaults.

@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/effect-git",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "An Effect service for reading git history, with a local gitoxide layer.",
     "license": "MIT",
     "repository": {

@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/foundry-object-set-watcher",
-    "version": "0.6.2",
+    "version": "0.6.3",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -21,7 +21,6 @@
         }
     },
     "dependencies": {
-        "@bobbyfidz/panic": "^0.1.0",
         "@bobbyfidz/urls": "^0.2.1",
         "@osdk/foundry.ontologies": "^2.77.0",
         "@party-stack/foundry-client": "workspace:*",

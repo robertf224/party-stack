@@ -29,6 +29,11 @@ A napi package gets `check`, plus:
   package. It skips packages that aren't being released, and versions npm already has.
   It authenticates like Changesets: npm's trusted publishing, or `NPM_TOKEN` when it's set.
 
+Tasks run Cargo through `napi-packages` (`cargo-lint`, `cargo-test`, `build` and `artifact`), which
+fails with install instructions when `cargo` isn't on `PATH`. vp resolves every program a task
+names before running it, so a task that named `cargo` directly could only report a missing
+executable.
+
 Task inputs are the crate's sources and the workspace's Cargo files, never `target/`.
 
 ## Regular crates and napi-rs packages

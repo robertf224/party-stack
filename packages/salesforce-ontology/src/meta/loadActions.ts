@@ -1,3 +1,6 @@
+import { BackendError } from "@party-stack/ontology-backend";
+import { actionSummaries } from "@party-stack/salesforce-client";
+import { Effect } from "effect";
 import { classifySalesforceStandardAction } from "../standardActions.js";
 import { salesforceCrudActionTypeId, salesforceCrudActionTypeName } from "../utils/ids.js";
 import {
@@ -11,124 +14,72 @@ import type { MetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import type { ActionType as MetaActionType } from "@party-stack/ontology-spec/meta";
 import type { Query } from "@party-stack/ontology-storage";
 import type {
-    SalesforceClient,
+    SalesforceClientService,
+    SalesforceError,
     SalesforceInvocableActionDescribe,
-    SalesforceInvocableActionListResponse,
-    SalesforceInvocableActionSummary,
     SalesforceSObjectDescribe,
 } from "@party-stack/salesforce-client";
 
 export interface ActionTypeLoadOptions {
-    client: SalesforceClient;
+    client: SalesforceClientService;
     flowActionTypeNames?: string[];
     standardActionTypeNames?: string[];
     crudActionTypes?: readonly SalesforceCrudActionTypeSelection[];
 }
 
-function normalizeFlowActionList(
-    response: SalesforceInvocableActionListResponse
-): SalesforceInvocableActionSummary[] {
-    if (Array.isArray(response)) {
-        return response;
-    }
-    if (typeof response === "object" && response !== null && "actions" in response) {
-        return Array.isArray(response.actions) ? response.actions : [];
-    }
-    // Some Salesforce responses return a map of actionName -> url.
-    return Object.keys(response).map((name) => ({ name }));
-}
+type Describes = ReadonlyArray<SalesforceInvocableActionDescribe | undefined>;
 
-async function loadFlowActionDescribe(
-    client: SalesforceClient,
-    apiName: string
-): Promise<SalesforceInvocableActionDescribe | undefined> {
-    try {
-        return await client.describeFlowAction(apiName);
-    } catch {
-        // Skip inaccessible or non-autolaunched flows.
-        return undefined;
-    }
-}
-
-async function loadStandardActionDescribe(
-    client: SalesforceClient,
-    apiName: string
-): Promise<SalesforceInvocableActionDescribe | undefined> {
-    try {
-        return await client.describeStandardAction(apiName);
-    } catch {
-        // Skip standard actions unavailable to this user.
-        return undefined;
-    }
-}
-
-async function loadFlowActionDescribes(
-    client: SalesforceClient,
+/** Describe actions one at a time, skipping ones this user can't see, such as flows that aren't autolaunched. */
+const describeEach = (
+    client: SalesforceClientService,
+    kind: "flow" | "standard",
     names: readonly string[]
-): Promise<Array<SalesforceInvocableActionDescribe | undefined>> {
-    if (typeof client.describeFlowActions === "function") {
-        try {
-            return await client.describeFlowActions(names);
-        } catch {
-            // Older Salesforce orgs may not expose Composite API access.
-        }
-    }
-    return Promise.all(names.map((name) => loadFlowActionDescribe(client, name)));
-}
+): Effect.Effect<Describes> =>
+    Effect.forEach(
+        names,
+        (name) =>
+            (kind === "flow" ? client.describeFlowAction(name) : client.describeStandardAction(name)).pipe(
+                Effect.orElseSucceed(() => undefined)
+            ),
+        { concurrency: "unbounded" }
+    );
 
-async function loadStandardActionDescribes(
-    client: SalesforceClient,
-    names: readonly string[]
-): Promise<Array<SalesforceInvocableActionDescribe | undefined>> {
-    if (typeof client.describeStandardActions === "function") {
-        try {
-            return await client.describeStandardActions(names);
-        } catch {
-            // Older Salesforce orgs may not expose Composite API access.
-        }
-    }
-    return Promise.all(names.map((name) => loadStandardActionDescribe(client, name)));
-}
-
-async function loadSelectedActionDescribes(
-    client: SalesforceClient,
+/** Describe flows and standard actions in Composite Batch requests, or one at a time where Composite isn't available. */
+const loadSelectedActionDescribes = (
+    client: SalesforceClientService,
     flowNames: readonly string[],
     standardNames: readonly string[]
-): Promise<
-    [
-        Array<SalesforceInvocableActionDescribe | undefined>,
-        Array<SalesforceInvocableActionDescribe | undefined>,
-    ]
-> {
-    if (typeof client.describeInvocableActions === "function") {
-        try {
-            const combined = await client.describeInvocableActions([
-                ...flowNames.map((apiName) => ({
-                    kind: "flow" as const,
-                    apiName,
-                })),
-                ...standardNames.map((apiName) => ({
-                    kind: "standard" as const,
-                    apiName,
-                })),
-            ]);
-            return [combined.slice(0, flowNames.length), combined.slice(flowNames.length)];
-        } catch {
-            // Fall through to subsystem-specific compatibility methods.
-        }
-    }
-    return Promise.all([
-        flowNames.length > 0 ? loadFlowActionDescribes(client, flowNames) : [],
-        standardNames.length > 0 ? loadStandardActionDescribes(client, standardNames) : [],
-    ]);
-}
+): Effect.Effect<readonly [Describes, Describes]> =>
+    flowNames.length === 0 && standardNames.length === 0
+        ? Effect.succeed([[], []] as const)
+        : client
+              .describeInvocableActions([
+                  ...flowNames.map((apiName) => ({ kind: "flow" as const, apiName })),
+                  ...standardNames.map((apiName) => ({ kind: "standard" as const, apiName })),
+              ])
+              .pipe(
+                  Effect.map(
+                      (combined) =>
+                          [combined.slice(0, flowNames.length), combined.slice(flowNames.length)] as const
+                  ),
+                  Effect.catch(() =>
+                      Effect.all(
+                          [
+                              describeEach(client, "flow", flowNames),
+                              describeEach(client, "standard", standardNames),
+                          ],
+                          {
+                              concurrency: "unbounded",
+                          }
+                      )
+                  )
+              );
 
-export async function loadSalesforceActionTypes(
+export const loadSalesforceActionTypes = Effect.fnUntraced(function* (
     opts: ActionTypeLoadOptions,
     query: MetaNameQuery = { type: "list" },
     window?: Pick<Query, "offset" | "limit">
-): Promise<MetaActionType[]> {
-    const describeCache = new Map<string, ReturnType<typeof loadSelectedActionDescribes>>();
+): Effect.fn.Return<MetaActionType[], SalesforceError | BackendError> {
     const requestedNames = query.type === "getBatch" ? new Set(query.names) : undefined;
     const configuredCrudNames = new Set(
         (opts.crudActionTypes ?? []).flatMap((selection) =>
@@ -137,14 +88,17 @@ export async function loadSalesforceActionTypes(
             )
         )
     );
-    const [flowSummaries, standardSummaries] = await Promise.all([
-        opts.flowActionTypeNames || requestedNames
-            ? Promise.resolve(undefined)
-            : opts.client.listFlowActions().then(normalizeFlowActionList),
-        opts.standardActionTypeNames || requestedNames
-            ? Promise.resolve(undefined)
-            : opts.client.listStandardActions().then(normalizeFlowActionList),
-    ]);
+    const [flowSummaries, standardSummaries] = yield* Effect.all(
+        [
+            opts.flowActionTypeNames || requestedNames
+                ? Effect.succeed(undefined)
+                : Effect.map(opts.client.listFlowActions, actionSummaries),
+            opts.standardActionTypeNames || requestedNames
+                ? Effect.succeed(undefined)
+                : Effect.map(opts.client.listStandardActions, actionSummaries),
+        ],
+        { concurrency: "unbounded" }
+    );
     const candidates: Array<{
         kind: "flow" | "standard";
         name: string;
@@ -192,13 +146,11 @@ export async function loadSalesforceActionTypes(
     const standardNames = selectedCandidates
         .filter((candidate) => candidate.kind === "standard")
         .map((candidate) => candidate.name);
-    const describeCacheKey = JSON.stringify([names, standardNames]);
-    let cached = describeCache.get(describeCacheKey);
-    if (!cached) {
-        cached = loadSelectedActionDescribes(opts.client, names, standardNames);
-        describeCache.set(describeCacheKey, cached);
-    }
-    const [describes, rawStandardDescribes] = await cached;
+    const [describes, rawStandardDescribes] = yield* loadSelectedActionDescribes(
+        opts.client,
+        names,
+        standardNames
+    );
     const standardDescribes = rawStandardDescribes.filter(
         (describe): describe is SalesforceInvocableActionDescribe =>
             Boolean(describe) &&
@@ -218,8 +170,10 @@ export async function loadSalesforceActionTypes(
         }
     }
     const sObjectDescribes = new Map<string, SalesforceSObjectDescribe>(
-        await Promise.all(
-            [...sObjectNames].map(async (name) => [name, await opts.client.describeSObject(name)] as const)
+        yield* Effect.forEach(
+            [...sObjectNames],
+            (name) => Effect.map(opts.client.describeSObject(name), (describe) => [name, describe] as const),
+            { concurrency: "unbounded" }
         )
     );
     const flowActions = flowDescribes.map((describe) =>
@@ -244,10 +198,14 @@ export async function loadSalesforceActionTypes(
     });
     const actions = new Map([...flowActions, ...standardActions].map((action) => [action.name, action]));
     for (const action of crudActions) {
-        if (actions.has(action.name)) {
-            throw new Error(`Multiple Salesforce actions use ontology name "${action.name}".`);
-        }
+        if (actions.has(action.name))
+            return yield* new BackendError({
+                operation: "metadata.load",
+                kind: "InvalidConfiguration",
+                retryable: false,
+                message: `Multiple Salesforce actions use ontology name "${action.name}".`,
+            });
         actions.set(action.name, action);
     }
     return [...actions.values()];
-}
+});

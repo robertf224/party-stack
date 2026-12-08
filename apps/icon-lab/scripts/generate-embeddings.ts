@@ -5,7 +5,7 @@ import { Resvg } from "@resvg/resvg-js";
 import { AutoTokenizer, CLIPTextModelWithProjection, env } from "@xenova/transformers";
 import { strFromU8, unzipSync } from "fflate";
 import sharp from "sharp";
-import { cosineSimilarity, l2Normalize } from "../src/shared/math";
+import { cosineSimilarity, l2Normalize } from "../src/shared/math.ts";
 import type {
     CatalogFile,
     CatalogIcon,
@@ -15,7 +15,7 @@ import type {
     IconProvider,
     MappingAuditFile,
     MappingPairScore,
-} from "../src/shared/types";
+} from "../src/shared/types.ts";
 
 env.allowLocalModels = false;
 env.useBrowserCache = false;
