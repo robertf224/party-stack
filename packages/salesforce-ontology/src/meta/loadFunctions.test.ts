@@ -1,32 +1,38 @@
 import { createMetaLiveOntology } from "@party-stack/ontology";
+import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { eq, queryOnce } from "@tanstack/db";
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
 
 describe("Salesforce function metadata queries", () => {
     it("loads whitelisted reads and excludes mutating standard actions", async () => {
-        const describeStandardAction = vi.fn().mockResolvedValue({
-            name: "getConversationTranscript",
-            label: "Get Conversation Transcript",
-            inputs: [
-                {
-                    name: "recordId",
-                    type: "STRING",
-                    required: true,
-                },
-            ],
-            outputs: [
-                {
-                    name: "unformattedTextTranscript",
-                    type: "STRING",
-                },
-            ],
-        });
+        const describeStandardAction = vi.fn().mockReturnValue(
+            Effect.succeed({
+                name: "getConversationTranscript",
+                label: "Get Conversation Transcript",
+                inputs: [
+                    {
+                        name: "recordId",
+                        type: "STRING",
+                        required: true,
+                    },
+                ],
+                outputs: [
+                    {
+                        name: "unformattedTextTranscript",
+                        type: "STRING",
+                    },
+                ],
+            })
+        );
         const meta = await createMetaLiveOntology({
             backend: makeSalesforceMetadataBackend({
-                client: {
+                client: makeTestClient({
+                    // Composite isn't available, so each action is described on its own.
+                    describeInvocableActions: () => Effect.fail(apiError(403, "API_DISABLED_FOR_ORG")),
                     describeStandardAction,
-                } as never,
+                }),
             }),
         });
 

@@ -52,4 +52,5 @@ export type { AuthenticationClient, AccountRef, AccountSummary } from "./authent
 export { acquireConfiguredConnection } from "./acquireConfiguredConnection.js";
 export type { ConnectionAccess } from "./serviceConnections.js";
 
+export { toHttpClient } from "./toHttpClient.js";
 export { toWebEgress } from "./toWebEgress.js";

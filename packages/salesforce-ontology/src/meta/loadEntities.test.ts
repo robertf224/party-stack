@@ -1,5 +1,7 @@
 import { createMetaLiveOntology } from "@party-stack/ontology";
+import { make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { eq, queryOnce } from "@tanstack/db";
+import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
 
@@ -31,13 +33,13 @@ function taskDescribe() {
 describe("Salesforce ObjectType metadata queries", () => {
     it("pushes exact names into describeSObject without loading the org", async () => {
         const describeGlobal = vi.fn();
-        const describeSObject = vi.fn().mockResolvedValue(taskDescribe());
+        const describeSObject = vi.fn().mockReturnValue(Effect.succeed(taskDescribe()));
         const meta = await createMetaLiveOntology({
             backend: makeSalesforceMetadataBackend({
-                client: {
-                    describeGlobal,
+                client: makeTestClient({
+                    describeGlobal: Effect.suspend(() => describeGlobal()),
                     describeSObject,
-                } as never,
+                }),
             }),
         });
 
@@ -62,29 +64,31 @@ describe("Salesforce ObjectType metadata queries", () => {
     });
 
     it("returns complete definitions for global and named queries", async () => {
-        const describeGlobal = vi.fn().mockResolvedValue({
-            sobjects: [
-                {
-                    name: "Task",
-                    label: "Task",
-                    labelPlural: "Tasks",
-                    queryable: true,
-                },
-                {
-                    name: "Hidden",
-                    label: "Hidden",
-                    labelPlural: "Hidden",
-                    queryable: false,
-                },
-            ],
-        });
-        const describeSObject = vi.fn().mockResolvedValue(taskDescribe());
+        const describeGlobal = vi.fn().mockReturnValue(
+            Effect.succeed({
+                sobjects: [
+                    {
+                        name: "Task",
+                        label: "Task",
+                        labelPlural: "Tasks",
+                        queryable: true,
+                    },
+                    {
+                        name: "Hidden",
+                        label: "Hidden",
+                        labelPlural: "Hidden",
+                        queryable: false,
+                    },
+                ],
+            })
+        );
+        const describeSObject = vi.fn().mockReturnValue(Effect.succeed(taskDescribe()));
         const meta = await createMetaLiveOntology({
             backend: makeSalesforceMetadataBackend({
-                client: {
-                    describeGlobal,
+                client: makeTestClient({
+                    describeGlobal: Effect.suspend(() => describeGlobal()),
                     describeSObject,
-                } as never,
+                }),
             }),
         });
 

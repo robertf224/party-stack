@@ -20,7 +20,7 @@ function isQueryableField(field: SalesforceFieldDescribe): boolean {
     return true;
 }
 
-function chooseTitleProperty(fields: SalesforceFieldDescribe[]): string | undefined {
+function chooseTitleProperty(fields: ReadonlyArray<SalesforceFieldDescribe>): string | undefined {
     const preferred = ["Name", "Subject", "Title", "Label", "DeveloperName"];
     for (const name of preferred) {
         if (fields.some((field) => field.name === name && field.type !== "reference")) {

@@ -1,12 +1,9 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import {
-    BackendError,
-    classifyBackendFailure,
-    type OntologyBackendService,
-} from "@party-stack/ontology-backend";
+import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { Effect, Redacted, Schema } from "effect";
+import { toBackendError } from "../salesforceErrors.js";
 import { convertSalesforceMetaLinkTypes } from "./convertMetaLinkType.js";
 import { convertStorageMetaNameQuery } from "./convertMetaLoadSubsetOptions.js";
 import { convertSalesforceMetaObjectType } from "./convertMetaObjectType.js";
@@ -14,9 +11,9 @@ import { loadSalesforceActionTypes } from "./loadActions.js";
 import { describeSObjects } from "./loadEntities.js";
 import { loadSalesforceFunctions } from "./loadFunctions.js";
 import type { SalesforceCrudActionTypeSelection } from "../crud.js";
-import type { SalesforceClient } from "@party-stack/salesforce-client";
+import type { SalesforceClientService } from "@party-stack/salesforce-client";
 export interface SalesforceMetadataBackendOptions {
-    client: SalesforceClient;
+    client: SalesforceClientService;
     /**
      * Optional allowlist of sObject API names for metadata loading.
      * Useful for scoped form pulls without describing the entire org.
@@ -34,7 +31,6 @@ export interface SalesforceMetadataBackendOptions {
 
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
-const failure = (cause: unknown) => classifyBackendFailure("metadata.load", cause);
 export function makeSalesforceMetadataBackend(
     options: SalesforceMetadataBackendOptions
 ): OntologyBackendService {
@@ -70,30 +66,31 @@ export function makeSalesforceMetadataBackend(
                     rows: [{ key: "ontology", value: { id: "ontology" } }],
                     fulfilledSubset: objectSubset("Ontology"),
                 };
-            const values = yield* Effect.tryPromise({
-                try: async (signal) => {
-                    const client = options.client.withSignal?.(signal) ?? options.client;
-                    const opts = { ...options, client };
-                    const query = convertStorageMetaNameQuery(subset.query);
-                    if (subset.objectType === "ValueType") return [];
-                    // Windowing belongs after full predicate evaluation, never before residual filtering.
-                    if (subset.objectType === "ActionType") return loadSalesforceActionTypes(opts, query);
-                    if (subset.objectType === "Function") return loadSalesforceFunctions(opts, query);
-                    const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
-                    const names =
-                        subset.objectType === "ObjectType" && query.type === "getBatch"
-                            ? query.names.filter((name) => !allowlist || allowlist.has(name))
-                            : (options.objectTypeNames ??
-                              (await client.describeGlobal()).sobjects
-                                  .filter((type) => type.queryable)
-                                  .map((type) => type.name));
-                    const describes = await describeSObjects(client, names);
-                    return subset.objectType === "ObjectType"
-                        ? describes.map(convertSalesforceMetaObjectType)
-                        : convertSalesforceMetaLinkTypes(describes);
-                },
-                catch: failure,
-            });
+            const values: ReadonlyArray<unknown> = yield* Effect.gen(function* () {
+                const client = options.client;
+                const query = convertStorageMetaNameQuery(subset.query);
+                if (subset.objectType === "ValueType") return [];
+                // Windowing belongs after full predicate evaluation, never before residual filtering.
+                if (subset.objectType === "ActionType")
+                    return yield* loadSalesforceActionTypes(options, query);
+                if (subset.objectType === "Function") return yield* loadSalesforceFunctions(options, query);
+                const allowlist = options.objectTypeNames ? new Set(options.objectTypeNames) : undefined;
+                const names =
+                    subset.objectType === "ObjectType" && query.type === "getBatch"
+                        ? query.names.filter((name) => !allowlist || allowlist.has(name))
+                        : (options.objectTypeNames ??
+                          (yield* client.describeGlobal).sobjects
+                              .filter((type) => type.queryable)
+                              .map((type) => type.name));
+                const describes = yield* describeSObjects(client, names);
+                return subset.objectType === "ObjectType"
+                    ? describes.map(convertSalesforceMetaObjectType)
+                    : convertSalesforceMetaLinkTypes(describes);
+            }).pipe(
+                Effect.catchTag("SalesforceError", (error) =>
+                    Effect.fail(toBackendError("metadata.load")(error))
+                )
+            );
             return {
                 complete: true,
                 fulfilledSubset: objectSubset(subset.objectType, {

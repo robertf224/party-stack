@@ -1,16 +1,16 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { eq, field } from "@party-stack/ontology-storage";
+import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { Effect } from "effect";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
-import type { SalesforceClient } from "@party-stack/salesforce-client";
 
 const mocks = vi.hoisted(() => ({ describe: vi.fn() }));
 vi.mock("./loadEntities.js", () => ({ describeSObjects: mocks.describe }));
 const backend = () =>
     makeSalesforceMetadataBackend({
-        client: { instanceUrl: "https://salesforce.example/" } as SalesforceClient,
+        client: makeTestClient({ instanceUrl: "https://salesforce.example/" }),
         objectTypeNames: ["Account"],
     });
 beforeEach(() => vi.resetAllMocks());
@@ -20,7 +20,7 @@ test.each([
     [403, "Forbidden", false],
     [429, "RateLimited", true],
 ] as const)("metadata preserves HTTP %s semantics", async (statusCode, kind, retryable) => {
-    mocks.describe.mockRejectedValue({ statusCode });
+    mocks.describe.mockReturnValue(Effect.fail(apiError(statusCode)));
     expect(await Effect.runPromise(Effect.result(loadSubset(objectSubset("ObjectType"))))).toMatchObject({
         _tag: "Failure",
         failure: { kind, retryable },
