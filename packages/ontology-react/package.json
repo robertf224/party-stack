@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/ontology-react",
     "version": "0.4.10",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-react"
+    },
     "files": [
         "lib"
     ],

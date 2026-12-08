@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/vite-plugin-worktree-dev",
     "version": "0.2.0",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/vite-plugin-worktree-dev"
+    },
     "files": [
         "lib"
     ],
