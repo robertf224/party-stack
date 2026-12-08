@@ -80,12 +80,13 @@ const UpdateIssueComment = GraphQL.mutation("UpdateIssueComment", {
 class GitHubAuth extends GraphQLMiddleware.Service<GitHubAuth>()(
     "@party-stack/pr-preview-comment/GitHubAuth"
 ) {
-    static readonly layer = Layer.effect(
+    // The token is read per request, so code that never calls GitHub, such as a run outside a pull
+    // request, doesn't need one.
+    static readonly layer = Layer.succeed(
         GitHubAuth,
-        Effect.gen(function* () {
-            const token = yield* Config.Redacted("GITHUB_TOKEN");
-            return GraphQLMiddleware.mapRequest((request) =>
-                Effect.succeed({
+        GraphQLMiddleware.mapRequest((request) =>
+            Config.Redacted("GITHUB_TOKEN").pipe(
+                Effect.map((token) => ({
                     ...request,
                     headers: {
                         ...request.headers,
@@ -93,9 +94,10 @@ class GitHubAuth extends GraphQLMiddleware.Service<GitHubAuth>()(
                         // GitHub refuses API requests without one.
                         "user-agent": "party-stack-pr-preview-comment",
                     },
-                })
-            );
-        }).pipe(Effect.orDie)
+                })),
+                Effect.orDie
+            )
+        )
     );
 }
 

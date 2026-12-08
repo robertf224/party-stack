@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Layer, Option } from "effect";
+import { ConfigProvider, Effect, Layer, Option } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { GitHub, makeGitHub, PullRequestComments } from "./PullRequestComments.js";
 
 const pr = { owner: "acme", name: "app", number: 7 };
@@ -67,4 +68,22 @@ describe("GitHub pull request comments", () => {
             assert.deepStrictEqual(updated, [{ id: "c3", body: "bye" }]);
         }).pipe(Effect.provide(service(created, updated)));
     });
+
+    it.effect("needs no token until it calls GitHub", () =>
+        Effect.gen(function* () {
+            // Building the service is enough for code that never comments, such as a run outside a pull request.
+            yield* PullRequestComments;
+        }).pipe(
+            Effect.provide(PullRequestComments.layerGitHub),
+            Effect.provide(
+                Layer.succeed(
+                    HttpClient.HttpClient,
+                    HttpClient.make((request) =>
+                        Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null)))
+                    )
+                )
+            ),
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({})))
+        )
+    );
 });
