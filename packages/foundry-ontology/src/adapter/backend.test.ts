@@ -122,25 +122,27 @@ test("native action submission returns complete identity targets without opening
         Stream.concat(Stream.make({ type: "state", status: "open" }), Stream.never)
     );
     mocks.watcher.mockReturnValue(Effect.succeed({ subscribe }));
-    const submitAction = vi.fn<Parameters<typeof makeFoundryBackend>[0]["submitAction"]>().mockResolvedValue({
-        result: {
-            operationId: "remote-operation",
-            edits: {
-                type: "edits",
-                addedObjectCount: 1,
-                modifiedObjectsCount: 1,
-                deletedObjectsCount: 1,
-                addedLinksCount: 0,
-                deletedLinksCount: 0,
-                edits: [
-                    { type: "modifyObject", objectType: "Issue", primaryKey: "one" },
-                    { type: "deleteObject", objectType: "Issue", primaryKey: "two" },
-                    { type: "addObject", objectType: "Issue", primaryKey: "one" },
-                ],
+    const submitAction = vi.fn<Parameters<typeof makeFoundryBackend>[0]["submitAction"]>().mockReturnValue(
+        Effect.succeed({
+            result: {
+                operationId: "remote-operation",
+                edits: {
+                    type: "edits",
+                    addedObjectCount: 1,
+                    modifiedObjectsCount: 1,
+                    deletedObjectsCount: 1,
+                    addedLinksCount: 0,
+                    deletedLinksCount: 0,
+                    edits: [
+                        { type: "modifyObject", objectType: "Issue", primaryKey: "one" },
+                        { type: "deleteObject", objectType: "Issue", primaryKey: "two" },
+                        { type: "addObject", objectType: "Issue", primaryKey: "one" },
+                    ],
+                },
             },
-        },
-        attachmentIdMappings: [],
-    });
+            attachmentIdMappings: [],
+        })
+    );
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -159,7 +161,7 @@ test("native action submission returns complete identity targets without opening
                     providerOperationId: "remote-operation",
                     affected: [{ objectType: "Issue", keys: ["one", "two"] }],
                 });
-                expect(submitAction).toHaveBeenCalledWith(invocation, expect.any(AbortSignal));
+                expect(submitAction).toHaveBeenCalledWith(invocation);
 
                 expect(subscribe).not.toHaveBeenCalled();
             })
@@ -225,10 +227,12 @@ test("identity subsets use the shared search path with an IN predicate and propa
 });
 
 test("an action that returns no edits affects nothing, so nothing is read back", async () => {
-    const submitAction = vi.fn<Parameters<typeof makeFoundryBackend>[0]["submitAction"]>().mockResolvedValue({
-        result: { operationId: "op" },
-        attachmentIdMappings: [],
-    });
+    const submitAction = vi.fn<Parameters<typeof makeFoundryBackend>[0]["submitAction"]>().mockReturnValue(
+        Effect.succeed({
+            result: { operationId: "op" },
+            attachmentIdMappings: [],
+        })
+    );
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -249,10 +253,12 @@ test("an action that returns no edits affects nothing, so nothing is read back",
 });
 
 test("large-scale action receipts identify a type without pretending to enumerate its rows", async () => {
-    const submitAction = vi.fn<Parameters<typeof makeFoundryBackend>[0]["submitAction"]>().mockResolvedValue({
-        result: { edits: { type: "largeScaleEdits", editedObjectTypes: ["Issue"] } },
-        attachmentIdMappings: [],
-    });
+    const submitAction = vi.fn<Parameters<typeof makeFoundryBackend>[0]["submitAction"]>().mockReturnValue(
+        Effect.succeed({
+            result: { edits: { type: "largeScaleEdits", editedObjectTypes: ["Issue"] } },
+            attachmentIdMappings: [],
+        })
+    );
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -432,9 +438,7 @@ test("invalid subset windows fail in the typed channel before provider IO", asyn
                     context: {},
                     watch: false,
                     users: { objectType: "User", loadSubset: users },
-                    submitAction: async () => {
-                        throw new Error("Unexpected action");
-                    },
+                    submitAction: () => Effect.die(new Error("Unexpected action")),
                     decodeObject: (_type, value) => value,
                 });
                 for (const objectType of ["Issue", "User"]) {
@@ -460,9 +464,9 @@ test.each([
     { edits: { type: "largeScaleEdits", editedObjectTypes: "Issue" } },
     { edits: { type: "edits", edits: [{ type: "addLink" }] } },
 ])("malformed action edits fail through the typed channel with an unknown outcome: %j", async (result) => {
-    const submitAction = vi.fn(async () => ({ result, attachmentIdMappings: [] })) as unknown as Parameters<
-        typeof makeFoundryBackend
-    >[0]["submitAction"];
+    const submitAction = vi.fn(() =>
+        Effect.succeed({ result, attachmentIdMappings: [] })
+    ) as unknown as Parameters<typeof makeFoundryBackend>[0]["submitAction"];
     const outcome = await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -496,15 +500,16 @@ test("a receipt-key decoding failure is a typed unknown outcome, not a defect", 
                     ir,
                     context: {},
                     watch: false,
-                    submitAction: async () => ({
-                        result: {
-                            edits: {
-                                type: "edits",
-                                edits: [{ type: "modifyObject", objectType: "Issue", primaryKey: "one" }],
-                            },
-                        } as never,
-                        attachmentIdMappings: [],
-                    }),
+                    submitAction: () =>
+                        Effect.succeed({
+                            result: {
+                                edits: {
+                                    type: "edits",
+                                    edits: [{ type: "modifyObject", objectType: "Issue", primaryKey: "one" }],
+                                },
+                            } as never,
+                            attachmentIdMappings: [],
+                        }),
                     decodeObject: () => {
                         throw new Error("private decoding details");
                     },
@@ -531,9 +536,7 @@ test("malformed snapshot keys fail before publishing complete coverage", async (
                     ir,
                     context: {},
                     watch: false,
-                    submitAction: async () => {
-                        throw new Error("Unexpected write");
-                    },
+                    submitAction: () => Effect.die(new Error("Unexpected write")),
                     decodeObject: (_type, value) => value,
                 });
                 return yield* Effect.result(loadSubset(backend, objectSubset("Issue")));
