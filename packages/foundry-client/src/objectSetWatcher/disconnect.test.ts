@@ -1,8 +1,8 @@
 import { Effect, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeObjectSetWatcher } from "./ObjectSetWatcher.js";
+import type { OntologyClient } from "../client.js";
 import type { ObjectSetSubscriptionMessage } from "./types.js";
-import type { OntologyClient } from "@party-stack/foundry-client";
 
 test("socket failure notifies subscriptions created after the watcher owner", async () => {
     await Effect.runPromise(

@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { Deferred, Effect, Exit, Option, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option } from "effect";
 import { HttpClientRequest } from "effect/http";
 import { assert, test } from "vite-plus/test";
 import { toHttpClient } from "./toHttpClient.js";
@@ -10,7 +10,7 @@ test("sends requests through egress and returns its responses", () =>
     Effect.runPromise(
         Effect.gen(function* () {
             const seen: Array<{ method: string; url: string; body: string; accept: string | null }> = [];
-            const client = yield* toHttpClient({
+            const client = toHttpClient({
                 fetch: (request: Request) =>
                     Effect.promise(async () => {
                         seen.push({
@@ -40,7 +40,7 @@ test("sends requests through egress and returns its responses", () =>
                     accept: "application/json",
                 },
             ]);
-        }).pipe(Effect.scoped)
+        })
     ));
 
 test("reports an egress failure as the transport error's cause", () =>
@@ -52,7 +52,7 @@ test("reports an egress failure as the transport error's cause", () =>
                 retryable: false,
                 message: "Reconnect.",
             });
-            const client = yield* toHttpClient({
+            const client = toHttpClient({
                 fetch: () => Effect.fail(failure),
                 createWebSocket: unused,
             });
@@ -60,32 +60,25 @@ test("reports an egress failure as the transport error's cause", () =>
             const error = Option.getOrThrow(Exit.findErrorOption(exit));
             assert.strictEqual(error.reason._tag, "TransportError");
             if (error.reason._tag === "TransportError") assert.strictEqual(error.reason.cause, failure);
-        }).pipe(Effect.scoped)
+        })
     ));
 
-test("cancels requests in flight when its scope closes, and fails later ones", () =>
+test("interrupting a request interrupts its egress fetch", () =>
     Effect.runPromise(
         Effect.gen(function* () {
-            const scope = yield* Scope.make();
             const started = yield* Deferred.make<void>();
             const cancelled = yield* Deferred.make<void>();
-            const client = yield* toHttpClient({
+            const client = toHttpClient({
                 fetch: () =>
                     Deferred.succeed(started, undefined).pipe(
                         Effect.andThen(Effect.never),
                         Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined))
                     ),
                 createWebSocket: unused,
-            }).pipe(Scope.provide(scope));
-            const inFlight = yield* Effect.forkChild(Effect.exit(client.get("https://service.test")));
+            });
+            const request = yield* Effect.forkChild(client.get("https://service.test"));
             yield* Deferred.await(started);
-            yield* Scope.close(scope, Exit.void);
+            yield* Fiber.interrupt(request);
             yield* Deferred.await(cancelled);
-            inFlight;
-            const later = yield* Effect.exit(client.get("https://service.test"));
-            const error = Option.getOrThrow(Exit.findErrorOption(later));
-            assert.strictEqual(error.reason._tag, "TransportError");
-            if (error.reason._tag === "TransportError")
-                assert.strictEqual((error.reason.cause as BackendError).kind, "Unavailable");
         })
     ));

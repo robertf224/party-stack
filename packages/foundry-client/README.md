@@ -1,9 +1,13 @@
-# @party-stack/foundry-object-set-watcher
+# @party-stack/foundry-client
 
-An Effect service for Foundry object-set websocket subscriptions.
+Foundry clients for Party Stack: authenticated OSDK client contexts, egress-aware fetch and WebSocket helpers, and token details.
+
+## Object-set watcher
+
+`@party-stack/foundry-client/object-set-watcher` is an Effect service for Foundry object-set websocket subscriptions.
 
 ```ts
-import { makeObjectSetWatcher } from "@party-stack/foundry-object-set-watcher";
+import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
 import { Effect, Stream } from "effect";
 
 const program = Effect.scoped(
@@ -33,13 +37,13 @@ have left a filter rather than been deleted. Reconnection requires a refresh.
 The main export retains the callback manager facade for application integration;
 its resources delegate to the same Effect service. Effection exports have been removed.
 
-# Callback consumers
+### Callback consumers
 
 The main export exposes the Effect service and scoped constructor. Callback-based
 consumers can explicitly import the facade:
 
 ```ts
-import { ObjectSetWatcherManager } from "@party-stack/foundry-object-set-watcher/callback";
+import { ObjectSetWatcherManager } from "@party-stack/foundry-client/object-set-watcher/callback";
 ```
 
 The facade uses the same Effect implementation internally. Party Stack's native

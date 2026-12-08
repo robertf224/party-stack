@@ -83,6 +83,21 @@ a retryable error after the renewal, for the outbox or sync to retry. If the
 credential cannot be renewed, the connection moves to `needs-auth`. Connectors never
 refresh credentials themselves.
 
+`access.egress` is the connection's raw way out: web-standard `fetch` and `createWebSocket`,
+in Effect. SDKs that want Promises take them through `toWebEgress`, and Effect clients that
+take an `HttpClient` run on `toHttpClient(access.egress)`:
+
+```ts
+const salesforce =
+    yield *
+    SalesforceClient.make({ instanceUrl, apiVersion }).pipe(
+        Effect.provideService(HttpClient.HttpClient, toHttpClient(access.egress))
+    );
+```
+
+An egress failure, such as a connection that needs authentication, is the cause of the
+`HttpClient`'s `TransportError`.
+
 Pass `access.authentication` to the replica that syncs the connection. Besides the
 connection state, it can renew a credential that a source rejects after egress has
 returned, such as a websocket closed when its token expires.

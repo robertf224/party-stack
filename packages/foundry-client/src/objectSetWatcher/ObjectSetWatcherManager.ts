@@ -1,8 +1,8 @@
 import { Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { makeObjectSetWatcher, type ObjectSetWatcherService } from "./ObjectSetWatcher.js";
+import type { OntologyClient } from "../client.js";
 import type { ObjectSetSubscriptionMessage } from "./types.js";
 import type { ObjectSet } from "@osdk/foundry.ontologies";
-import type { OntologyClient } from "@party-stack/foundry-client";
 
 /** Callback facade over the scoped Effect service. */
 export class ObjectSetWatcherManager {

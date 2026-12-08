@@ -1,4 +1,4 @@
-import { makeObjectSetWatcher } from "@party-stack/foundry-object-set-watcher";
+import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -13,7 +13,10 @@ import { analyzeSubsetFilter, arrayProperties, nullFreeProperties, subsetFilter 
 import type { WindowResult, WindowSearch } from "./orderedWindow.js";
 import type { Actions } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
-import type { ObjectSetSubscriptionMessage, WatcherError } from "@party-stack/foundry-object-set-watcher";
+import type {
+    ObjectSetSubscriptionMessage,
+    WatcherError,
+} from "@party-stack/foundry-client/object-set-watcher";
 import type {
     OntologyBackendService,
     ActionRequest,
