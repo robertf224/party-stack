@@ -23,13 +23,16 @@ export default defineNapiConfig();
 A napi package gets `check`, plus:
 
 - `build`: the binding for this machine, into `lib/` with its JavaScript loader.
-- `build-target <target>`: one release target, into `dist/`. It loads the binary when the
-  target is this machine's, and skips targets the package doesn't list in `napi.targets`.
+- `build-targets`: every target in `napi.targets`, into `dist/`, cross-compiled from x64 Linux. It's
+  cached on the crate's inputs, so it only builds when they change, and it loads the binary for this
+  machine's target. `napi-packages artifact <target>` builds one.
+- `test`, in CI: builds every release target first, after any `test` the package defines. Pass
+  `{ buildTargetsInTest }` as `defineNapiConfig`'s second argument to choose.
 - `publish-platforms [--dry-run]`: one npm package per platform, before Changesets publishes this
   package. It skips packages that aren't being released, and versions npm already has.
   It authenticates like Changesets: npm's trusted publishing, or `NPM_TOKEN` when it's set.
 
-Tasks run Cargo through `napi-packages` (`cargo-lint`, `cargo-test`, `build` and `artifact`), which
+Tasks run Cargo through `napi-packages` (`cargo-lint`, `cargo-test`, `build` and `artifacts`), which
 fails with install instructions when `cargo` isn't on `PATH`. vp resolves every program a task
 names before running it, so a task that named `cargo` directly could only report a missing
 executable.
@@ -55,26 +58,17 @@ A napi-rs package is different because it ships compiled code to npm:
 
 ## Releasing
 
-`napi-packages github-matrix` runs at the workspace root and finds every package with a `napi` field. It
-prints the targets to build as a GitHub Actions matrix, with the runner for each:
+Every target cross-compiles on x64 Linux: Linux glibc targets with napi-rs's own toolchain, which
+links against glibc 2.17, macOS with cargo-zigbuild and Zig, and Windows with cargo-xwin. The first
+build that needs cargo-zigbuild or cargo-xwin installs it from PyPI, at a pinned version, into a
+virtual environment under `node_modules/.cache/napi-packages`, so it needs Python 3. cargo-xwin
+downloads Microsoft's CRT and Windows SDK to link against, under Microsoft's license.
 
-- Without `--all`, it covers only packages being released. Changesets publishes a version that isn't
-  on npm yet, once no changesets are pending.
-- `release=true` says that publishing will need their binaries.
+CI's `vp run ci` runs each napi package's `test`, which builds every target first. `build-targets` is
+cached on the crate's inputs, so a change that doesn't touch Rust restores the binaries from the remote
+task cache, which the Publish workflow fills from main. Only x64 Linux binaries load on CI's runner;
+packages that use them are tested against the Linux build.
 
-The repository's `native` workflow runs the plan, then `vp run -r build-target <target>` on each
-runner. With `--changed-since <revision>`, it also builds and tests every target when the binaries may
-have changed since then: Rust or Cargo files, the toolchain, a napi package, this package, or the
-native workflow changed. Packages that only use a binary are tested in CI against its Linux build, so
-changes to them don't count.
-
-- Pull requests pass `--all --changed-since HEAD^1`: build and test only when the pull request changes
-  the binaries, and release nothing.
-- Publish passes `--changed-since` with the commit the push replaced. Besides the packages being
-  released, a change builds and tests every platform there, with the remote task cache writable, so
-  each platform's cache is filled for the pull requests after it.
-
-Every target cross-compiles on x64 Linux: Linux glibc targets with napi-rs's toolchain, macOS with
-cargo-zigbuild, and Windows with cargo-xwin, which the workflow installs. Only the x64 Linux build can
-load there, so its job runs `napi-packages test`, which tests every napi package.
-The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before Changesets. Adding a napi package needs no workflow changes.
+The Publish workflow runs `vp run ci`, then `vp run -r publish-platforms` before Changesets, which
+publishes `dist/`'s binaries for each napi package being released. Adding a napi package needs no
+workflow changes.

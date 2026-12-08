@@ -1,14 +1,7 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import {
-    affectsNativePackages,
-    nativeBuildPlan,
-    ReleaseError,
-    requireRust,
-    runnerFor,
-    rustupMissing,
-} from "./release.js";
+import { crossCompilerFor, ReleaseError, requireRust, rustupMissing } from "./release.js";
 import { defineNapiConfig, defineRustCrateConfig } from "./index.js";
 
 describe("presets", () => {
@@ -17,22 +10,41 @@ describe("presets", () => {
     });
 
     it("gives napi packages their release tasks, and lets packages override them", () => {
-        const tasks = defineNapiConfig({ run: { tasks: { test: "vp test" } } }).run?.tasks ?? {};
+        const tasks =
+            defineNapiConfig({ run: { tasks: { test: "vp test" } } }, { buildTargetsInTest: false }).run
+                ?.tasks ?? {};
         assert.deepStrictEqual(Object.keys(tasks), [
             "check",
             "build",
-            "build-target",
+            "build-targets",
             "publish-platforms",
             "test",
         ]);
-        assert.deepInclude(tasks["build-target"], { command: "napi-packages artifact" });
+        assert.deepInclude(tasks["build-targets"], { command: "napi-packages artifacts" });
+        assert.strictEqual(tasks.test, "vp test");
+    });
+
+    it("builds every release target before test in CI, keeping a package's own test", () => {
+        const tasks = (config = {}) =>
+            defineNapiConfig(config, { buildTargetsInTest: true }).run?.tasks ?? {};
+        assert.deepStrictEqual(tasks().test, { command: [], dependsOn: ["build-targets"] });
+        assert.deepStrictEqual(tasks({ run: { tasks: { test: "vp test" } } }).test, {
+            command: "vp test",
+            dependsOn: ["build-targets"],
+        });
+        assert.deepStrictEqual(
+            tasks({ run: { tasks: { test: { command: "vp test", dependsOn: ["build"] } } } }).test,
+            { command: "vp test", dependsOn: ["build", "build-targets"] }
+        );
     });
 
     it("runs Cargo only through napi-packages, which checks that Rust is installed", () => {
         // vp resolves every program in a command up front, so naming cargo here would fail first.
-        for (const tasks of [defineRustCrateConfig().run?.tasks, defineNapiConfig().run?.tasks]) {
+        const napiTasks = defineNapiConfig({}, { buildTargetsInTest: true }).run?.tasks;
+        for (const tasks of [defineRustCrateConfig().run?.tasks, napiTasks]) {
             for (const task of Object.values(tasks ?? {})) {
-                assert.notMatch((task as { command: string }).command, /(^|&& )cargo /);
+                const command = (task as { command: string | ReadonlyArray<string> }).command;
+                assert.notMatch(String(command), /(^|&& )cargo /);
             }
         }
     });
@@ -47,92 +59,16 @@ describe("requireRust", () => {
     );
 });
 
-describe("runnerFor", () => {
-    it.effect("cross-compiles each target from x64 Linux, and rejects targets without a way", () =>
+describe("crossCompilerFor", () => {
+    it.effect("picks a cross-compiler for each target, and rejects targets without one", () =>
         Effect.gen(function* () {
-            assert.deepStrictEqual(yield* runnerFor("x86_64-unknown-linux-gnu"), {
-                host: "ubuntu-latest",
-                native: true,
-                cross: "napi",
-            });
-            assert.deepStrictEqual(yield* runnerFor("aarch64-unknown-linux-gnu"), {
-                host: "ubuntu-latest",
-                native: false,
-                cross: "napi",
-            });
-            assert.deepStrictEqual(yield* runnerFor("aarch64-apple-darwin"), {
-                host: "ubuntu-latest",
-                native: false,
-                cross: "zig",
-            });
-            assert.deepStrictEqual(yield* runnerFor("x86_64-pc-windows-msvc"), {
-                host: "ubuntu-latest",
-                native: false,
-                cross: "xwin",
-            });
-            assert.isTrue(Exit.isFailure(yield* Effect.exit(runnerFor("riscv64gc-unknown-linux-gnu"))));
+            assert.strictEqual(yield* crossCompilerFor("x86_64-unknown-linux-gnu"), "napi");
+            assert.strictEqual(yield* crossCompilerFor("aarch64-unknown-linux-gnu"), "napi");
+            assert.strictEqual(yield* crossCompilerFor("aarch64-apple-darwin"), "zig");
+            assert.strictEqual(yield* crossCompilerFor("x86_64-pc-windows-msvc"), "xwin");
+            assert.isTrue(
+                Exit.isFailure(yield* Effect.exit(crossCompilerFor("riscv64gc-unknown-linux-gnu")))
+            );
         })
     );
-});
-
-describe("affectsNativePackages", () => {
-    const directories = ["packages/gitoxide/", "packages/rust-build-config/"];
-
-    it("counts Rust, Cargo, the native workflow, and napi package changes", () => {
-        for (const file of [
-            "packages/other-crate/src/lib.rs",
-            "packages/other-crate/Cargo.toml",
-            "Cargo.toml",
-            "Cargo.lock",
-            "rust-toolchain.toml",
-            ".github/workflows/native.yml",
-            "packages/gitoxide/package.json",
-            "packages/rust-build-config/src/cli.ts",
-        ]) {
-            assert.isTrue(affectsNativePackages([file], directories), file);
-        }
-    });
-
-    it("ignores packages that only use a binary, other workflows, and names that share a prefix", () => {
-        assert.isFalse(
-            affectsNativePackages(
-                [
-                    "packages/effect-git/src/LocalGit.ts",
-                    ".github/workflows/ci.yml",
-                    "packages/gitoxide-extras/src/index.ts",
-                    "README.md",
-                ],
-                directories
-            )
-        );
-    });
-});
-
-describe("nativeBuildPlan", () => {
-    const packages = ["gitoxide", "other"];
-
-    it("builds and tests everything when the binaries changed, as on a pull request or main", () => {
-        assert.deepStrictEqual(nativeBuildPlan({ packages, releasing: [], changed: true }), {
-            building: packages,
-            test: true,
-            release: false,
-        });
-    });
-
-    it("builds only what's being released when nothing changed, without testing", () => {
-        assert.deepStrictEqual(nativeBuildPlan({ packages, releasing: ["other"], changed: false }), {
-            building: ["other"],
-            test: false,
-            release: true,
-        });
-        assert.deepStrictEqual(nativeBuildPlan({ packages, releasing: [], changed: false }), {
-            building: [],
-            test: false,
-            release: false,
-        });
-    });
-
-    it("still releases when a change also rebuilds everything", () => {
-        assert.isTrue(nativeBuildPlan({ packages, releasing: ["gitoxide"], changed: true }).release);
-    });
 });
