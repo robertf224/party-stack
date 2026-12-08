@@ -19,6 +19,7 @@
         "react-native.config.js"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         ".": {
             "types": "./lib/index.d.cts",

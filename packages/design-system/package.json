@@ -11,6 +11,9 @@
         "tokens.css"
     ],
     "type": "module",
+    "sideEffects": [
+        "*.css"
+    ],
     "exports": {
         "./brand": {
             "types": "./lib/brand.d.ts",

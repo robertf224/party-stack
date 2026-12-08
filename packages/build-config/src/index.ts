@@ -26,7 +26,8 @@ export function defineLibraryConfig(config: LibraryConfig = {}): ViteUserConfig 
         run: {
             tasks: {
                 check: {
-                    command: "vp check",
+                    // party-stack-package-check checks package.json, such as that it declares sideEffects.
+                    command: "vp check && party-stack-package-check",
                     // Track root files without making generated directory entries inputs.
                     // Still needed in Vite+ 1.2: https://github.com/voidzero-dev/vite-task/issues/504
                     cache: { input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}"] },

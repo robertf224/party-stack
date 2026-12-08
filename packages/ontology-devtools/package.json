@@ -10,6 +10,7 @@
         "lib"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         "./vite": {
             "types": "./lib/vite/index.d.ts",
