@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import { keepRelativeImports } from "./keepRelativeImports.js";
 import type { ViteUserConfig } from "vite-plus";
 
 type RunConfig = NonNullable<ViteUserConfig["run"]>;
@@ -52,53 +53,13 @@ export function defineLibraryConfig(config: LibraryConfig = {}): ViteUserConfig 
             target: "es2022",
             unbundle: true,
             fixedExtension: false,
+            // Emit imports between modules as written, as tsc does, so namespace exports tree-shake.
+            plugins: [keepRelativeImports()],
             deps: { neverBundle: true },
         },
         test: { include: testInclude, passWithNoTests: true },
     });
-    return keepRelativeImports(composeConfig(base, config));
-}
-
-/**
- * A library's own imports between its modules, such as `./Urls.js`. Other relative imports, such
- * as `./styles.css?inline`, are still built.
- */
-const relativeImport = /^\.\.?\/[^?]*\.js$/;
-
-/**
- * Leave a library's imports between its own modules as written, as `tsc` emits them. Unbundled,
- * every module is already its own file, but Rolldown still rewrites `export * as X` into an
- * object assembled at runtime, which keeps every export of X once any is used. As written, X
- * stays a real module namespace that bundlers tree-shake by member, as Effect's are. A library
- * that bundles itself (`unbundle: false`) or builds CommonJS, whose files are renamed `.cjs`,
- * keeps Rolldown's resolution.
- */
-function keepRelativeImports(config: ViteUserConfig): ViteUserConfig {
-    const pack = config.pack;
-    if (
-        !pack ||
-        Array.isArray(pack) ||
-        pack.unbundle === false ||
-        typeof pack.inputOptions === "function" ||
-        [pack.format ?? "esm"]
-            .flat()
-            .some((format) => format !== "esm" && format !== "es" && format !== "module")
-    )
-        return config;
-    const external = pack.inputOptions?.external;
-    return {
-        ...config,
-        pack: {
-            ...pack,
-            inputOptions: {
-                ...pack.inputOptions,
-                external:
-                    typeof external === "function"
-                        ? (id, ...rest) => relativeImport.test(id) || external(id, ...rest)
-                        : [relativeImport, ...(external === undefined ? [] : [external].flat())],
-            },
-        },
-    };
+    return composeConfig(base, config);
 }
 
 export type AppConfig = LibraryConfig;

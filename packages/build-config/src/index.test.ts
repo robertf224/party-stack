@@ -85,25 +85,10 @@ describe("library config composition", () => {
     });
 
     it("keeps imports between a library's own modules as written, so namespaces stay tree-shakable", () => {
-        const external = (defineLibraryConfig().pack as { inputOptions?: { external?: unknown } })
-            .inputOptions?.external as RegExp[];
-        expect(external).toHaveLength(1);
-        expect(external[0]!.test("./Urls.js")).toBe(true);
-        expect(external[0]!.test("../shared/index.js")).toBe(true);
-        expect(external[0]!.test("./styles.css?inline")).toBe(false);
-        expect(external[0]!.test("effect")).toBe(false);
-        expect(external[0]!.test("node:fs")).toBe(false);
-    });
-
-    it("keeps a package's own externals beside relative imports, and leaves bundled builds alone", () => {
-        const withExternal = defineLibraryConfig({ pack: { inputOptions: { external: ["fsevents"] } } });
-        expect(
-            (withExternal.pack as { inputOptions: { external: unknown[] } }).inputOptions.external
-        ).toEqual([/^\.\.?\/[^?]*\.js$/, "fsevents"]);
-        const bundled = defineLibraryConfig({ pack: { unbundle: false } });
-        expect((bundled.pack as { inputOptions?: unknown }).inputOptions).toBeUndefined();
-        const commonJs = defineLibraryConfig({ pack: { format: "cjs" } });
-        expect((commonJs.pack as { inputOptions?: unknown }).inputOptions).toBeUndefined();
+        const pack = defineLibraryConfig().pack as { plugins?: Array<{ name: string }> };
+        expect(pack.plugins?.map((plugin) => plugin.name)).toEqual(["party-stack:keep-relative-imports"]);
+        const optedOut = defineLibraryConfig({ pack: { plugins: [] } }).pack as { plugins?: unknown[] };
+        expect(optedOut.plugins).toEqual([]);
     });
 
     it("requires a command for a new task", () => {
