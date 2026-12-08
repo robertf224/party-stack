@@ -1,5 +1,11 @@
 # @party-stack/issue-tracker
 
+## 0.2.49
+
+### Patch Changes
+
+- @party-stack/ontology-devtools@0.9.4
+
 ## 0.2.48
 
 ### Patch Changes

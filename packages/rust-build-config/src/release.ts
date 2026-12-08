@@ -56,6 +56,27 @@ export const run = Effect.fnUntraced(function* (
     }
 });
 
+export const rustupMissing =
+    "Rust isn't installed: cargo isn't on PATH. Install rustup (https://rustup.rs), which installs the " +
+    "toolchain rust-toolchain.toml pins on first use. With Homebrew's rustup, also put " +
+    '"$(brew --prefix rustup)/bin" on PATH.';
+
+/**
+ * Fail with install instructions unless `cargo` runs. Through rustup, running it here also installs
+ * the toolchain rust-toolchain.toml pins.
+ */
+export const requireRust = Effect.fnUntraced(function* (cargo = "cargo") {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const exitCode = yield* spawner
+        .exitCode(
+            ChildProcess.make(cargo, ["--version"], { stdin: "ignore", stdout: "ignore", stderr: "inherit" })
+        )
+        .pipe(Effect.mapError(() => new ReleaseError({ message: rustupMissing })));
+    if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
+        return yield* new ReleaseError({ message: `cargo --version exited with code ${exitCode}` });
+    }
+});
+
 /** Run the napi-rs CLI this package depends on. */
 export const napi = (args: ReadonlyArray<string>) => {
     const require = createRequire(import.meta.url);

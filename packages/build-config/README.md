@@ -115,9 +115,9 @@ Reusable Effect functions use `Effect.fnUntraced` unless a named tracing boundar
 is useful. Infrastructure errors use `Schema.TaggedError`; application records
 are not required to use Schema.
 
-`withEffect` maps `vitest` to `vite-plus/test` and inlines `@effect/vitest`,
-so Effect's test helpers use Vite+'s runner instead of registering with a second
-Vitest instance. Install `@effect/vitest` in packages that use it. `it.effect`
+`withEffect` inlines `@effect/vitest`, so Vitest resolves its `vitest` import to
+the running instance and Effect's test helpers register with Vite+'s runner
+instead of a second Vitest. Install `@effect/vitest` in packages that use it. `it.effect`
 provides Effect test services; use `it.live` for integration tests that need real
 time or native I/O. The base presets do not add these defaults.
-Caller test aliases and inlined dependencies are merged with the Effect defaults.
+Caller inlined dependencies are merged with the Effect defaults.

@@ -15,10 +15,25 @@ See the [V0 implementation summary](specs/2026-10-19-effect-tables-replica/v0-su
 
 ### Getting started
 
-Install the [Vite+ CLI](https://viteplus.dev/guide/global-cli):
+Install the [Vite+ CLI](https://viteplus.dev/guide/global-cli). It runs the Node.js and pnpm
+versions this repository pins, so you don't install either yourself:
 
 ```bash
 curl -fsSL https://vite.plus | bash
+```
+
+Install [rustup](https://rustup.rs) for the Rust crates. It installs the toolchain
+`rust-toolchain.toml` pins the first time Cargo runs here:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+With Homebrew, `brew install rustup` works too, but Homebrew doesn't put its `cargo` on your
+`PATH`. Add it in your shell profile, such as `~/.zshrc`:
+
+```bash
+export PATH="$(brew --prefix rustup)/bin:$PATH"
 ```
 
 Then install dependencies and check that everything works:

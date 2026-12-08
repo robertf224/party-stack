@@ -4,23 +4,18 @@ import { withEffect } from "./effect.js";
 
 it("Effect test helpers share Vite+'s runner without changing base libraries", () => {
     const config = defineLibraryConfig(withEffect());
-    expect(config.test?.alias).toEqual([{ find: /^vitest$/, replacement: "vite-plus/test" }]);
-    // Worker pools need the real vitest/worker entry, not vite-plus/test/worker.
-    expect(/^vitest$/.test("vitest/worker")).toBe(false);
+    // Vitest resolves @effect/vitest's bare `vitest` import to the running instance. An alias to
+    // `vite-plus/test` would resolve from the importing package instead, and reach a second Vitest
+    // wherever that package's vite-plus is a different copy from the one running the tests.
+    expect(config.test?.alias).toBeUndefined();
     expect(config.test?.server?.deps?.inline).toContain("@effect/vitest");
-    expect(defineLibraryConfig().test?.alias).toBeUndefined();
 });
 
 it("Effect test defaults preserve caller aliases and inlined dependencies", () => {
     const config = defineLibraryConfig(
         withEffect({ test: { alias: { app: "/src" }, server: { deps: { inline: ["test-helper"] } } } })
     );
-    expect(config.test?.alias).toEqual(
-        expect.arrayContaining([
-            { find: /^vitest$/, replacement: "vite-plus/test" },
-            { find: "app", replacement: "/src" },
-        ])
-    );
+    expect(config.test?.alias).toEqual({ app: "/src" });
     expect(config.test?.server?.deps?.inline).toEqual(
         expect.arrayContaining(["@effect/vitest", "test-helper"])
     );
@@ -28,7 +23,7 @@ it("Effect test defaults preserve caller aliases and inlined dependencies", () =
 
 it("Effect mixes into the app preset, keeping its tasks", () => {
     const config = defineAppConfig(withEffect({ run: { tasks: { build: { command: [] } } } }));
-    expect(config.test?.alias).toEqual([{ find: /^vitest$/, replacement: "vite-plus/test" }]);
+    expect(config.test?.server?.deps?.inline).toContain("@effect/vitest");
     expect(config.test?.passWithNoTests).toBe(true);
     expect(config.lint?.extends?.length).toBe(1);
     const tasks = config.run?.tasks ?? {};
