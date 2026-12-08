@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/pr-preview-comment",
-    "version": "0.0.0",
+    "version": "0.1.0",
     "description": "Keep one pull request comment that shows each preview's status, link and QR code.",
     "license": "MIT",
     "repository": {

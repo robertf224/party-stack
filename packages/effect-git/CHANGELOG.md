@@ -1,5 +1,11 @@
 # @party-stack/effect-git
 
+## 0.4.0
+
+### Minor Changes
+
+- 03bce83: `PullRequest` has `headCommit`, the latest commit on the pull request's branch. In CI a pull request's build commit is usually a merge commit that only exists for the run, so this is the one to show people.
+
 ## 0.3.1
 
 ### Patch Changes
