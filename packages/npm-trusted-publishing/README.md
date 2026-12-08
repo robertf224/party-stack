@@ -21,7 +21,7 @@ Run it on your machine after adding a public package, or a napi-rs target. It ne
 
 It leaves alone a package that already trusts a different publisher, including its publishing access, and lists it at the end, so you can revoke that one with `npm trust revoke`. Running it again changes nothing. `--dry-run` lists what it would change.
 
-npm asks for 2FA once. Approve with "skip 2FA for the next 5 minutes" so the rest runs without asking again. Prompts need a terminal, so run it yourself rather than from CI or an agent.
+It skips a package whose latest version came through trusted publishing from this repository's workflow, which its public provenance on the registry shows without a login. Reading trust with `npm trust list` needs 2FA, so a run only asks about new packages and ones not yet released this way. When it does ask, approve with "skip 2FA for the next 5 minutes" so the rest runs without asking again; disallowing tokens on a newly trusted package asks once more. Prompts need a terminal, so run it yourself rather than from CI or an agent.
 
 ## check
 

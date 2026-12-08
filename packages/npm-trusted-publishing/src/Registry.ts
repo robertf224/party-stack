@@ -13,6 +13,46 @@ export type Exchange =
     | { readonly trusted: false; readonly status: number; readonly message: string };
 
 const Packument = Schema.Struct({ versions: Schema.Record(Schema.String, Schema.Unknown) });
+
+/** The latest version's manifest. `_npmUser.trustedPublisher` is set when trusted publishing released it. */
+const LatestManifest = Schema.Struct({
+    version: Schema.String,
+    _npmUser: Schema.optional(
+        Schema.Struct({ trustedPublisher: Schema.optional(Schema.Struct({ id: Schema.String })) })
+    ),
+});
+
+const Attestations = Schema.Struct({
+    attestations: Schema.Array(
+        Schema.Struct({
+            predicateType: Schema.String,
+            bundle: Schema.Struct({ dsseEnvelope: Schema.Struct({ payload: Schema.String }) }),
+        })
+    ),
+});
+
+/** The parts of a SLSA provenance statement that name the workflow that built a release. */
+const Provenance = Schema.fromJsonString(
+    Schema.Struct({
+        predicate: Schema.Struct({
+            buildDefinition: Schema.Struct({
+                externalParameters: Schema.Struct({
+                    workflow: Schema.Struct({ repository: Schema.String, path: Schema.String }),
+                }),
+            }),
+        }),
+    })
+);
+
+const SLSA_PROVENANCE = "https://slsa.dev/provenance/v1";
+
+/** The GitHub repository and workflow file that released a version through trusted publishing. */
+export interface TrustedRelease {
+    /** As owner/name. */
+    readonly repository: string;
+    /** The workflow's file name, such as publish.yml. */
+    readonly workflow: string;
+}
 const ErrorBody = Schema.Struct({
     message: Schema.optional(Schema.String),
     error: Schema.optional(Schema.String),
@@ -29,6 +69,11 @@ export class NpmRegistry extends Context.Service<
          * succeeds only when the package has a trusted publisher that matches the job.
          */
         readonly exchange: (name: string, idToken: string) => Effect.Effect<Exchange, NpmError>;
+        /**
+         * Where the latest version came from, when trusted publishing released it from GitHub Actions,
+         * read from its public provenance. It needs no login, unlike `npm trust list`.
+         */
+        readonly trustedRelease: (name: string) => Effect.Effect<Option.Option<TrustedRelease>, NpmError>;
     }
 >()("@party-stack/npm-trusted-publishing/NpmRegistry") {
     static readonly layer = Layer.effect(
@@ -78,7 +123,62 @@ export class NpmRegistry extends Context.Service<
                 } as const;
             });
 
-            return NpmRegistry.of({ versions, exchange });
+            const getJson = <S extends Schema.Top>(url: string, schema: S, what: string) =>
+                Effect.gen(function* () {
+                    const response = yield* client.get(url).pipe(Effect.mapError(unreachable));
+                    if (response.status === 404) return Option.none<S["Type"]>();
+                    if (response.status !== 200) {
+                        return yield* new NpmError({
+                            message: `The npm registry answered ${response.status} for ${what}`,
+                        });
+                    }
+                    return Option.some(
+                        yield* response.json.pipe(
+                            Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+                            Effect.mapError(
+                                () =>
+                                    new NpmError({
+                                        message: `The npm registry's answer for ${what} didn't parse`,
+                                    })
+                            )
+                        )
+                    );
+                });
+
+            const trustedRelease = Effect.fnUntraced(function* (name: string) {
+                const latest = yield* getJson(
+                    `${REGISTRY}/${escape(name)}/latest`,
+                    LatestManifest,
+                    `${name}@latest`
+                );
+                if (Option.isNone(latest) || latest.value._npmUser?.trustedPublisher?.id !== "github") {
+                    return Option.none<TrustedRelease>();
+                }
+                const version = `${name}@${latest.value.version}`;
+                const attestations = yield* getJson(
+                    `${REGISTRY}/-/npm/v1/attestations/${escape(name)}@${latest.value.version}`,
+                    Attestations,
+                    `${version}'s attestations`
+                );
+                const provenance = Option.flatMap(attestations, ({ attestations }) =>
+                    Option.fromNullishOr(
+                        attestations.find((entry) => entry.predicateType === SLSA_PROVENANCE)
+                    )
+                );
+                if (Option.isNone(provenance)) return Option.none<TrustedRelease>();
+                const statement = yield* Schema.decodeUnknownEffect(Provenance)(
+                    Buffer.from(provenance.value.bundle.dsseEnvelope.payload, "base64").toString("utf8")
+                ).pipe(
+                    Effect.mapError(() => new NpmError({ message: `${version}'s provenance didn't parse` }))
+                );
+                const { repository, path } = statement.predicate.buildDefinition.externalParameters.workflow;
+                return Option.some({
+                    repository: repository.replace(/^https:\/\/github\.com\//, ""),
+                    workflow: path.split("/").pop() ?? path,
+                });
+            });
+
+            return NpmRegistry.of({ versions, exchange, trustedRelease });
         })
     );
 }
