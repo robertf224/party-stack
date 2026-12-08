@@ -1,0 +1,136 @@
+import { NodeServices } from "@effect/platform-node";
+import { assert, describe, it } from "@effect/vitest";
+import { GitBuildContext } from "@party-stack/effect-git";
+import { ConfigProvider, Effect, Layer, Option } from "effect";
+import * as Comment from "./Comment.js";
+import { PreviewComment } from "./PreviewComment.js";
+import { PullRequestComments } from "./PullRequestComments.js";
+
+const pr = { owner: "acme", name: "app", number: 7 };
+
+const build = (pullRequest: boolean) =>
+    Layer.succeed(GitBuildContext, {
+        commit: "abc1234def",
+        branch: Option.some("feature"),
+        pullRequest: pullRequest
+            ? Option.some({ number: pr.number, baseBranch: "main", headBranch: "feature" })
+            : Option.none(),
+        baseCommit: Option.none(),
+        repository: Option.some({ owner: pr.owner, name: pr.name }),
+    });
+
+/** PreviewComment over in-memory comments, keeping the comments service for inspection. */
+const services = (options: { readonly pullRequest?: boolean } = {}) =>
+    Layer.provideMerge(
+        PreviewComment.layer,
+        Layer.mergeAll(
+            PullRequestComments.layerMemory,
+            build(options.pullRequest ?? true),
+            NodeServices.layer
+        )
+    ).pipe(
+        Layer.provide(
+            ConfigProvider.layer(
+                ConfigProvider.fromUnknown({
+                    GITHUB_SERVER_URL: "https://github.example",
+                    GITHUB_REPOSITORY: "acme/app",
+                    GITHUB_RUN_ID: "42",
+                })
+            )
+        )
+    );
+
+const state = Effect.gen(function* () {
+    const comment = yield* (yield* PullRequestComments).find(pr, Comment.marker);
+    return Option.flatMap(comment, ({ body }) => Comment.parse(body)).pipe(Option.getOrThrow);
+});
+
+const summary = (previews: ReadonlyArray<Comment.Preview>) =>
+    previews.map(({ id, status, url, error }) => ({ id, status, url, error }));
+
+describe("PreviewComment", () => {
+    it.effect("writes one comment and updates it as deploys report", () =>
+        Effect.gen(function* () {
+            const comment = yield* PreviewComment;
+            yield* comment.start([
+                { id: "studio", label: "Studio" },
+                { id: "gateway", label: "Gateway" },
+            ]);
+            yield* comment.report("studio", { status: "ready", url: "https://studio.example" });
+            const { previews } = yield* state;
+            assert.deepStrictEqual(summary(previews), [
+                { id: "studio", status: "ready", url: "https://studio.example", error: undefined },
+                { id: "gateway", status: "pending", url: undefined, error: undefined },
+            ]);
+            assert.strictEqual(previews[0]?.logUrl, "https://github.example/acme/app/actions/runs/42");
+        }).pipe(Effect.provide(services()))
+    );
+
+    // The lock retries on a real schedule, so this runs on the real clock.
+    it.live("loses no report when deploys report at once", () =>
+        Effect.gen(function* () {
+            const comment = yield* PreviewComment;
+            const ids = Array.from({ length: 12 }, (_, i) => `app${i}`);
+            yield* comment.start(ids.map((id) => ({ id, label: id })));
+            yield* Effect.forEach(
+                ids,
+                (id) => comment.report(id, { status: "ready", url: `https://${id}.example` }),
+                { concurrency: "unbounded" }
+            );
+            const { previews } = yield* state;
+            assert.lengthOf(
+                previews.filter(({ status }) => status === "ready"),
+                ids.length
+            );
+        }).pipe(Effect.provide(services()))
+    );
+
+    it.effect("tracks a deploy from building to ready, and to failed when it fails", () =>
+        Effect.gen(function* () {
+            const comment = yield* PreviewComment;
+            yield* comment.start([
+                { id: "studio", label: "Studio" },
+                { id: "gateway", label: "Gateway" },
+            ]);
+            yield* comment.track("studio", Effect.succeed({ url: "https://studio.example" }));
+            const failed = yield* comment
+                .track("gateway", Effect.fail({ message: "upload refused" }))
+                .pipe(Effect.flip);
+            assert.deepStrictEqual(failed, { message: "upload refused" });
+            const { previews } = yield* state;
+            assert.deepStrictEqual(summary(previews), [
+                { id: "studio", status: "ready", url: "https://studio.example", error: undefined },
+                { id: "gateway", status: "failed", url: undefined, error: "upload refused" },
+            ]);
+        }).pipe(Effect.provide(services()))
+    );
+
+    it.effect("fails deploys that never finished when the run ends", () =>
+        Effect.gen(function* () {
+            const comment = yield* PreviewComment;
+            yield* comment.start([{ id: "studio", label: "Studio" }]);
+            yield* comment.report("studio", { status: "building" });
+            yield* comment.finish;
+            const { previews } = yield* state;
+            assert.strictEqual(previews[0]?.status, "failed");
+            assert.strictEqual(previews[0]?.error, "The deploy didn't finish.");
+        }).pipe(Effect.provide(services()))
+    );
+
+    it.effect("leaves comments alone outside a pull request, but still runs the deploy", () =>
+        Effect.gen(function* () {
+            const comment = yield* PreviewComment;
+            yield* comment.start([{ id: "studio", label: "Studio" }]);
+            let ran = false;
+            yield* comment.track(
+                "studio",
+                Effect.sync(() => {
+                    ran = true;
+                    return { url: "https://studio.example" };
+                })
+            );
+            assert.isTrue(ran);
+            assert.isTrue(Option.isNone(yield* (yield* PullRequestComments).find(pr, Comment.marker)));
+        }).pipe(Effect.provide(services({ pullRequest: false })))
+    );
+});
