@@ -7,6 +7,10 @@ jobs:
     ci:
         name: CI
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            # The preview comment.
+            pull-requests: write
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -16,6 +20,14 @@ jobs:
               uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
               with:
                   cache: true
+            # Lists the apps this pull request affects in its preview comment, before anything builds.
+            # Forks get no secrets, so their pull requests skip previews.
+            - name: Start the preview comment
+              if: github.event.pull_request.head.repo.full_name == github.repository
+              run: vp run start-preview-comment
+              env:
+                  VP_REMOTE_CACHE: read
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
             - name: Install test browser
               working-directory: packages/ontology-react
               run: vp exec playwright install --with-deps chromium
@@ -25,3 +37,20 @@ jobs:
               run: vp run ci
               env:
                   VP_REMOTE_CACHE: read
+            # Deploys a Preview of each affected app, reusing the builds and tests above. It runs even when
+            # other checks fail, since an app's preview only waits for that app's own tests.
+            - name: Deploy previews of affected apps
+              if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+              run: vp run affected deploy-preview
+              env:
+                  VP_REMOTE_CACHE: read
+                  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+                  CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            # Marks a preview whose deploy never finished as failed.
+            - name: Finish the preview comment
+              if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository }}
+              run: vp run finish-preview-comment
+              env:
+                  VP_REMOTE_CACHE: read
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

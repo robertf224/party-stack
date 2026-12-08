@@ -23,6 +23,12 @@ that owns `partystack.dev`.
 certificate. The live client demo runs in the visitor's browser and
 SharedWorker; it needs no server database.
 
+Each pull request from this repository also gets a Workers Preview named
+`pr-<number>`: CI runs this package's `deploy-preview` task when the pull
+request changes the site, and its link and QR code show up in the pull
+request's preview comment (`@party-stack/pr-preview-comment`). The Preview
+keeps its URL across the pull request's commits.
+
 To deploy by hand, sign in to that account with the Cloudflare CLI, then run the
 task:
 

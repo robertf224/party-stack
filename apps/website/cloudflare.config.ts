@@ -9,5 +9,7 @@ export default defineConfig({
         entrypoint: "@tanstack/react-start/server-entry",
         observability: { enabled: true },
         domains: ["partystack.dev"],
+        // Gives each pull request's Workers Preview a workers.dev URL; production stays on the domain.
+        previewUrls: true,
     },
 });

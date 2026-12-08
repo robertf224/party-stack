@@ -53,7 +53,7 @@ const command = Command.make(
         list: Flag.Boolean("list").pipe(
             Flag.withDefault(false),
             Flag.withDescription(
-                "Print the affected packages, with their dependents, one per line, instead of running a task."
+                "Print the affected packages, with their dependents, one per line, instead of running a task. With a task, only the packages that define it."
             )
         ),
         task: Argument.String("task").pipe(
@@ -74,7 +74,11 @@ const command = Command.make(
             selection.changed.map(({ directory }) => directory)
         );
         if (list) {
-            for (const name of TaskGraph.names(graph, reached)) yield* Console.log(name);
+            const listed = Option.match(task, {
+                onNone: () => TaskGraph.names(graph, reached),
+                onSome: (task) => TaskGraph.withTask(graph, reached, task),
+            });
+            for (const name of listed) yield* Console.log(name);
             return;
         }
         if (Option.isNone(task)) return yield* new AffectedError({ message: "Name a task to run." });

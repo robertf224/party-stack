@@ -60,13 +60,10 @@ export const withDependents = (graph: TaskGraph, directories: Iterable<string>):
 
 /** The packages among `directories` that define `task`, by name, sorted. */
 export const withTask = (graph: TaskGraph, directories: Iterable<string>, task: string): Array<string> =>
-    [...directories]
-        .filter((directory) => `${directory}#${task}` in graph.tasks)
-        .flatMap((directory) => {
-            const pkg = graph.packages[directory];
-            return pkg === undefined ? [] : [pkg.name];
-        })
-        .sort();
+    names(
+        graph,
+        [...directories].filter((directory) => `${directory}#${task}` in graph.tasks)
+    );
 
 /** Package names for directories, sorted. */
 export const names = (graph: TaskGraph, directories: Iterable<string>): Array<string> =>

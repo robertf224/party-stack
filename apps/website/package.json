@@ -1,5 +1,6 @@
 {
     "name": "@party-stack/website",
+    "displayName": "Docs site",
     "version": "0.0.27",
     "private": true,
     "type": "module",
@@ -28,6 +29,10 @@
     },
     "devDependencies": {
         "@cloudflare/vite-plugin": "^2.0.0-rc.8",
+        "@effect/platform-node": "^4.1.7",
+        "@party-stack/build-config": "workspace:*",
+        "@party-stack/effect-git": "workspace:^",
+        "@party-stack/pr-preview-comment": "workspace:*",
         "@party-stack/tanstack-start-build-config": "workspace:*",
         "@types/mdx": "^2.0.13",
         "@types/node": "^24.10.1",
