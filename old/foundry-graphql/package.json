@@ -10,6 +10,7 @@
         "bin"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         "./relay-local": {
             "types": "./lib/relay-local/index.d.ts",

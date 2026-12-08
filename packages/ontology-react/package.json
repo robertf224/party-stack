@@ -10,6 +10,7 @@
         "lib"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         "./authentication": {
             "types": "./lib/authentication.d.ts",

@@ -13,6 +13,7 @@
         "lib/index.d.ts"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         ".": {
             "types": "./lib/index.d.ts",

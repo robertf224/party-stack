@@ -51,6 +51,10 @@ Only a framework preset that brings its own plugins and dependencies, such as
 The preset provides:
 
 - `check`, `build`, and `test` tasks, ordered after their prerequisites.
+- A package.json check in `check`, through `party-stack-package-check`. A package that can be
+  imported must declare `sideEffects`: `false` if importing its modules only defines exports, or a
+  list of the files whose import runs code, such as `["*.css"]` or a polyfill. Without it, bundlers
+  keep every module an app imports, used or not.
 - Unbundled ESM, declarations, and source maps in `lib` through `vp pack`.
 - Vitest discovery under `src`, with package-specific test options.
 - TypeScript path resolution through `resolve.tsconfigPaths` for libraries and apps.

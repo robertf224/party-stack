@@ -15,6 +15,7 @@
         "lib"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         ".": {
             "types": "./lib/index.d.ts",

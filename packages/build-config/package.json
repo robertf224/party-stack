@@ -6,11 +6,15 @@
         "url": "git+https://github.com/robertf224/party-stack.git",
         "directory": "packages/build-config"
     },
+    "bin": {
+        "party-stack-package-check": "./lib/checkPackage.js"
+    },
     "files": [
         "lib",
         "tsconfig"
     ],
     "type": "module",
+    "sideEffects": false,
     "exports": {
         ".": {
             "types": "./lib/index.d.ts",
