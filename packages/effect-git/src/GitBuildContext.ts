@@ -6,6 +6,11 @@ export interface PullRequest {
     readonly baseBranch: string;
     /** The branch it merges from. */
     readonly headBranch: string;
+    /**
+     * The latest commit on that branch. In CI the build's own commit is often a merge commit that only
+     * exists for the run, so show this one to people.
+     */
+    readonly headCommit: string;
 }
 
 export interface HostedRepository {

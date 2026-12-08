@@ -109,7 +109,7 @@ describe("GitHubActions", () => {
                         pull_request: {
                             number: 12,
                             base: { ref: "main", sha: "base789" },
-                            head: { ref: "topic" },
+                            head: { ref: "topic", sha: "head456" },
                         },
                         before: "ignored",
                     }
@@ -118,7 +118,7 @@ describe("GitHubActions", () => {
             assert.deepStrictEqual(context.branch, Option.some("topic"));
             assert.deepStrictEqual(
                 context.pullRequest,
-                Option.some({ number: 12, baseBranch: "main", headBranch: "topic" })
+                Option.some({ number: 12, baseBranch: "main", headBranch: "topic", headCommit: "head456" })
             );
             // A pull request is measured against its base, even when the payload has a `before`.
             assert.deepStrictEqual(context.baseCommit, Option.some("base789"));

@@ -40,7 +40,11 @@ export const deploy = Effect.fnUntraced(function* (name: string) {
         )
     );
     const url = preview_urls[0];
-    if (!url) return yield* new PreviewError({ message: "cf previews deploy returned no preview URL." });
+    if (!url) {
+        return yield* new PreviewError({
+            message: "cf previews deploy returned no preview URL. Does cloudflare.config.ts set previewUrls?",
+        });
+    }
     return url;
 });
 

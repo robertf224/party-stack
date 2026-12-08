@@ -77,6 +77,11 @@ export class PreviewComment extends Context.Service<
                 });
             }
             const pr = pullRequest.value;
+            // The pull request's head commit, which people can find, rather than CI's merge commit.
+            const commit = Option.match(build.pullRequest, {
+                onNone: () => build.commit,
+                onSome: ({ headCommit }) => headCommit,
+            });
             // Deploys on one runner share its temporary directory.
             const temp = yield* Config.String("RUNNER_TEMP").pipe(Config.withDefault(tmpdir()), Effect.orDie);
             const lockPath = path.join(temp, `pr-preview-comment-${pr.owner}-${pr.name}-${pr.number}.lock`);
@@ -119,14 +124,14 @@ export class PreviewComment extends Context.Service<
 
             const report = (id: string, update: Comment.Report) =>
                 change((state) =>
-                    Comment.report(state, id, build.commit, {
+                    Comment.report(state, id, commit, {
                         logUrl: Option.getOrUndefined(logUrl),
                         ...update,
                     })
                 );
 
             return PreviewComment.of({
-                start: (targets) => change((state) => Comment.start(state, build.commit, targets)),
+                start: (targets) => change((state) => Comment.start(state, commit, targets)),
                 report,
                 finish: change((state) => Comment.finish(state, Option.getOrUndefined(logUrl))),
                 track: (id, deploy) =>

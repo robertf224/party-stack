@@ -13,7 +13,12 @@ const build = (pullRequest: boolean) =>
         commit: "abc1234def",
         branch: Option.some("feature"),
         pullRequest: pullRequest
-            ? Option.some({ number: pr.number, baseBranch: "main", headBranch: "feature" })
+            ? Option.some({
+                  number: pr.number,
+                  baseBranch: "main",
+                  headBranch: "feature",
+                  headCommit: "head5678",
+              })
             : Option.none(),
         baseCommit: Option.none(),
         repository: Option.some({ owner: pr.owner, name: pr.name }),
@@ -63,6 +68,8 @@ describe("PreviewComment", () => {
                 { id: "gateway", status: "pending", url: undefined, error: undefined },
             ]);
             assert.strictEqual(previews[0]?.logUrl, "https://github.example/acme/app/actions/runs/42");
+            // The pull request's head commit, not the merge commit CI builds.
+            assert.strictEqual(previews[0]?.commit, "head5678");
         }).pipe(Effect.provide(services()))
     );
 

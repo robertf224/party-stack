@@ -12,7 +12,7 @@ const Event = Schema.Struct({
         Schema.Struct({
             number: Schema.Int,
             base: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
-            head: Schema.Struct({ ref: Schema.String }),
+            head: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
         })
     ),
     // Push events: the commit the branch pointed to before the push, all zeros for a new branch.
@@ -68,6 +68,7 @@ export const layer: Layer.Layer<GitBuildContext, GitBuildContextError, FileSyste
             number: pr.number,
             baseBranch: pr.base.ref,
             headBranch: pr.head.ref,
+            headCommit: pr.head.sha,
         }));
         const baseCommit = Option.orElse(
             Option.map(pullRequestEvent, (pr) => pr.base.sha),
