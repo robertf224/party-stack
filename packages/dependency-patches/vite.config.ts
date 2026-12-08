@@ -9,6 +9,8 @@ export default defineLibraryConfig(
             entry: ["src/cli.ts"],
             unbundle: false,
             dts: false,
+            // A bundled CLI resolves its own imports; keepRelativeImports is for unbundled libraries.
+            plugins: [],
             deps: { alwaysBundle: [/.*/], neverBundle: [/^node:/] },
         },
         run: {

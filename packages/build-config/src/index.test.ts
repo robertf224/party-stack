@@ -84,6 +84,13 @@ describe("library config composition", () => {
         });
     });
 
+    it("keeps imports between a library's own modules as written, so namespaces stay tree-shakable", () => {
+        const pack = defineLibraryConfig().pack as { plugins?: Array<{ name: string }> };
+        expect(pack.plugins?.map((plugin) => plugin.name)).toEqual(["party-stack:keep-relative-imports"]);
+        const optedOut = defineLibraryConfig({ pack: { plugins: [] } }).pack as { plugins?: unknown[] };
+        expect(optedOut.plugins).toEqual([]);
+    });
+
     it("requires a command for a new task", () => {
         expect(() => defineLibraryConfig({ run: { tasks: { codegen: { dependsOn: ["build"] } } } })).toThrow(
             'Task "codegen" needs a command'

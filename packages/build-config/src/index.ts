@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import { keepRelativeImports } from "./keepRelativeImports.js";
 import type { ViteUserConfig } from "vite-plus";
 
 type RunConfig = NonNullable<ViteUserConfig["run"]>;
@@ -52,6 +53,8 @@ export function defineLibraryConfig(config: LibraryConfig = {}): ViteUserConfig 
             target: "es2022",
             unbundle: true,
             fixedExtension: false,
+            // Emit imports between modules as written, as tsc does, so namespace exports tree-shake.
+            plugins: [keepRelativeImports()],
             deps: { neverBundle: true },
         },
         test: { include: testInclude, passWithNoTests: true },
