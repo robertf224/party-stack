@@ -227,18 +227,17 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         objectType: string;
         loadSubset: (query: Query, signal: AbortSignal) => Promise<BackendSnapshot>;
     };
-    submitAction: (
-        invocation: ActionRequest,
-        signal: AbortSignal
-    ) => Promise<{
-        result: Awaited<ReturnType<typeof Actions.applyWithOverrides>> & { operationId?: string };
-        attachmentIdMappings: readonly { localId: string; remoteId: string }[];
-    }>;
+    submitAction: (invocation: ActionRequest) => Effect.Effect<
+        {
+            result: Awaited<ReturnType<typeof Actions.applyWithOverrides>> & { operationId?: string };
+            attachmentIdMappings: readonly { localId: string; remoteId: string }[];
+        },
+        BackendError
+    >;
     executeFunction?: (
         name: string,
-        parameters: Record<string, unknown>,
-        signal: AbortSignal
-    ) => Promise<unknown>;
+        parameters: Record<string, unknown>
+    ) => Effect.Effect<unknown, BackendError>;
     attachments?: OntologyBackendService["attachments"];
     encrypted?: OntologyBackendService["encrypted"];
     decodeObject: (objectType: string, value: Record<string, unknown>) => Record<string, unknown>;
@@ -257,10 +256,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         supportsIdempotency: false,
         executeFunction: (name: string, parameters: Record<string, unknown>) =>
             options.executeFunction
-                ? Effect.tryPromise({
-                      try: (signal) => options.executeFunction!(name, parameters, signal),
-                      catch: unavailable,
-                  })
+                ? options.executeFunction(name, parameters)
                 : Effect.fail(
                       new BackendError({
                           operation: "executeFunction",
@@ -469,10 +465,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             };
         }),
         applyAction: Effect.fn("Foundry.applyAction")(function* (invocation: ActionRequest) {
-            const { result: rawResult, attachmentIdMappings } = yield* Effect.tryPromise({
-                try: (signal) => options.submitAction(invocation, signal),
-                catch: (cause) => classifyFoundryFailure("foundry.applyAction", cause),
-            });
+            const { result: rawResult, attachmentIdMappings } = yield* options.submitAction(invocation);
             const result = yield* Schema.decodeUnknownEffect(ActionResult)(rawResult).pipe(
                 Effect.mapError((cause) => invalidResponse("foundry.applyAction", cause))
             );
