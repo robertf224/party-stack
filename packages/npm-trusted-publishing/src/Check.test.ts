@@ -14,7 +14,7 @@ const run = (
     options: { readonly trusted?: ReadonlyArray<string>; readonly idToken?: string | null },
     allowTokenFallback = false
 ) =>
-    check({ packages, allowTokenFallback, setupCommand: "vp run npm-setup" }).pipe(
+    check({ packages, allowTokenFallback, setupCommand: "vp run npm-trusted-publishing-setup" }).pipe(
         Effect.provide(
             Layer.mergeAll(fakeRegistry({ versions, trusted: options.trusted }), fakeOidc(options.idToken))
         )
@@ -28,7 +28,7 @@ it.effect("checks only the packages with a version npm doesn't have", () =>
         assert.match(message, /@acme\/new isn't on npm yet/);
         assert.notMatch(message, /@acme\/bumped doesn't trust/);
         assert.notMatch(message, /@acme\/published/);
-        assert.match(message, /vp run npm-setup/);
+        assert.match(message, /vp run npm-trusted-publishing-setup/);
     })
 );
 
@@ -44,7 +44,7 @@ it.effect("passes when every package to publish trusts this job", () =>
         const result = yield* check({
             packages: [testPackage("@acme/bumped", "2.0.0")],
             allowTokenFallback: false,
-            setupCommand: "vp run npm-setup",
+            setupCommand: "vp run npm-trusted-publishing-setup",
         }).pipe(
             Effect.provide(Layer.mergeAll(fakeRegistry({ versions, trusted: ["@acme/bumped"] }), fakeOidc()))
         );
@@ -62,7 +62,7 @@ it.effect("passes when nothing has a version to publish, even without an OIDC to
         const result = yield* check({
             packages: [testPackage("@acme/published")],
             allowTokenFallback: false,
-            setupCommand: "vp run npm-setup",
+            setupCommand: "vp run npm-trusted-publishing-setup",
         }).pipe(Effect.provide(Layer.mergeAll(fakeRegistry({ versions }), fakeOidc(null))));
         assert.deepStrictEqual(result.releasing, []);
     })

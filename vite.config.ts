@@ -52,7 +52,7 @@ export default defineConfig({
             },
             // Reserves each public package's name on npm and gives it a trusted publisher for the
             // Publish workflow. It needs a maintainer's npm login and 2FA, so people run it, not CI.
-            "npm-setup": {
+            "npm-trusted-publishing-setup": {
                 command:
                     "node packages/npm-trusted-publishing/lib/bin.js setup --repository robertf224/party-stack --workflow publish.yml",
                 dependsOn: ["@party-stack/npm-trusted-publishing#build"],
@@ -60,9 +60,9 @@ export default defineConfig({
             },
             // The Publish workflow's check, before publishing, that npm will accept each package with a
             // version to publish through trusted publishing.
-            "npm-check": {
+            "npm-trusted-publishing-check": {
                 command:
-                    "node packages/npm-trusted-publishing/lib/bin.js check --setup-command 'vp run npm-setup'",
+                    "node packages/npm-trusted-publishing/lib/bin.js check --setup-command 'vp run npm-trusted-publishing-setup'",
                 dependsOn: ["@party-stack/npm-trusted-publishing#build"],
                 cache: false,
             },

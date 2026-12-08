@@ -2,13 +2,13 @@
 
 `@party-stack/npm-trusted-publishing` sets up [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) for every public package in a pnpm workspace, so a GitHub Actions workflow publishes them with short-lived OIDC credentials instead of an `NPM_TOKEN` secret, and npm attaches provenance.
 
-It's private to this workspace, which runs it through `vp run npm-setup` and `vp run npm-check`.
+It's private to this workspace, which runs it through `vp run npm-trusted-publishing-setup` and `vp run npm-trusted-publishing-check`.
 
 npm can only trust a publisher for a package that already exists, so each new package needs one step with a maintainer's npm login. `setup` does that from the command line, without the npm website.
 
 ```bash
 npm-trusted-publishing setup --repository acme/tools --workflow publish.yml [--dry-run]
-npm-trusted-publishing check [--allow-token-fallback] [--setup-command "vp run npm-setup"]
+npm-trusted-publishing check [--allow-token-fallback] [--setup-command "vp run npm-trusted-publishing-setup"]
 ```
 
 ## setup
