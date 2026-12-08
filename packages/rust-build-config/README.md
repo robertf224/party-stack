@@ -23,13 +23,16 @@ export default defineNapiConfig();
 A napi package gets `check`, plus:
 
 - `build`: the binding for this machine, into `lib/` with its JavaScript loader.
-- `build-target <target>`: one release target, into `dist/`. It loads the binary when the
-  target is this machine's, and skips targets the package doesn't list in `napi.targets`.
+- `build-targets`: every target in `napi.targets`, into `dist/`, cross-compiled from x64 Linux. It's
+  cached on the crate's inputs, so it only builds when they change, and it loads the binary for this
+  machine's target. `napi-packages artifact <target>` builds one.
+- `test`, in CI: builds every release target first, after any `test` the package defines. Pass
+  `{ buildTargetsInTest }` as `defineNapiConfig`'s second argument to choose.
 - `publish-platforms [--dry-run]`: one npm package per platform, before Changesets publishes this
   package. It skips packages that aren't being released, and versions npm already has.
   It authenticates like Changesets: npm's trusted publishing, or `NPM_TOKEN` when it's set.
 
-Tasks run Cargo through `napi-packages` (`cargo-lint`, `cargo-test`, `build` and `artifact`), which
+Tasks run Cargo through `napi-packages` (`cargo-lint`, `cargo-test`, `build` and `artifacts`), which
 fails with install instructions when `cargo` isn't on `PATH`. vp resolves every program a task
 names before running it, so a task that named `cargo` directly could only report a missing
 executable.
@@ -47,25 +50,25 @@ A napi-rs package is different because it ships compiled code to npm:
   interface. `#[napi]` functions and classes become its JavaScript exports.
 - napi-rs generates the JavaScript loader and TypeScript declarations that pick the binary for the
   current platform.
-- The binary only runs on the OS, CPU and C library it was built for. So every target is built on
-  a matching runner, or cross-compiled, and published as its own npm package. The main package
+- The binary only runs on the OS, CPU and C library it was built for. So every target is built,
+  cross-compiled from x64 Linux, and published as its own npm package. The main package
   lists them as `optionalDependencies`, and npm installs the one that matches.
 - `cargo test` can't run its exports, because they need Node to load them. Test it from
   JavaScript.
 
 ## Releasing
 
-`napi-packages github-matrix` runs at the workspace root and finds every package with a `napi` field. It
-prints the targets to build as a GitHub Actions matrix, with the runner for each:
+Every target cross-compiles on x64 Linux: Linux glibc targets with napi-rs's own toolchain, which
+links against glibc 2.17, macOS with cargo-zigbuild and Zig, and Windows with cargo-xwin. The first
+build that needs cargo-zigbuild or cargo-xwin installs it from PyPI, at a pinned version, into a
+virtual environment under `node_modules/.cache/napi-packages`, so it needs Python 3. cargo-xwin
+downloads Microsoft's CRT and Windows SDK to link against, under Microsoft's license.
 
-- Without `--all`, it covers only packages being released. Changesets publishes a version that isn't
-  on npm yet, once no changesets are pending.
-- `release=true` says that publishing will need their binaries.
+CI's `vp run ci` runs each napi package's `test`, which builds every target first. `build-targets` is
+cached on the crate's inputs, so a change that doesn't touch Rust restores the binaries from the remote
+task cache, which the Publish workflow fills from main. Only x64 Linux binaries load on CI's runner;
+packages that use them are tested against the Linux build.
 
-The repository's `native` workflow runs the plan, then `vp run -r build-target <target>` on each
-runner. For pull requests, it passes `--all --changed-since HEAD^1`: build every target, but only
-when the pull request changes Rust or Cargo files, a napi package or a package that depends on one,
-this package, or a workflow. Runners that can execute their own build also run `napi-packages test`.
-It tests every napi package and the packages that depend on it, so code that calls the binaries is
-tested on macOS, Linux and Windows, not only on CI's Linux. The Publish workflow downloads the binaries and runs `vp run -r publish-platforms` before
-Changesets. Adding a napi package needs no workflow changes.
+The Publish workflow runs `vp run ci`, then `vp run -r publish-platforms` before Changesets, which
+publishes `dist/`'s binaries for each napi package being released. Adding a napi package needs no
+workflow changes.

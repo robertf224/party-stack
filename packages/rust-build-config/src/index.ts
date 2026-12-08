@@ -42,16 +42,29 @@ export const defineRustCrateConfig = (config: ViteUserConfig = {}): ViteUserConf
         config
     );
 
+export interface NapiConfigOptions {
+    /**
+     * Whether the package's `test` builds every release target first. On by default in CI, so CI
+     * builds the binaries, or restores them from the task cache, and a local `vp run test` doesn't
+     * need the cross-compilers.
+     */
+    readonly buildTargetsInTest?: boolean | undefined;
+}
+
 /**
  * Tasks for an npm package built from a napi-rs crate, configured by package.json's `napi` field.
  *
  * - `build` builds the binding for this machine into lib/, with its JavaScript loader.
- * - `build-target <target>` builds one release target into dist/. The `native` workflow runs it
- *   on every package with `vp run -r build-target <target>`.
- * - `publish-platforms` publishes one npm package per platform before Changesets publishes this one.
+ * - `build-targets` cross-compiles every release target into dist/ from x64 Linux. It's cached on
+ *   the crate's inputs, so it only builds when they change.
+ * - `publish-platforms` publishes one npm package per platform from dist/ before Changesets publishes
+ *   this one.
  */
-export const defineNapiConfig = (config: ViteUserConfig = {}): ViteUserConfig =>
-    withTasks(
+export const defineNapiConfig = (
+    config: ViteUserConfig = {},
+    options: NapiConfigOptions = {}
+): ViteUserConfig => {
+    const defined = withTasks(
         {
             check,
             build: {
@@ -59,11 +72,23 @@ export const defineNapiConfig = (config: ViteUserConfig = {}): ViteUserConfig =>
                 cache: { input: rustInputs, output: ["lib/**"] },
                 dependsOn: ["check"],
             },
-            "build-target": {
-                command: "napi-packages artifact",
+            "build-targets": {
+                command: "napi-packages artifacts",
                 cache: { input: rustInputs, output: ["dist/**"] },
             },
             "publish-platforms": { command: "napi-packages publish", cache: false },
         },
         config
     );
+    if (!(options.buildTargetsInTest ?? Boolean(process.env.CI))) return defined;
+    const tasks = defined.run?.tasks ?? {};
+    const test = tasks.test;
+    const task =
+        test === undefined
+            ? { command: [] }
+            : typeof test === "string" || Array.isArray(test)
+              ? { command: test }
+              : test;
+    const dependsOn = [...(task.dependsOn ?? []), "build-targets"];
+    return { ...defined, run: { ...defined.run, tasks: { ...tasks, test: { ...task, dependsOn } } } };
+};

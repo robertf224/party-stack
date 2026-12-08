@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { Effect, FileSystem, Option, Path, Schema } from "effect";
+import { Console, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -20,17 +20,24 @@ const NapiPackage = Schema.Struct({
 export type NapiPackage = typeof NapiPackage.Type;
 
 /**
- * Which GitHub-hosted runner builds each target, and whether that runner can also run it. Linux
- * glibc targets cross-compile from x64; macos-latest is arm64, so it builds x64 but can't test it.
+ * How each target cross-compiles from x64 Linux: Linux glibc targets with napi-rs's own toolchain,
+ * macOS with cargo-zigbuild, and Windows with cargo-xwin.
  */
-const runners: Record<string, { readonly host: string; readonly native: boolean }> = {
-    "aarch64-apple-darwin": { host: "macos-latest", native: true },
-    "x86_64-apple-darwin": { host: "macos-latest", native: false },
-    "x86_64-unknown-linux-gnu": { host: "ubuntu-latest", native: true },
-    "aarch64-unknown-linux-gnu": { host: "ubuntu-latest", native: false },
-    "x86_64-pc-windows-msvc": { host: "windows-latest", native: true },
-    "aarch64-pc-windows-msvc": { host: "windows-latest", native: false },
+const crossCompilers: Record<string, "napi" | "zig" | "xwin"> = {
+    "aarch64-apple-darwin": "zig",
+    "x86_64-apple-darwin": "zig",
+    "x86_64-unknown-linux-gnu": "napi",
+    "aarch64-unknown-linux-gnu": "napi",
+    "x86_64-pc-windows-msvc": "xwin",
+    "aarch64-pc-windows-msvc": "xwin",
 };
+
+/** The cross-compiler that builds `target`, failing for a target there's none for. */
+export const crossCompilerFor = (target: string) =>
+    Option.match(Option.fromNullishOr(crossCompilers[target]), {
+        onNone: () => Effect.fail(new ReleaseError({ message: `No cross-compiler builds ${target}` })),
+        onSome: Effect.succeed,
+    });
 
 /** Run a command with inherited output, failing on a non-zero exit. */
 export const run = Effect.fnUntraced(function* (
@@ -138,92 +145,6 @@ export const workspaceRoot = Effect.gen(function* () {
     return directory;
 });
 
-/** Every workspace package with a napi field, with its directory. */
-const WorkspaceManifest = Schema.Struct({
-    name: Schema.optional(Schema.String),
-    napi: Schema.optional(Schema.Unknown),
-    dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-    devDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-});
-
-/** Every workspace package, with its directory. Some, like the root, have no name or version. */
-export const workspacePackages = Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* workspaceRoot;
-    const listing = yield* spawner
-        .string(ChildProcess.make("pnpm", ["ls", "--recursive", "--depth", "-1", "--json"], { cwd: root }))
-        .pipe(Effect.mapError((error) => new ReleaseError({ message: `pnpm ls: ${error.message}` })));
-    const projects = yield* Schema.decodeUnknownEffect(
-        Schema.fromJsonString(Schema.Array(Schema.Struct({ path: Schema.String })))
-    )(listing);
-    return yield* Effect.forEach(projects, (project) =>
-        fs.readFileString(path.join(project.path, "package.json")).pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(WorkspaceManifest))),
-            Effect.map((manifest) => ({ directory: project.path, manifest }))
-        )
-    );
-});
-
-/** Every workspace package with a napi field, with its directory. */
-export const napiPackages = Effect.gen(function* () {
-    const packages = yield* workspacePackages;
-    return yield* Effect.forEach(
-        packages.filter(({ manifest }) => manifest.napi !== undefined),
-        ({ directory }) => Effect.map(readPackage(directory), (pkg) => ({ directory, pkg }))
-    );
-});
-
-/** The directories of napi packages and of every package that depends on one, directly or not. */
-export const napiDependentDirectories = Effect.gen(function* () {
-    const packages = yield* workspacePackages;
-    const affected = new Set(
-        packages.filter(({ manifest }) => manifest.napi !== undefined).map(({ manifest }) => manifest.name)
-    );
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const { manifest } of packages) {
-            if (!manifest.name || affected.has(manifest.name)) continue;
-            const deps = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
-            if (deps.some((dep) => affected.has(dep))) {
-                affected.add(manifest.name);
-                grew = true;
-            }
-        }
-    }
-    return packages
-        .filter(({ manifest }) => manifest.name !== undefined && affected.has(manifest.name))
-        .map(({ directory }) => directory);
-});
-
-/**
- * Whether a change to these files, relative to the workspace root, could affect a native binary
- * or the tests of packages that use one. `directories` are workspace-relative and end in `/`.
- */
-export const affectsNativePackages = (files: ReadonlyArray<string>, directories: ReadonlyArray<string>) =>
-    files.some(
-        (file) =>
-            file.endsWith(".rs") ||
-            file === "Cargo.toml" ||
-            file.endsWith("/Cargo.toml") ||
-            file === "Cargo.lock" ||
-            file === "rust-toolchain.toml" ||
-            file.startsWith(".github/workflows/") ||
-            directories.some((directory) => file.startsWith(directory))
-    );
-
-/** Files changed between `revision` and HEAD, relative to the workspace root. */
-export const changedFiles = Effect.fnUntraced(function* (revision: string) {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    return yield* spawner
-        .lines(
-            ChildProcess.make("git", ["diff", "--name-only", revision, "HEAD"], { cwd: yield* workspaceRoot })
-        )
-        .pipe(Effect.mapError((error) => new ReleaseError({ message: `git diff: ${error.message}` })));
-});
-
 /** Changesets publishes only when no changesets are pending. */
 export const pendingChangesets = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -234,8 +155,41 @@ export const pendingChangesets = Effect.gen(function* () {
     return files.filter((file) => file.endsWith(".md") && file !== "README.md").length;
 });
 
-export const runnerFor = (target: string) =>
-    Option.match(Option.fromNullishOr(runners[target]), {
-        onNone: () => Effect.fail(new ReleaseError({ message: `No runner builds ${target}` })),
-        onSome: Effect.succeed,
-    });
+/** The cross-compilers' packages on PyPI, at pinned versions. */
+const crossCompilerPackages = {
+    zig: ["cargo-zigbuild==0.24.1", "ziglang==0.17.1"],
+    xwin: ["cargo-xwin==0.24.2"],
+} as const;
+
+/**
+ * Put `compiler` on PATH for the commands this process runs. The first time, it's installed from
+ * PyPI into a virtual environment under the workspace's node_modules/.cache, which needs Python 3.
+ */
+export const useCrossCompiler = Effect.fnUntraced(function* (compiler: "napi" | "zig" | "xwin") {
+    if (compiler === "napi") return;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const packages = crossCompilerPackages[compiler];
+    const directory = path.join(
+        yield* workspaceRoot,
+        "node_modules/.cache/napi-packages",
+        packages.join("-").replaceAll("=", "")
+    );
+    const bin = path.join(directory, process.platform === "win32" ? "Scripts" : "bin");
+    // Written once pip finishes, so an interrupted install starts over.
+    const installed = path.join(directory, "installed");
+    if (!(yield* fs.exists(installed))) {
+        yield* Console.log(`Installing ${packages.join(", ")}`);
+        yield* run("python3", ["-m", "venv", "--clear", directory]).pipe(
+            Effect.mapError(
+                (error) =>
+                    new ReleaseError({
+                        message: `Cross-compiling needs Python 3 for ${compiler}: ${error.message}`,
+                    })
+            )
+        );
+        yield* run(path.join(bin, "pip"), ["install", "--quiet", ...packages]);
+        yield* fs.writeFileString(installed, "");
+    }
+    process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`;
+});

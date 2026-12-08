@@ -5,15 +5,8 @@ on:
             - main
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 jobs:
-    # Builds the binaries of napi-rs packages that are about to be published.
-    native:
-        name: Native
-        uses: ./.github/workflows/native.yml
     publish:
         name: Publish
-        needs: native
-        # Also runs when no native build was needed.
-        if: ${{ !cancelled() && !failure() }}
         runs-on: ubuntu-latest
         permissions:
             contents: write
@@ -53,16 +46,8 @@ jobs:
             # Stops before publishing when npm wouldn't accept a package through trusted publishing.
             - name: Check trusted publishing
               run: vp run npm-trusted-publishing-check
-            - name: Download native binaries
-              if: needs.native.outputs.release == 'true'
-              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-              with:
-                  pattern: native-*
-                  path: packages
-                  merge-multiple: true
             # Before Changesets publishes the packages that depend on them.
             - name: Publish native platform packages
-              if: needs.native.outputs.release == 'true'
               run: vp run -r publish-platforms
               env:
                   # npm publishes through trusted publishing, with the job's OIDC token, and attests

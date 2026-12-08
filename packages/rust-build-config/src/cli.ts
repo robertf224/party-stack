@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * napi-packages: build, test and publish napi-rs packages. `github-matrix` and `test` run at the
- * workspace root; the other
- * commands run in a package directory, as `defineNapiConfig`'s tasks do.
+ * napi-packages: build and publish napi-rs packages. Commands run in a package directory, as
+ * `defineNapiConfig`'s tasks do.
  */
 import { createRequire } from "node:module";
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
@@ -10,98 +9,18 @@ import { Console, Effect, FileSystem, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import {
+    crossCompilerFor,
     hostTarget,
     isPublished,
     napi,
     napiConfig,
-    napiPackages,
     pendingChangesets,
     readPackage,
     ReleaseError,
     requireRust,
     run,
-    runnerFor,
-    workspaceRoot,
-    affectsNativePackages,
-    changedFiles,
-    napiDependentDirectories,
+    useCrossCompiler,
 } from "./release.js";
-
-/** Whether any change since `revision` could affect a napi package's binary or its dependents' tests. */
-const changedNativePackages = Effect.fnUntraced(function* (revision: string) {
-    const path = yield* Path.Path;
-    const root = yield* workspaceRoot;
-    const directories = [
-        ...(yield* napiDependentDirectories),
-        // This package's own tasks and commands.
-        path.join(import.meta.dirname, ".."),
-    ].map((directory) => `${path.relative(root, directory).split(path.sep).join("/")}/`);
-    return affectsNativePackages(yield* changedFiles(revision), directories);
-});
-
-const githubMatrix = Command.make(
-    "github-matrix",
-    {
-        all: Flag.Boolean("all").pipe(
-            Flag.withDescription("Build every napi package's targets, not only those being released"),
-            Flag.withDefault(false)
-        ),
-        changedSince: Flag.String("changed-since").pipe(
-            Flag.withDescription(
-                "Build nothing unless files that affect the binaries or their dependents changed since this revision"
-            ),
-            Flag.optional
-        ),
-        output: Flag.String("output").pipe(
-            Flag.withDescription("Append the results to this file, such as $GITHUB_OUTPUT"),
-            Flag.optional
-        ),
-    },
-    Effect.fnUntraced(function* ({ all, changedSince, output }) {
-        const packages = yield* napiPackages;
-        const relevant = yield* Option.match(changedSince, {
-            onNone: () => Effect.succeed(true),
-            onSome: (revision) => changedNativePackages(revision),
-        });
-        const pending = yield* pendingChangesets;
-        // Changesets publishes a version that is not on npm yet, once no changesets are pending.
-        const releasing = !relevant
-            ? []
-            : all
-              ? packages
-              : pending > 0
-                ? []
-                : yield* Effect.filter(packages, ({ pkg }) =>
-                      Effect.map(isPublished(pkg.name, pkg.version), (published) => !published)
-                  );
-        const targets = [...new Set(releasing.flatMap(({ pkg }) => pkg.napi?.targets ?? []))].sort();
-        // Pull requests also run the tests of packages that use the binaries, on each platform
-        // whose runner can execute its own build.
-        const matrix = yield* Effect.forEach(targets, (target) =>
-            Effect.map(runnerFor(target), ({ host, native }) => ({ host, target, test: all && native }))
-        );
-        const lines = [`matrix=${JSON.stringify(matrix)}`, `release=${!all && releasing.length > 0}`];
-        for (const line of lines) yield* Console.log(line);
-        if (Option.isSome(output)) {
-            const fs = yield* FileSystem.FileSystem;
-            yield* fs.writeFileString(output.value, `${lines.join("\n")}\n`, { flag: "a" });
-        }
-    })
-).pipe(Command.withDescription("List the targets to build, as a GitHub Actions matrix"));
-
-const test = Command.make(
-    "test",
-    {},
-    Effect.fnUntraced(function* () {
-        const packages = yield* napiPackages;
-        if (packages.length === 0) return yield* Console.log("No napi packages");
-        // "...name" selects a package and every package that depends on it.
-        const filters = packages.flatMap(({ pkg }) => ["--filter", `...${pkg.name}`]);
-        yield* run("vp", ["run", ...filters, "test"], { cwd: yield* workspaceRoot });
-    })
-).pipe(
-    Command.withDescription("Test every napi package and the packages that depend on it, on this machine")
-);
 
 // vp resolves every program in a task's command before running it, so a task that named cargo
 // would fail on a machine without Rust before any check could explain. Tasks run cargo through
@@ -144,6 +63,60 @@ const build = Command.make(
     })
 ).pipe(Command.withDescription("Build the binding for this machine into lib/, with its JavaScript loader"));
 
+/** Build one release target of the package in the working directory into dist/. */
+const buildArtifact = Effect.fnUntraced(function* (target: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // dist/ may hold other targets' binaries, so note what's there to find this build's output.
+    const binaries = Effect.gen(function* () {
+        if (!(yield* fs.exists("dist"))) return new Map<string, number>();
+        const files = (yield* fs.readDirectory("dist")).filter((file) => file.endsWith(".node"));
+        const entries = yield* Effect.forEach(files, (file) =>
+            Effect.map(
+                fs.stat(path.join("dist", file)),
+                (info) =>
+                    [
+                        file,
+                        Option.match(info.mtime, { onNone: () => 0, onSome: (date) => date.getTime() }),
+                    ] as const
+            )
+        );
+        return new Map(entries);
+    });
+    const before = yield* binaries;
+    const compiler = yield* crossCompilerFor(target);
+    yield* useCrossCompiler(compiler);
+    yield* run("rustup", ["target", "add", target]);
+    yield* napi([
+        "build",
+        "--platform",
+        "--release",
+        "--target",
+        target,
+        // napi-rs's cross toolchain links against glibc 2.17, so the binary loads on older
+        // distributions than the build machine. Other targets cross-compile through cargo-zigbuild
+        // (macOS) or cargo-xwin (Windows).
+        ...(compiler === "napi" ? ["--use-napi-cross"] : ["--cross-compile"]),
+        "--output-dir",
+        "dist",
+        "--no-js",
+        "--",
+        "--locked",
+    ]);
+    // A binary can build and still fail to load, such as against a missing system library.
+    if (target === (yield* hostTarget)) {
+        const built = [...(yield* binaries)].filter(([file, mtime]) => before.get(file) !== mtime);
+        for (const [binary] of built) {
+            const file = path.resolve("dist", binary);
+            yield* Effect.try({
+                try: () => createRequire(import.meta.url)(file),
+                catch: (cause) => new ReleaseError({ message: `${binary} does not load: ${String(cause)}` }),
+            });
+            yield* Console.log(`Loaded ${binary}`);
+        }
+    }
+});
+
 const artifact = Command.make(
     "artifact",
     {
@@ -158,56 +131,20 @@ const artifact = Command.make(
             return yield* Console.log(`${pkg.name} does not build ${target}`);
         }
         yield* requireRust();
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        // dist/ may hold other targets' binaries, so note what's there to find this build's output.
-        const binaries = Effect.gen(function* () {
-            if (!(yield* fs.exists("dist"))) return new Map<string, number>();
-            const files = (yield* fs.readDirectory("dist")).filter((file) => file.endsWith(".node"));
-            const entries = yield* Effect.forEach(files, (file) =>
-                Effect.map(
-                    fs.stat(path.join("dist", file)),
-                    (info) =>
-                        [
-                            file,
-                            Option.match(info.mtime, { onNone: () => 0, onSome: (date) => date.getTime() }),
-                        ] as const
-                )
-            );
-            return new Map(entries);
-        });
-        const before = yield* binaries;
-        yield* run("rustup", ["target", "add", target]);
-        yield* napi([
-            "build",
-            "--platform",
-            "--release",
-            "--target",
-            target,
-            // napi-rs's cross toolchain links against glibc 2.17, so the binary loads on older
-            // distributions than the build machine.
-            ...(target.endsWith("-linux-gnu") ? ["--use-napi-cross"] : []),
-            "--output-dir",
-            "dist",
-            "--no-js",
-            "--",
-            "--locked",
-        ]);
-        // A binary can build and still fail to load, such as against a missing system library.
-        if (target === (yield* hostTarget)) {
-            const built = [...(yield* binaries)].filter(([file, mtime]) => before.get(file) !== mtime);
-            for (const [binary] of built) {
-                const file = path.resolve("dist", binary);
-                yield* Effect.try({
-                    try: () => createRequire(import.meta.url)(file),
-                    catch: (cause) =>
-                        new ReleaseError({ message: `${binary} does not load: ${String(cause)}` }),
-                });
-                yield* Console.log(`Loaded ${binary}`);
-            }
-        }
+        yield* buildArtifact(target);
     })
 ).pipe(Command.withDescription("Build one release target into dist/"));
+
+const artifacts = Command.make(
+    "artifacts",
+    {},
+    Effect.fnUntraced(function* () {
+        const config = yield* napiConfig(yield* readPackage(process.cwd()));
+        yield* requireRust();
+        // Cargo locks its target directory, so the targets build one at a time.
+        for (const target of config.targets) yield* buildArtifact(target);
+    })
+).pipe(Command.withDescription("Build every release target in package.json's napi field into dist/"));
 
 const publish = Command.make(
     "publish",
@@ -220,7 +157,7 @@ const publish = Command.make(
     Effect.fnUntraced(function* ({ dryRun }) {
         const pkg = yield* readPackage(process.cwd());
         const config = yield* napiConfig(pkg);
-        // The same rule as github-matrix: Changesets publishes an unpublished version once none are pending.
+        // Changesets publishes an unpublished version once no changesets are pending.
         if (!dryRun && (yield* pendingChangesets) > 0) {
             return yield* Console.log(`Changesets are pending, so ${pkg.name} is not being released`);
         }
@@ -287,7 +224,7 @@ const publish = Command.make(
 
 Command.make("napi-packages").pipe(
     Command.withDescription("Build and publish napi-rs packages"),
-    Command.withSubcommands([githubMatrix, build, artifact, publish, test, cargoLint, cargoTest]),
+    Command.withSubcommands([build, artifact, artifacts, publish, cargoLint, cargoTest]),
     Command.run({ version: "0.1.0" }),
     Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
     NodeRuntime.runMain

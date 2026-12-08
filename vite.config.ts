@@ -25,12 +25,6 @@ export default defineConfig({
                     ],
                 },
             },
-            // The targets to build for napi-rs packages, as a GitHub Actions matrix. The native
-            // workflow passes --all for pull requests, and --output "$GITHUB_OUTPUT".
-            "native-matrix": { command: "napi-packages github-matrix", cache: false },
-            // Tests napi packages and their dependents on this machine; the native workflow runs it
-            // on each platform it can.
-            "native-test": { command: "napi-packages test", cache: false },
             // Package check tasks already run formatting through vp check.
             "check-format": { command: "vp fmt --check . '!{packages,apps,old}/**'" },
             ci: { command: [], dependsOn: ["test", "check-versions", "check-format"] },
