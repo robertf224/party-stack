@@ -59,7 +59,7 @@ export class PreviewComment extends Context.Service<
             const comments = yield* PullRequestComments;
             const fs = yield* FileSystem.FileSystem;
             const path = yield* Path.Path;
-            const logUrl = yield* runUrl;
+            const ciRun = Option.getOrUndefined(yield* runUrl);
             const pullRequest = Option.flatMap(build.repository, (repository) =>
                 Option.map(build.pullRequest, (pr): PullRequestRef => ({
                     owner: repository.owner,
@@ -98,6 +98,13 @@ export class PreviewComment extends Context.Service<
             );
             const unlock = fs.remove(lockPath, { recursive: true }).pipe(Effect.ignore);
 
+            // GitHub Actions says which server it runs on; github.com otherwise.
+            const server = yield* Config.String("GITHUB_SERVER_URL").pipe(
+                Config.withDefault("https://github.com"),
+                Effect.orDie
+            );
+            const repositoryUrl = `${server}/${pr.owner}/${pr.name}`;
+
             const change = (f: (state: Comment.State) => Comment.State) =>
                 Effect.acquireUseRelease(
                     lock,
@@ -109,7 +116,13 @@ export class PreviewComment extends Context.Service<
                                 onSome: (comment) =>
                                     Option.getOrElse(Comment.parse(comment.body), () => Comment.empty),
                             });
-                            const body = Comment.render(f(state));
+                            // Every write is from this run, so the comment's commit and CI run are this run's.
+                            const body = Comment.render({
+                                ...f(state),
+                                commit,
+                                repositoryUrl,
+                                runUrl: ciRun,
+                            });
                             if (Option.isSome(existing)) yield* comments.update(existing.value.id, body);
                             else yield* comments.create(pr, body);
                         }),
@@ -123,17 +136,12 @@ export class PreviewComment extends Context.Service<
                 );
 
             const report = (id: string, update: Comment.Report) =>
-                change((state) =>
-                    Comment.report(state, id, commit, {
-                        logUrl: Option.getOrUndefined(logUrl),
-                        ...update,
-                    })
-                );
+                change((state) => Comment.report(state, id, commit, update));
 
             return PreviewComment.of({
-                start: (targets) => change((state) => Comment.start(state, commit, targets)),
+                start: (targets) => change((state) => Comment.start(state, targets)),
                 report,
-                finish: change((state) => Comment.finish(state, Option.getOrUndefined(logUrl))),
+                finish: change(Comment.finish),
                 track: (id, deploy) =>
                     report(id, { status: "building" }).pipe(
                         Effect.andThen(deploy),

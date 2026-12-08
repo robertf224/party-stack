@@ -9,7 +9,7 @@ const targets = [
 
 describe("Comment state", () => {
     it("starts with each target pending, in order", () => {
-        const state = Comment.start(Comment.empty, "aaaaaaa1", targets);
+        const state = Comment.start(Comment.empty, targets);
         expect(state.previews.map(({ id, status }) => [id, status])).toEqual([
             ["studio", "pending"],
             ["mobile", "pending"],
@@ -17,19 +17,19 @@ describe("Comment state", () => {
     });
 
     it("keeps a target's last preview until the new run reports", () => {
-        let state = Comment.start(Comment.empty, "aaaaaaa1", targets);
+        let state = Comment.start(Comment.empty, targets);
         state = Comment.report(state, "studio", "aaaaaaa1", { status: "ready", url: "https://one.example" });
-        state = Comment.start(state, "bbbbbbb2", targets);
+        state = Comment.start(state, targets);
         expect(state.previews[0]).toMatchObject({
             status: "ready",
             url: "https://one.example",
             commit: "aaaaaaa1",
         });
-        expect(Comment.render(state)).toContain("from aaaaaaa");
+        expect(Comment.render({ ...state, commit: "bbbbbbb2" })).toContain("from <code>aaaaaaa</code>");
     });
 
     it("keeps the last link while a preview rebuilds, and moves it to earlier once replaced", () => {
-        let state = Comment.report(Comment.start(Comment.empty, "a1", targets), "studio", "a1", {
+        let state = Comment.report(Comment.start(Comment.empty, targets), "studio", "a1", {
             status: "ready",
             url: "https://one.example",
         });
@@ -47,7 +47,7 @@ describe("Comment state", () => {
     });
 
     it("doesn't repeat a preview that keeps its link across commits", () => {
-        let state = Comment.start(Comment.empty, "a1", targets);
+        let state = Comment.start(Comment.empty, targets);
         for (const commit of ["a1", "b2", "c3"]) {
             state = Comment.report(state, "studio", commit, { status: "ready", url: "https://same.example" });
         }
@@ -55,7 +55,7 @@ describe("Comment state", () => {
     });
 
     it("keeps at most the last earlierLimit earlier previews, newest first", () => {
-        let state = Comment.start(Comment.empty, "c0", targets);
+        let state = Comment.start(Comment.empty, targets);
         for (let i = 0; i <= Comment.earlierLimit + 5; i++) {
             state = Comment.report(state, "studio", `c${i}`, {
                 status: "ready",
@@ -67,16 +67,16 @@ describe("Comment state", () => {
     });
 
     it("fails whatever is still building when the run finishes", () => {
-        let state = Comment.start(Comment.empty, "a1", targets);
+        let state = Comment.start(Comment.empty, targets);
         state = Comment.report(state, "studio", "a1", { status: "building" });
         state = Comment.report(state, "mobile", "a1", { status: "ready", url: "https://m.example" });
-        state = Comment.finish(state, "https://ci.example/run/1");
+        state = Comment.finish(state);
         expect(state.previews.map(({ status }) => status)).toEqual(["failed", "ready"]);
-        expect(state.previews[0]?.logUrl).toBe("https://ci.example/run/1");
+        expect(state.previews[0]?.error).toBe("The deploy didn't finish.");
     });
 
     it("adds a row for a deploy that start didn't list", () => {
-        const state = Comment.report(Comment.start(Comment.empty, "a1", targets), "docs", "a1", {
+        const state = Comment.report(Comment.start(Comment.empty, targets), "docs", "a1", {
             status: "building",
         });
         expect(state.previews.map(({ id }) => id)).toEqual(["studio", "mobile", "docs"]);
@@ -85,7 +85,7 @@ describe("Comment state", () => {
 
 describe("Comment rendering", () => {
     it("uses a QR image when one is given, and draws one from the link otherwise", () => {
-        let state = Comment.start(Comment.empty, "a1", targets);
+        let state = Comment.start(Comment.empty, targets);
         state = Comment.report(state, "studio", "a1", { status: "ready", url: "https://studio.example" });
         state = Comment.report(state, "mobile", "a1", {
             status: "ready",
@@ -99,7 +99,7 @@ describe("Comment rendering", () => {
 
     it("escapes what deploys report", () => {
         const state = Comment.report(
-            Comment.start(Comment.empty, "a1", [{ id: "x", label: "<script>" }]),
+            Comment.start(Comment.empty, [{ id: "x", label: "<script>" }]),
             "x",
             "a1",
             { status: "failed", error: 'bad "quote" & <tag>' }
@@ -123,4 +123,22 @@ describe("Comment rendering", () => {
             assert.deepStrictEqual(asJson(Option.getOrThrow(parsed)), asJson(state));
         })
     );
+
+    it("summarizes the run under the heading, linking commits when it knows the repository", () => {
+        let state = Comment.start(Comment.empty, targets);
+        state = Comment.report(state, "studio", "abcdef123456", {
+            status: "ready",
+            url: "https://s.example",
+        });
+        const body = Comment.render({
+            ...state,
+            commit: "abcdef123456",
+            repositoryUrl: "https://github.com/acme/app",
+            runUrl: "https://github.com/acme/app/actions/runs/1",
+        });
+        expect(body).toContain("## 🚀 Previews");
+        expect(body).toContain(
+            '<sub>📦 <a href="https://github.com/acme/app/commit/abcdef123456"><code>abcdef1</code></a> · ✅ 1 ready · ⚪ 1 not deployed · 🧾 <a href="https://github.com/acme/app/actions/runs/1">CI run</a></sub>'
+        );
+    });
 });

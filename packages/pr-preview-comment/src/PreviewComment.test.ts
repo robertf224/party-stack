@@ -67,7 +67,9 @@ describe("PreviewComment", () => {
                 { id: "studio", status: "ready", url: "https://studio.example", error: undefined },
                 { id: "gateway", status: "pending", url: undefined, error: undefined },
             ]);
-            assert.strictEqual(previews[0]?.logUrl, "https://github.example/acme/app/actions/runs/42");
+            const written = yield* state;
+            assert.strictEqual(written.runUrl, "https://github.example/acme/app/actions/runs/42");
+            assert.strictEqual(written.commit, "head5678");
             // The pull request's head commit, not the merge commit CI builds.
             assert.strictEqual(previews[0]?.commit, "head5678");
         }).pipe(Effect.provide(services()))

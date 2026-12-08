@@ -3,10 +3,11 @@
 `@party-stack/pr-preview-comment` keeps one comment on a pull request that shows each preview deploy's status, link
 and QR code, and updates it in place as deploys run. It replaces a GitHub deployment or comment per deploy.
 
-The comment is a table with one row per preview:
+The comment has a heading with a summary line: the commit, how many previews are ready, building,
+failed or not deployed, and a link to the CI run. Under it is a table with one row per preview:
 
-- **Status:** not deployed, building, ready or failed, with a link to the CI run's logs when a deploy fails. A
-  preview that a run doesn't redeploy keeps its last status, marked with the commit it came from.
+- **Status:** not deployed, building, ready or failed, with the error when a deploy fails. A preview that a
+  run doesn't redeploy keeps its last status, marked with the commit it came from.
 - **Link:** the preview's URL. A preview being rebuilt keeps its last link until the new one is ready.
 - **QR:** a collapsed QR code for the link, so a phone can open it from a desktop screen. A deploy that hosts its own
   QR code image, such as an Expo update, can pass that instead.
