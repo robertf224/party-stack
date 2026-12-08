@@ -23,7 +23,8 @@ import type { ConnectionMonitor } from "@party-stack/connect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { InferType, MutableDeep, OntologyIR, QueryDocument, TypeDef } from "@party-stack/ontology-spec";
+import type { GenerateRequest, GenerateResult } from "@party-stack/ontology-spec/models";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
@@ -49,10 +50,21 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
+export interface LiveOntologyCallOptions {
+    /** Aborting stops waiting and cancels the call at its source, where the source can. */
+    readonly signal?: AbortSignal;
+}
 export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
-> = (parameters: Parameters) => Promise<Return>;
+> = (parameters: Parameters, options?: LiveOntologyCallOptions) => Promise<Return>;
+/** A generation result's value: the text without an output type, the inferred value for an output
+ * type written inline, and `unknown` for one built at runtime. */
+export type GenerateValue<Output> = [Output] extends [undefined]
+    ? string
+    : TypeDef extends Output
+      ? unknown
+      : InferType<MutableDeep<Exclude<Output, undefined>>>;
 
 export type LiveOntologyObjects<
     ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
@@ -153,6 +165,16 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
         ): Promise<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
     };
+    /**
+     * One generation with a model in the definition (`ir.models`): text, or a value of the output
+     * type, decoded keeping what it can (see `GenerateResult.issues`). Attachment parts are handles
+     * from `attachments.create(file, { target: { kind: "generateInput", model } })`. Nothing is
+     * cached; aborting the signal cancels the call at its source.
+     */
+    generate: <const Output extends TypeDef | undefined = undefined>(
+        request: GenerateRequest & { readonly output?: Output },
+        options?: LiveOntologyCallOptions
+    ) => Promise<GenerateResult<GenerateValue<Output>>>;
     attachments: LiveOntologyAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
      * A provider that only decrypts the property's current value may return a newer value than this

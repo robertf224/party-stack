@@ -69,11 +69,24 @@ function getActionParameterValueType(
     return unwrapValueType(ir, parameter.type);
 }
 
+/** The attachment a model takes as input: an image of one of its input media types. */
+function getGenerateInputValueType(ir: OntologyIR, target: { model: string }): TypeDef {
+    const model = ir.models?.find((candidate) => candidate.name === target.model);
+    if (model === undefined) throw new Error(`Unknown model "${target.model}".`);
+    if (!model.inputMediaTypes?.length) throw new Error(`Model "${target.model}" takes no attachments.`);
+    return {
+        kind: "attachment",
+        value: { constraint: { content: { kind: "image", value: { mediaTypes: model.inputMediaTypes } } } },
+    };
+}
+
 export function getTargetValueType(ir: OntologyIR, target: OntologyAttachmentCreateTarget): TypeDef {
     switch (target.kind) {
         case "objectProperty":
             return getObjectPropertyValueType(ir, target);
         case "actionParameter":
             return getActionParameterValueType(ir, target);
+        case "generateInput":
+            return getGenerateInputValueType(ir, target);
     }
 }

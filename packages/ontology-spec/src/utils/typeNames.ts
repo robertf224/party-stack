@@ -29,3 +29,10 @@ export type ActionTypeName<Ontology> =
 
 export type FunctionName<Ontology> =
     Functions<Ontology> extends { readonly name: infer Name } ? Extract<Name, string> : never;
+
+export type Models<Ontology> = Ontology extends { readonly models?: infer Models }
+    ? ArrayElement<Models>
+    : never;
+
+export type ModelName<Ontology> =
+    Models<Ontology> extends { readonly name: infer Name } ? Extract<Name, string> : never;

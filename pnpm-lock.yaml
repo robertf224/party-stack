@@ -1509,6 +1509,9 @@ importers:
       '@osdk/foundry.core':
         specifier: ^2.77.0
         version: 2.77.0
+      '@osdk/foundry.functions':
+        specifier: ^2.77.0
+        version: 2.77.0
       '@osdk/foundry.mediasets':
         specifier: ^2.77.0
         version: 2.77.0
@@ -6095,6 +6098,9 @@ packages:
 
   '@osdk/foundry.functions@2.47.0':
     resolution: {integrity: sha512-TA03QnJkOi0ZamW3hZ3M3aqlP3t7mwaRvN49UeqcbYhRkbQEXrvh4LOmU6pw3Awcyx2v99CQH7dV5uu7yoeo0g==}
+
+  '@osdk/foundry.functions@2.77.0':
+    resolution: {integrity: sha512-/ROVa1xd252wlB7fc2tt5/BVgpR7tN4SM3hbLmMrKlAuOk2t8se/WEe7zyRBFY5ROyND7C3P/5kEOVVq0Kje3g==}
 
   '@osdk/foundry.geo@2.30.0':
     resolution: {integrity: sha512-VsYE9vtDwUVxfHlQLKxfDq6YrknPoPt6Gf3Ui0ojY7STqT/FTJlyH8aG+D3zosUVKeTZNXZ3ybc51GhB8kuYSQ==}
@@ -17597,6 +17603,14 @@ snapshots:
       '@osdk/shared.client': 1.0.1
       '@osdk/shared.client2': 1.0.0
       '@osdk/shared.net.platformapi': 1.6.0
+
+  '@osdk/foundry.functions@2.77.0':
+    dependencies:
+      '@osdk/foundry.core': 2.77.0
+      '@osdk/foundry.ontologies': 2.77.0
+      '@osdk/shared.client': 1.0.1
+      '@osdk/shared.client2': 1.0.0
+      '@osdk/shared.net.platformapi': 1.8.0
 
   '@osdk/foundry.geo@2.30.0':
     dependencies:

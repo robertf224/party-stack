@@ -33,6 +33,7 @@ import {
 } from "./foundryActionValidation.js";
 import { createFoundryCodec } from "./foundryCodec.js";
 import { classifyFoundryFailure } from "./foundryErrors.js";
+import { makeFoundryGenerate } from "./foundryGenerate.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
@@ -700,6 +701,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
         decodeValue: (type, value) => codec.decodeValue(type, value),
         executeFunction: runFunction,
+        generateOutput: makeFoundryGenerate({ ir: opts.ir, call }),
         attachments: {
             stage: (value, blob, settings) =>
                 Effect.gen(function* () {

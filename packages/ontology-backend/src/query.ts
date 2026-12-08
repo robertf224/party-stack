@@ -2,6 +2,7 @@ import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "./errors.js";
+import { makeGenerate, type GenerateHandler } from "./generate.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
@@ -127,9 +128,12 @@ export function makeOntologyBackend(
         readonly ir: OntologyIR;
         readonly context?: Record<string, unknown>;
         readonly query?: OntologyBackendService["query"];
+        /** The provider's generation, before checks. The backend's `generate` checks each request
+         * against the definition's models and decodes typed output around it. */
+        readonly generateOutput?: GenerateHandler;
     }
 ): OntologyBackendService {
-    const { ir, context, query, ...provider } = options;
+    const { ir, context, query, generateOutput, ...provider } = options;
     const fill = fillWindow(ir, context, provider.loadSubset);
     const backend: Omit<OntologyBackendService, "query"> = {
         ...provider,
@@ -145,6 +149,7 @@ export function makeOntologyBackend(
     const reader = subsetReader(ir, backend);
     return {
         ...backend,
+        ...(generateOutput && { generate: makeGenerate(ir, generateOutput) }),
         query:
             query ??
             ((document, options) =>

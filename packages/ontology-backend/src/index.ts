@@ -1,6 +1,7 @@
 import { Context, Schema } from "effect";
 import { ObjectSubsetSchema } from "./subsetSchema.js";
 import type { AttachmentTypeDef, QueryDocument } from "@party-stack/ontology-spec";
+import type { GenerateRequest, GenerateResult } from "@party-stack/ontology-spec/models";
 import type { AggregateSnapshot, AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
@@ -36,6 +37,13 @@ export type {
 } from "./errors.js";
 import { BackendError } from "./errors.js";
 export { makeOntologyBackend } from "./query.js";
+export {
+    checkGenerateRequest,
+    decodeGenerateOutput,
+    makeGenerate,
+    type GenerateHandler,
+    type GenerateInput,
+} from "./generate.js";
 
 export interface ObjectSelection {
     readonly subsets: readonly ObjectSubset[];
@@ -337,6 +345,14 @@ export interface OntologyBackendService {
         name: string,
         parameters: Record<string, unknown>
     ) => Effect.Effect<unknown, BackendError>;
+    /** Optional generation with one of the definition's models. The request is checked against the
+     * model, and typed output decoded against its type, before a result is returned (build it with
+     * `makeGenerate`). `inputs` holds the bytes of the request's attachment parts. A call has no
+     * side effects, so it is safe to retry. Errors never carry prompts, inputs or completions. */
+    readonly generate?: (
+        request: GenerateRequest,
+        inputs: readonly import("./generate.js").GenerateInput[]
+    ) => Effect.Effect<GenerateResult, BackendError>;
     readonly changes?: {
         readonly pull: (options: {
             readonly cursor?: string;

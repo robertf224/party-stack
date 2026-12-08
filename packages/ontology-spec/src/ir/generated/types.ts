@@ -191,11 +191,18 @@ export type FunctionPolicy = {
     additionalObjects?: QueryDocument;
 };
 
+/** Authorizes generation with one model. Its check reads the trusted context. */
+export type ModelPolicy = {
+    model: string;
+    check: Expression;
+};
+
 /** One effective policy for an ontology view; grants are evaluated under its trusted context. */
 export type PolicyDef = {
     objects: QueryDocument;
     actions?: Array<ActionPolicy>;
     functions?: Array<FunctionPolicy>;
+    models?: Array<ModelPolicy>;
 };
 
 /** Singleton descriptive and execution-contract metadata for one ontology view. */
@@ -815,6 +822,21 @@ export type FunctionDef = {
     deprecated?: Deprecation;
 };
 
+/** A language model the ontology can generate text or typed values with. */
+export type ModelDef = {
+    /** A stable identifier for this model, assigned by its provider: it survives renames. Defaults to its name. */
+    id?: string;
+    /** The model's programmatic name. */
+    name: string;
+    /** Human-readable name. */
+    displayName: string;
+    /** Media types accepted as attachment parts. Omitted or empty: text only. */
+    inputMediaTypes?: Array<ImageMediaType>;
+    /** Optional description. */
+    description?: string;
+    deprecated?: Deprecation;
+};
+
 /** Moves a property from one path to another. */
 export type MoveLensOp = {
     from: Array<string>;
@@ -849,6 +871,8 @@ export type OntologyIR = {
     actionTypes: Array<ActionTypeDef>;
     /** Function definitions. */
     functions: Array<FunctionDef>;
+    /** Language model definitions. Omitted: none. */
+    models?: Array<ModelDef>;
     displayName?: string;
     description?: string;
     policy?: PolicyDef;

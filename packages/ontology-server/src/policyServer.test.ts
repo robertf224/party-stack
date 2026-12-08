@@ -193,6 +193,48 @@ test.each(["inline", "named"] as const)(
     }
 );
 
+test("a model is usable only through a rule whose check passes, and others are hidden", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const ir = definition();
+                ir.models = ["open", "admins", "unruled"].map((name) => ({ name, displayName: name }));
+                ir.policy!.models = [
+                    { model: "open", check: literal(true) },
+                    { model: "admins", check: eq(context("role"), literal("admin")) },
+                ];
+                let calls = 0;
+                const reply = () =>
+                    Effect.sync(() => {
+                        calls++;
+                        return { output: "ok" };
+                    });
+                const backend = yield* makeOwnedBackend({
+                    ir,
+                    namespace: "model-policy",
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                    models: { open: reply, admins: reply, unruled: reply },
+                });
+                const view = yield* projectOntologyBackend({ ir, backend, context: principal }, "owned");
+                expect(view.ir.models?.map((model) => model.name)).toEqual(["open"]);
+                const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
+                    Effect.provide(ontologyRpcHandlers({ ...view, enableRealtime: true }))
+                );
+                const ask = (model: string) =>
+                    client.Generate({
+                        model,
+                        messages: [{ role: "user", content: [{ kind: "text", text: "Hi" }] }],
+                    });
+                expect(yield* ask("open")).toEqual({ value: "ok", issues: [] });
+                for (const model of ["admins", "unruled"])
+                    expect(yield* Effect.flip(ask(model))).toMatchObject({ kind: "NotFound" });
+                expect(calls).toBe(1);
+            })
+        )
+    );
+});
+
 test("draft checks preserve unknown parameters without permitting an unknown action check", async () => {
     await Effect.runPromise(
         Effect.scoped(

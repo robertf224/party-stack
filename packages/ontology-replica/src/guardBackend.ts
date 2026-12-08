@@ -51,6 +51,9 @@ export const guardBackend = (backend: OntologyBackendService): OntologyBackendSe
     applyAction: (invocation) => guard("applyAction", () => backend.applyAction(invocation), "unknown"),
     executeFunction: (name, parameters) =>
         guard("executeFunction", () => backend.executeFunction(name, parameters)),
+    ...(backend.generate && {
+        generate: (request, inputs) => guard("generate", () => backend.generate!(request, inputs)),
+    }),
     ...(backend.changes && {
         changes: {
             ...backend.changes,

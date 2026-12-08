@@ -855,6 +855,18 @@ export function validate(ontology: OntologyIR): ValidationResult {
         errors.push(...validateFunction(fn, functionPath, valueTypeNames, objectTypeNames));
     }
 
+    const modelNames = new Set<string>();
+    for (const [i, model] of (ontology.models ?? []).entries()) {
+        const path = ["models", i];
+        if (!model.name) errors.push({ message: "Model name cannot be empty.", path: [...path, "name"] });
+        if (modelNames.has(model.name))
+            errors.push({ message: `Duplicate model name: "${model.name}".`, path: [...path, "name"] });
+        modelNames.add(model.name);
+        const mediaTypes = model.inputMediaTypes ?? [];
+        if (new Set(mediaTypes).size !== mediaTypes.length)
+            errors.push({ message: "Duplicate model input media type.", path: [...path, "inputMediaTypes"] });
+    }
+
     errors.push(...validatePolicy(ontology));
     return errors.length === 0 ? { kind: "ok", value: undefined } : { kind: "err", value: errors };
 }

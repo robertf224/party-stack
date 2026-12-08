@@ -569,6 +569,8 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
     filterSchemaByAuthorization?: boolean;
     visibleActionTypes?: readonly string[] | "all";
     visibleFunctions?: readonly string[] | "all";
+    /** Models the caller may generate with. Omitted or "all": every model. */
+    visibleModels?: readonly string[] | "all";
 }): OntologyIR {
     const filterSchemaByAuthorization = opts.filterSchemaByAuthorization ?? false;
     const visibleObjectTypes = new Set(
@@ -730,5 +732,13 @@ export function projectOntologyDefinition<Ontology extends OntologyDefinition = 
         linkTypes,
         actionTypes,
         functions,
+        ...(opts.ir.models && {
+            models:
+                opts.visibleModels === undefined || opts.visibleModels === "all"
+                    ? opts.ir.models
+                    : opts.ir.models.filter((model) =>
+                          (opts.visibleModels as readonly string[]).includes(model.name)
+                      ),
+        }),
     };
 }

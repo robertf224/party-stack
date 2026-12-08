@@ -14,6 +14,7 @@ import { digestBytes, byteSource } from "@party-stack/ontology-storage/blobs";
 import { Table, gt } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
+import { makeGenerate, type GenerateHandler } from "./generate.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecutionContext } from "./policy.js";
 import { executeQuery } from "./query.js";
@@ -117,6 +118,9 @@ export interface OwnedBackendOptions {
             ) => Effect.Effect<unknown, BackendError>
         >
     >;
+    /** Generation handlers by model name, for the definition's `models`. The backend checks each
+     * request and decodes typed output around them. */
+    readonly models?: Readonly<Record<string, GenerateHandler>>;
     readonly attachments?: OntologyBackendService["attachments"];
     readonly encrypted?: OntologyBackendService["encrypted"];
     /** Stage external bytes before opening the object transaction; returned metadata work joins its commit. */
@@ -907,6 +911,18 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                     })
                 )
             ),
+        generate: makeGenerate(options.ir, (request, inputs) => {
+            const handler = options.models?.[request.model];
+            return handler
+                ? handler(request, inputs)
+                : Effect.fail(
+                      fault(
+                          "generate",
+                          "NotImplemented",
+                          `No handler for model ${JSON.stringify(request.model)}.`
+                      )
+                  );
+        }),
         changes: {
             pull: (request) =>
                 boundary(

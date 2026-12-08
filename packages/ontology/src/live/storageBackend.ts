@@ -4,11 +4,20 @@ import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
 import { Effect } from "effect";
 import { executeTransactionMutator, withTransactionCollections } from "../runtime/transactions.js";
 import { createReadTx } from "./mutators/createReadTx.js";
-import type { OntologyMutatorRegistry, OntologyFunctionRegistry } from "./mutators/types.js";
+import type {
+    OntologyMutatorRegistry,
+    OntologyFunctionRegistry,
+    OntologyModelRegistry,
+} from "./mutators/types.js";
 import type { StorageBackendOptions } from "@party-stack/ontology-backend/storage";
-export interface StorageOntologyBackendOptions extends Omit<StorageBackendOptions, "mutators" | "functions"> {
+export interface StorageOntologyBackendOptions extends Omit<
+    StorageBackendOptions,
+    "mutators" | "functions" | "models"
+> {
     readonly mutators?: OntologyMutatorRegistry;
     readonly functions?: OntologyFunctionRegistry;
+    /** Generation handlers by model name, for the definition's `models`. */
+    readonly models?: OntologyModelRegistry;
 }
 const promise = <A>(body: () => Promise<A>) =>
     Effect.tryPromise({
@@ -49,6 +58,28 @@ export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(func
                             })
                         ),
                 ])
+        ),
+        models: Object.fromEntries(
+            Object.entries(options.models ?? {}).map(([name, handler]) => [
+                name,
+                (request, inputs) =>
+                    Effect.flatMap(CurrentExecutionContext, (context) =>
+                        Effect.tryPromise({
+                            try: async () =>
+                                handler({ request, inputs, context: context ?? options.context ?? {} }),
+                            catch: (cause) =>
+                                cause instanceof BackendError
+                                    ? cause
+                                    : new BackendError({
+                                          operation: "generate",
+                                          kind: "Internal",
+                                          message: "Model handler failed.",
+                                          retryable: false,
+                                          cause,
+                                      }),
+                        })
+                    ),
+            ])
         ),
         functions: Object.fromEntries(
             Object.entries(options.functions ?? {}).map(([name, handler]) => [

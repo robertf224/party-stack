@@ -1,3 +1,4 @@
+import { TypeDefSchema } from "@party-stack/ontology-spec/effect";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, SchemaGetter, SchemaIssue } from "effect";
@@ -173,6 +174,37 @@ export const ActionRequestSchema = Schema.Struct({
     parameters: ValueSchema,
     replay: Schema.optional(Schema.Struct({ now: Schema.String, seed: Schema.NonEmptyString })),
     timeoutMs: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+});
+const AttachmentValueSchema = Schema.Struct({
+    id: Schema.NonEmptyString,
+    type: Schema.optional(Schema.String),
+    source: Schema.optional(
+        Schema.Struct({ objectType: Schema.String, primaryKey: KeySchema, property: Schema.String })
+    ),
+});
+export const GenerateRequestSchema = Schema.Struct({
+    model: Schema.NonEmptyString,
+    instructions: Schema.optional(Schema.String),
+    messages: Schema.Array(
+        Schema.Struct({
+            role: Schema.Literals(["user", "assistant"]),
+            content: Schema.Array(
+                Schema.Union([
+                    Schema.Struct({ kind: Schema.Literal("text"), text: Schema.String }),
+                    Schema.Struct({ kind: Schema.Literal("attachment"), attachment: AttachmentValueSchema }),
+                ])
+            ),
+        })
+    ),
+    output: Schema.optional(TypeDefSchema),
+    maxOutputTokens: Schema.optional(PositiveCounter),
+});
+export const GenerateResultSchema = Schema.Struct({
+    value: Schema.Unknown,
+    issues: Schema.Array(ValidationIssueSchema),
+    usage: Schema.optional(
+        Schema.Struct({ inputTokens: Schema.optional(Counter), outputTokens: Schema.optional(Counter) })
+    ),
 });
 export const PendingActionSchema = Schema.Struct({
     invocation: ActionRequestSchema,

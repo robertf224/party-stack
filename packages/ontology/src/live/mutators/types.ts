@@ -1,4 +1,6 @@
+import type { GenerateInput } from "@party-stack/ontology-backend";
 import type { OntologyObject } from "@party-stack/ontology-spec";
+import type { GenerateOutput, GenerateRequest } from "@party-stack/ontology-spec/models";
 import type { Collection, InitialQueryBuilder } from "@tanstack/db";
 
 export interface OntologyPropertyChange {
@@ -47,3 +49,13 @@ export type OntologyFunctionHandler = (options: {
 }) => unknown;
 
 export type OntologyFunctionRegistry = Record<string, OntologyFunctionHandler>;
+
+/** A model's generation in an authoring backend. Return the completion text, or parsed JSON for a
+ * typed request; the backend checks the request before and decodes the output after. */
+export type OntologyModelHandler = (options: {
+    request: GenerateRequest;
+    inputs: readonly GenerateInput[];
+    context: Record<string, unknown>;
+}) => GenerateOutput | Promise<GenerateOutput>;
+
+export type OntologyModelRegistry = Record<string, OntologyModelHandler>;

@@ -11,7 +11,16 @@ export type {
     ValueType as MetaValueType,
     ActionType as MetaActionType,
     Function as MetaFunction,
+    Model as MetaModel,
 } from "@party-stack/ontology-spec/meta";
+export type {
+    GenerateMessage,
+    GenerateOutput,
+    GeneratePart,
+    GenerateRequest,
+    GenerateResult,
+    GenerateUsage,
+} from "@party-stack/ontology-spec/models";
 export { createMetaLiveOntology } from "./meta/generated/live.js";
 export * from "./runtime/index.js";
 export { ontologyCollections } from "./tanstack/descriptors.js";

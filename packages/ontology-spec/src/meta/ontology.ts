@@ -11,6 +11,7 @@ const identified = new Set([
     "LinkTypeDef",
     "ActionTypeDef",
     "FunctionDef",
+    "ModelDef",
     "NamedTypeDef",
 ]);
 const requireId = (type: NamedTypeDef): NamedTypeDef => {
@@ -88,6 +89,12 @@ export default {
                 primaryKey: "name",
                 displayName: "Function",
                 pluralDisplayName: "Functions",
+            },
+            ModelDef: {
+                name: "Model",
+                primaryKey: "name",
+                displayName: "Model",
+                pluralDisplayName: "Models",
             },
             NamedTypeDef: {
                 name: "ValueType",

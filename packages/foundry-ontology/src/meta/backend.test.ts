@@ -8,7 +8,8 @@ import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
-const mocks = vi.hoisted(() => ({ load: vi.fn(), links: vi.fn(), values: vi.fn() }));
+const mocks = vi.hoisted(() => ({ load: vi.fn(), links: vi.fn(), values: vi.fn(), models: vi.fn() }));
+vi.mock("./loadModels.js", () => ({ getFoundryModels: mocks.models }));
 vi.mock("./loadEntities.js", () => ({
     loadFoundryMetaObjectTypes: mocks.load,
     loadFoundryMetaLinkTypes: mocks.links,
@@ -86,4 +87,27 @@ test("an empty name selection does not certify an empty complete metadata collec
     expect(snapshot.fulfilledSubset).toEqual(requested);
     expect(snapshot.rows).toEqual([]);
     expect(mocks.load).not.toHaveBeenCalled();
+});
+
+test("models are found by name, and an unnamed model load is never complete", async () => {
+    mocks.models.mockResolvedValue([
+        { id: "reader", name: "reader", displayName: "reader", inputMediaTypes: [] },
+    ]);
+    const named = await Effect.runPromise(
+        loadSubset(objectSubset("Model", { where: inArray(field("name"), ["reader", "absent"]) }))
+    );
+    expect(mocks.models.mock.calls[0]?.[1]).toEqual(["reader", "absent"]);
+    expect(named).toMatchObject({ complete: true, rows: [{ key: "reader" }] });
+    const unnamed = await Effect.runPromise(loadSubset(objectSubset("Model")));
+    expect(unnamed).toMatchObject({ complete: false, rows: [] });
+    expect(mocks.models).toHaveBeenCalledOnce();
+    const pulled = await Effect.runPromise(
+        pull(backend(), {
+            objectTypeNames: [],
+            actionTypeNames: [],
+            functionNames: [],
+            modelNames: ["reader"],
+        })
+    );
+    expect(pulled.models?.map((model) => model.name)).toEqual(["reader"]);
 });
