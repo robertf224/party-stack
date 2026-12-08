@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/ontology-server",
     "version": "0.16.3",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-server"
+    },
     "files": [
         "lib"
     ],

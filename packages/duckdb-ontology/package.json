@@ -2,6 +2,11 @@
     "name": "@party-stack/duckdb-ontology",
     "version": "0.1.3",
     "description": "A party-stack ontology backend over DuckDB relations, with native aggregation.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/duckdb-ontology"
+    },
     "files": [
         "lib"
     ],

@@ -27,6 +27,7 @@ A napi package gets `check`, plus:
   target is this machine's, and skips targets the package doesn't list in `napi.targets`.
 - `publish-platforms [--dry-run]`: one npm package per platform, before Changesets publishes this
   package. It skips packages that aren't being released, and versions npm already has.
+  It authenticates like Changesets: npm's trusted publishing, or `NPM_TOKEN` when it's set.
 
 Tasks run Cargo through `napi-packages` (`cargo-lint`, `cargo-test`, `build` and `artifact`), which
 fails with install instructions when `cargo` isn't on `PATH`. vp resolves every program a task

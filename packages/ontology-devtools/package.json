@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/ontology-devtools",
     "version": "0.9.4",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-devtools"
+    },
     "files": [
         "lib"
     ],
