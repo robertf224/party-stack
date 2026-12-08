@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/connect",
-    "version": "0.4.12",
+    "version": "0.5.0",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

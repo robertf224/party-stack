@@ -1,5 +1,16 @@
 # @party-stack/better-auth
 
+## 0.5.16
+
+### Patch Changes
+
+- Updated dependencies [64cdb0b]
+    - @party-stack/connect@0.5.0
+    - @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/ontology-storage@0.5.3
+    - @party-stack/runtime@0.7.8
+
 ## 0.5.15
 
 ### Patch Changes

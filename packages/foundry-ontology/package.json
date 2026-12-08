@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/foundry-ontology",
-    "version": "0.22.3",
+    "version": "0.22.4",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

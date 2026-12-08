@@ -1,5 +1,15 @@
 # @party-stack/ontology-devtools
 
+## 0.9.5
+
+### Patch Changes
+
+- @party-stack/design-system@0.1.0
+    - @party-stack/icons@0.2.1
+    - @party-stack/icons-lucide@0.2.2
+    - @party-stack/ontology@0.28.3
+    - @party-stack/runtime@0.7.8
+
 ## 0.9.4
 
 ### Patch Changes

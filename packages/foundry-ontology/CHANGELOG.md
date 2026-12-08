@@ -1,5 +1,22 @@
 # @party-stack/foundry-ontology
 
+## 0.22.4
+
+### Patch Changes
+
+- d31ef53: Foundry's backend prepares and submits actions, uploads attachments, reads attachment content and metadata, and runs functions as Effects that fail with typed `BackendError`s, rather than throwing them from Promise code to be caught and classified again. A missing attachment target is now `InvalidRequest`, and a media target outside an action is `NotImplemented`; both used to be reported as retryable `Unavailable`. A function's parameters that can't be encoded are `InvalidRequest`.
+- 24dbbfc: Move the Foundry object-set watcher into `@party-stack/foundry-client`, at `@party-stack/foundry-client/object-set-watcher` and `@party-stack/foundry-client/object-set-watcher/callback`. `@party-stack/foundry-object-set-watcher` is no longer published. The watcher still opens its WebSocket with the client's `createWebSocket`, and reads and writes it through Effect's `Socket.fromWebSocket` instead of its own event listeners; a WebSocket that opens after its watch was cancelled is still closed. `effect` is a peer dependency of foundry-client, used only by the watcher.
+- Updated dependencies [24dbbfc]
+- Updated dependencies [64cdb0b]
+    - @party-stack/foundry-client@0.4.0
+    - @party-stack/connect@0.5.0
+    - @party-stack/icons-blueprint@0.2.1
+    - @party-stack/ontology@0.28.3
+    - @party-stack/ontology-backend@0.10.2
+    - @party-stack/ontology-spec@0.9.0
+    - @party-stack/ontology-storage@0.5.3
+    - @party-stack/runtime@0.7.8
+
 ## 0.22.3
 
 ### Patch Changes

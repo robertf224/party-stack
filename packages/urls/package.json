@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/urls",
-    "version": "0.0.0",
+    "version": "0.1.0",
     "description": "Extend URLs and join pathnames without losing a base URL's own path.",
     "license": "MIT",
     "repository": {
