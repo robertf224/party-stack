@@ -1491,9 +1491,6 @@ importers:
 
   packages/foundry-ontology:
     dependencies:
-      '@bobbyfidz/urls':
-        specifier: ^0.2.1
-        version: 0.2.1
       '@osdk/client.unstable':
         specifier: ^2.65.0
         version: 2.65.0

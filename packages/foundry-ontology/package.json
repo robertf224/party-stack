@@ -28,7 +28,6 @@
         }
     },
     "dependencies": {
-        "@bobbyfidz/urls": "^0.2.1",
         "@osdk/client.unstable": "^2.65.0",
         "@osdk/foundry.admin": "^2.77.0",
         "@osdk/foundry.core": "^2.77.0",
