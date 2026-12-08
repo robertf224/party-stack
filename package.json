@@ -7,7 +7,7 @@
         "prepare": "vp config --hooks --no-agent && effect-tsgo patch --oxlint"
     },
     "devDependencies": {
-        "@changesets/cli": "^2.29.7",
+        "@changesets/cli": "^3.1.0",
         "@effect/tsgo": "^0.76.0",
         "@party-stack/rust-build-config": "workspace:*",
         "@types/node": "^24.10.1",
