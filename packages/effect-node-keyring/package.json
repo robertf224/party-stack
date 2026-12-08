@@ -1,6 +1,11 @@
 {
     "name": "@party-stack/effect-node-keyring",
     "version": "0.1.1",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/effect-node-keyring"
+    },
     "files": [
         "lib"
     ],

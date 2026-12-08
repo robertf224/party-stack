@@ -227,8 +227,9 @@ const publish = Command.make(
         if (!dryRun && (yield* isPublished(pkg.name, pkg.version))) {
             return yield* Console.log(`${pkg.name}@${pkg.version} is already published`);
         }
+        // npm publishes through trusted publishing when the package has a trusted publisher and the
+        // job may mint a GitHub OIDC token, and falls back to NPM_TOKEN when there is one.
         const token = process.env.NPM_TOKEN;
-        if (!token && !dryRun) return yield* new ReleaseError({ message: "NPM_TOKEN is not set" });
 
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
