@@ -105,10 +105,10 @@ function likeFilter(
 ): Translation | undefined {
     const term = target(field.path, structs);
     if (!term || (term.kind !== undefined && term.kind !== "string")) return;
-    if (!insensitive && !/[%_]/.test(pattern)) {
-        if (!comparable(term)) return;
+    // Without wildcards, LIKE is equality where Foundry compares exactly, and otherwise a word
+    // prefix like any other pattern.
+    if (!insensitive && !/[%_]/.test(pattern) && comparable(term))
         return { query: { type: "eq", ...on(term), value: pattern }, exact: true };
-    }
     const word = /^[a-z0-9]+/.exec(pattern.toLowerCase())?.[0];
     if (!word) return;
     return {
@@ -135,10 +135,11 @@ function likeFilter(
  *   an attachment or a list, and deeper paths stay local.
  * - Foundry compares a string struct field exactly only when it has the Selectable render
  *   hint: without it `eq` and `in` match no row and ranges compare word tokens, with no
- *   error, and a negation of either is just as wrong. So `eq`, `in`, ranges and a LIKE
- *   without wildcards are sent for a string struct field only when `structs` marks it exact,
- *   and stay local otherwise. Numbers and timestamps compare exactly without the hint, and
- *   missing checks and the LIKE word prefix work either way.
+ *   error, and a negation of either is just as wrong. So `eq`, `in` and ranges are sent for a
+ *   string struct field only when `structs` marks it exact, and stay local otherwise; a LIKE
+ *   without wildcards is sent as `eq` then, and otherwise as its word prefix. Numbers and
+ *   timestamps compare exactly without the hint, and missing checks and the LIKE word prefix
+ *   work either way.
  */
 function translate(
     filter: Filter,

@@ -695,7 +695,7 @@ test("Foundry object updates become row puts and subset exits; anything uncertai
     ).toBeUndefined();
 });
 
-test("reads send a Selectable struct field's filter, asking Foundry once; watches keep struct filters local", async () => {
+test("reads ask for hints only when a filter needs them, then send a Selectable struct field's filter; watches keep it local", async () => {
     const structIr: OntologyIR = {
         ...ir,
         objectTypes: [
@@ -756,6 +756,10 @@ test("reads send a Selectable struct field's filter, asking Foundry once; watche
                 );
                 // Foundry's subscription service hasn't been checked with struct-field filters.
                 expect(subscribe).toHaveBeenCalledWith({ type: "base", objectType: "Task" });
+                // A read that compares no struct field doesn't wait for hints.
+                yield* backend.loadSubset(objectSubset("Task", { where: eq(field("id"), "a") }));
+                yield* backend.loadSubset(objectSubset("Task"));
+                expect(mocks.selectable).not.toHaveBeenCalled();
                 const first = yield* backend.loadSubset(objectSubset("Task", query));
                 expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
                     where: { type: "eq", propertyIdentifier: status, value: "open" },
@@ -767,40 +771,50 @@ test("reads send a Selectable struct field's filter, asking Foundry once; watche
             })
         )
     );
-    // When Foundry can't say which fields are Selectable, the comparison stays local, and the
-    // next read asks again.
+    // When Foundry can't say which fields are Selectable, the comparison stays local; for a
+    // minute reads don't ask again, and after that they do.
     mocks.selectable.mockReset();
     mocks.selectable
         .mockRejectedValueOnce(new Error("Unavailable"))
         .mockResolvedValue(new Set(["details.status"]));
     mocks.fetch.mockClear();
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const backend = yield* makeFoundryBackend({
-                    client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
-                    ir: structIr,
-                    context: {},
-                    watch: false,
-                    submitAction: () => {
-                        throw new Error("Unexpected action");
-                    },
-                    decodeObject: (_type, value) => value,
-                });
-                const subset = objectSubset("Task", query);
-                const snapshot = yield* backend.loadSubset(subset).pipe(
-                    Effect.flatMap((loaded) => resolveSubsetSnapshot(structIr, subset, loaded)),
-                    Effect.map((result) => result.snapshot)
-                );
-                expect(mocks.fetch.mock.calls.at(-1)?.[3]?.where).toBeUndefined();
-                expect(snapshot.pushdown?.predicates).toEqual([{ path: [], execution: "engine" }]);
-                expect(snapshot.rows.map((row) => row.key)).toEqual(["a"]);
-                yield* backend.loadSubset(subset);
-                expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
-                    where: { type: "eq", propertyIdentifier: status, value: "open" },
-                });
-                expect(mocks.selectable).toHaveBeenCalledTimes(2);
-            })
-        )
-    );
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const backend = yield* makeFoundryBackend({
+                        client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
+                        ir: structIr,
+                        context: {},
+                        watch: false,
+                        submitAction: () => {
+                            throw new Error("Unexpected action");
+                        },
+                        decodeObject: (_type, value) => value,
+                    });
+                    const subset = objectSubset("Task", query);
+                    const snapshot = yield* backend.loadSubset(subset).pipe(
+                        Effect.flatMap((loaded) => resolveSubsetSnapshot(structIr, subset, loaded)),
+                        Effect.map((result) => result.snapshot)
+                    );
+                    expect(mocks.fetch.mock.calls.at(-1)?.[3]?.where).toBeUndefined();
+                    expect(snapshot.pushdown?.predicates).toEqual([{ path: [], execution: "engine" }]);
+                    expect(snapshot.rows.map((row) => row.key)).toEqual(["a"]);
+                    now.mockReturnValue(1_000_000 + 59_000);
+                    yield* backend.loadSubset(subset);
+                    expect(mocks.fetch.mock.calls.at(-1)?.[3]?.where).toBeUndefined();
+                    expect(mocks.selectable).toHaveBeenCalledTimes(1);
+                    now.mockReturnValue(1_000_000 + 61_000);
+                    yield* backend.loadSubset(subset);
+                    expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
+                        where: { type: "eq", propertyIdentifier: status, value: "open" },
+                    });
+                    expect(mocks.selectable).toHaveBeenCalledTimes(2);
+                })
+            )
+        );
+    } finally {
+        now.mockRestore();
+    }
 });

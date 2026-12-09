@@ -1,6 +1,14 @@
 import { o } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
+import { and, eq, field, gt } from "@party-stack/ontology-storage";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
-import { hasStructProperties, loadSelectableStructFields, structFields, target } from "./structFields.js";
+import {
+    loadSelectableStructFields,
+    mentionedPaths,
+    needsHints,
+    structFields,
+    target,
+} from "./structFields.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
@@ -61,10 +69,33 @@ test("only fields of struct properties are struct fields, and a string is exact 
         kind: "string",
         exact: true,
     });
-    expect(hasStructProperties(ir, definition)).toBe(true);
-    expect(hasStructProperties(ir, { ...definition, properties: definition.properties.slice(0, 2) })).toBe(
-        false
-    );
+});
+
+test("hints are needed only when a filter compares a struct field that needs one", () => {
+    const structs = structFields(ir, definition);
+    expect([...mentionedPaths(and(eq(field("details", "status"), "open"), gt(field("id"), "a")))]).toEqual([
+        "details.status",
+    ]);
+    expect([...mentionedPaths(q.eq(q.field("row", "details", "seen"), q.literal(1)))]).toEqual([
+        "details.seen",
+    ]);
+    expect(needsHints(structs, eq(field("details", "status"), "open"))).toBe(true);
+    // Integers and timestamps need no hint, and neither do top-level properties or no filter.
+    expect(
+        needsHints(
+            structs,
+            gt(field("details", "score"), 1),
+            q.eq(q.field("row", "details", "seen"), q.literal(1))
+        )
+    ).toBe(false);
+    expect(needsHints(structs, eq(field("id"), "a"), undefined)).toBe(false);
+    // Once every struct field is exact, nothing is left to ask about.
+    expect(
+        needsHints(
+            structFields(ir, definition, new Set(["details.status", "details.done"])),
+            eq(field("details", "status"), "open")
+        )
+    ).toBe(false);
 });
 
 test("a path is a property, a declared struct field, or nothing Foundry is sent", () => {

@@ -52,9 +52,35 @@ export function structFields(
     return fields;
 }
 
-/** Whether the definition has a struct property, and so a reason to ask Foundry for hints. */
-export const hasStructProperties = (ir: OntologyIR, definition: ObjectTypeDef) =>
-    definition.properties.some((property) => present(ir, property.type).kind === "struct");
+/** The two-segment field paths filters mention, joined with `.`: storage fields and row
+ * references alike. */
+export function mentionedPaths(...filters: unknown[]): ReadonlySet<string> {
+    const paths = new Set<string>();
+    const visit = (node: unknown): void => {
+        if (Array.isArray(node)) return node.forEach(visit);
+        if (typeof node !== "object" || node === null) return;
+        const record = node as Record<string, unknown>;
+        const path =
+            record._tag === "Field"
+                ? record.path
+                : record.kind === "getAt"
+                  ? (record.value as { path?: unknown } | undefined)?.path
+                  : undefined;
+        if (Array.isArray(path) && path.length === 2) paths.add(path.join("."));
+        Object.values(record).forEach(visit);
+    };
+    filters.forEach(visit);
+    return paths;
+}
+
+/** Whether the filters compare a struct field Foundry compares exactly only with the
+ * Selectable hint, and so whether its hints are worth asking for. */
+export const needsHints = (structs: StructFields, ...filters: unknown[]) => {
+    const unhinted = [...structs].filter(([, field]) => !field.exact);
+    if (!unhinted.length) return false;
+    const mentioned = mentionedPaths(...filters);
+    return unhinted.some(([key]) => mentioned.has(key));
+};
 
 /**
  * The struct fields Foundry indexes for exact matching, from the object type's metadata:

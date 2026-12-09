@@ -339,7 +339,6 @@ test("a string struct field Foundry doesn't index Selectable is compared locally
         ne(field("details", "status"), "open"),
         not(eq(field("details", "status"), "open")),
         gt(field("details", "status"), "m"),
-        like(field("details", "status"), "Open"),
     ]) {
         expect(subsetFilter(local, new Map(), new Set(), structs)).toBeUndefined();
         expect(exactSubsetFilter(local, new Map(), new Set(), structs)).toBeUndefined();
@@ -355,6 +354,16 @@ test("a string struct field Foundry doesn't index Selectable is compared locally
         propertyIdentifier: status,
         value: "open*",
     });
+    // A LIKE without wildcards can't be sent as equality, so it goes as its word prefix, rechecked locally.
+    expect(subsetFilter(like(field("details", "status"), "Open"), new Map(), new Set(), structs)).toEqual({
+        type: "wildcard",
+        propertyIdentifier: status,
+        value: "open*",
+    });
+    expect(
+        analyzeSubsetFilter(like(field("details", "status"), "Open"), new Map(), new Set(), structs)
+            .predicates
+    ).toEqual([{ path: [], execution: "candidate" }]);
 });
 
 test("two-segment paths that aren't declared struct fields stay local", () => {

@@ -9,7 +9,7 @@ import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryA
 import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjects } from "./foundryObjectSearch.js";
 import { loadWindow, planWindow } from "./orderedWindow.js";
-import { hasStructProperties, loadSelectableStructFields, structFields } from "./structFields.js";
+import { loadSelectableStructFields, needsHints, structFields } from "./structFields.js";
 import { analyzeSubsetFilter, arrayProperties, nullFreeProperties, subsetFilter } from "./subsetFilter.js";
 import type { WindowResult, WindowSearch } from "./orderedWindow.js";
 import type { Actions } from "@osdk/foundry.ontologies";
@@ -78,6 +78,8 @@ const unavailable = (cause: unknown) => classifyFoundryFailure("foundry.sync", c
 export const foundryWatchQosRetryMs = 2 * 60_000;
 /** How long to wait for an object type's render hints before keeping its string struct-field comparisons local. */
 const selectableLookupMs = 10_000;
+/** How long after a failed render-hint lookup reads go ahead without asking again. */
+const selectableRetryMs = 60_000;
 /** Foundry's error code (e.g. `PERMISSION_DENIED`) from a rejected subscription's errors. */
 const subscriptionErrorCode = (detail: unknown): string | undefined => {
     if (!Array.isArray(detail)) return undefined;
@@ -252,15 +254,23 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             ? undefined
             : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
     // Which string struct fields Foundry compares exactly, from each object type's render
-    // hints. A successful lookup is kept for the backend's lifetime. A failed or slow one marks
-    // none exact for that call and is asked again next time: reads then filter those fields
-    // locally, and an aggregate that needs one of their comparisons is refused.
+    // hints, asked only when a filter compares a struct field that needs one. A successful
+    // lookup is kept for the backend's lifetime. A failed or slow one marks none exact, and for
+    // a minute after it reads go ahead without asking: they filter those fields locally, and an
+    // aggregate that needs one of their comparisons is refused.
     const selectable = new Map<string, ReadonlySet<string>>();
     const pending = new Map<string, Promise<ReadonlySet<string>>>();
-    const structsOf = (definition: ObjectTypeDef) => {
+    const failedAt = new Map<string, number>();
+    const structsOf = (definition: ObjectTypeDef, ...filters: unknown[]) => {
         const known = selectable.get(definition.name);
-        if (known || !hasStructProperties(options.ir, definition))
-            return Effect.succeed(structFields(options.ir, definition, known));
+        const unhinted = structFields(options.ir, definition, known);
+        const failed = failedAt.get(definition.name);
+        if (
+            known ||
+            !needsHints(unhinted, ...filters) ||
+            (failed !== undefined && Date.now() - failed < selectableRetryMs)
+        )
+            return Effect.succeed(unhinted);
         return Effect.tryPromise({
             try: () => {
                 let lookup = pending.get(definition.name);
@@ -277,12 +287,17 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             catch: (cause) => cause,
         }).pipe(
             Effect.tap((names) => Effect.sync(() => selectable.set(definition.name, names))),
+            Effect.map((names) => structFields(options.ir, definition, names)),
             Effect.catch(() =>
-                Effect.logWarning(
-                    `Foundry didn't say which ${definition.name} struct fields are Selectable, so comparisons on its string struct fields stay local this time.`
-                ).pipe(Effect.as(new Set<string>()))
-            ),
-            Effect.map((names) => structFields(options.ir, definition, names))
+                Effect.sync(() => failedAt.set(definition.name, Date.now())).pipe(
+                    Effect.andThen(
+                        Effect.logWarning(
+                            `Foundry didn't say which ${definition.name} struct fields are Selectable, so comparisons on its string struct fields stay local for now.`
+                        )
+                    ),
+                    Effect.as(unhinted)
+                )
+            )
         );
     };
     return makeOntologyBackend({
@@ -315,7 +330,14 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                     message: "This object type cannot be aggregated in Foundry.",
                     retryable: false,
                 });
-            const structs = yield* structsOf(definition);
+            // Groupings and measures work without hints; only filters can need them.
+            const structs = yield* structsOf(
+                definition,
+                subset.where,
+                subset.measures.map(
+                    (measure) => (measure.expression as { value?: { where?: unknown } }).value?.where
+                )
+            );
             return yield* Effect.tryPromise({
                 try: (signal) =>
                     aggregateFoundryObjects(
@@ -375,7 +397,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 : undefined;
             const arrays = arrayProperties(options.ir, definition);
             const nullFree = nullFreeProperties(options.ir, definition);
-            const structs = yield* structsOf(definition);
+            const structs = yield* structsOf(definition, predicate);
             const plan = analyzeSubsetFilter(predicate, arrays, nullFree, structs);
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
