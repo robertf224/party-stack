@@ -1293,7 +1293,22 @@ export default {
                         name: "returnType",
                         displayName: "Return type",
                         type: o.ref({ name: "TypeDef" }),
-                        description: "The function's return type.",
+                        description:
+                            "The function's return type, or the default when the caller supplies none through returnTypeArgument.",
+                    },
+                    {
+                        name: "returnTypeArgument",
+                        displayName: "Return type argument",
+                        type: o.optional({ type: o.string({}) }),
+                        description:
+                            "A parameter whose value is a type: the caller supplies the return type in it, like a generic's type argument. The result is decoded against that type and returned with the issues found.",
+                    },
+                    {
+                        name: "contract",
+                        displayName: "Contract",
+                        type: o.optional({ type: o.ref({ name: "FunctionContract" }) }),
+                        description:
+                            "A standard interface the function conforms to, so callers and adapters can rely on its parameters and result.",
                     },
                     {
                         name: "description",
@@ -1307,6 +1322,14 @@ export default {
                         type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
                     },
                 ],
+            }),
+        },
+        {
+            name: "FunctionContract",
+            description:
+                "A standard function interface. model: a language model call (see ontology-spec/models).",
+            type: o.string({
+                constraint: o.StringConstraint.enum({ options: [{ value: "model", label: "Model" }] }),
             }),
         },
         {

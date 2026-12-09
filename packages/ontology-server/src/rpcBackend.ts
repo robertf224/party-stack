@@ -144,10 +144,29 @@ export function makeRpcBackend(
                 .ApplyAction({ ...invocation, attachmentUploads: undefined })
                 .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.applyAction", cause)));
         }),
-        executeFunction: (name, parameters) =>
-            client
+        // Staged attachments are uploaded to the parent first, keeping their handles, as for
+        // actions: the call carries handles only, and the parent reads the bytes back itself.
+        executeFunction: Effect.fn("OntologyBackend.executeFunctionRemote")(function* (
+            name: string,
+            parameters: Record<string, unknown>,
+            attachmentUploads?: readonly import("@party-stack/ontology-backend").AttachmentUpload[]
+        ) {
+            for (const upload of attachmentUploads ?? []) {
+                const { attachment: staged } = yield* operations.attachments.create(upload.blob, {
+                    id: upload.attachment.id,
+                });
+                if (staged.id !== upload.attachment.id)
+                    return yield* new BackendError({
+                        operation: "executeFunction.upload",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "This transport requires attachment staging to preserve its handle.",
+                    });
+            }
+            return yield* client
                 .ExecuteFunction({ name, parameters })
-                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
+                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause)));
+        }),
         validateAction: (name, parameters, settings) =>
             client
                 .ValidateAction({ name, parameters, knownParameters: settings?.knownParameters })

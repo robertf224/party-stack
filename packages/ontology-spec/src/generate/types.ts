@@ -386,6 +386,14 @@ function addOntologyAggregateType(
                                       name: "returnType",
                                       type: `${pascalCase(fn.name)}Return`,
                                   },
+                                  ...(fn.returnTypeArgument === undefined
+                                      ? []
+                                      : [
+                                            {
+                                                name: "returnTypeArgument",
+                                                type: JSON.stringify(fn.returnTypeArgument),
+                                            },
+                                        ]),
                               ],
                           }),
                       })),

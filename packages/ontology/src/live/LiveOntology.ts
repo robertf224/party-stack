@@ -23,7 +23,8 @@ import type { ConnectionMonitor } from "@party-stack/connect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { InferType, MutableDeep, OntologyIR, QueryDocument, TypeDef } from "@party-stack/ontology-spec";
+import type { FunctionResult } from "@party-stack/ontology-spec/models";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
@@ -49,10 +50,31 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
+export interface LiveOntologyCallOptions {
+    /** Aborting stops waiting and cancels the call at its source, where the source can. */
+    readonly signal?: AbortSignal;
+}
 export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
-> = (parameters: Parameters) => Promise<Return>;
+> = (parameters: Parameters, options?: LiveOntologyCallOptions) => Promise<Return>;
+/** The value a call returns for type argument `T`: the function's default return type without
+ * one, the inferred value for a type written inline, and `unknown` for one built at runtime. */
+export type FunctionReturnValue<T, Default> = [T] extends [undefined]
+    ? Default
+    : TypeDef extends T
+      ? unknown
+      : InferType<MutableDeep<Exclude<T, undefined>>>;
+/** A function that takes its return type as a type argument, like a generic: pass a type in the
+ * argument parameter, and get back a value of it with the issues decoding found. */
+export type LiveOntologyGenericFunction<
+    Parameters extends Record<string, unknown>,
+    Argument extends string,
+    Default,
+> = <const T extends TypeDef | undefined = undefined>(
+    parameters: Omit<Parameters, Argument> & { readonly [Name in Argument]?: T },
+    options?: LiveOntologyCallOptions
+) => Promise<FunctionResult<FunctionReturnValue<T, Default>>>;
 
 export type LiveOntologyObjects<
     ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
@@ -71,10 +93,15 @@ export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTy
 };
 
 export type LiveOntologyFunctions<Functions extends OntologyDefinition["functions"]> = {
-    [FunctionName in keyof Functions]: LiveOntologyFunction<
-        Functions[FunctionName]["parameters"],
-        Functions[FunctionName]["returnType"]
-    >;
+    [FunctionName in keyof Functions]: Functions[FunctionName] extends {
+        readonly returnTypeArgument: infer Argument extends string;
+    }
+        ? LiveOntologyGenericFunction<
+              Functions[FunctionName]["parameters"],
+              Argument,
+              Functions[FunctionName]["returnType"]
+          >
+        : LiveOntologyFunction<Functions[FunctionName]["parameters"], Functions[FunctionName]["returnType"]>;
 };
 
 export interface OntologyDiagnostics {

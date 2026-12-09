@@ -132,3 +132,5 @@ export const LinkCardinalityOptions = [
     { value: "one", label: "One" },
     { value: "many", label: "Many" },
 ] as const;
+
+export const FunctionContractOptions = [{ value: "model", label: "Model" }] as const;

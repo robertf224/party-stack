@@ -715,6 +715,9 @@ export type FunctionParameterDef = {
     deprecated?: Deprecation;
 };
 
+/** A standard function interface. model: a language model call (see ontology-spec/models). */
+export type FunctionContract = "model";
+
 /** Moves a property from one path to another. */
 export type MoveLensOp = {
     from: Array<string>;
@@ -830,8 +833,33 @@ export type Function = {
     displayName: string;
     /** The function's parameters. */
     parameters: Array<FunctionParameterDef>;
-    /** The function's return type. */
+    /** The function's return type, or the default when the caller supplies none through returnTypeArgument. */
     returnType: TypeDef;
+    /** A parameter whose value is a type: the caller supplies the return type in it, like a generic's type argument. The result is decoded against that type and returned with the issues found. */
+    returnTypeArgument?: string;
+    /** A standard interface the function conforms to, so callers and adapters can rely on its parameters and result. */
+    contract?: FunctionContract;
+    /** Optional description. */
+    description?: string;
+    deprecated?: Deprecation;
+};
+
+/** A function with the model contract, found by name. */
+export type Model = {
+    /** A stable identifier for this function, assigned by its provider: it survives renames. Defaults to its name. */
+    id: string;
+    /** The function's programmatic name. */
+    name: string;
+    /** Human-readable name. */
+    displayName: string;
+    /** The function's parameters. */
+    parameters: Array<FunctionParameterDef>;
+    /** The function's return type, or the default when the caller supplies none through returnTypeArgument. */
+    returnType: TypeDef;
+    /** A parameter whose value is a type: the caller supplies the return type in it, like a generic's type argument. The result is decoded against that type and returned with the issues found. */
+    returnTypeArgument?: string;
+    /** A standard interface the function conforms to, so callers and adapters can rely on its parameters and result. */
+    contract?: FunctionContract;
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
@@ -847,6 +875,7 @@ export type MetaOntology = {
         LinkType: LinkType;
         ActionType: ActionType;
         Function: Function;
+        Model: Model;
     };
     links: {
         LinkType: {

@@ -34,9 +34,11 @@ import {
 import { createFoundryCodec } from "./foundryCodec.js";
 import { classifyFoundryFailure } from "./foundryErrors.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
+import { makeFoundryModelCall } from "./foundryModelFunction.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
+    AttachmentUpload,
     BackendAttachments,
     BackendSnapshot,
     ValidationReport,
@@ -521,9 +523,11 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         return { result, attachmentIdMappings };
     });
 
+    const callModel = makeFoundryModelCall({ ir: opts.ir, call });
     const runFunction = Effect.fn("Foundry.runFunction")(function* (
         name: string,
-        parameters: Record<string, unknown>
+        parameters: Record<string, unknown>,
+        attachmentUploads?: readonly AttachmentUpload[]
     ): Effect.fn.Return<unknown, BackendError> {
         const fn = opts.ir.functions.find((candidate) => candidate.name === name);
         if (!fn)
@@ -533,6 +537,8 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 retryable: false,
                 message: `Unknown Foundry function "${name}".`,
             });
+        // A model function is a Foundry language model, called through the Functions API.
+        if (fn.contract === "model") return yield* callModel(name, parameters, attachmentUploads ?? []);
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         const requestParameters = yield* Effect.try({
             try: () => {

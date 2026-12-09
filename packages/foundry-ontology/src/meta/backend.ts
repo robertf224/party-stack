@@ -20,6 +20,7 @@ import {
     loadFoundryMetaValueTypes,
 } from "./loadEntities.js";
 import { getFunctions, listFunctions } from "./loadFunctions.js";
+import { getFoundryModels } from "./loadModels.js";
 import { planMetaLookup } from "./planMetaLookup.js";
 import { actionTypeSearchQuery, planActionTypeWindow, searchActionTypeWindow } from "./searchActionTypes.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
@@ -72,7 +73,14 @@ export function makeFoundryMetadataBackend(options: {
                     ? planActionTypeWindow(subset.query)
                     : undefined;
             const loaded = yield* Effect.tryPromise({
-                try: async (signal): Promise<{ values: object[]; fulfilled?: Query; fetched?: number }> => {
+                try: async (
+                    signal
+                ): Promise<{
+                    values: object[];
+                    fulfilled?: Query;
+                    fetched?: number;
+                    incomplete?: boolean;
+                }> => {
                     const client: OntologyClient = {
                         ...options.client,
                         fetch: (input, init) =>
@@ -132,6 +140,11 @@ export function makeFoundryMetadataBackend(options: {
                             fetched: windowed?.fetched,
                         };
                     }
+                    // Models are found by name: without names, Foundry can't say which exist.
+                    if (subset.objectType === "Model")
+                        return candidates
+                            ? { values: await getFoundryModels({ client }, candidates) }
+                            : { values: [], incomplete: true };
                     if (subset.objectType === "Function") {
                         const types = candidates
                             ? await getFunctions({ client }, candidates)
@@ -150,7 +163,7 @@ export function makeFoundryMetadataBackend(options: {
             });
             const values = loaded.values;
             return {
-                complete: true,
+                complete: !loaded.incomplete,
                 fulfilledSubset: objectSubset(
                     subset.objectType,
                     loaded.fulfilled ?? { where: subset.query?.where }

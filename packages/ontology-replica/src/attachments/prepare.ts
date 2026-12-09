@@ -1,5 +1,5 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { collectActionAttachments } from "@party-stack/ontology-storage/blobs";
+import { collectActionAttachments, collectAttachments } from "@party-stack/ontology-storage/blobs";
 import { Effect } from "effect";
 import type { BlobManagerService } from "./manager.js";
 import type { AttachmentUpload as OntologyAttachmentUpload } from "@party-stack/ontology-backend";
@@ -69,4 +69,28 @@ export const prepareActionParameters = Effect.fn("Ontology.prepareActionParamete
         uploads.push({ ...entry, blob });
     }
     return { parameters: opts.parameters, attachmentUploads: uploads };
+});
+
+/** A function call's locally staged attachment bytes, sent with it the way an action's are, so
+ * its source can read attachments the caller just created. Remote handles are never downloaded. */
+export const prepareFunctionUploads = Effect.fn("Ontology.prepareFunctionUploads")(function* (opts: {
+    ir: OntologyIR;
+    functionName: string;
+    parameters: Record<string, unknown>;
+    blobManager?: Pick<BlobManagerService, "storage" | "source">;
+}) {
+    const fn = opts.ir.functions.find((candidate) => candidate.name === opts.functionName);
+    const manager = opts.blobManager;
+    if (!fn || !manager) return [];
+    const entries = fn.parameters.flatMap((parameter) =>
+        collectAttachments(opts.ir, parameter.type, opts.parameters[parameter.name])
+    );
+    const uploads: OntologyAttachmentUpload[] = [];
+    for (const entry of new Map(entries.map((entry) => [entry.attachment.id, entry])).values()) {
+        const record = yield* manager.storage.metadata(entry.attachment.id).pipe(Effect.mapError(failure));
+        if (record?.state !== "staged" || record.remoteId) continue;
+        const blob = yield* manager.source(entry.attachment.id).pipe(Effect.mapError(failure));
+        uploads.push({ ...entry, blob });
+    }
+    return uploads;
 });

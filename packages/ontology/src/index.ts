@@ -13,6 +13,19 @@ export type {
     Function as MetaFunction,
 } from "@party-stack/ontology-spec/meta";
 export { createMetaLiveOntology } from "./meta/generated/live.js";
+export {
+    isModelFunction,
+    modelFunction,
+    modelFunctions,
+    modelInputMediaTypes,
+    modelInputTarget,
+} from "@party-stack/ontology-spec/models";
+export type {
+    FunctionResult,
+    ModelMessage,
+    ModelParameters,
+    ModelPart,
+} from "@party-stack/ontology-spec/models";
 export * from "./runtime/index.js";
 export { ontologyCollections } from "./tanstack/descriptors.js";
 export type { OntologyCollectionDescriptors, OntologyLinkDefinitions } from "./tanstack/descriptors.js";

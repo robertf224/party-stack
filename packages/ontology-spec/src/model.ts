@@ -18,7 +18,10 @@ export interface OntologyDefinition {
         string,
         {
             parameters: Record<string, unknown>;
+            /** The default return type when the function takes a type argument. */
             returnType: unknown;
+            /** The parameter the caller passes the return type in, like a generic's type argument. */
+            returnTypeArgument?: string;
         }
     >;
 }

@@ -218,10 +218,10 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     // out, as the function's return type describes them.
     const served: typeof backend = {
         ...backend,
-        executeFunction: (name, parameters) =>
+        executeFunction: (name, parameters, attachmentUploads) =>
             name === REPLICA_USAGE_QUERY
                 ? Effect.map(options.usage, (usage) => JSON.parse(JSON.stringify(usage)) as unknown)
-                : backend.executeFunction(name, parameters),
+                : backend.executeFunction(name, parameters, attachmentUploads),
     };
     const pins: ReplicaPins = {
         backend: Effect.succeed(served),

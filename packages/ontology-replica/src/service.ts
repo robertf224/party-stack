@@ -6,7 +6,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream, Scope } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
-import { prepareActionParameters, uploadAllowanceMs } from "./attachments/prepare.js";
+import { prepareActionParameters, prepareFunctionUploads, uploadAllowanceMs } from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
@@ -706,9 +706,29 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           message: "This replica has no query backend.",
                       })
                   ),
-        executeFunction: (name, parameters) =>
+        executeFunction: (name, parameters, attachmentUploads) =>
             options.backend
-                ? options.backend.executeFunction(name, parameters)
+                ? // Staged byte sources stay open while the call reads them.
+                  Effect.scoped(
+                      Effect.flatMap(
+                          prepareFunctionUploads({
+                              ir: options.ir,
+                              functionName: name,
+                              parameters,
+                              blobManager: manager,
+                          }),
+                          (staged) =>
+                              options.backend!.executeFunction(name, parameters, [
+                                  ...(attachmentUploads ?? []),
+                                  ...staged.filter(
+                                      (upload) =>
+                                          !attachmentUploads?.some(
+                                              (given) => given.attachment.id === upload.attachment.id
+                                          )
+                                  ),
+                              ])
+                      )
+                  )
                 : Effect.fail(
                       new BackendError({
                           operation: "executeFunction",

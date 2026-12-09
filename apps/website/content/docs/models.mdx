@@ -1,0 +1,108 @@
+---
+title: Models
+description: Call language models as functions, with typed results.
+---
+
+## Fill a form from a photo
+
+```ts
+import { o, modelInputTarget } from "@party-stack/ontology";
+
+const { attachment } = await ontology.attachments.create(photo, { target: modelInputTarget("reader") });
+const { value, issues } = await ontology.functions.reader(
+    {
+        instructions: "Read the visit form. Leave out anything you can't read.",
+        messages: [
+            {
+                role: "user",
+                content: [
+                    { kind: "attachment", value: attachment },
+                    { kind: "text", value: "Fill the fields." },
+                ],
+            },
+        ],
+        output: o.struct({
+            fields: [
+                { name: "patient", displayName: "Patient", type: o.optional({ type: o.string({}) }) },
+                { name: "visitDate", displayName: "Visit date", type: o.optional({ type: o.date({}) }) },
+            ],
+        }),
+    },
+    { signal }
+);
+// value: { patient?: string; visitDate?: Temporal.PlainDate }
+```
+
+A model is a function that follows the `model` contract: instructions, messages
+of text and image parts, an optional `output` type and a token limit. It returns
+text, or a value of the `output` type, which the caller passes like a generic's
+type argument. The result comes back as `{ value, issues }`, decoded against the
+type:
+
+- an invalid value under an `optional` is dropped, with an issue at its path;
+- an invalid list element drops the whole list;
+- fields the type doesn't declare are dropped, each with an issue.
+
+Only an invalid root fails the call, with `ValidationFailed`. Enum and regex
+constraints hold, and dates and timestamps decode to Temporal values.
+
+Images are attachments created with the model's input target, which checks their
+type against the model's input media types. A view over a server stages them
+there first, so the call carries handles only. Aborting the signal cancels the
+call at its source.
+
+## Return types the caller supplies
+
+Any function can take its return type from a parameter: name it in
+`returnTypeArgument`, and declare the parameter as an optional `unknown`. The
+model contract is built on this.
+
+```ts
+{
+    name: "lookup",
+    displayName: "Lookup",
+    parameters: [{ name: "shape", displayName: "Shape", type: o.optional({ type: o.unknown({}) }) }],
+    returnType: o.unknown({}),
+    returnTypeArgument: "shape",
+}
+```
+
+## Declare models
+
+```ts
+import { modelFunction } from "@party-stack/ontology";
+
+defineOntology({
+    // ...
+    functions: [modelFunction({ name: "reader", displayName: "Reader", inputMediaTypes: ["image/jpeg"] })],
+});
+```
+
+A pulled definition takes models by name: pass `modelNames`. Omitted or empty adds
+none, and a name the metadata doesn't have is left out rather than failing the
+pull, so an app can tell that a model isn't connected and say so.
+
+## Run a model in your own backend
+
+```ts
+makeOwnedBackend({
+    // ...
+    functions: {
+        reader: (tx, parameters, attachments) => Effect.promise(() => callYourModel(parameters, attachments)),
+    },
+});
+```
+
+A model function's handler returns the completion text, or parsed JSON, and the
+backend decodes it against the call's `output` type. Unlike other handlers it runs
+outside the read transaction, since it waits on a provider, so its `tx` can't read
+objects. `attachments.blob(value)` reads an image from the call. Model functions
+are authorized by ordinary `policy.functions` rules.
+
+## Foundry
+
+Foundry finds a model by its `<model>.CreateChatCompletion` function in the
+Functions API, and takes JPEG, PNG and WebP images when
+`<model>.CreateChatVisionCompletion` exists too. Calls with images go to the
+vision function. The output type is described to the model as JSON Schema in the
+system message. Rate limits and unavailability are retried up to three attempts.

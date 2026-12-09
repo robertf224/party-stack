@@ -69,11 +69,64 @@ function getActionParameterValueType(
     return unwrapValueType(ir, parameter.type);
 }
 
+/** The first attachment type inside a type, through optionals, lists, struct fields, union
+ * variants and named types; undefined when it holds none. */
+export function findAttachmentType(
+    ir: OntologyIR,
+    type: TypeDef,
+    seen = new Set<string>()
+): TypeDef | undefined {
+    switch (type.kind) {
+        case "attachment":
+            return type;
+        case "optional":
+            return findAttachmentType(ir, type.value.type, seen);
+        case "list":
+            return findAttachmentType(ir, type.value.elementType, seen);
+        case "struct":
+            for (const field of type.value.fields) {
+                const found = findAttachmentType(ir, field.type, seen);
+                if (found) return found;
+            }
+            return undefined;
+        case "union":
+            for (const variant of type.value.variants) {
+                const found = findAttachmentType(ir, variant.type, seen);
+                if (found) return found;
+            }
+            return undefined;
+        case "ref": {
+            if (seen.has(type.value.name)) return undefined;
+            seen.add(type.value.name);
+            return findAttachmentType(ir, resolveType(ir, type), seen);
+        }
+        default:
+            return undefined;
+    }
+}
+
+function getFunctionParameterValueType(
+    ir: OntologyIR,
+    target: { function: string; parameter: string }
+): TypeDef {
+    const fn = ir.functions.find((candidate) => candidate.name === target.function);
+    if (fn === undefined) throw new Error(`Unknown function "${target.function}".`);
+    const parameter = fn.parameters.find((candidate) => candidate.name === target.parameter);
+    if (parameter === undefined)
+        throw new Error(`Unknown parameter "${target.parameter}" on "${target.function}".`);
+    const found = findAttachmentType(ir, parameter.type);
+    if (found === undefined)
+        throw new Error(`Parameter "${target.parameter}" on "${target.function}" takes no attachments.`);
+    return found;
+}
+
 export function getTargetValueType(ir: OntologyIR, target: OntologyAttachmentCreateTarget): TypeDef {
     switch (target.kind) {
         case "objectProperty":
             return getObjectPropertyValueType(ir, target);
         case "actionParameter":
             return getActionParameterValueType(ir, target);
+        case "functionParameter":
+            return getFunctionParameterValueType(ir, target);
     }
 }
