@@ -641,7 +641,7 @@ describe("typed queries", () => {
                 expectTypeOf(item.project).toEqualTypeOf<undefined>();
             }
         };
-        void narrow;
+        narrow;
         valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({

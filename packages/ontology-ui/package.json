@@ -1,0 +1,51 @@
+{
+    "name": "@party-stack/ontology-ui",
+    "version": "0.0.0",
+    "private": true,
+    "description": "A declarative, data-only UI document format over party-stack ontologies (prototype).",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-ui"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./tanstack": {
+            "types": "./lib/tanstack.d.ts",
+            "default": "./lib/tanstack.js"
+        },
+        "./scenario": {
+            "types": "./lib/scenario.d.ts",
+            "default": "./lib/scenario.js"
+        }
+    },
+    "dependencies": {
+        "@party-stack/ontology": "workspace:*",
+        "@party-stack/ontology-backend": "workspace:*",
+        "@party-stack/ontology-server": "workspace:*",
+        "@party-stack/ontology-spec": "workspace:*",
+        "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*"
+    },
+    "devDependencies": {
+        "@party-stack/build-config": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "@types/node": "^24.10.1",
+        "effect": "^4.1.7",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "effect": "^4.1.7"
+    }
+}

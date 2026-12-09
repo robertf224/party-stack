@@ -126,6 +126,11 @@ const refOf = (ir: Expression): never =>
                   )
                 : Reflect.get(target, key),
     }) as never;
+/**
+ * A typed reference over any IR expression, readable like a row: `expressionRef<Task>(e).title`.
+ * The typed builders accept it as an operand. UI documents use it for their data and list rows.
+ */
+export const expressionRef = <T>(ir: Expression): Ref<T, never> => refOf(ir);
 const local = (name: string) => o.Expression.localReference({ name });
 const single = <V>(record: Record<string, V>, where: string): [string, V] => {
     const entries = Object.entries(record);
@@ -279,9 +284,10 @@ export const literal = <const T>(value: T): Expr<T> => expr(o.Expression.literal
 /**
  * A value supplied when the query runs: `ontology.query(query, { inputs: { projectId } })`. The
  * query stays the same document for every value, so it can be cached, pooled and compared. Its
- * type requires the value. Declared with `query({ inputs })`.
+ * type requires the value. Usually declared with `query({ inputs })`; standalone, it lets a
+ * caller hold an input's reference outside a query's callbacks, as UI documents do for state.
  */
-const input = <const Name extends string, const Type extends ConstTypeDef>(
+export const inputRef = <const Name extends string, const Type extends ConstTypeDef>(
     name: Name,
     type: Type
 ): Expr<InferType<MutableDeep<Type>>, never, { readonly [K in Name]: InferType<MutableDeep<Type>> }> =>
@@ -663,7 +669,7 @@ const compile = (
     };
     const env = {
         $inputs: Object.fromEntries(
-            Object.entries(state.inputs).map(([name, type]) => [name, use(input(name, type))])
+            Object.entries(state.inputs).map(([name, type]) => [name, use(inputRef(name, type))])
         ),
         $context: contextRefs,
     };
