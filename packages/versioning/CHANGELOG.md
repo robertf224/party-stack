@@ -1,5 +1,12 @@
 # @party-stack/versioning
 
+## 0.2.4
+
+### Patch Changes
+
+- Updated dependencies [03bce83]
+    - @party-stack/effect-git@0.4.0
+
 ## 0.2.3
 
 ### Patch Changes

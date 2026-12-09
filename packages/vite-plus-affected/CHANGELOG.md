@@ -1,5 +1,16 @@
 # @party-stack/vite-plus-affected
 
+## 0.2.0
+
+### Minor Changes
+
+- 03bce83: `vp-affected --list <task>` lists only the affected packages that define the task.
+
+### Patch Changes
+
+- Updated dependencies [03bce83]
+    - @party-stack/effect-git@0.4.0
+
 ## 0.1.3
 
 ### Patch Changes

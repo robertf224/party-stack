@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/versioning",
-    "version": "0.2.3",
+    "version": "0.2.4",
     "description": "Automatic, orderable release versions computed from git history.",
     "license": "MIT",
     "repository": {
