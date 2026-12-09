@@ -6,6 +6,7 @@
 import {
     ScreenInstance,
     analyzeDemand,
+    componentLocals,
     evaluate,
     screenQueries,
     validateScreen,
@@ -98,6 +99,30 @@ describe("the tracker's documents", () => {
             expect(Object.keys(data)).toEqual(screenQueries(screens[name]).map((q) => q.name));
         }
     );
+
+    test("every issue list spreads the issue row's fragment, and renders it", () => {
+        for (const [name, query] of [
+            ["issues", "issues"],
+            ["project", "issues"],
+            ["person", "issues"],
+        ] as const) {
+            const screen = screens[name];
+            const fragment = screen.components?.issueRow;
+            expect(fragment, name).toBeDefined();
+            const root = screenQueries(screen).find((q) => q.name === query)!;
+            expect(
+                root.query.select.map((s) => (s.kind === "selectCase" ? undefined : s.value.name)),
+                name
+            ).toEqual(fragment!.fields);
+        }
+    });
+
+    test("an issue row's view gets only its fragment's fields", async () => {
+        const { data } = await load("issues");
+        const row = (data.issues as Record<string, unknown>[])[0]!;
+        const locals = componentLocals(screens.issues.components!.issueRow!, { ...row, secret: 1 });
+        expect(Object.keys(locals.issue as object)).toEqual(screens.issues.components!.issueRow!.fields);
+    });
 
     test("the dashboard's numbers match the scenario", async () => {
         const { instance, data } = await load("dashboard");

@@ -254,55 +254,69 @@ const dashboard = ui.screen("dashboard", {
 
 // Issues.
 
-const issueRow = (issue: {
-    issueId: E<string>;
-    key: E<string | undefined>;
-    title: E<string | undefined>;
-    status: E<string | undefined>;
-    priority: E<number | undefined>;
-    project: { name: E<string | undefined> };
-    assignee: { name: E<string | undefined> };
-}) =>
-    listItem({
+/**
+ * An issue row, as a component: it declares the fields it reads, and every screen that lists
+ * issues spreads them into its own query. Its view sees only these fields.
+ */
+const issueRow = ui.component("issueRow", {
+    on: "Issue",
+    select: (issue, query) => ({
+        issueId: issue.issueId,
+        key: issue.key,
         title: issue.title,
-        subtitle: template(
-            issueKey(issue),
-            " · ",
-            coalesce(issue.project.name, "No project"),
-            " · ",
-            priorityLabel(issue.priority)
-        ),
-        leading: avatar(coalesce(issue.assignee.name, "?"), { size: "small" }),
-        trailing: row([badge(statusLabel(issue.status), { tone: statusTone(issue.status) })]),
-        press: navigate(
-            "issue",
-            { issueId: issue.issueId },
-            { transition: { name: "issue", key: issue.issueId } }
-        ),
-        transition: { name: "issue", key: issue.issueId },
-        swipe: {
-            leading: [
-                swipeAction(
-                    "Favorite",
-                    runAction(
-                        "addFavorite",
-                        { issueId: issue.issueId, title: issue.title, key: issueKey(issue), at: now() },
-                        { ontology: "local" }
+        status: issue.status,
+        priority: issue.priority,
+        project: query
+            .from({ project: related(issue, "project") })
+            .select(({ project }) => ({ name: project.name }))
+            .first(),
+        assignee: query
+            .from({ person: related(issue, "assignee") })
+            .select(({ person }) => ({ name: person.name }))
+            .first(),
+    }),
+    view: (issue) =>
+        listItem({
+            title: issue.title,
+            subtitle: template(
+                issueKey(issue),
+                " · ",
+                coalesce(issue.project.name, "No project"),
+                " · ",
+                priorityLabel(issue.priority)
+            ),
+            leading: avatar(coalesce(issue.assignee.name, "?"), { size: "small" }),
+            trailing: row([badge(statusLabel(issue.status), { tone: statusTone(issue.status) })]),
+            press: navigate(
+                "issue",
+                { issueId: issue.issueId },
+                { transition: { name: "issue", key: issue.issueId } }
+            ),
+            transition: { name: "issue", key: issue.issueId },
+            swipe: {
+                leading: [
+                    swipeAction(
+                        "Favorite",
+                        runAction(
+                            "addFavorite",
+                            { issueId: issue.issueId, title: issue.title, key: issueKey(issue), at: now() },
+                            { ontology: "local" }
+                        ),
+                        { tone: "accent" }
                     ),
-                    { tone: "accent" }
-                ),
-            ],
-            trailing: [
-                swipeAction(
-                    "Done",
-                    runAction("setIssueStatus", { issue: issue.issueId, status: "done", at: now() }),
-                    {
-                        tone: "success",
-                    }
-                ),
-            ],
-        },
-    });
+                ],
+                trailing: [
+                    swipeAction(
+                        "Done",
+                        runAction("setIssueStatus", { issue: issue.issueId, status: "done", at: now() }),
+                        {
+                            tone: "success",
+                        }
+                    ),
+                ],
+            },
+        }),
+});
 
 const issues = ui.screen("issues", {
     title: "Issues",
@@ -332,21 +346,7 @@ const issues = ui.screen("issues", {
                 )
                 .orderBy(({ issue }) => issue.updatedAt, "desc")
                 .limit(60)
-                .select(({ issue }) => ({
-                    issueId: issue.issueId,
-                    key: issue.key,
-                    title: issue.title,
-                    status: issue.status,
-                    priority: issue.priority,
-                    project: query
-                        .from({ project: related(issue, "project") })
-                        .select(({ project }) => ({ name: project.name }))
-                        .first(),
-                    assignee: query
-                        .from({ person: related(issue, "assignee") })
-                        .select(({ person }) => ({ name: person.name }))
-                        .first(),
-                })),
+                .select(({ issue }) => ({ ...issueRow.fields(issue) })),
             total: matching.aggregate(() => ({ count: count() })),
             projects: query
                 .from({ project: "Project" })
@@ -405,7 +405,7 @@ const issues = ui.screen("issues", {
                         rowHeight: 60,
                         empty: empty("No issues match", { message: "Try another filter." }),
                     },
-                    issueRow
+                    (row) => issueRow.render(row)
                 ),
                 sheet("newIssue", { title: "New issue" }, [
                     actionForm(
@@ -763,21 +763,7 @@ const project = ui.screen("project", {
                 .orderBy(({ issue }) => issue.priority)
                 .orderBy(({ issue }) => issue.updatedAt, "desc")
                 .limit(25)
-                .select(({ issue }) => ({
-                    issueId: issue.issueId,
-                    key: issue.key,
-                    title: issue.title,
-                    status: issue.status,
-                    priority: issue.priority,
-                    project: query
-                        .from({ project: related(issue, "project") })
-                        .select(({ project }) => ({ name: project.name }))
-                        .first(),
-                    assignee: query
-                        .from({ person: related(issue, "assignee") })
-                        .select(({ person }) => ({ name: person.name }))
-                        .first(),
-                })),
+                .select(({ issue }) => ({ ...issueRow.fields(issue) })),
         };
     },
     view: ({ params, state, data }) =>
@@ -827,7 +813,13 @@ const project = ui.screen("project", {
             ]),
             section(
                 "Issues",
-                [card([list(data.issues, { key: "issueId", empty: empty("Nothing here") }, issueRow)])],
+                [
+                    card([
+                        list(data.issues, { key: "issueId", empty: empty("Nothing here") }, (row) =>
+                            issueRow.render(row)
+                        ),
+                    ]),
+                ],
                 {
                     trailing: segmented({
                         bind: bind(state.filter),
@@ -943,21 +935,7 @@ const person = ui.screen("person", {
                 .where(({ issue }) => inArray(issue.status, openStatuses))
                 .orderBy(({ issue }) => issue.priority)
                 .limit(30)
-                .select(({ issue }) => ({
-                    issueId: issue.issueId,
-                    key: issue.key,
-                    title: issue.title,
-                    status: issue.status,
-                    priority: issue.priority,
-                    project: query
-                        .from({ project: related(issue, "project") })
-                        .select(({ project }) => ({ name: project.name }))
-                        .first(),
-                    assignee: query
-                        .from({ p: related(issue, "assignee") })
-                        .select(({ p }) => ({ name: p.name }))
-                        .first(),
-                })),
+                .select(({ issue }) => ({ ...issueRow.fields(issue) })),
         };
     },
     view: ({ data }) =>
@@ -988,7 +966,11 @@ const person = ui.screen("person", {
                 ),
             ]),
             section("Open issues", [
-                card([list(data.issues, { key: "issueId", empty: empty("Nothing open") }, issueRow)]),
+                card([
+                    list(data.issues, { key: "issueId", empty: empty("Nothing open") }, (row) =>
+                        issueRow.render(row)
+                    ),
+                ]),
             ]),
         ]),
 });

@@ -60,6 +60,7 @@ export type {
     Related,
     RowRef,
     Selected,
+    SelectionResult,
     TypedQuery,
 } from "./typed.js";
 export type { Query, QueryDocument } from "./ir.js";

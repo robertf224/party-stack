@@ -522,6 +522,7 @@ type ValueScope<V> =
           ? never
           : SelectionScope<V>;
 /** A selection's result. A selection with `selectCase` spreads is a union: one object per arm. */
+export type SelectionResult<Sel> = ResultOf<Sel>;
 type ResultOf<Sel> = Sel extends unknown ? { -readonly [K in keyof Sel]: ValueResult<Sel[K]> } : never;
 /** The inputs a selection reads, from its expressions and its nested queries. */
 type SelectionInputs<Sel> = Sel extends unknown

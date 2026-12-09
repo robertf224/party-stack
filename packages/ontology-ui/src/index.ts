@@ -7,5 +7,5 @@ export { evaluate, ViewExpressionError } from "./expression.js";
 export type { ViewScope } from "./expression.js";
 export { resolveLink } from "./links.js";
 export type { ResolvedLink } from "./links.js";
-export { ScreenInstance } from "./runtime.js";
+export { ScreenInstance, componentLocals } from "./runtime.js";
 export type { ScreenHost, ScreenSnapshot, FormDraft } from "./runtime.js";

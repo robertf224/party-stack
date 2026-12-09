@@ -1,4 +1,10 @@
-import type { Expression, FieldDef, QueryDocument, TypeDef } from "@party-stack/ontology-spec";
+import type {
+    Expression,
+    FieldDef,
+    QueryDocument,
+    QuerySelection,
+    TypeDef,
+} from "@party-stack/ontology-spec";
 
 /** The format identifier every document carries. Bumped only for incompatible changes. */
 export const UI_FORMAT = "party-stack.ui/0";
@@ -110,7 +116,32 @@ export interface ScreenDocument {
      * state). The host computes everything the screen reads from this alone.
      */
     readonly data: QueryDocument;
-    readonly view: { readonly root: string; readonly elements: Readonly<Record<string, UiElement>> };
+    readonly view: ViewTree;
+    /** The components (fragments) this screen's view renders, by name. */
+    readonly components?: Readonly<Record<string, ComponentDocument>>;
+}
+
+export interface ViewTree {
+    readonly root: string;
+    readonly elements: Readonly<Record<string, UiElement>>;
+}
+
+/**
+ * A component: a fragment of one object type's data and the view that renders it. Its selection
+ * is spread into the queries of the screens that use it, so a screen still runs one query per
+ * root; a `component` element then renders the view with only the component's own fields
+ * (masking). Components can't read screen state, params or other data.
+ */
+export interface ComponentDocument {
+    readonly id: string;
+    readonly on: { readonly objectType: string; readonly ontology?: string };
+    /** The row binding the selection and the view read. */
+    readonly binding: string;
+    /** The selection over `binding`, as a parent query spreads it. */
+    readonly select: readonly QuerySelection[];
+    /** The top-level names the selection produces: what the view may read. */
+    readonly fields: readonly string[];
+    readonly view: ViewTree;
 }
 
 /** A tab in the app shell. */
@@ -183,58 +214,66 @@ export function validateScreen(
     }
     for (const selection of document.data.select)
         if (selection.kind !== "sub") issue("data.select", "Screen data selects named root queries only.");
-    const elements = document.view.elements;
-    if (!elements[document.view.root]) issue("view.root", "The root element is missing.");
-    const seen = new Map<string, string>();
-    const visit = (id: string, path: string) => {
-        const element = elements[id];
-        if (!element) return issue(path, `Unknown element ${JSON.stringify(id)}.`);
-        if (seen.has(id))
-            return issue(path, `Element ${JSON.stringify(id)} is used twice (also at ${seen.get(id)}).`);
-        seen.set(id, path);
-        for (const [key, value] of Object.entries(element.props ?? {})) {
-            if (isElementsValue(value))
-                value.$elements.forEach((child, i) => visit(child, `${path}.${key}.${i}`));
-            if (isBindValue(value) && !document.state.some((cell) => cell.name === value.$bind))
-                issue(`${path}.${key}`, `Binds unknown state ${JSON.stringify(value.$bind)}.`);
-            if (isCommandsValue(value))
-                for (const command of value.$commands) {
-                    if (
-                        command.kind === "navigate" &&
-                        options.screens &&
-                        !options.screens.includes(command.screen)
-                    )
-                        issue(
-                            `${path}.${key}`,
-                            `Navigates to unknown screen ${JSON.stringify(command.screen)}.`
-                        );
-                    if (
-                        command.kind === "runAction" &&
-                        !command.ontology &&
-                        options.actions &&
-                        !options.actions.includes(command.action)
-                    )
-                        issue(`${path}.${key}`, `Runs unknown action ${JSON.stringify(command.action)}.`);
-                    if (
-                        command.kind === "setState" &&
-                        !document.state.some((cell) => cell.name === command.cell)
-                    )
-                        issue(`${path}.${key}`, `Sets unknown state ${JSON.stringify(command.cell)}.`);
-                }
-        }
-        const formAction = element.type === "actionForm" ? element.props?.action : undefined;
-        if (
-            typeof formAction === "string" &&
-            !element.props?.ontology &&
-            options.actions &&
-            !options.actions.includes(formAction)
-        )
-            issue(`${path}.action`, `Runs unknown action ${JSON.stringify(formAction)}.`);
-        element.children?.forEach((child, i) => visit(child, `${path}.children.${i}`));
-        if (element.fallback) visit(element.fallback, `${path}.fallback`);
+    const checkTree = (tree: ViewTree, prefix: string, state: readonly StateCell[]) => {
+        const elements = tree.elements;
+        if (!elements[tree.root]) issue(`${prefix}.root`, "The root element is missing.");
+        const seen = new Map<string, string>();
+        const visit = (id: string, path: string) => {
+            const element = elements[id];
+            if (!element) return issue(path, `Unknown element ${JSON.stringify(id)}.`);
+            if (seen.has(id))
+                return issue(path, `Element ${JSON.stringify(id)} is used twice (also at ${seen.get(id)}).`);
+            seen.set(id, path);
+            if (element.type === "component") {
+                const name = element.props?.component;
+                if (typeof name !== "string" || !document.components?.[name])
+                    issue(`${path}.component`, `Renders unknown component ${JSON.stringify(name)}.`);
+            }
+            for (const [key, value] of Object.entries(element.props ?? {})) {
+                if (isElementsValue(value))
+                    value.$elements.forEach((child, i) => visit(child, `${path}.${key}.${i}`));
+                if (isBindValue(value) && !state.some((cell) => cell.name === value.$bind))
+                    issue(`${path}.${key}`, `Binds unknown state ${JSON.stringify(value.$bind)}.`);
+                if (isCommandsValue(value))
+                    for (const command of value.$commands) {
+                        if (
+                            command.kind === "navigate" &&
+                            options.screens &&
+                            !options.screens.includes(command.screen)
+                        )
+                            issue(
+                                `${path}.${key}`,
+                                `Navigates to unknown screen ${JSON.stringify(command.screen)}.`
+                            );
+                        if (
+                            command.kind === "runAction" &&
+                            !command.ontology &&
+                            options.actions &&
+                            !options.actions.includes(command.action)
+                        )
+                            issue(`${path}.${key}`, `Runs unknown action ${JSON.stringify(command.action)}.`);
+                        if (command.kind === "setState" && !state.some((cell) => cell.name === command.cell))
+                            issue(`${path}.${key}`, `Sets unknown state ${JSON.stringify(command.cell)}.`);
+                    }
+            }
+            const formAction = element.type === "actionForm" ? element.props?.action : undefined;
+            if (
+                typeof formAction === "string" &&
+                !element.props?.ontology &&
+                options.actions &&
+                !options.actions.includes(formAction)
+            )
+                issue(`${path}.action`, `Runs unknown action ${JSON.stringify(formAction)}.`);
+            element.children?.forEach((child, i) => visit(child, `${path}.children.${i}`));
+            if (element.fallback) visit(element.fallback, `${path}.fallback`);
+        };
+        visit(tree.root, `${prefix}.root`);
+        for (const id of Object.keys(elements))
+            if (!seen.has(id)) issue(`${prefix}.elements.${id}`, "Unreachable element.");
     };
-    visit(document.view.root, "view.root");
-    for (const id of Object.keys(elements))
-        if (!seen.has(id)) issue(`view.elements.${id}`, "Unreachable element.");
+    checkTree(document.view, "view", document.state);
+    // Components see only their own fields: no screen state.
+    for (const [name, component] of Object.entries(document.components ?? {}))
+        checkTree(component.view, `components.${name}.view`, []);
     return issues;
 }

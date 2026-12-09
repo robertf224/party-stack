@@ -16,6 +16,7 @@ import type {
     AppDocument,
     AppTab,
     Command,
+    ComponentDocument,
     ScreenDocument,
     StateCell,
     UiElement,
@@ -29,6 +30,8 @@ import type {
     QueryBuilder,
     QueryResult,
     Ref,
+    RowRef,
+    SelectionResult,
 } from "@party-stack/ontology-spec/query";
 
 /** The compatibility date this builder's catalog vocabulary was written against. */
@@ -191,6 +194,8 @@ export interface Node {
     readonly id?: string;
     readonly visible?: Expression;
     readonly fallback?: Node;
+    /** For a `component` element: the component it renders, collected into the screen. */
+    readonly component?: ComponentDocument;
 }
 const isNode = (value: unknown): value is Node =>
     typeof value === "object" && value !== null && NODE in value;
@@ -277,6 +282,15 @@ export interface ScreenDefinition<
     }) => Node;
 }
 
+/** A component built by `ui.component`. */
+export interface Component<O extends OntologyDefinition, N extends string, S> {
+    readonly document: ComponentDocument;
+    /** The fragment's selection over a parent query's row: spread it into `select`. */
+    readonly fields: (row: RowRef<O, N>) => S;
+    /** Renders the component for a row that selected `fields`. */
+    readonly render: (row: Expr<SelectionResult<S> | undefined, ExprScope, unknown>) => Node;
+}
+
 /** A screen definition's compiled document, with its params' types for typed navigation. */
 export type Screen<P = unknown> = ScreenDocument & { readonly "~params"?: P };
 
@@ -325,7 +339,8 @@ export function uiBuilder<O extends OntologyDefinition, L extends OntologyDefini
             Object.keys(data).map((name) => [name, viewRef(ir.Expression.localReference({ name }))])
         ) as never;
         const root = definition.view({ params, state, data: dataRefs });
-        const view = flatten(root);
+        const components = new Map<string, ComponentDocument>();
+        const view = flatten(root, components);
         const title =
             typeof definition.title === "function" ? definition.title({ params, state }) : definition.title;
         const field = ([name, type]: [string, InputType<unknown>]): FieldDef => ({
@@ -347,9 +362,67 @@ export function uiBuilder<O extends OntologyDefinition, L extends OntologyDefini
             state: Object.entries(definition.state ?? {}).map(cell),
             data: { ...(compiled.inputs ? { inputs: compiled.inputs } : {}), select },
             view,
+            ...(components.size ? { components: Object.fromEntries(components) } : {}),
         };
     };
-    return { screen, query, local };
+
+    /**
+     * A component: a fragment of one object type's data, and the view that renders it. A parent
+     * spreads `fields(row)` into its query's selection and renders `render(row)`; the view reads
+     * only what the fragment selects.
+     *
+     * ```ts
+     * const issueRow = ui.component("issueRow", {
+     *     on: "Issue",
+     *     select: (issue) => ({ issueId: issue.issueId, title: issue.title }),
+     *     view: (issue) => listItem({ title: issue.title }),
+     * });
+     * query.from({ issue: "Issue" }).select(({ issue }) => ({ ...issueRow.fields(issue) }));
+     * list(data.issues, { key: "issueId" }, (row) => issueRow.render(row));
+     * ```
+     */
+    const component = <
+        const N extends keyof O["objectTypes"] & string,
+        const S extends Record<string, unknown>,
+    >(
+        id: string,
+        definition: {
+            readonly on: N;
+            readonly select: (row: RowRef<O, N>, query: QueryBuilder<O>) => S;
+            readonly view: (row: Ref<SelectionResult<S>, never>) => Node;
+        }
+    ): Component<O, N, S> => {
+        const binding = `${definition.on.charAt(0).toLowerCase()}${definition.on.slice(1)}`;
+        // The fragment's selection, over its own binding, exactly as a parent spreads it.
+        const typed = (
+            query.from as (sources: Record<string, string>) => {
+                select(callback: (refs: Record<string, unknown>) => unknown): { ir: Query };
+            }
+        )({ [binding]: definition.on }).select((refs) => definition.select(refs[binding] as never, query));
+        const fields = Object.keys(
+            definition.select(expressionRef(ir.Expression.localReference({ name: binding })) as never, query)
+        );
+        const nested = new Map<string, ComponentDocument>();
+        const view = flatten(
+            definition.view(viewRef<SelectionResult<S>>(ir.Expression.localReference({ name: binding }))),
+            nested
+        );
+        const document: ComponentDocument = {
+            id,
+            on: { objectType: definition.on },
+            binding,
+            select: typed.ir.select,
+            fields,
+            view,
+        };
+        nestedComponents.set(document, [...nested.values()]);
+        return {
+            document,
+            fields: (row) => definition.select(row, query),
+            render: (row) => ({ ...element("component", { component: id, row }), component: document }),
+        };
+    };
+    return { screen, component, query, local };
 }
 
 /** An app document from its screens. */
@@ -367,10 +440,14 @@ export const app = (options: {
     screens: Object.fromEntries(options.screens.map((screen) => [screen.id, screen])),
 });
 
-/** Flattens a node tree into ID-keyed elements. IDs are paths unless a node names its own. */
-function flatten(root: Node): ScreenDocument["view"] {
+/**
+ * Flattens a node tree into ID-keyed elements. IDs are paths unless a node names its own. The
+ * components the tree renders are collected into `components`, with the ones they render.
+ */
+function flatten(root: Node, components: Map<string, ComponentDocument> = new Map()): ScreenDocument["view"] {
     const elements: Record<string, UiElement> = {};
     const add = (node: Node, path: string): string => {
+        if (node.component) collectComponent(node.component, components);
         const id = node.id ?? path;
         if (elements[id]) throw new Error(`Two elements have the ID ${JSON.stringify(id)}.`);
         const props: Record<string, UiValue> = {};
@@ -396,4 +473,13 @@ function flatten(root: Node): ScreenDocument["view"] {
         return id;
     };
     return { root: add(root, "root"), elements };
+}
+
+const nestedComponents = new WeakMap<ComponentDocument, readonly ComponentDocument[]>();
+function collectComponent(component: ComponentDocument, into: Map<string, ComponentDocument>) {
+    const existing = into.get(component.id);
+    if (existing && existing !== component)
+        throw new Error(`Two components are named ${JSON.stringify(component.id)}.`);
+    into.set(component.id, component);
+    for (const nested of nestedComponents.get(component) ?? []) collectComponent(nested, into);
 }

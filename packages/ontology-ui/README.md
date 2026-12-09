@@ -75,6 +75,35 @@ export const issues = ui.screen("issues", {
 State cells are typed input references, so `state.status` works both inside queries and in the
 view. Builders run once, at definition time; the result is a plain document.
 
+## Components (fragments)
+
+A component declares the data it reads next to the view that renders it, like a GraphQL
+fragment. Parents spread its fields into their own queries and render it per row:
+
+```ts
+const issueRow = ui.component("issueRow", {
+    on: "Issue",
+    select: (issue, query) => ({
+        issueId: issue.issueId,
+        title: issue.title,
+        assignee: query.from({ person: related(issue, "assignee") }).select(({ person }) => ({ name: person.name })).first(),
+    }),
+    view: (issue) => listItem({ title: issue.title, subtitle: issue.assignee.name, press: navigate("issue", { issueId: issue.issueId }) }),
+});
+
+// In any screen that lists issues:
+issues: query.from({ issue: "Issue" }).where(…).limit(50).select(({ issue }) => ({ ...issueRow.fields(issue) })),
+view: ({ data }) => list(data.issues, { key: "issueId" }, (row) => issueRow.render(row)),
+```
+
+The fragment is flattened into the parent's query when the document is built, so a screen still
+runs one query per root, and demand analysis still sees everything statically. A screen
+document carries the components it renders under `components`, each with its object type, its
+selection over its own `binding`, the `fields` it selects and its own element tree. A
+`{ type: "component", props: { component, row } }` element renders it, and the host gives the
+component's view only the fragment's fields (masking): not the parent's other fields, the
+screen's data or its state.
+
 ## The document
 
 ```jsonc
@@ -165,13 +194,23 @@ before rendering anything.
 `@party-stack/ontology-ui-react` interprets documents in React. Its host compiles each root
 query to a TanStack DB live query over the LiveOntology's collections (`./tanstack` here), runs
 commands, owns navigation and form drafts, and renders each element with the catalog's
-component for its type. It ships two catalogs over the same vocabulary:
+component for its type. It ships three catalogs over the same vocabulary:
 
 - `@party-stack/ontology-ui-react/dom`: a sidebar shell, virtualized lists that raise their query's
   page as they scroll, hover and touch swipe actions, side sheets, and view transitions keyed by
   object identity.
-- `@party-stack/ontology-ui-react/native`: bottom tabs, FlatLists that page their query,
-  gesture-handler swipe rows, native page sheets and layout animations.
+- `@party-stack/ontology-ui-react/swiftui` (iOS): SwiftUI through `@expo/ui`. Tabs are a
+  `TabView` (Liquid Glass on iOS 26); each tab is a `NavigationStack` whose `path` is the host's
+  navigation stack, so pushes and swipe-back are native. Screens are inset-grouped `List`s, rows
+  get native swipe actions, buttons use the glass styles, charts are Swift Charts, sheets are
+  `Form`s and empty states are `ContentUnavailableView`s. It needs a development build: Expo
+  Go's copy of `@expo/ui` lags the npm package.
+- `@party-stack/ontology-ui-react/native`: React Native views (Android, or anywhere SwiftUI isn't
+  available): bottom tabs, FlatLists that page their query, gesture-handler swipe rows, page
+  sheets and layout animations.
+
+The same documents render through all three. A catalog only decides how an element looks and
+feels on its platform; it never changes what a screen reads or does.
 
 The standard catalog's element types are `stack`, `grid`, `scroll`, `section`, `card`, `text`,
 `badge`, `avatar`, `stat`, `progress`, `barChart`, `list`, `listItem`, `swipeAction`, `button`,
@@ -198,7 +237,9 @@ These are the prototype's shortcuts:
   reuses equal queries.
 - Views have no formatting functions. `template()` concatenates any values, and `text` takes a
   host-side `format` (`date`, `datetime`). Numbers, plurals and relative times are open.
-- Native shared-element transitions are not implemented; the native catalog animates layout.
+- Native shared-element transitions are not implemented. The React Native catalog animates
+  layout; the SwiftUI catalog uses the navigation stack's own push. SwiftUI bar charts aren't
+  tappable, so their bars' `press` commands only work on the web and React Native.
 - Islands render a placeholder.
 - Timestamps in the demo are ISO strings, and actions take the time as a parameter, so the
   scenario clock decides it.

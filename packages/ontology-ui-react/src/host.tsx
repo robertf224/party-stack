@@ -3,7 +3,13 @@
  * component catalog. It imports neither react-dom nor react-native, so web and native catalogs
  * share it.
  */
-import { ScreenInstance, evaluate, isBindValue, queryInputs } from "@party-stack/ontology-ui";
+import {
+    ScreenInstance,
+    componentLocals,
+    evaluate,
+    isBindValue,
+    queryInputs,
+} from "@party-stack/ontology-ui";
 import { compileQuery } from "@party-stack/ontology-ui/tanstack";
 import { useLiveQuery } from "@tanstack/react-db";
 import {
@@ -341,6 +347,9 @@ const FormContext = createContext<
     | undefined
 >(undefined);
 
+/** The element tree being rendered: the screen's, or a component's. */
+const ElementsContext = createContext<Readonly<Record<string, UiElement>> | undefined>(undefined);
+
 /** Renders one element of the current screen. */
 export function ElementView({
     id,
@@ -352,9 +361,23 @@ export function ElementView({
     const host = useHost();
     const { instance } = useScreen();
     const form = useContext(FormContext);
-    const element = instance.document.view.elements[id];
+    const elements = useContext(ElementsContext) ?? instance.document.view.elements;
+    const element = elements[id];
     if (!element) return null;
     if (element.visible && evaluate(element.visible, instance.scope(locals)) !== true) return null;
+    if (element.type === "component") {
+        // A component renders its own tree, reading only its fragment's fields: masking.
+        const name = element.props?.component;
+        const component = typeof name === "string" ? instance.document.components?.[name] : undefined;
+        if (!component) return null;
+        const row = instance.resolve(element.props?.row, locals) as Record<string, unknown> | undefined;
+        if (!row) return null;
+        return (
+            <ElementsContext.Provider value={component.view.elements}>
+                <ElementView id={component.view.root} locals={componentLocals(component, row)} />
+            </ElementsContext.Provider>
+        );
+    }
     const Component = host.catalog.components[element.type];
     if (!Component) {
         if (element.fallback) return <ElementView id={element.fallback} locals={locals} />;
@@ -383,7 +406,7 @@ export function ElementView({
     const resolveIn = (prop: string, extra: Readonly<Record<string, unknown>>) =>
         instance.resolve(element.props?.[prop], { ...locals, ...extra });
     const resolveSlot = (slot: ElementsValue | undefined, extra: Readonly<Record<string, unknown>>) => {
-        const target = slot?.$elements[0] ? instance.document.view.elements[slot.$elements[0]] : undefined;
+        const target = slot?.$elements[0] ? elements[slot.$elements[0]] : undefined;
         return Object.fromEntries(
             Object.entries(target?.props ?? {}).map(([key, value]) => [
                 key,

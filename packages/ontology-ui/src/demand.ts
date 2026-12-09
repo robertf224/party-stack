@@ -152,7 +152,13 @@ export function analyzeDemand(document: ScreenDocument, ontologies: Ontologies):
 
     const actions = new Map<string, { ontology?: string; action: string }>();
     const screens = new Set<string>();
-    for (const element of Object.values(document.view.elements)) {
+    const allElements = [
+        ...Object.values(document.view.elements),
+        ...Object.values(document.components ?? {}).flatMap((component) =>
+            Object.values(component.view.elements)
+        ),
+    ];
+    for (const element of allElements) {
         // An action form runs its action on submit.
         const formAction = element.type === "actionForm" ? element.props?.action : undefined;
         if (typeof formAction === "string") {

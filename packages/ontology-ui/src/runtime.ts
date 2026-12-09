@@ -10,7 +10,7 @@ import {
  * of React or of any catalog, so every renderer shares it.
  */
 import { evaluate } from "./expression.js";
-import type { Command, ScreenDocument, UiValue } from "./document.js";
+import type { Command, ComponentDocument, ScreenDocument, UiValue } from "./document.js";
 import type { ViewScope } from "./expression.js";
 import type { Query } from "@party-stack/ontology-spec";
 
@@ -50,6 +50,17 @@ export interface FormDraft {
     readonly fixed: Readonly<Record<string, unknown>>;
     readonly values: Readonly<Record<string, unknown>>;
     readonly after: readonly Command[];
+}
+
+/**
+ * The locals a component's view gets for one row: its binding, holding only the fields its
+ * fragment selects. The parent's other fields, data and the screen's locals stay out of scope.
+ */
+export function componentLocals(
+    component: ComponentDocument,
+    row: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
+    return { [component.binding]: Object.fromEntries(component.fields.map((field) => [field, row[field]])) };
 }
 
 export class ScreenInstance {
