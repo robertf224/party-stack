@@ -1,5 +1,12 @@
 # @party-stack/issue-tracker
 
+## 0.2.52
+
+### Patch Changes
+
+- Updated dependencies [240fa8f]
+    - @party-stack/foundry-ontology@0.23.0
+
 ## 0.2.51
 
 ### Patch Changes
