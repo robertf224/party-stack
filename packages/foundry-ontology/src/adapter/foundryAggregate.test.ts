@@ -28,6 +28,31 @@ const ir: OntologyIR = {
                 { name: "sessionId", displayName: "Session", type: o.string({}) },
                 { name: "durationMs", displayName: "Duration", type: o.optional({ type: o.double({}) }) },
                 { name: "endTime", displayName: "End", type: o.timestamp({}) },
+                {
+                    name: "details",
+                    displayName: "Details",
+                    type: o.optional({
+                        type: o.struct({
+                            fields: [
+                                {
+                                    name: "step",
+                                    displayName: "Step",
+                                    type: o.optional({ type: o.string({}) }),
+                                },
+                                {
+                                    name: "lastSeen",
+                                    displayName: "Last seen",
+                                    type: o.optional({ type: o.timestamp({}) }),
+                                },
+                                {
+                                    name: "activeMs",
+                                    displayName: "Active",
+                                    type: o.optional({ type: o.integer({}) }),
+                                },
+                            ],
+                        }),
+                    }),
+                },
             ],
         },
     ],
@@ -39,7 +64,7 @@ const options = {
     definition: ir.objectTypes[0]!,
     decodeValue: codec.decodeValue,
 };
-const row = (path: string) => q.field("row", path);
+const row = (...path: string[]) => q.field("row", ...path);
 const subset = (parts: Partial<AggregateSubset>): AggregateSubset => ({
     from: { source: { objectType: "Visit" }, binding: "row" },
     keys: [],
@@ -287,4 +312,76 @@ test("leaves out the empty buckets Foundry's interval groupings return", async (
         { type: "sum", field: "durationMs", name: "m0" },
         { type: "count", name: "__groups" },
     ]);
+});
+
+test("groups by, filters on and measures struct fields with Foundry's struct-field identifier", async () => {
+    const field = (name: string) => ({
+        propertyIdentifier: { type: "structField", propertyApiName: "details", structFieldApiName: name },
+    });
+    mocks.aggregate.mockResolvedValue({
+        accuracy: "ACCURATE",
+        data: [
+            {
+                // Foundry names a struct field's group by its path.
+                group: { "details.step": "intro", "details.lastSeen": "2026-03-08T00:00:00Z" },
+                metrics: [
+                    { name: "count", value: 2 },
+                    { name: "sessions", value: 2 },
+                    { name: "active", value: 1500 },
+                    // A timestamp metric on a struct field comes back as epoch milliseconds.
+                    { name: "latest", value: 1772935200000 },
+                ],
+            },
+        ],
+    });
+    const result = await aggregateFoundryObjects(
+        options,
+        subset({
+            where: q.and(
+                q.eq(row("details", "step"), q.literal("intro")),
+                q.gte(row("details", "activeMs"), q.literal(1000))
+            ),
+            keys: [
+                { name: "step", expression: row("details", "step") },
+                { name: "day", expression: q.timeBucket(row("details", "lastSeen"), { unit: "day" }) },
+            ],
+            measures: [
+                { name: "count", expression: q.count() },
+                { name: "sessions", expression: q.count(row("sessionId"), { distinct: true }) },
+                { name: "active", expression: q.avg(row("details", "activeMs")) },
+                { name: "latest", expression: q.max(row("details", "lastSeen")) },
+            ],
+        })
+    );
+    expect(mocks.aggregate).toHaveBeenCalledTimes(1);
+    const body = mocks.aggregate.mock.calls[0]![2];
+    expect(body).toMatchObject({
+        groupBy: [
+            { type: "exact", ...field("step"), includeNullValues: true },
+            { type: "duration", ...field("lastSeen"), unit: "DAYS", value: 1 },
+        ],
+        aggregation: expect.arrayContaining([
+            { type: "avg", ...field("activeMs"), name: "active" },
+            { type: "max", ...field("lastSeen"), name: "latest" },
+        ]),
+    });
+    expect(JSON.stringify(body.objectSet)).toContain(
+        JSON.stringify({ type: "eq", ...field("step"), value: "intro" })
+    );
+    expect(result.rows).toEqual([
+        {
+            step: "intro",
+            day: Temporal.Instant.from("2026-03-08T00:00:00Z"),
+            count: 2,
+            sessions: 2,
+            active: 1500,
+            latest: Temporal.Instant.from("2026-03-08T02:00:00Z"),
+        },
+    ]);
+    await expect(
+        aggregateFoundryObjects(
+            options,
+            subset({ keys: [{ name: "x", expression: row("details", "step", "more") }] })
+        )
+    ).rejects.toThrow("Foundry aggregates groups by a property or a struct field only.");
 });
