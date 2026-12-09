@@ -58,6 +58,10 @@
             "types": "./lib/local.d.ts",
             "default": "./lib/local.js"
         },
+        "./remote": {
+            "types": "./lib/remote.d.ts",
+            "default": "./lib/remote.js"
+        },
         "./worker": {
             "types": "./lib/worker.d.ts",
             "default": "./lib/worker.js"

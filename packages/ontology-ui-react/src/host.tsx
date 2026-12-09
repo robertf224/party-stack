@@ -14,7 +14,7 @@ import {
     useState,
     useSyncExternalStore,
 } from "react";
-import type { LiveOntology, OntologyDefinition } from "@party-stack/ontology";
+import type { OntologyDefinition } from "@party-stack/ontology";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type {
     AppDocument,
@@ -26,6 +26,7 @@ import type {
     ScreenSnapshot,
     UiElement,
 } from "@party-stack/ontology-ui";
+import type { LiveQueryOntology } from "@party-stack/ontology/remote";
 import type { ComponentType, ReactNode } from "react";
 
 // Catalogs.
@@ -105,7 +106,7 @@ export interface Catalog {
 interface Host {
     readonly app: AppDocument;
     readonly catalog: Catalog;
-    readonly ontologies: Readonly<Record<string, LiveOntology<OntologyDefinition>>>;
+    readonly ontologies: Readonly<Record<string, LiveQueryOntology<OntologyDefinition>>>;
     readonly now: () => unknown;
     readonly context?: Readonly<Record<string, unknown>>;
     readonly push: (entry: Omit<NavEntry, "key">) => void;
@@ -134,8 +135,8 @@ export const useScreen = () => {
 export interface OntologyUiAppProps {
     readonly app: AppDocument;
     readonly catalog: Catalog;
-    /** LiveOntology views by the names documents use; `""` is the main one. */
-    readonly ontologies: Readonly<Record<string, LiveOntology<OntologyDefinition>>>;
+    /** Views by the names documents use; `""` is the main one. A view may be served from a worker. */
+    readonly ontologies: Readonly<Record<string, LiveQueryOntology<OntologyDefinition>>>;
     readonly now: () => unknown;
     readonly context?: Readonly<Record<string, unknown>>;
     /** The screen to open first, instead of the first tab. */

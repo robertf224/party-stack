@@ -47,6 +47,11 @@ const openApp = async (query = "") => {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${base}${query}`);
     await page.waitForFunction(() => Reflect.get(globalThis, "ontologyUiReady"), null, { timeout: 90_000 });
+    // The scenario and its live queries run in a worker unless the page asks for `?inline`.
+    const ready = await page.evaluate(
+        () => Reflect.get(globalThis, "ontologyUiReady") as { worker: boolean }
+    );
+    expect(ready.worker).toBe(!query.includes("inline"));
     return { page, errors };
 };
 const shoot = async (page: Page, name: string) => {

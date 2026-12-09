@@ -11,7 +11,9 @@ import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
 import { makeLiveQueryEngine } from "./live/liveQuery/liveQuery.js";
 import { localClient } from "./local.js";
+import { connectLiveOntologies, messagePort, serveLiveOntologies, shareResult } from "./remote.js";
 import type { LiveOntology, LiveQuery } from "./live/index.js";
+import type { ServedOntologies } from "./remote.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
@@ -271,4 +273,83 @@ describe("LiveOntology.liveQuery", () => {
         expect(engine.document(document, {})).not.toBe(first);
         await engine.cleanup();
     });
+});
+
+describe("live queries served from another thread", () => {
+    test("give the same results over a port, follow writes, and keep unchanged rows", async () => {
+        const channel = new MessageChannel();
+        const stop = serveLiveOntologies({ tasks: live }, messagePort(channel.port1));
+        const remote = await connectLiveOntologies(messagePort(channel.port2));
+        const tasksView = remote.tasks as unknown as LiveOntology<TasksOntology>;
+        try {
+            expect(tasksView.ir).toEqual(ir);
+            const handle = tasksView.liveQuery({ projectStats, page });
+            expect(tasksView.liveQuery({ projectStats, page })).toBe(handle);
+            const before = await handle.ready;
+            expect(before).toEqual(await live.query({ projectStats, page }));
+
+            // An action runs in the serving thread; its optimistic result comes back.
+            const first = before.page[0]!.id;
+            const done = tasksView.actions.setStatus({ task: first, status: "done" });
+            const after = await until(handle, (data) => data.page[0]?.id !== first);
+            expect(after.page.map((t) => t.id)).toEqual([
+                ...before.page.slice(1).map((t) => t.id),
+                after.page[4]!.id,
+            ]);
+            // Rows that didn't change are the same objects as before.
+            expect(after.page[0]).toBe(before.page[1]);
+            expect(after.projectStats[2]).toBe(before.projectStats[2]);
+            await done;
+
+            // Failures cross as errors.
+            await expect(
+                (tasksView.actions as unknown as Record<string, (p: object) => Promise<unknown>>).archive!({})
+            ).rejects.toThrow('Unknown action "archive".');
+        } finally {
+            await (remote.tasks as { cleanup: () => Promise<void> }).cleanup();
+            stop();
+            channel.port1.close();
+            channel.port2.close();
+        }
+    });
+
+    test("waits for views that are still opening, and reports one that failed", async () => {
+        const channel = new MessageChannel();
+        let open!: (views: ServedOntologies) => void;
+        const stop = serveLiveOntologies(
+            new Promise((resolve) => (open = resolve)),
+            messagePort(channel.port1)
+        );
+        const connecting = connectLiveOntologies(messagePort(channel.port2));
+        setTimeout(() => open({ tasks: live }), 20);
+        expect(Object.keys(await connecting)).toEqual(["tasks"]);
+        stop();
+
+        const failing = new MessageChannel();
+        const stopFailing = serveLiveOntologies(
+            Promise.reject(new Error("No credentials")),
+            messagePort(failing.port1)
+        );
+        await expect(connectLiveOntologies(messagePort(failing.port2))).rejects.toThrow("No credentials");
+        stopFailing();
+        for (const port of [channel.port1, channel.port2, failing.port1, failing.port2]) port.close();
+    });
+});
+
+test("shareResult keeps equal parts of the previous result", () => {
+    const a = { id: "a", n: 1 };
+    const b = { id: "b", n: 2 };
+    const previous = { rows: [a, b], total: { count: 2 } };
+    const next = shareResult(previous, {
+        rows: [
+            { id: "c", n: 3 },
+            { id: "a", n: 1 },
+            { id: "b", n: 5 },
+        ],
+        total: { count: 2 },
+    }) as typeof previous;
+    expect(next.rows[1]).toBe(a);
+    expect(next.rows[2]).not.toBe(b);
+    expect(next.total).toBe(previous.total);
+    expect(shareResult(previous, structuredClone(previous))).toBe(previous);
 });

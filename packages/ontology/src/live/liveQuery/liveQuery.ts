@@ -1,3 +1,4 @@
+import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 /**
  * `LiveOntology.liveQuery`: a query document kept live, as a small store (`get`, `subscribe`,
  * `ready`) that UI bindings read with `useSyncExternalStore` and Suspense.
@@ -14,6 +15,7 @@ import { createLiveQueryCollection } from "@tanstack/db";
 import { compileLiveQuery, JOINED, UnsupportedQueryError } from "./compile.js";
 import type { LiveQueryCompileEnvironment } from "./compile.js";
 import type { Query, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
+import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { Collection } from "@tanstack/db";
 
 export { UnsupportedQueryError };
@@ -45,7 +47,7 @@ export interface LiveQueryEngine {
     readonly cleanup: () => Promise<void>;
 }
 
-const LOADING = { status: "loading" } as const;
+export const LOADING = { status: "loading" } as const;
 
 /** TanStack DB's per-row metadata, which results don't carry. */
 const virtualKeys = new Set(["$collectionId", "$key", "$origin", "$hasPendingWrites", "$synced"]);
@@ -72,8 +74,8 @@ function clean(value: unknown): unknown {
     return result;
 }
 
-/** The input names a query reads, sorted. */
-function inputsOf(value: unknown, into = new Set<string>()): Set<string> {
+/** The input names a query reads. */
+export function inputsOf(value: unknown, into = new Set<string>()): Set<string> {
     if (Array.isArray(value)) for (const item of value) inputsOf(item, into);
     else if (value && typeof value === "object") {
         const node = value as { kind?: unknown; value?: { name?: unknown } };
@@ -84,7 +86,7 @@ function inputsOf(value: unknown, into = new Set<string>()): Set<string> {
 }
 
 /** A store over listeners and a state, with a lifetime that subscribers extend. */
-abstract class Store<T> implements LiveQuery<T> {
+export abstract class LiveQueryStore<T> implements LiveQuery<T> {
     private listeners = new Set<() => void>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     protected state: LiveQueryState<T> = LOADING;
@@ -143,7 +145,7 @@ abstract class Store<T> implements LiveQuery<T> {
 }
 
 /** One root selection, kept live by a TanStack DB live query collection. */
-class RootQuery extends Store<unknown> {
+class RootQuery extends LiveQueryStore<unknown> {
     private collection: Collection<any, any, any> | undefined;
     private unsubscribe: (() => void) | undefined;
 
@@ -190,7 +192,7 @@ class RootQuery extends Store<unknown> {
 }
 
 /** A document: its root queries, as one record by name. */
-class DocumentQuery extends Store<Record<string, unknown>> {
+class DocumentQuery extends LiveQueryStore<Record<string, unknown>> {
     private readonly holds: (() => void)[];
     private readonly unsubscribes: (() => void)[];
 
@@ -235,10 +237,8 @@ export function makeLiveQueryEngine(options: {
         if (key === undefined) keys.set(value, (key = JSON.stringify(value)));
         return key;
     };
-    const valuesOf = (query: Query, inputs: Readonly<Record<string, unknown>>) => {
-        const names = [...inputsOf(query)].sort();
-        return JSON.stringify(names.map((name) => [name, inputs[name] ?? null]));
-    };
+    const valuesOf = (query: Query, inputs: Readonly<Record<string, unknown>>) =>
+        inputValuesKey(query, inputs);
     let closed = false;
 
     const root = (
@@ -320,4 +320,32 @@ export function mapLiveQuery<A, B>(source: LiveQuery<A>, kind: string, map: (val
     handle.ready.catch(() => {});
     byKind.set(kind, handle as LiveQuery<unknown>);
     return handle;
+}
+
+/** The key of a query's values for the inputs it reads. */
+export const inputValuesKey = (query: unknown, inputs: Readonly<Record<string, unknown>>) =>
+    JSON.stringify([...inputsOf(query)].sort().map((name) => [name, inputs[name] ?? null]));
+
+/**
+ * `LiveOntology.liveQuery` over a function that keeps a query document live: typed queries are
+ * compiled once per query object, and their results unwrapped once per state.
+ */
+export function makeLiveQuery(
+    document: (
+        document: QueryDocument,
+        inputs: Readonly<Record<string, unknown>>
+    ) => LiveQuery<Record<string, unknown>>
+) {
+    const typedDocuments = new WeakMap<object, ReturnType<typeof compileQuery>>();
+    return (
+        query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
+        settings?: { readonly inputs?: Readonly<Record<string, unknown>> }
+    ): LiveQuery<unknown> => {
+        if (!isTypedQuery(query)) return document(query as QueryDocument, settings?.inputs ?? {});
+        let typed = typedDocuments.get(query);
+        if (!typed) typedDocuments.set(query, (typed = compileQuery(query)));
+        // A record of typed queries is a plain object; a single one is a builder.
+        const kind = Object.getPrototypeOf(query) === Object.prototype ? "record" : "single";
+        return mapLiveQuery(document(typed.document, settings?.inputs ?? {}), kind, typed.unwrap);
+    };
 }
