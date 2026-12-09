@@ -85,8 +85,7 @@ export const revalidateOnMismatch = (
                         : error
                 )
             ),
-        executeFunction: (name, parameters, attachmentUploads) =>
-            check([])(backend.executeFunction(name, parameters, attachmentUploads)),
+        executeFunction: (...call) => check([])(backend.executeFunction(...call)),
         ...(backend.validateAction && {
             validateAction: (name, parameters, settings) =>
                 check([])(backend.validateAction!(name, parameters, settings)),
@@ -438,8 +437,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             blob: (value) => read((service) => service.attachments.blob(value)),
             metadata: (value, settings) => read((service) => service.attachments.metadata(value, settings)),
         },
-        executeFunction: (name, parameters, attachmentUploads) =>
-            read((service) => service.executeFunction(name, parameters, attachmentUploads)),
+        executeFunction: (...call) => read((service) => service.executeFunction(...call)),
         query: (document, settings) => read((service) => service.query(document, settings)),
         actions: {
             resolveParameters: (name, parameters) =>

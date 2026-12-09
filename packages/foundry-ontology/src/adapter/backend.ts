@@ -308,12 +308,14 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
         supportsIdempotency: false,
         executeFunction: (
-            name: string,
-            parameters: Record<string, unknown>,
-            attachmentUploads?: readonly AttachmentUpload[]
+            ...call: [
+                name: string,
+                parameters: Record<string, unknown>,
+                attachmentUploads?: readonly AttachmentUpload[],
+            ]
         ) =>
             options.executeFunction
-                ? options.executeFunction(name, parameters, attachmentUploads)
+                ? options.executeFunction(...call)
                 : Effect.fail(
                       new BackendError({
                           operation: "executeFunction",

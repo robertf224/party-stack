@@ -84,11 +84,9 @@ export type ExecuteFunction = (
  * a parameter are checked before they run and decoded after, as `FunctionResult`s. */
 export const withFunctionResults =
     (ir: OntologyIR, execute: ExecuteFunction): ExecuteFunction =>
-    (name, parameters, attachmentUploads) =>
-        Effect.flatMap(checkFunctionCall(ir, name, parameters), (type) =>
+    (...call) =>
+        Effect.flatMap(checkFunctionCall(ir, call[0], call[1]), (type) =>
             type === undefined
-                ? execute(name, parameters, attachmentUploads)
-                : Effect.flatMap(execute(name, parameters, attachmentUploads), (raw) =>
-                      decodeFunctionResult(ir, type, raw)
-                  )
+                ? execute(...call)
+                : Effect.flatMap(execute(...call), (raw) => decodeFunctionResult(ir, type, raw))
         );

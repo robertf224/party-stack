@@ -717,8 +717,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                               parameters,
                               blobManager: manager,
                           }),
-                          (staged) =>
-                              options.backend!.executeFunction(name, parameters, [
+                          (staged) => {
+                              const uploads = [
                                   ...(attachmentUploads ?? []),
                                   ...staged.filter(
                                       (upload) =>
@@ -726,7 +726,12 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                                               (given) => given.attachment.id === upload.attachment.id
                                           )
                                   ),
-                              ])
+                              ];
+                              // Only calls with attachments carry uploads.
+                              return uploads.length
+                                  ? options.backend!.executeFunction(name, parameters, uploads)
+                                  : options.backend!.executeFunction(name, parameters);
+                          }
                       )
                   )
                 : Effect.fail(

@@ -459,12 +459,13 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                     })
                 )
             ),
-        executeFunction: (name, parameters, attachmentUploads) =>
+        executeFunction: (...call) =>
             expose(
-                name,
+                call[0],
                 Effect.gen(function* () {
+                    const [name, parameters] = call;
                     if (!storage) yield* withRead((source) => functionRead(source, name, parameters));
-                    return yield* backend.executeFunction(name, parameters, attachmentUploads).pipe(
+                    return yield* backend.executeFunction(...call).pipe(
                         Effect.provideService(CurrentQueryAuthorization, (tx, name, parameters) =>
                             functionRead(
                                 { ir: boundIr, loadSubset: (type, query) => tx.loadSubset(type, query) },
