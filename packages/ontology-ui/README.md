@@ -191,9 +191,10 @@ before rendering anything.
 
 ## Hosts and catalogs
 
-`@party-stack/ontology-ui-react` interprets documents in React. Its host compiles each root
-query to a TanStack DB live query over the LiveOntology's collections (`./tanstack` here), runs
-commands, owns navigation and form drafts, and renders each element with the catalog's
+`@party-stack/ontology-ui-react` interprets documents in React. Its host keeps a screen's
+queries live with `LiveOntology.liveQuery`, one document per ontology the screen reads, and
+reads them with `@party-stack/ontology-react`'s `useLiveQueryState`. While new inputs load (a
+search, a filter), a screen keeps showing its previous results. It runs commands, owns navigation and form drafts, and renders each element with the catalog's
 component for its type. It ships three catalogs over the same vocabulary:
 
 - `@party-stack/ontology-ui-react/dom`: a sidebar shell, virtualized lists that raise their query's
@@ -229,12 +230,13 @@ declared logic. `@party-stack/ontology-ui-demo` generates a project tracker scen
 These are the prototype's shortcuts:
 
 - No schema validation of untrusted documents: `validateScreen` checks structure, not types.
-- The TanStack DB compiler supports what the demo needs. `exists`, lookups in expressions, time
-  buckets, `count(distinct)`, percentiles, cursor pages and `selectCase` fail with
-  `UnsupportedQueryError`. Grouping by a linked object's property, and ordering by a nested
-  aggregate, need an IR or compiler change.
-- Inputs are substituted as literals, so changing state recompiles the query; TanStack DB
-  reuses equal queries.
+- `liveQuery` evaluates queries with TanStack DB on the JavaScript thread, where the
+  collections live. `exists`, lookups in expressions, time buckets, `count(distinct)`,
+  percentiles, cursor pages, `selectCase` and `now()` fail with `UnsupportedQueryError`.
+  Grouping by a linked object's property, and ordering by a nested aggregate, need an IR or
+  compiler change.
+- A change of input makes a new live query for the roots that read it; roots that don't read
+  it are shared, and returning to earlier inputs within a few seconds reuses their results.
 - Views have no formatting functions. `template()` concatenates any values, and `text` takes a
   host-side `format` (`date`, `datetime`). Numbers, plurals and relative times are open.
 - Native shared-element transitions are not implemented. The React Native catalog animates

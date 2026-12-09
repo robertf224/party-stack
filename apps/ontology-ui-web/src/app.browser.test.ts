@@ -94,9 +94,18 @@ test("the issue list pages, filters, navigates and runs actions", async () => {
     await poll(height).toBeGreaterThan(60 * 60);
 
     // Search is an input whose value the host owns; the bound state changes as typing pauses.
+    // While the new results load, the previous rows stay: the list never empties.
+    await screen.evaluate((node) => {
+        Reflect.set(window, "listEmptied", false);
+        new MutationObserver(() => {
+            if (!node.querySelector(".ou-item")) Reflect.set(window, "listEmptied", true);
+        }).observe(node, { childList: true, subtree: true });
+    });
     await screen.getByPlaceholder("Search titles").fill("date picker");
     const matching = issues.filter((i) => open(i) && i.title!.toLowerCase().includes("date picker")).length;
+    expect(matching).toBeGreaterThan(0);
     await poll(() => count.textContent()).toBe(`${matching} issues`);
+    expect(await page.evaluate(() => Reflect.get(window, "listEmptied"))).toBe(false);
 
     // A row opens its issue, with a transition keyed by the issue's identity.
     const row = screen.locator(".ou-item").first();

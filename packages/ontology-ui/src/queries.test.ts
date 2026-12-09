@@ -1,12 +1,9 @@
 import { count, eq, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
-import { createLiveQueryCollection } from "@tanstack/db";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
-import { ir, scenario } from "./fixtures.test-support.js";
+import { scenario } from "./fixtures.test-support.js";
 import { openScenario } from "./scenario.js";
-import { compileQuery } from "./tanstack.js";
 import type { FixtureOntology } from "./fixtures.test-support.js";
 import type { OpenScenario } from "./scenario.js";
-import type { Query } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 
 const query = queryBuilder<FixtureOntology>();
@@ -16,34 +13,10 @@ beforeAll(async () => {
 });
 afterAll(() => world.cleanup());
 
-/** A row without TanStack DB's virtual `$` fields, at any depth. */
-const plain = (value: any): any =>
-    Array.isArray(value)
-        ? value.map(plain)
-        : value && typeof value === "object"
-          ? Object.fromEntries(
-                Object.entries(value)
-                    .filter(([k]) => !k.startsWith("$"))
-                    .map(([k, v]) => [k, plain(v)])
-            )
-          : value;
-const run = async (typed: AnyTypedQuery, inputs: Record<string, unknown> = {}) => {
-    const root = (typed as { ir: Query }).ir;
-    const live = world.ontologies[""]!;
-    const collection = createLiveQueryCollection({
-        query: compileQuery(root, {
-            ontologies: { "": ir },
-            collection: (_, objectType) => live.objects[objectType]!,
-            inputs,
-        }),
-    });
-    await collection.toArrayWhenReady();
-    const rows = collection.toArray.map(plain);
-    await collection.cleanup();
-    return rows;
-};
+const run = async (typed: AnyTypedQuery, inputs: Record<string, unknown> = {}) =>
+    (await world.ontologies[""]!.liveQuery(typed, { inputs } as never).ready) as any;
 
-describe("compileQuery", () => {
+describe("documents' queries, kept live", () => {
     test("filters, orders and pages", async () => {
         const rows = await run(
             query
@@ -91,7 +64,7 @@ describe("compileQuery", () => {
                         .first(),
                 }))
         );
-        expect(tasks.map((row) => [row.id, row.assignee?.name])).toEqual([
+        expect(tasks.map((row: any) => [row.id, row.assignee?.name])).toEqual([
             ["t1", "Ada"],
             ["t2", "Grace"],
             ["t3", "Ada"],
@@ -111,7 +84,7 @@ describe("compileQuery", () => {
             { status: "open", tasks: 3, points: 6 },
             { status: "done", tasks: 1, points: 5 },
         ]);
-        const [totals] = await run(
+        const totals = await run(
             query.from({ task: "Task" }).aggregate(({ task }) => ({
                 total: count(),
                 open: count({ where: eq(task.status, "open") }),

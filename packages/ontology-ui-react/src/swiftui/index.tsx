@@ -98,6 +98,10 @@ const textStyles = {
 } as const;
 
 function Shell({ app, tab, stacks, selectTab, popTo, renderScreen }: ShellProps) {
+    // A `TabView` keeps every tab mounted: open a tab's screens, and their queries, only once
+    // it has been shown.
+    const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([tab]));
+    if (!visited.has(tab)) setVisited(new Set([...visited, tab]));
     return (
         <Host style={{ flex: 1 }}>
             <TabView selection={tab} onSelectionChange={selectTab}>
@@ -110,7 +114,7 @@ function Shell({ app, tab, stacks, selectTab, popTo, renderScreen }: ShellProps)
                             label={t.label}
                             {...(t.icon ? { systemImage: t.icon as SFSymbol } : {})}
                         >
-                            {stack ? (
+                            {stack && visited.has(t.screen) ? (
                                 <NavigationStack
                                     path={stack.slice(1).map((entry) => entry.key)}
                                     onPathChange={(path) => {
@@ -129,7 +133,7 @@ function Shell({ app, tab, stacks, selectTab, popTo, renderScreen }: ShellProps)
                                     ))}
                                 </NavigationStack>
                             ) : (
-                                <Text>{t.label}</Text>
+                                <Text>{""}</Text>
                             )}
                         </TabView.Tab>
                     );

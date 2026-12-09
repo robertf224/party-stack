@@ -7,6 +7,7 @@ import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
 import { Effect, Scope, Fiber, Stream } from "effect";
 import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
+import { makeLiveQueryEngine, mapLiveQuery } from "../live/liveQuery/liveQuery.js";
 import { makeOntologyPins } from "../live/pins.js";
 import { ontologyCollections, ontologyCollectionDependency } from "../tanstack/descriptors.js";
 import {
@@ -206,6 +207,35 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     };
     const objects = objectCollections(false);
     const cachedObjects = objectCollections(true);
+    // Typed queries are usually built once and passed on every render: compile each once.
+    const typedDocuments = new WeakMap<object, ReturnType<typeof compileQuery>>();
+    const compiledTyped = (query: AnyTypedQuery | Record<string, AnyTypedQuery>) => {
+        let compiled = typedDocuments.get(query);
+        if (!compiled) typedDocuments.set(query, (compiled = compileQuery(query)));
+        return compiled;
+    };
+    const liveQueries = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+            makeLiveQueryEngine({
+                env: {
+                    ir,
+                    collection: (objectType) => {
+                        const collection = (objects as Record<string, Collection<any, any, any>>)[objectType];
+                        if (!collection)
+                            throw new BackendError({
+                                operation: "ontology.liveQuery",
+                                kind: "InvalidRequest",
+                                retryable: false,
+                                message: `Unknown object type: ${objectType}.`,
+                            });
+                        return collection;
+                    },
+                    context: context as Readonly<Record<string, unknown>>,
+                },
+            })
+        ),
+        (engine) => Effect.promise(() => engine.cleanup())
+    );
     const enqueue = async (
         request: Omit<OntologyActionRequest, "idempotencyKey"> & { idempotencyKey?: string },
         visibility?: "confirmed" | "optimistic"
@@ -355,6 +385,24 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             );
             return typed ? typed.unwrap(result) : result;
         }) as LiveOntology["query"],
+        liveQuery: ((
+            query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,
+            settings?: { readonly inputs?: Readonly<Record<string, unknown>> }
+        ) => {
+            const typed = isTypedQuery(query) ? compiledTyped(query) : undefined;
+            const handle = liveQueries.document(
+                typed ? typed.document : (query as QueryDocument),
+                settings?.inputs ?? {}
+            );
+            // A record of typed queries is a plain object; a single one is a builder.
+            return typed
+                ? mapLiveQuery(
+                      handle,
+                      Object.getPrototypeOf(query) === Object.prototype ? "record" : "single",
+                      typed.unwrap
+                  )
+                : handle;
+        }) as LiveOntology["liveQuery"],
         functions: Object.fromEntries(
             ir.functions.map((query) => [
                 query.name,

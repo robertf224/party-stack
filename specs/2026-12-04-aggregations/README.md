@@ -109,6 +109,15 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
 // rows: { status: string | undefined; count: number; points: number | undefined }[]
 ```
 
+`LiveOntology.liveQuery` takes the same arguments and keeps the query live over the view's
+collections, optimistic writes included, as a store (`get`, `subscribe`, `ready`). The same
+query with the same values for the inputs it reads returns the same handle, and a handle stays
+live a few seconds after its last subscriber leaves. `@party-stack/ontology-react`'s
+`useLiveQuery(ontology.liveQuery(byStatus, { inputs: { projectId } }))` suspends until the first
+result; it and `useLiveQueryState` keep the previous result, marked `stale`, while new inputs
+load. TanStack DB evaluates live queries today, on the thread that holds the collections; the
+handle exposes none of it, so the replica can take evaluation over later.
+
 - **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
   callback. A grouped query's callbacks read each key by its name, next to the rows; the IR
   binds the group as `<rows>Group` (`taskGroup`). Callbacks also read `$inputs` and `$context`, so

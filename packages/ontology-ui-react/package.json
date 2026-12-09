@@ -32,6 +32,7 @@
         }
     },
     "dependencies": {
+        "@party-stack/ontology-react": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-ui": "workspace:*"
     },

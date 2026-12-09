@@ -3,15 +3,8 @@
  * component catalog. It imports neither react-dom nor react-native, so web and native catalogs
  * share it.
  */
-import {
-    ScreenInstance,
-    componentLocals,
-    evaluate,
-    isBindValue,
-    queryInputs,
-} from "@party-stack/ontology-ui";
-import { compileQuery } from "@party-stack/ontology-ui/tanstack";
-import { useLiveQuery } from "@tanstack/react-db";
+import { useLiveQueryState } from "@party-stack/ontology-react";
+import { ScreenInstance, componentLocals, evaluate, isBindValue } from "@party-stack/ontology-ui";
 import {
     createContext,
     useCallback,
@@ -22,7 +15,7 @@ import {
     useSyncExternalStore,
 } from "react";
 import type { LiveOntology, OntologyDefinition } from "@party-stack/ontology";
-import type { Query } from "@party-stack/ontology-spec";
+import type { QueryDocument } from "@party-stack/ontology-spec";
 import type {
     AppDocument,
     Command,
@@ -235,47 +228,22 @@ export function OntologyUiApp({ app, catalog, ontologies, now, context, initial 
 
 // Screens.
 
-/** One data query, live. The number of queries is fixed per document, so hook order is stable. */
-function useDataQuery(
+/**
+ * A screen's queries on one ontology, live. A document reads a fixed set of ontologies, so hook
+ * order is stable. While new inputs load, the previous results stay.
+ */
+function useOntologyData(
     host: Host,
-    root: { name: string; query: Query; cardinality: "one" | "many" },
+    ontologyName: string,
+    document: QueryDocument,
     inputs: Readonly<Record<string, unknown>>
 ) {
-    const ontologyName = root.query.from.source.ontology ?? "";
     const ontology = host.ontologies[ontologyName];
     if (!ontology) throw new Error(`No ontology named ${JSON.stringify(ontologyName)} is open.`);
-    // Compile once per query and input values: TanStack DB otherwise re-derives the query's
-    // identity from its IR on every render, which is slow on Hermes.
-    const used = queryInputs(root.query);
-    const values = used.map((name) => inputs[name]);
-    const key = JSON.stringify([ontologyName, root.name, root.query, values]);
-    const query = useMemo(
-        () =>
-            compileQuery(
-                root.query,
-                {
-                    ontologies: Object.fromEntries(
-                        Object.entries(host.ontologies).map(([name, view]) => [name, view.ir])
-                    ),
-                    collection: (name, objectType) => {
-                        const collection = host.ontologies[name]?.objects[objectType];
-                        if (!collection) throw new Error(`No collection for ${objectType}.`);
-                        return collection;
-                    },
-                    inputs,
-                    ...(host.context ? { context: host.context } : {}),
-                    now: host.now,
-                },
-                { cardinality: root.cardinality }
-            ),
-        // oxlint-disable-next-line react-hooks/exhaustive-deps -- `key` covers the query and its inputs.
-        [key, host]
-    );
-    const result = useLiveQuery({ query, queryKey: [key], client: ontology.dbClient } as never) as {
-        data: unknown;
-        isLoading: boolean;
-    };
-    return result;
+    const state = useLiveQueryState(ontology.liveQuery(document, { inputs }));
+    // A query the ontology can't keep live is an authoring error: let an error boundary show it.
+    if (state.status === "error") throw state.error;
+    return state;
 }
 
 export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
@@ -305,13 +273,26 @@ export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
     });
     const snapshot = useSyncExternalStore(instance.subscribe, instance.getSnapshot, instance.getSnapshot);
     const inputs = instance.inputs(snapshot);
+    // The screen's root queries as one document per ontology they read.
+    const documents = useMemo(() => {
+        const byOntology = new Map<string, QueryDocument["select"]>();
+        for (const root of instance.queries(snapshot)) {
+            const name = root.query.from.source.ontology ?? "";
+            if (!byOntology.has(name)) byOntology.set(name, []);
+            byOntology.get(name)!.push({
+                kind: "sub",
+                value: { name: root.name, query: root.query, cardinality: root.cardinality },
+            });
+        }
+        return [...byOntology].map(([name, select]) => ({ name, document: { select } }));
+    }, [instance, snapshot]);
     const data: Record<string, unknown> = {};
     let loading = false;
-    for (const root of instance.queries(snapshot)) {
-        // oxlint-disable-next-line react-hooks/rules-of-hooks -- a document's queries are fixed.
-        const result = useDataQuery(host, root, inputs);
-        data[root.name] = result.data;
-        loading ||= result.isLoading;
+    for (const { name, document: queries } of documents) {
+        // oxlint-disable-next-line react-hooks/rules-of-hooks -- a document's ontologies are fixed.
+        const state = useOntologyData(host, name, queries, inputs);
+        if (state.status === "ready") Object.assign(data, state.data);
+        else loading = true;
     }
     const title = document.title === undefined ? undefined : instance.resolve(document.title, data);
     const Frame = host.catalog.ScreenFrame;

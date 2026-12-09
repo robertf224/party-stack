@@ -18,10 +18,6 @@
             "types": "./lib/index.d.ts",
             "default": "./lib/index.js"
         },
-        "./tanstack": {
-            "types": "./lib/tanstack.d.ts",
-            "default": "./lib/tanstack.js"
-        },
         "./scenario": {
             "types": "./lib/scenario.d.ts",
             "default": "./lib/scenario.js"

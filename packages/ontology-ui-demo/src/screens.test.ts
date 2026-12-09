@@ -12,8 +12,6 @@ import {
     validateScreen,
 } from "@party-stack/ontology-ui";
 import { openScenario } from "@party-stack/ontology-ui/scenario";
-import { compileQuery } from "@party-stack/ontology-ui/tanstack";
-import { createLiveQueryCollection } from "@tanstack/db";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { localIr, trackerIr } from "./ontology.js";
 import { trackerScenario } from "./scenario.js";
@@ -45,21 +43,19 @@ const load = async (name: keyof typeof screens) => {
     });
     const data: Record<string, unknown> = {};
     for (const root of instance.queries()) {
-        const collection = createLiveQueryCollection({
-            query: compileQuery(
-                root.query,
-                {
-                    ontologies: { "": trackerIr, local: localIr },
-                    collection: (name, objectType) => world.ontologies[name]!.objects[objectType]!,
-                    inputs: instance.inputs(),
-                    now: world.now,
-                },
-                { cardinality: root.cardinality }
-            ),
-        });
-        await collection.toArrayWhenReady();
-        data[root.name] = root.cardinality === "one" ? collection.toArray[0] : collection.toArray;
-        await collection.cleanup();
+        const ontology = world.ontologies[root.query.from.source.ontology ?? ""]!;
+        const handle = ontology.liveQuery(
+            {
+                select: [
+                    {
+                        kind: "sub",
+                        value: { name: root.name, query: root.query, cardinality: root.cardinality },
+                    },
+                ],
+            },
+            { inputs: instance.inputs() }
+        );
+        Object.assign(data, await handle.ready);
     }
     return { instance, data };
 };
