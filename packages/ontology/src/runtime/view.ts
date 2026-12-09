@@ -207,23 +207,28 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     };
     const objects = objectCollections(false);
     const cachedObjects = objectCollections(true);
+    // The replica keeps each document live; this view only holds the handles.
     const liveQueries = yield* Effect.acquireRelease(
         Effect.sync(() =>
             makeLiveQueryEngine({
-                env: {
-                    ir,
-                    collection: (objectType) => {
-                        const collection = (objects as Record<string, Collection<any, any, any>>)[objectType];
-                        if (!collection)
-                            throw new BackendError({
+                watch: (document, inputs, on) => {
+                    if (owner.state._tag === "Closed") {
+                        on.error(
+                            new BackendError({
                                 operation: "ontology.liveQuery",
                                 kind: "InvalidRequest",
                                 retryable: false,
-                                message: `Unknown object type: ${objectType}.`,
-                            });
-                        return collection;
-                    },
-                    context: context as Readonly<Record<string, unknown>>,
+                                message: "Ontology view is closed.",
+                            })
+                        );
+                        return () => {};
+                    }
+                    const fiber = Effect.runForkWith(captured)(
+                        Stream.runForEach(replica.watchQuery(document, { inputs }), (value) =>
+                            Effect.sync(() => on.value(value))
+                        ).pipe(Effect.catch((error) => Effect.sync(() => on.error(error))))
+                    );
+                    return () => void Effect.runFork(Fiber.interrupt(fiber));
                 },
             })
         ),

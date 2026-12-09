@@ -2,6 +2,8 @@ export * from "./document.js";
 export * from "./builder.js";
 export * from "./catalog.js";
 export { analyzeDemand, forEachChild, queryInputs } from "./demand.js";
+export { analyzeBoundaries, readFailures } from "./boundaries.js";
+export type { BoundaryAnalysis, ScreenBoundaries } from "./boundaries.js";
 export type { ScreenDemand, QueryDemand, ObjectTypeDemand } from "./demand.js";
 export { evaluate, ViewExpressionError } from "./expression.js";
 export type { ViewScope } from "./expression.js";

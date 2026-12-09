@@ -109,14 +109,23 @@ const rows = await ontology.query(byStatus, { inputs: { projectId } });
 // rows: { status: string | undefined; count: number; points: number | undefined }[]
 ```
 
-`LiveOntology.liveQuery` takes the same arguments and keeps the query live over the view's
-collections, optimistic writes included, as a store (`get`, `subscribe`, `ready`). The same
-query with the same values for the inputs it reads returns the same handle, and a handle stays
-live a few seconds after its last subscriber leaves. `@party-stack/ontology-react`'s
-`useLiveQuery(ontology.liveQuery(byStatus, { inputs: { projectId } }))` suspends until the first
-result; it and `useLiveQueryState` keep the previous result, marked `stale`, while new inputs
-load. TanStack DB evaluates live queries today, on the thread that holds the collections; the
-handle exposes none of it, so the replica can take evaluation over later.
+`LiveOntology.liveQuery` takes the same arguments and keeps the query live through the view's
+replica (`ReplicaService.watchQuery`), optimistic writes included, as a store (`get`,
+`subscribe`, `ready`). The same query with the same values for the inputs it reads returns the
+same handle, and a handle stays live a few seconds after its last subscriber leaves.
+`@party-stack/ontology-react`'s `useLiveQuery(ontology.liveQuery(byStatus, { inputs: { projectId } }))`
+suspends until the first result; it and `useLiveQueryState` keep the previous result, marked
+`stale`, while new inputs load.
+
+The replica answers a watch with one request per document. A child replica whose upstream
+endpoint has a replica (an app's child of its worker's replica) forwards the whole document
+there, and lets that replica predict its actions (`outbox.prediction: "source"`). A replica that
+evaluates locally runs the document over its own state in one transaction, holds demand for the
+subsets it reads (discovering correlated subsets a level per pass, and loading per-row lookups on
+one link as one `in` subset), and evaluates again only after a change to a row it read or one
+that now matches a filter it read through. This is section 7 of the backend layering spec's
+strategy 1 ("sync and evaluate locally") without its `execute` negotiation: subsets are still
+the request, and evaluation is not incremental.
 
 - **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
   callback. A grouped query's callbacks read each key by its name, next to the rows; the IR

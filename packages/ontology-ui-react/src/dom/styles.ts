@@ -123,6 +123,7 @@ textarea.ou-input { height: 90px; padding: 8px 10px; resize: vertical; }
 .ou-hero-title { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
 .ou-hero-subtitle { color: var(--ou-muted); }
 .ou-empty { padding: 40px 20px; text-align: center; color: var(--ou-muted); }
+.ou-screen-loading { padding: 40px 20px; text-align: center; color: var(--ou-faint); font-size: 13px; }
 .ou-empty strong { display: block; color: var(--ou-text); margin-bottom: 4px; }
 .ou-island { border: 1px dashed var(--ou-faint); border-radius: var(--ou-radius); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--ou-muted); background: repeating-linear-gradient(45deg, transparent 0 10px, var(--ou-sunken) 10px 20px); }
 .ou-unknown { font-size: 12px; color: var(--ou-danger); }

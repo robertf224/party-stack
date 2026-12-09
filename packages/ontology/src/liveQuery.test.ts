@@ -9,11 +9,9 @@ import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, expectTypeOf, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
-import { makeLiveQueryEngine } from "./live/liveQuery/liveQuery.js";
+import { makeLiveQueryEngine, shareResult } from "./live/liveQuery/liveQuery.js";
 import { localClient } from "./local.js";
-import { connectLiveOntologies, messagePort, serveLiveOntologies, shareResult } from "./remote.js";
 import type { LiveOntology, LiveQuery } from "./live/index.js";
-import type { ServedOntologies } from "./remote.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
@@ -108,6 +106,8 @@ const tasks = Array.from({ length: 40 }, (_, i) => ({
 const query = queryBuilder<TasksOntology>();
 const open = ["open", "review"];
 let live: LiveOntology<TasksOntology>;
+/** A child of a replica route: its live queries are forwarded there. */
+let child: LiveOntology<TasksOntology>;
 let cleanup: () => Promise<void>;
 
 beforeAll(async () => {
@@ -131,7 +131,16 @@ beforeAll(async () => {
         );
         return yield* makeOntologyServer({
             enableRealtime: true,
-            routes: { tasks: { kind: "owned", backend, dangerouslyAllowInternalAccess: true } },
+            routes: {
+                tasks: { kind: "owned", backend, dangerouslyAllowInternalAccess: true },
+                // A replica of the same backend, as a worker serves one to an app's child replica.
+                worker: {
+                    kind: "replica",
+                    definition: { kind: "static", ir },
+                    backend,
+                    dangerouslyAllowInternalAccess: true,
+                },
+            },
         }).pipe(Effect.provideContext(platform));
     });
     const client = await createOntologyClient(localClient(server));
@@ -140,8 +149,15 @@ beforeAll(async () => {
         ontology: "tasks",
         writes: { defaultVisibility: "optimistic" },
     });
+    child = await createLiveOntology<TasksOntology>({
+        client,
+        ontology: "worker",
+        // The child holds no rows for forwarded queries, so the replica it forwards to predicts.
+        writes: { defaultVisibility: "optimistic", outbox: { prediction: "source" } },
+    });
     cleanup = async () => {
         await live.cleanup();
+        await child.cleanup();
         await client.cleanup();
     };
 });
@@ -223,116 +239,76 @@ describe("LiveOntology.liveQuery", () => {
         expect(live.liveQuery(all, { inputs: { x: 1 } })).toBe(live.liveQuery(all, { inputs: { x: 2 } }));
     });
 
-    test("fails a query it can't keep live, through state and ready", async () => {
+    test("fails an invalid document through state and ready", async () => {
         const handle = live.liveQuery({
             select: [
                 {
                     kind: "sub",
                     value: {
-                        name: "tasks",
-                        query: {
-                            from: { binding: "task", source: { objectType: "Task" } },
-                            select: [
-                                {
-                                    kind: "field",
-                                    value: { name: "at", expression: { kind: "now", value: {} } },
-                                },
-                            ],
-                        },
+                        name: "rows",
+                        query: { from: { binding: "row", source: { objectType: "Missing" } }, select: [] },
                     },
                 },
             ],
         } as never);
-        await expect(handle.ready).rejects.toThrow("now is not supported in live queries yet.");
+        await expect(handle.ready).rejects.toThrow();
         expect(handle.get()).toMatchObject({ status: "error" });
     });
 
-    test("releases a handle once nothing has held it for its retention", async () => {
+    test("releases a handle once nothing has held it for its retention, and stops its watch", async () => {
+        const watches: string[] = [];
         const engine = makeLiveQueryEngine({
-            env: { ir, collection: (type) => (live.objects as never)[type] },
             retainMs: 20,
+            watch: (_, inputs, on) => {
+                watches.push(`start ${String(inputs.n)}`);
+                on.value({ n: inputs.n });
+                return () => watches.push(`stop ${String(inputs.n)}`);
+            },
         });
-        const document = {
+        const read = {
             select: [
                 {
-                    kind: "sub",
-                    value: {
-                        name: "projects",
-                        query: { from: { binding: "p", source: { objectType: "Project" } }, select: [] },
-                    },
+                    kind: "field",
+                    value: { name: "n", expression: { kind: "inputReference", value: { name: "n" } } },
                 },
             ],
-        } as never;
-        const first = engine.document(document, {});
+        } as unknown as QueryDocument;
+        const first = engine.document(read, { n: 1 });
         const off = first.subscribe(() => {});
         await new Promise((resolve) => setTimeout(resolve, 50));
-        // Held: the same handle, still live.
-        expect(engine.document(document, {})).toBe(first);
+        expect(engine.document(read, { n: 1 })).toBe(first);
         off();
         await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(engine.document(document, {})).not.toBe(first);
+        expect(watches).toEqual(["start 1", "stop 1"]);
+        expect(engine.document(read, { n: 1 })).not.toBe(first);
         await engine.cleanup();
     });
 });
 
-describe("live queries served from another thread", () => {
-    test("give the same results over a port, follow writes, and keep unchanged rows", async () => {
-        const channel = new MessageChannel();
-        const stop = serveLiveOntologies({ tasks: live }, messagePort(channel.port1));
-        const remote = await connectLiveOntologies(messagePort(channel.port2));
-        const tasksView = remote.tasks as unknown as LiveOntology<TasksOntology>;
-        try {
-            expect(tasksView.ir).toEqual(ir);
-            const handle = tasksView.liveQuery({ projectStats, page });
-            expect(tasksView.liveQuery({ projectStats, page })).toBe(handle);
-            const before = await handle.ready;
-            expect(before).toEqual(await live.query({ projectStats, page }));
-
-            // An action runs in the serving thread; its optimistic result comes back.
-            const first = before.page[0]!.id;
-            const done = tasksView.actions.setStatus({ task: first, status: "done" });
-            const after = await until(handle, (data) => data.page[0]?.id !== first);
-            expect(after.page.map((t) => t.id)).toEqual([
-                ...before.page.slice(1).map((t) => t.id),
-                after.page[4]!.id,
-            ]);
-            // Rows that didn't change are the same objects as before.
-            expect(after.page[0]).toBe(before.page[1]);
-            expect(after.projectStats[2]).toBe(before.projectStats[2]);
-            await done;
-
-            // Failures cross as errors.
-            await expect(
-                (tasksView.actions as unknown as Record<string, (p: object) => Promise<unknown>>).archive!({})
-            ).rejects.toThrow('Unknown action "archive".');
-        } finally {
-            await (remote.tasks as { cleanup: () => Promise<void> }).cleanup();
-            stop();
-            channel.port1.close();
-            channel.port2.close();
-        }
+describe("a child replica's live queries", () => {
+    test("are answered by the replica it syncs from, with one request per document", async () => {
+        const handle = child.liveQuery({ projectStats, page });
+        const data = await handle.ready;
+        expect(data).toEqual(await live.query({ projectStats, page }));
+        // Nothing was synced into the child to answer them; the parent did the work.
+        const usage = await Effect.runPromise(child.replica.usage);
+        expect(usage.cache.objects.bytes).toBe(0);
+        // A view of an owned route evaluates locally, over rows it syncs.
+        await live.liveQuery({ projectStats, page }).ready;
+        expect((await Effect.runPromise(live.replica.usage)).cache.objects.bytes).toBeGreaterThan(0);
     });
 
-    test("waits for views that are still opening, and reports one that failed", async () => {
-        const channel = new MessageChannel();
-        let open!: (views: ServedOntologies) => void;
-        const stop = serveLiveOntologies(
-            new Promise((resolve) => (open = resolve)),
-            messagePort(channel.port1)
-        );
-        const connecting = connectLiveOntologies(messagePort(channel.port2));
-        setTimeout(() => open({ tasks: live }), 20);
-        expect(Object.keys(await connecting)).toEqual(["tasks"]);
-        stop();
-
-        const failing = new MessageChannel();
-        const stopFailing = serveLiveOntologies(
-            Promise.reject(new Error("No credentials")),
-            messagePort(failing.port1)
-        );
-        await expect(connectLiveOntologies(messagePort(failing.port2))).rejects.toThrow("No credentials");
-        stopFailing();
-        for (const port of [channel.port1, channel.port2, failing.port1, failing.port2]) port.close();
+    test("follow the child's own optimistic writes, through the parent", async () => {
+        const handle = child.liveQuery({ page });
+        const off = handle.subscribe(() => {});
+        const before = await handle.ready;
+        const first = before.page[0]!.id;
+        const done = child.actions.setStatus({ task: first, status: "done" });
+        const after = await until(handle, (data) => data.page[0]?.id !== first);
+        // Rows that didn't change are the same objects as before.
+        expect(after.page[0]).toBe(before.page[1]);
+        await done;
+        off();
     });
 });
 
@@ -352,4 +328,10 @@ test("shareResult keeps equal parts of the previous result", () => {
     expect(next.rows[2]).not.toBe(b);
     expect(next.total).toBe(previous.total);
     expect(shareResult(previous, structuredClone(previous))).toBe(previous);
+    // Decoded protocol values can be records without a prototype.
+    const bare = Object.assign(Object.create(null) as object, {
+        rows: [{ id: "a", n: 1 }, b],
+        total: { count: 2 },
+    });
+    expect(shareResult(previous, bare)).toBe(previous);
 });

@@ -5,6 +5,7 @@
  */
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
+    ActivityIndicator,
     Alert,
     FlatList,
     LayoutAnimation,
@@ -946,6 +947,15 @@ export const nativeCatalog: Catalog = {
     ScreenFrame,
     Unknown: ({ type }) => (
         <Text style={{ color: "#cc3340", fontSize: 12 }}>Unsupported element: {type}</Text>
+    ),
+    Loading: () => <ActivityIndicator style={{ padding: 40 }} />,
+    ErrorView: ({ error }) => (
+        <View style={{ padding: 40, alignItems: "center", gap: 6 }}>
+            <Text style={{ fontWeight: "600" }}>
+                {error.kind === "NotFound" ? "Not found" : "Couldn't load this"}
+            </Text>
+            <Text style={{ color: "#6b6b76", textAlign: "center" }}>{error.message}</Text>
+        </View>
     ),
     // Native transitions animate layout; shared-element transitions keyed by identity need
     // Reanimated's shared transitions, which this prototype leaves out.

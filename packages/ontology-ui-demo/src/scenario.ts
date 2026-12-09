@@ -7,6 +7,8 @@ import type { Comment, Issue, IssueStatus, Label, Person, Project } from "./onto
 import type { Scenario } from "@party-stack/ontology-ui/scenario";
 
 export const CLOCK = "2026-12-01T12:00:00.000Z";
+/** The ontologies a tracker scenario opens: the tracker (`""`) and the device-local one. */
+export const trackerOntologies = ["", "local"] as const;
 
 /** A small deterministic PRNG (mulberry32). */
 const random = (seed: number) => {

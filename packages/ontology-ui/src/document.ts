@@ -117,6 +117,9 @@ export interface ScreenDocument {
      */
     readonly data: QueryDocument;
     readonly view: ViewTree;
+    /** Roots read for one row that must exist: a missing row raises `NotFound` to the nearest
+     * boundary that catches it. A single-row root not listed here may be absent (`undefined`). */
+    readonly required?: readonly string[];
     /** The components (fragments) this screen's view renders, by name. */
     readonly components?: Readonly<Record<string, ComponentDocument>>;
 }
@@ -232,6 +235,13 @@ export function validateScreen(
             for (const [key, value] of Object.entries(element.props ?? {})) {
                 if (isElementsValue(value))
                     value.$elements.forEach((child, i) => visit(child, `${path}.${key}.${i}`));
+                // A record of slots (a boundary's `catch` branches).
+                else if (value && typeof value === "object" && !Array.isArray(value) && !("$expr" in value))
+                    for (const [branch, slot] of Object.entries(value))
+                        if (isElementsValue(slot as UiValue))
+                            (slot as { $elements: readonly string[] }).$elements.forEach((child, i) =>
+                                visit(child, `${path}.${key}.${branch}.${i}`)
+                            );
                 if (isBindValue(value) && !state.some((cell) => cell.name === value.$bind))
                     issue(`${path}.${key}`, `Binds unknown state ${JSON.stringify(value.$bind)}.`);
                 if (isCommandsValue(value))

@@ -172,3 +172,11 @@ test("detail screens render related lists and grouped stats", async () => {
     await poll(() => stat("Open").first().textContent()).toBe(format(brz.filter(open).length));
     await page.close();
 });
+
+test("a missing issue shows its screen's NotFound branch, not an empty issue", async () => {
+    const { page, errors } = await openApp("?screen=issue&issueId=NOPE-1");
+    await poll(() => visible(page).getByText("This issue was deleted").count()).toBe(1);
+    expect(await visible(page).locator(".ou-hero-title").count()).toBe(0);
+    expect(errors).toEqual([]);
+    await page.close();
+});

@@ -619,6 +619,17 @@ export const domCatalog: Catalog = {
     Shell,
     ScreenFrame,
     Unknown: ({ type }) => <span className="ou-unknown">Unsupported element: {type}</span>,
+    Loading: () => (
+        <div className="ou-screen-loading" role="status">
+            Loading…
+        </div>
+    ),
+    ErrorView: ({ error }) => (
+        <div className="ou-empty" role="alert">
+            <strong>{error.kind === "NotFound" ? "Not found" : "Couldn't load this"}</strong>
+            {error.message}
+        </div>
+    ),
     transition: (update, transition) => {
         const start = (document as Document & { startViewTransition?: (cb: () => void) => unknown })
             .startViewTransition;

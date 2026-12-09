@@ -216,6 +216,13 @@ export interface ReplicaService extends OwnedReadTransaction {
         ) => Effect.Effect<A, BackendError | OntologyStorageError>
     ) => Effect.Effect<A, BackendError>;
     readonly visibleChanges: Effect.Effect<Stream.Stream<void>, BackendError, Scope.Scope>;
+    /** `visibleChanges` with the rows each commit changed (their new values; no value for a
+     * removed row); `undefined` for a commit that reset visible state, which may change anything. */
+    readonly visibleChangedRows: Effect.Effect<
+        Stream.Stream<VisibleCommit["changes"] | undefined>,
+        BackendError,
+        Scope.Scope
+    >;
     readonly visibleRevision: (tx: ReadTransaction) => Effect.Effect<number, OntologyStorageError>;
     /** Read a local observation fence from this replica's own storage. */
     readonly readVisibleRevision: Effect.Effect<number, BackendError>;
@@ -521,8 +528,23 @@ const canonicalSubset = (subset: CompiledSubset): CompiledSubset => {
 // JSON text would reject, confuse with strings, or drop.
 const selectionIdentityTable = Table.make<unknown>({ name: "delivery-selection" });
 const selectionIdentity = (selection: unknown) => selectionIdentityTable.encode(selection);
-const subsetKey = (subset: CompiledSubset) =>
-    Table.make<CompiledSubset>({ name: "subset-identity" }).encode(canonicalSubset(subset));
+const subsetIdentity = Table.make<CompiledSubset>({ name: "subset-identity" });
+// Subsets are immutable and the engine keys the same ones many times per pass (coverage checks,
+// demand bookkeeping), so each object's key is computed once.
+const subsetKeys = new WeakMap<CompiledSubset, string>();
+const subsetKey = (subset: CompiledSubset) => {
+    let key = subsetKeys.get(subset);
+    if (key === undefined) subsetKeys.set(subset, (key = subsetIdentity.encode(canonicalSubset(subset))));
+    return key;
+};
+/** The key of the subset a demand retains (`retentionQuery` of its query), once per subset. */
+const retentionKeys = new WeakMap<CompiledSubset, string>();
+const retentionKey = (subset: CompiledSubset) => {
+    let key = retentionKeys.get(subset);
+    if (key === undefined)
+        retentionKeys.set(subset, (key = subsetKey({ ...subset, query: retentionQuery(subset.query) })));
+    return key;
+};
 
 // Keep a bounded identity witness, not another retained copy of the parent's rows.
 const snapshotDigest = Effect.fnUntraced(function* (snapshot: ReplicaStateSnapshot) {
@@ -4873,8 +4895,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         const keys = [entry.subset, ...[...demands.values()].map((demand) => demand.subset)]
                             .filter(
                                 (subset) =>
-                                    subsetKey({ ...subset, query: retentionQuery(subset.query) }) ===
-                                        subsetKey(entry.subset) || subset === entry.subset
+                                    retentionKey(subset) === subsetKey(entry.subset) ||
+                                    subset === entry.subset
                             )
                             .map(subsetKey);
                         for (const key of keys)
@@ -4888,12 +4910,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             updatedAt: yield* Clock.currentTimeMillis,
                         });
                         for (const demand of demands.values()) {
-                            if (
-                                subsetKey({
-                                    ...demand.subset,
-                                    query: retentionQuery(demand.subset.query),
-                                }) === subsetKey(entry.subset)
-                            )
+                            if (retentionKey(demand.subset) === subsetKey(entry.subset))
                                 yield* tx.put(coverage, subsetKey(demand.subset), {
                                     subset: demand.subset,
                                     complete: entry.complete || entry.cached === true,
@@ -5443,6 +5460,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         visibleChanges: access(PubSub.subscribe(visibleEvents)).pipe(
             Effect.map((subscription) => Stream.fromSubscription(subscription).pipe(Stream.as(undefined)))
         ),
+        visibleChangedRows: access(PubSub.subscribe(visibleEvents)).pipe(
+            Effect.map((subscription) =>
+                Stream.fromSubscription(subscription).pipe(
+                    Stream.map((commit) => (commit.reset ? undefined : commit.changes))
+                )
+            )
+        ),
         visibleRevision,
         readVisibleRevision: access(tables.read(visibleRevision)),
         retire: (error) =>
@@ -5701,10 +5725,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         result.metadata.coverage.some(
                             (entry) =>
                                 entry.complete &&
-                                (subsetKey({
-                                    ...demand.subset,
-                                    query: retentionQuery(demand.subset.query),
-                                }) === subsetKey(entry.subset) ||
+                                (retentionKey(demand.subset) === subsetKey(entry.subset) ||
                                     (entry.subset.objectType === demand.subset.objectType &&
                                         isWholeCollection(entry.subset.query)))
                         )
@@ -6068,13 +6089,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         const matched = [
                             proof.subset,
                             ...[...demands.values()]
-                                .filter(
-                                    (demand) =>
-                                        subsetKey({
-                                            ...demand.subset,
-                                            query: retentionQuery(demand.subset.query),
-                                        }) === subsetKey(proof.subset)
-                                )
+                                .filter((demand) => retentionKey(demand.subset) === subsetKey(proof.subset))
                                 .map((demand) => demand.subset),
                         ];
                         for (const subset of matched) {

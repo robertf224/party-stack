@@ -14,6 +14,7 @@ import { kernel, upstream } from "./internal.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
 import { replicaStatusRecord } from "./systemOntology.js";
+import { makeWatchQuery } from "./watchQuery.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -203,6 +204,11 @@ export interface ReplicaService extends ReplicaReads {
     /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
      * cached or synced. Grouped queries are aggregated where the source supports it. */
     readonly query: OntologyBackendService["query"];
+    /** Live Query IR against the replica's own state: the result, again on each visible change.
+     * A replica whose backend watches queries (a child of a replica served over RPC) forwards
+     * the whole document there; otherwise it holds demand for what the document reads and
+     * evaluates locally (see `watchQuery.ts`). */
+    readonly watchQuery: NonNullable<OntologyBackendService["watchQuery"]>;
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -706,6 +712,9 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           message: "This replica has no query backend.",
                       })
                   ),
+        watchQuery: options.backend?.watchQuery
+            ? options.backend.watchQuery
+            : makeWatchQuery({ engine, ir: options.ir, context: options.context }),
         executeFunction: (name, parameters) =>
             options.backend
                 ? options.backend.executeFunction(name, parameters)

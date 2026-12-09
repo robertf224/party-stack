@@ -5,6 +5,7 @@ import { acquireRpcWatch } from "./rpcWatch.js";
 import type { OntologyOperationsClient } from "./operations.js";
 import type { OntologyDescription, OntologyRpcClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { QueryDocument } from "@party-stack/ontology-spec";
 
 /** Committed-data/finite-operation facet shared by every RPC transport. */
 export function makeRpcBackend(
@@ -56,6 +57,16 @@ export function makeRpcBackend(
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
         query: (document, settings) => operations.query(document, settings?.inputs),
+        // Only an endpoint backed by a replica watches queries; a consumer of any other
+        // evaluates them over its own state.
+        ...(description.watchQueries
+            ? {
+                  watchQuery: (
+                      document: QueryDocument,
+                      settings?: { readonly inputs?: Record<string, unknown> }
+                  ) => operations.watchQuery(document, settings?.inputs),
+              }
+            : {}),
         resolveActionParameters: description.actionParameterResolution
             ? operations.resolveActionParameters
             : undefined,

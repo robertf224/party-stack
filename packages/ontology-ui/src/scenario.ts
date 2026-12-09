@@ -3,9 +3,13 @@
  * definitions, their objects, and a clock; actions run their declared logic. With the same
  * scenario and the same documents, a screen renders the same way every time.
  *
- * Opening one starts an in-process party-stack ontology server over memory storage, with one
- * owned route per ontology, and opens a LiveOntology view of each through a local client: the
- * same protocol, replica and collections an app uses against a remote server.
+ * A scenario runs the way a mobile app does. `scenarioServer` is what a worker holds: an owned
+ * backend per ontology (standing in for the remote source), each behind a replica route, so the
+ * worker's replica syncs from the source and answers queries. The app opens a child view of each
+ * route (`openScenarioViews`), which forwards its live queries to the worker's replica, one
+ * request per document, and leaves predicting its actions to it. `openScenario` does both in
+ * process, through a local client. A web worker serves `scenarioServer` with
+ * `@party-stack/ontology-server/rpc/worker`; an Expo worker the same way over its port.
  */
 import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
 import { executeAction } from "@party-stack/ontology-backend/actions";
@@ -15,7 +19,12 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { localClient } from "@party-stack/ontology/local";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
-import type { LiveOntology, OntologyDefinition, OntologyIR } from "@party-stack/ontology";
+import type {
+    LiveOntology,
+    OntologyDefinition,
+    OntologyIR,
+    OntologyServerClient,
+} from "@party-stack/ontology";
 
 export interface ScenarioOntology {
     readonly ir: OntologyIR;
@@ -39,8 +48,9 @@ export interface OpenScenario {
 
 const routeName = (name: string) => (name === "" ? "main" : name);
 
-export async function openScenario(scenario: Scenario): Promise<OpenScenario> {
-    const server = Effect.gen(function* () {
+/** The scenario's ontology server, as a worker serves it: a replica route per ontology. */
+export function scenarioServer(scenario: Scenario) {
+    return Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
         const routes = yield* Effect.forEach(Object.entries(scenario.ontologies), ([name, ontology]) =>
             Effect.gen(function* () {
@@ -68,7 +78,12 @@ export async function openScenario(scenario: Scenario): Promise<OpenScenario> {
                 );
                 return [
                     routeName(name),
-                    { kind: "owned" as const, backend, dangerouslyAllowInternalAccess: true },
+                    {
+                        kind: "replica" as const,
+                        definition: { kind: "static" as const, ir: ontology.ir },
+                        backend,
+                        dangerouslyAllowInternalAccess: true,
+                    },
                 ] as const;
             })
         );
@@ -77,17 +92,38 @@ export async function openScenario(scenario: Scenario): Promise<OpenScenario> {
             routes: Object.fromEntries(routes),
         }).pipe(Effect.provideContext(platform));
     });
-    const client = await createOntologyClient(localClient(server));
+}
+
+/**
+ * The app's child views of a scenario's server, through `client`. They hold no rows of their
+ * own: their live queries are answered by the server's replicas, which also predict their
+ * actions (`outbox.prediction: "source"`).
+ */
+export async function openScenarioViews(
+    names: readonly string[],
+    client: OntologyServerClient
+): Promise<Readonly<Record<string, LiveOntology<OntologyDefinition>>>> {
     const views: Record<string, LiveOntology<OntologyDefinition>> = {};
     try {
-        for (const name of Object.keys(scenario.ontologies))
+        for (const name of names)
             views[name] = await createLiveOntology({
                 client,
                 ontology: routeName(name),
-                writes: { defaultVisibility: "optimistic" },
+                writes: { defaultVisibility: "optimistic", outbox: { prediction: "source" } },
             });
     } catch (cause) {
         await Promise.all(Object.values(views).map((view) => view.cleanup()));
+        throw cause;
+    }
+    return views;
+}
+
+export async function openScenario(scenario: Scenario): Promise<OpenScenario> {
+    const client = await createOntologyClient(localClient(scenarioServer(scenario)));
+    let views: Readonly<Record<string, LiveOntology<OntologyDefinition>>>;
+    try {
+        views = await openScenarioViews(Object.keys(scenario.ontologies), client);
+    } catch (cause) {
         await client.cleanup();
         throw cause;
     }

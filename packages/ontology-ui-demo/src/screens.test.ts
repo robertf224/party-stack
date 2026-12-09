@@ -1,3 +1,4 @@
+import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 /**
  * Every screen's documents against a fixed scenario: each validates, its demand is what it says,
  * and each of its queries compiles and runs through LiveOntology. The dashboard's numbers are
@@ -5,6 +6,7 @@
  */
 import {
     ScreenInstance,
+    analyzeBoundaries,
     analyzeDemand,
     componentLocals,
     evaluate,
@@ -12,6 +14,7 @@ import {
     validateScreen,
 } from "@party-stack/ontology-ui";
 import { openScenario } from "@party-stack/ontology-ui/scenario";
+import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { localIr, trackerIr } from "./ontology.js";
 import { trackerScenario } from "./scenario.js";
@@ -42,19 +45,8 @@ const load = async (name: keyof typeof screens) => {
         now: world.now,
     });
     const data: Record<string, unknown> = {};
-    for (const root of instance.queries()) {
-        const ontology = world.ontologies[root.query.from.source.ontology ?? ""]!;
-        const handle = ontology.liveQuery(
-            {
-                select: [
-                    {
-                        kind: "sub",
-                        value: { name: root.name, query: root.query, cardinality: root.cardinality },
-                    },
-                ],
-            },
-            { inputs: instance.inputs() }
-        );
+    for (const { ontology, document } of instance.documents()) {
+        const handle = world.ontologies[ontology]!.liveQuery(document, { inputs: instance.inputs() });
         Object.assign(data, await handle.ready);
     }
     return { instance, data };
@@ -70,6 +62,19 @@ describe("the tracker's documents", () => {
                 }),
                 screen.id
             ).toEqual([]);
+    });
+
+    test("declare their data as valid query documents", () => {
+        for (const screen of Object.values(trackerApp.screens))
+            expect(() => Schema.decodeUnknownSync(QueryDocumentSchema)(screen.data), screen.id).not.toThrow();
+    });
+
+    test("catch a deleted issue on its screen, and leave only read failures to the screen", () => {
+        expect(screens.issue.required).toEqual(["issue"]);
+        const { uncaught, boundaries } = analyzeBoundaries(screens.issue);
+        expect(uncaught).toEqual(["Unauthenticated", "Forbidden", "Unavailable", "RateLimited"]);
+        // The comments wait in their own boundary, with their own loading view.
+        expect(boundaries.find((b) => b.roots.includes("comments"))).toMatchObject({ loading: true });
     });
 
     test("declare their demand statically", () => {

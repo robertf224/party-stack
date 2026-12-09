@@ -1,25 +1,27 @@
+import { workerClient } from "@party-stack/expo-runtime/worker";
 /**
  * The tracker on iOS and Android. Like the web app, it only opens the scenario and hands its
  * LiveOntology views to the host, here with the React Native catalog. The documents are the
  * same objects the web app renders.
  *
- * In a development build the scenario runs on its own Hermes runtime (`@party-stack/expo-worker`),
- * which evaluates live queries and sends this thread their results. Expo Go, or
+ * In a development build the scenario's replicas run on their own Hermes runtime
+ * (`@party-stack/expo-worker`), as Streamline mobile's do; this thread holds child views that send
+ * them their live queries and receive results. Expo Go, or
  * `EXPO_PUBLIC_SCENARIO_INLINE=1`, runs it on the JavaScript thread instead.
  */
 import { ExpoWorker, supportsExpoWorker } from "@party-stack/expo-worker";
-import { CLOCK, trackerApp, trackerScenario } from "@party-stack/ontology-ui-demo";
+import { createOntologyClient } from "@party-stack/ontology";
+import { CLOCK, trackerApp, trackerOntologies, trackerScenario } from "@party-stack/ontology-ui-demo";
 import { OntologyUiApp } from "@party-stack/ontology-ui-react";
 import { nativeCatalog } from "@party-stack/ontology-ui-react/native";
 import { swiftUICatalog } from "@party-stack/ontology-ui-react/swiftui";
-import { openScenario } from "@party-stack/ontology-ui/scenario";
-import { connectLiveOntologies } from "@party-stack/ontology/remote";
+import { openScenario, openScenarioViews } from "@party-stack/ontology-ui/scenario";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Platform, Text, View } from "react-native";
-import type { LiveQueryOntology } from "@party-stack/ontology/remote";
+import type { LiveOntology } from "@party-stack/ontology";
 
 interface World {
-    readonly ontologies: Readonly<Record<string, LiveQueryOntology>>;
+    readonly ontologies: Readonly<Record<string, LiveOntology>>;
     readonly now: () => string;
     readonly cleanup: () => Promise<void>;
 }
@@ -27,17 +29,25 @@ const inline = process.env.EXPO_PUBLIC_SCENARIO_INLINE === "1" || !supportsExpoW
 
 async function openWorld(): Promise<World> {
     if (inline) return openScenario(trackerScenario());
-    const worker = new ExpoWorker(new URL("./scenario.worker.ts", import.meta.url), {
-        name: "scenario",
-        configuration: { seed: 7 },
-        startupTimeoutMs: 120_000,
-    });
-    await worker.ready;
-    const ontologies = await connectLiveOntologies({
-        postMessage: (message) => worker.port.postMessage(message),
-        subscribe: (onMessage) => worker.port.subscribe(onMessage, () => {}),
-    });
-    return { ontologies, now: () => CLOCK, cleanup: () => worker.close() };
+    const client = await createOntologyClient(
+        workerClient(
+            () =>
+                new ExpoWorker(new URL("./scenario.worker.ts", import.meta.url), {
+                    name: "scenario",
+                    configuration: { seed: 7 },
+                    startupTimeoutMs: 120_000,
+                })
+        )
+    );
+    const ontologies = await openScenarioViews(trackerOntologies, client);
+    return {
+        ontologies,
+        now: () => CLOCK,
+        cleanup: async () => {
+            await Promise.all(Object.values(ontologies).map((view) => view.cleanup()));
+            await client.cleanup();
+        },
+    };
 }
 
 /** Logs the longest stall of this JavaScript thread every two seconds, to compare the modes. */

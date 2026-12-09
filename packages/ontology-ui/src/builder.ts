@@ -93,7 +93,11 @@ export const t = {
     string: () => inputType<string>(ir.string({})),
     optionalString: () => inputType<string | undefined>(ir.optional({ type: ir.string({}) })),
     enum: <const V extends string>(values: readonly V[]) =>
-        inputType<V>(ir.string({ constraint: { kind: "enum", value: { values: [...values] } } } as never)),
+        inputType<V>(
+            ir.string({
+                constraint: ir.StringConstraint.enum({ options: values.map((value) => ({ value })) }),
+            })
+        ),
     boolean: () => inputType<boolean>(ir.boolean({})),
     integer: () => inputType<number>(ir.integer({})),
     stringList: () => inputType<string[]>(ir.list({ elementType: ir.string({}) })),
@@ -251,6 +255,15 @@ export interface InOntology<Q> {
     readonly "~inOntology": string;
     readonly query: Q;
 }
+const requiredQueries = new WeakSet<object>();
+/**
+ * Marks a query for one row as one whose row must exist: when it finds none, the screen's view
+ * raises `NotFound` to the nearest boundary that catches it, instead of rendering without it.
+ */
+export const required = <Q extends AnyTypedQuery | InOntology<AnyTypedQuery>>(query: Q): Q => {
+    requiredQueries.add(query);
+    return query;
+};
 export const inOntology = <Q extends AnyTypedQuery>(ontology: string, query: Q): InOntology<Q> => ({
     "~inOntology": ontology,
     query,
@@ -363,6 +376,13 @@ export function uiBuilder<O extends OntologyDefinition, L extends OntologyDefini
             data: { ...(compiled.inputs ? { inputs: compiled.inputs } : {}), select },
             view,
             ...(components.size ? { components: Object.fromEntries(components) } : {}),
+            ...(Object.values(data).some((value) => requiredQueries.has(value))
+                ? {
+                      required: Object.entries(data)
+                          .filter(([, value]) => requiredQueries.has(value))
+                          .map(([name]) => name),
+                  }
+                : {}),
         };
     };
 
@@ -453,14 +473,30 @@ function flatten(root: Node, components: Map<string, ComponentDocument> = new Ma
         const props: Record<string, UiValue> = {};
         // Reserve the ID before children, so it reads in document order.
         elements[id] = { type: node.type };
+        // Nodes become element slots wherever they sit in a prop: a node, a list of them, or a
+        // record of them (a boundary's `catch` branches).
+        const lowerProp = (value: unknown, path: string): UiValue | undefined => {
+            if (isNode(value)) return { $elements: [add(value, path)] };
+            if (Array.isArray(value) && value.length && value.every(isNode))
+                return { $elements: value.map((child, i) => add(child, `${path}${i}`)) };
+            if (
+                value !== null &&
+                typeof value === "object" &&
+                !Array.isArray(value) &&
+                Object.getPrototypeOf(value) === Object.prototype &&
+                Object.values(value).length > 0 &&
+                Object.values(value).every((item) => item === undefined || isNode(item))
+            )
+                return Object.fromEntries(
+                    Object.entries(value)
+                        .filter(([, item]) => item !== undefined)
+                        .map(([key, item]) => [key, lowerProp(item, `${path}.${key}`)!])
+                );
+            return lowerValue(value);
+        };
         for (const [key, value] of Object.entries(node.props)) {
-            if (isNode(value)) props[key] = { $elements: [add(value, `${id}.${key}`)] };
-            else if (Array.isArray(value) && value.length && value.every(isNode))
-                props[key] = { $elements: value.map((child, i) => add(child, `${id}.${key}${i}`)) };
-            else {
-                const lowered = lowerValue(value);
-                if (lowered !== undefined) props[key] = lowered;
-            }
+            const lowered = lowerProp(value, `${id}.${key}`);
+            if (lowered !== undefined) props[key] = lowered;
         }
         const children = node.children.map((child, i) => add(child, `${id}.${i}`));
         elements[id] = {

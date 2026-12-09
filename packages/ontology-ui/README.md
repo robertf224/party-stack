@@ -181,6 +181,31 @@ form: fields edit parameters, `parameters` fixes the rest, and submitting runs t
 through the LiveOntology (so the replica's optimistic writes and outbox apply), then the form's
 `after` commands.
 
+## Loading and failure
+
+A `boundary` element is Suspense and an error boundary in one. It waits on the root queries its
+subtree reads: while one has no data yet it shows its `loading` branch, and when one fails it
+shows the `catch` branch for the failure's kind (or `default`), with `error` (`{ kind, message }`)
+in scope. What it doesn't catch, and loads it has no `loading` for, go to the enclosing boundary;
+the screen is the outermost, with its catalog's `Loading` and `ErrorView`. A screen never renders
+missing data as if it were empty.
+
+```ts
+issue: required(query.from({ issue: "Issue" }).where(…).select(…).first()),
+…
+boundary([scroll([…, boundary([comments], { loading: text("Loading comments…") })])], {
+    catch: { NotFound: empty("This issue was deleted") },
+})
+```
+
+`required(query)` marks a single-row root whose row must exist: when it finds none, the view
+raises `NotFound`. Other single-row roots (a favorite, an optional link) may be `undefined`.
+Every read can also fail with `Unauthenticated`, `Forbidden`, `Unavailable` or `RateLimited`.
+
+`analyzeBoundaries(screen)` works this out statically: which roots each boundary waits on, what
+they can raise, what each boundary catches, and what reaches the screen. A host, a reviewer or an
+agent writing documents can check that a screen handles what its queries can do.
+
 ## Demand
 
 `analyzeDemand(document, ontologies)` computes, from the document alone, what a screen reads and
@@ -194,10 +219,10 @@ before rendering anything.
 `@party-stack/ontology-ui-react` interprets documents in React. Its host keeps a screen's
 queries live with `LiveOntology.liveQuery`, one document per ontology the screen reads, and
 reads them with `@party-stack/ontology-react`'s `useLiveQueryState`. While new inputs load (a
-search, a filter), a screen keeps showing its previous results. The views can live in a worker:
-`@party-stack/ontology/remote` serves them over a message port, the worker evaluates the live
-queries, and the host receives only their results. The web demo runs its scenario in a web
-`Worker`, and the Expo demo in an `@party-stack/expo-worker` Hermes runtime. It runs commands, owns navigation and form drafts, and renders each element with the catalog's
+search, a filter), a screen keeps showing its previous results. The views are ordinary child
+views of the replica a worker holds, as on mobile: each forwards its live queries to that
+replica, one request per screen and ontology, and receives only results. The web demo's worker is
+a web `Worker`; the Expo demo's is an `@party-stack/expo-worker` Hermes runtime. It runs commands, owns navigation and form drafts, and renders each element with the catalog's
 component for its type. It ships three catalogs over the same vocabulary:
 
 - `@party-stack/ontology-ui-react/dom`: a sidebar shell, virtualized lists that raise their query's
@@ -223,9 +248,11 @@ The standard catalog's element types are `stack`, `grid`, `scroll`, `section`, `
 
 ## Scenarios
 
-`./scenario` opens a deterministic world: ontology definitions, their objects and a clock,
-served by an in-process ontology server over memory storage, with actions running their
-declared logic. `@party-stack/ontology-ui-demo` generates a project tracker scenario from a seed
+`./scenario` opens a deterministic world: ontology definitions, their objects and a clock, with
+actions running their declared logic. `scenarioServer` is what a worker holds: an owned backend
+per ontology, standing in for the remote source, behind a replica route. `openScenarioViews`
+opens the app's child views of it through any client (a worker's, or a local one), and
+`openScenario` does both in process. `@party-stack/ontology-ui-demo` generates a project tracker scenario from a seed
 (thousands of issues and comments) and builds the whole app from documents.
 
 ## What's left out
@@ -233,13 +260,15 @@ declared logic. `@party-stack/ontology-ui-demo` generates a project tracker scen
 These are the prototype's shortcuts:
 
 - No schema validation of untrusted documents: `validateScreen` checks structure, not types.
-- `liveQuery` evaluates queries with TanStack DB where the collections live: in the worker
-  when the views are served from one. `exists`, lookups in expressions, time buckets, `count(distinct)`,
+- The replica evaluates a live query over its own state and re-runs it after a relevant change;
+  it isn't maintained incrementally, and the subsets it syncs are still discovered a level per
+  pass, as the backend layering spec's `execute` with coverage would replace. `exists`, lookups in expressions, time buckets, `count(distinct)`,
   percentiles, cursor pages, `selectCase` and `now()` fail with `UnsupportedQueryError`.
   Grouping by a linked object's property, and ordering by a nested aggregate, need an IR or
   compiler change.
-- A change of input makes a new live query for the roots that read it; roots that don't read
-  it are shared, and returning to earlier inputs within a few seconds reuses their results.
+- A change of input makes a new live query for the screen's document on that ontology; returning
+  to earlier inputs within a few seconds reuses its results. Boundaries wait per ontology
+  document, not per root, since each ontology's roots load as one request.
 - Views have no formatting functions. `template()` concatenates any values, and `text` takes a
   host-side `format` (`date`, `datetime`). Numbers, plurals and relative times are open.
 - Native shared-element transitions are not implemented. The React Native catalog animates

@@ -27,6 +27,7 @@ import {
     badge,
     barChart,
     bind,
+    boundary,
     button,
     card,
     choiceField,
@@ -35,6 +36,7 @@ import {
     grid,
     hero,
     inOntology,
+    required,
     island,
     list,
     listItem,
@@ -451,37 +453,39 @@ const issue = ui.screen("issue", {
     params: { issueId: t.string() },
     title: ({ params }) => params.issueId,
     data: ({ params, query, local }) => ({
-        issue: query
-            .from({ issue: "Issue" })
-            .where(({ issue }) => eq(issue.issueId, params.issueId))
-            .select(({ issue }) => ({
-                issueId: issue.issueId,
-                key: issue.key,
-                title: issue.title,
-                description: issue.description,
-                status: issue.status,
-                priority: issue.priority,
-                estimate: issue.estimate,
-                createdAt: issue.createdAt,
-                updatedAt: issue.updatedAt,
-                project: query
-                    .from({ project: related(issue, "project") })
-                    .select(({ project }) => ({ projectId: project.projectId, name: project.name }))
-                    .first(),
-                assignee: query
-                    .from({ person: related(issue, "assignee") })
-                    .select(({ person }) => ({
-                        personId: person.personId,
-                        name: person.name,
-                        team: person.team,
-                    }))
-                    .first(),
-                label: query
-                    .from({ label: related(issue, "label") })
-                    .select(({ label }) => ({ name: label.name, tone: label.tone }))
-                    .first(),
-            }))
-            .first(),
+        issue: required(
+            query
+                .from({ issue: "Issue" })
+                .where(({ issue }) => eq(issue.issueId, params.issueId))
+                .select(({ issue }) => ({
+                    issueId: issue.issueId,
+                    key: issue.key,
+                    title: issue.title,
+                    description: issue.description,
+                    status: issue.status,
+                    priority: issue.priority,
+                    estimate: issue.estimate,
+                    createdAt: issue.createdAt,
+                    updatedAt: issue.updatedAt,
+                    project: query
+                        .from({ project: related(issue, "project") })
+                        .select(({ project }) => ({ projectId: project.projectId, name: project.name }))
+                        .first(),
+                    assignee: query
+                        .from({ person: related(issue, "assignee") })
+                        .select(({ person }) => ({
+                            personId: person.personId,
+                            name: person.name,
+                            team: person.team,
+                        }))
+                        .first(),
+                    label: query
+                        .from({ label: related(issue, "label") })
+                        .select(({ label }) => ({ name: label.name, tone: label.tone }))
+                        .first(),
+                }))
+                .first()
+        ),
         comments: query
             .from({ comment: "Comment" })
             .where(({ comment }) => eq(comment.issueId, params.issueId))
@@ -505,161 +509,211 @@ const issue = ui.screen("issue", {
         ),
     }),
     view: ({ params, data }) =>
-        scroll([
-            hero({
-                title: data.issue.title,
-                subtitle: template(
-                    issueKey(data.issue),
-                    " · ",
-                    coalesce(data.issue.project.name, "No project")
-                ),
-                leading: avatar(coalesce(data.issue.assignee.name, "?"), { size: "large" }),
-                transition: { name: "issue", key: params.issueId },
-            }),
-            row(
-                [
-                    badge(statusLabel(data.issue.status), { tone: statusTone(data.issue.status) }),
-                    badge(priorityLabel(data.issue.priority), { tone: priorityTone(data.issue.priority) }),
-                    badge(data.issue.label.name, {
-                        tone: coalesce(data.issue.label.tone, "neutral") as E<Tone>,
+        // The screen's issue must exist: if it's deleted (here or elsewhere), say so.
+        boundary(
+            [
+                scroll([
+                    hero({
+                        title: data.issue.title,
+                        subtitle: template(
+                            issueKey(data.issue),
+                            " · ",
+                            coalesce(data.issue.project.name, "No project")
+                        ),
+                        leading: avatar(coalesce(data.issue.assignee.name, "?"), { size: "large" }),
+                        transition: { name: "issue", key: params.issueId },
                     }),
-                    badge(template(coalesce(data.issue.estimate, 0), " pts")),
-                ],
-                { wrap: true }
-            ),
-            row(
-                [
-                    when(
-                        inArray(data.issue.status, ["backlog", "todo"]),
-                        button(
-                            "Start",
-                            runAction("setIssueStatus", {
-                                issue: params.issueId,
-                                status: "in_progress",
-                                at: now(),
+                    row(
+                        [
+                            badge(statusLabel(data.issue.status), { tone: statusTone(data.issue.status) }),
+                            badge(priorityLabel(data.issue.priority), {
+                                tone: priorityTone(data.issue.priority),
                             }),
-                            {
-                                variant: "primary",
-                            }
-                        )
-                    ),
-                    when(
-                        eq(data.issue.status, "in_progress"),
-                        button(
-                            "Request review",
-                            runAction("setIssueStatus", {
-                                issue: params.issueId,
-                                status: "in_review",
-                                at: now(),
+                            badge(data.issue.label.name, {
+                                tone: coalesce(data.issue.label.tone, "neutral") as E<Tone>,
                             }),
-                            {
-                                variant: "primary",
-                            }
-                        )
+                            badge(template(coalesce(data.issue.estimate, 0), " pts")),
+                        ],
+                        { wrap: true }
                     ),
-                    when(
-                        inArray(data.issue.status, openStatuses),
-                        button(
-                            "Mark done",
-                            runAction("setIssueStatus", { issue: params.issueId, status: "done", at: now() })
-                        )
-                    ),
-                    when(
-                        inArray(data.issue.status, ["done", "canceled"]),
-                        button(
-                            "Reopen",
-                            runAction("setIssueStatus", { issue: params.issueId, status: "todo", at: now() })
-                        )
-                    ),
-                    when(
-                        not(ne(data.favorite.issueId, undefined)),
-                        button(
-                            "☆ Favorite",
-                            runAction(
-                                "addFavorite",
-                                {
-                                    issueId: params.issueId,
-                                    title: data.issue.title,
-                                    key: issueKey(data.issue),
-                                    at: now(),
-                                },
-                                { ontology: "local" }
+                    row(
+                        [
+                            when(
+                                inArray(data.issue.status, ["backlog", "todo"]),
+                                button(
+                                    "Start",
+                                    runAction("setIssueStatus", {
+                                        issue: params.issueId,
+                                        status: "in_progress",
+                                        at: now(),
+                                    }),
+                                    {
+                                        variant: "primary",
+                                    }
+                                )
                             ),
-                            { variant: "plain" }
-                        )
+                            when(
+                                eq(data.issue.status, "in_progress"),
+                                button(
+                                    "Request review",
+                                    runAction("setIssueStatus", {
+                                        issue: params.issueId,
+                                        status: "in_review",
+                                        at: now(),
+                                    }),
+                                    {
+                                        variant: "primary",
+                                    }
+                                )
+                            ),
+                            when(
+                                inArray(data.issue.status, openStatuses),
+                                button(
+                                    "Mark done",
+                                    runAction("setIssueStatus", {
+                                        issue: params.issueId,
+                                        status: "done",
+                                        at: now(),
+                                    })
+                                )
+                            ),
+                            when(
+                                inArray(data.issue.status, ["done", "canceled"]),
+                                button(
+                                    "Reopen",
+                                    runAction("setIssueStatus", {
+                                        issue: params.issueId,
+                                        status: "todo",
+                                        at: now(),
+                                    })
+                                )
+                            ),
+                            when(
+                                not(ne(data.favorite.issueId, undefined)),
+                                button(
+                                    "☆ Favorite",
+                                    runAction(
+                                        "addFavorite",
+                                        {
+                                            issueId: params.issueId,
+                                            title: data.issue.title,
+                                            key: issueKey(data.issue),
+                                            at: now(),
+                                        },
+                                        { ontology: "local" }
+                                    ),
+                                    { variant: "plain" }
+                                )
+                            ),
+                            when(
+                                ne(data.favorite.issueId, undefined),
+                                button(
+                                    "★ Favorited",
+                                    runAction(
+                                        "removeFavorite",
+                                        { favorite: params.issueId },
+                                        { ontology: "local" }
+                                    ),
+                                    {
+                                        variant: "plain",
+                                    }
+                                )
+                            ),
+                        ],
+                        { wrap: true }
                     ),
-                    when(
-                        ne(data.favorite.issueId, undefined),
-                        button(
-                            "★ Favorited",
-                            runAction("removeFavorite", { favorite: params.issueId }, { ontology: "local" }),
-                            {
-                                variant: "plain",
-                            }
-                        )
-                    ),
-                ],
-                { wrap: true }
-            ),
-            section("Description", [text(data.issue.description)]),
-            section("Details", [
-                card(
-                    [
-                        stack(
+                    section("Description", [text(data.issue.description)]),
+                    section("Details", [
+                        card(
                             [
-                                row(
-                                    [text("Project", { variant: "caption" }), text(data.issue.project.name)],
-                                    { justify: "between" }
-                                ),
-                                row(
+                                stack(
                                     [
-                                        text("Assignee", { variant: "caption" }),
-                                        text(coalesce(data.issue.assignee.name, "Unassigned")),
+                                        row(
+                                            [
+                                                text("Project", { variant: "caption" }),
+                                                text(data.issue.project.name),
+                                            ],
+                                            { justify: "between" }
+                                        ),
+                                        row(
+                                            [
+                                                text("Assignee", { variant: "caption" }),
+                                                text(coalesce(data.issue.assignee.name, "Unassigned")),
+                                            ],
+                                            {
+                                                justify: "between",
+                                            }
+                                        ),
+                                        row(
+                                            [
+                                                text("Team", { variant: "caption" }),
+                                                text(data.issue.assignee.team),
+                                            ],
+                                            {
+                                                justify: "between",
+                                            }
+                                        ),
+                                        row(
+                                            [
+                                                text("Updated", { variant: "caption" }),
+                                                text(data.issue.updatedAt, { format: "datetime" }),
+                                            ],
+                                            {
+                                                justify: "between",
+                                            }
+                                        ),
                                     ],
-                                    {
-                                        justify: "between",
-                                    }
-                                ),
-                                row([text("Team", { variant: "caption" }), text(data.issue.assignee.team)], {
-                                    justify: "between",
-                                }),
-                                row(
-                                    [
-                                        text("Updated", { variant: "caption" }),
-                                        text(data.issue.updatedAt, { format: "datetime" }),
-                                    ],
-                                    {
-                                        justify: "between",
-                                    }
+                                    { gap: 10 }
                                 ),
                             ],
-                            { gap: 10 }
+                            { padding: 16 }
                         ),
-                    ],
-                    { padding: 16 }
-                ),
-            ]),
-            section(template("Comments (", length(data.comments), ")"), [
-                card([
-                    list(data.comments, { key: "commentId", empty: empty("No comments") }, (comment) =>
-                        listItem({
-                            title: comment.body,
-                            subtitle: coalesce(comment.author.name, "Someone"),
-                            leading: avatar(comment.author.name, { size: "small" }),
-                            trailing: text(comment.createdAt, { variant: "caption", format: "date" }),
-                        })
+                    ]),
+                    boundary(
+                        [
+                            section(template("Comments (", length(data.comments), ")"), [
+                                card([
+                                    list(
+                                        data.comments,
+                                        { key: "commentId", empty: empty("No comments") },
+                                        (comment) =>
+                                            listItem({
+                                                title: comment.body,
+                                                subtitle: coalesce(comment.author.name, "Someone"),
+                                                leading: avatar(comment.author.name, { size: "small" }),
+                                                trailing: text(comment.createdAt, {
+                                                    variant: "caption",
+                                                    format: "date",
+                                                }),
+                                            })
+                                    ),
+                                ]),
+                                actionForm(
+                                    {
+                                        action: "addComment",
+                                        parameters: {
+                                            issueId: params.issueId,
+                                            authorId: CURRENT_USER,
+                                            at: now(),
+                                        },
+                                        submitLabel: "Comment",
+                                    },
+                                    [textField("body", { label: "Add a comment", multiline: true })]
+                                ),
+                            ]),
+                        ],
+                        { loading: text("Loading comments…", { variant: "caption" }) }
                     ),
                 ]),
-                actionForm(
-                    {
-                        action: "addComment",
-                        parameters: { issueId: params.issueId, authorId: CURRENT_USER, at: now() },
-                        submitLabel: "Comment",
-                    },
-                    [textField("body", { label: "Add a comment", multiline: true })]
-                ),
-            ]),
-        ]),
+            ],
+            {
+                catch: {
+                    NotFound: empty("This issue was deleted", {
+                        message: "Someone removed it, or it was never created.",
+                    }),
+                },
+            }
+        ),
 });
 
 // Projects.
@@ -730,19 +784,21 @@ const project = ui.screen("project", {
             .from({ issue: "Issue" })
             .where(({ issue }) => eq(issue.projectId, params.projectId));
         return {
-            project: query
-                .from({ project: "Project" })
-                .where(({ project }) => eq(project.projectId, params.projectId))
-                .select(({ project }) => ({
-                    name: project.name,
-                    key: project.key,
-                    summary: project.summary,
-                    lead: query
-                        .from({ person: related(project, "lead") })
-                        .select(({ person }) => ({ name: person.name }))
-                        .first(),
-                }))
-                .first(),
+            project: required(
+                query
+                    .from({ project: "Project" })
+                    .where(({ project }) => eq(project.projectId, params.projectId))
+                    .select(({ project }) => ({
+                        name: project.name,
+                        key: project.key,
+                        summary: project.summary,
+                        lead: query
+                            .from({ person: related(project, "lead") })
+                            .select(({ person }) => ({ name: person.name }))
+                            .first(),
+                    }))
+                    .first()
+            ),
             stats: issuesOf.aggregate(({ issue }) => ({
                 total: count(),
                 done: count({ where: eq(issue.status, "done") }),
@@ -917,16 +973,18 @@ const person = ui.screen("person", {
             .from({ issue: "Issue" })
             .where(({ issue }) => eq(issue.assigneeId, params.personId));
         return {
-            person: query
-                .from({ person: "Person" })
-                .where(({ person }) => eq(person.personId, params.personId))
-                .select(({ person }) => ({
-                    name: person.name,
-                    team: person.team,
-                    role: person.role,
-                    email: person.email,
-                }))
-                .first(),
+            person: required(
+                query
+                    .from({ person: "Person" })
+                    .where(({ person }) => eq(person.personId, params.personId))
+                    .select(({ person }) => ({
+                        name: person.name,
+                        team: person.team,
+                        role: person.role,
+                        email: person.email,
+                    }))
+                    .first()
+            ),
             byStatus: assigned
                 .groupBy(({ issue }) => ({ status: issue.status }))
                 .orderBy(() => count(), "desc")

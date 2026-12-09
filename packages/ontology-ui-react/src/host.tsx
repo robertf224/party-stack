@@ -4,9 +4,18 @@
  * share it.
  */
 import { useLiveQueryState } from "@party-stack/ontology-react";
-import { ScreenInstance, componentLocals, evaluate, isBindValue } from "@party-stack/ontology-ui";
 import {
+    ScreenInstance,
+    analyzeBoundaries,
+    componentLocals,
+    evaluate,
+    isBindValue,
+} from "@party-stack/ontology-ui";
+import {
+    Component as ReactComponent,
+    Suspense,
     createContext,
+    use,
     useCallback,
     useContext,
     useMemo,
@@ -15,9 +24,10 @@ import {
     useSyncExternalStore,
 } from "react";
 import type { OntologyDefinition } from "@party-stack/ontology";
-import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { LiveOntology } from "@party-stack/ontology";
 import type {
     AppDocument,
+    ScreenBoundaries,
     Command,
     CommandsValue,
     ElementsValue,
@@ -26,7 +36,6 @@ import type {
     ScreenSnapshot,
     UiElement,
 } from "@party-stack/ontology-ui";
-import type { LiveQueryOntology } from "@party-stack/ontology/remote";
 import type { ComponentType, ReactNode } from "react";
 
 // Catalogs.
@@ -99,14 +108,28 @@ export interface Catalog {
     /** Wraps a navigation state change, for view transitions keyed by object identity. */
     readonly transition?: (update: () => void, transition: NavEntry["transition"]) => void;
     readonly confirm?: (message: string) => Promise<boolean>;
+    /** Shown while a screen's data first loads: the screen is its outermost boundary. */
+    readonly Loading?: ComponentType;
+    /** Shown for a read failure no boundary in the document catches. */
+    readonly ErrorView?: ComponentType<{ readonly error: ReadError }>;
 }
+
+/** A read failure, as boundaries catch it and `error` reads in their branches. */
+export interface ReadError {
+    readonly kind: string;
+    readonly message: string;
+}
+const readError = (cause: unknown): ReadError =>
+    cause && typeof cause === "object" && "kind" in cause && typeof cause.kind === "string"
+        ? { kind: cause.kind, message: String((cause as { message?: unknown }).message ?? cause.kind) }
+        : { kind: "Internal", message: cause instanceof Error ? cause.message : String(cause) };
 
 // Host context.
 
 interface Host {
     readonly app: AppDocument;
     readonly catalog: Catalog;
-    readonly ontologies: Readonly<Record<string, LiveQueryOntology<OntologyDefinition>>>;
+    readonly ontologies: Readonly<Record<string, LiveOntology<OntologyDefinition>>>;
     readonly now: () => unknown;
     readonly context?: Readonly<Record<string, unknown>>;
     readonly push: (entry: Omit<NavEntry, "key">) => void;
@@ -123,6 +146,9 @@ interface ScreenContextValue {
     readonly instance: ScreenInstance;
     readonly snapshot: ScreenSnapshot;
     readonly loading: boolean;
+    readonly analysis: ScreenBoundaries;
+    /** Changes when a root's state does, so a boundary that failed tries again. */
+    readonly resetKey: string;
 }
 const ScreenContext = createContext<ScreenContextValue | undefined>(undefined);
 /** The current screen's instance and snapshot, for catalog components that page lists or open sheets. */
@@ -135,8 +161,9 @@ export const useScreen = () => {
 export interface OntologyUiAppProps {
     readonly app: AppDocument;
     readonly catalog: Catalog;
-    /** Views by the names documents use; `""` is the main one. A view may be served from a worker. */
-    readonly ontologies: Readonly<Record<string, LiveQueryOntology<OntologyDefinition>>>;
+    /** Views by the names documents use; `""` is the main one. A child view of a worker's replica
+     * forwards its live queries there. */
+    readonly ontologies: Readonly<Record<string, LiveOntology<OntologyDefinition>>>;
     readonly now: () => unknown;
     readonly context?: Readonly<Record<string, unknown>>;
     /** The screen to open first, instead of the first tab. */
@@ -233,18 +260,76 @@ export function OntologyUiApp({ app, catalog, ontologies, now, context, initial 
  * A screen's queries on one ontology, live. A document reads a fixed set of ontologies, so hook
  * order is stable. While new inputs load, the previous results stay.
  */
-function useOntologyData(
-    host: Host,
-    ontologyName: string,
-    document: QueryDocument,
-    inputs: Readonly<Record<string, unknown>>
-) {
-    const ontology = host.ontologies[ontologyName];
-    if (!ontology) throw new Error(`No ontology named ${JSON.stringify(ontologyName)} is open.`);
-    const state = useLiveQueryState(ontology.liveQuery(document, { inputs }));
-    // A query the ontology can't keep live is an authoring error: let an error boundary show it.
-    if (state.status === "error") throw state.error;
-    return state;
+/** A root query's state, as boundaries read it. */
+type RootState =
+    | { readonly status: "loading"; readonly ready: Promise<unknown> }
+    | { readonly status: "ready"; readonly value: unknown }
+    | { readonly status: "error"; readonly error: unknown };
+const RootsContext = createContext<ReadonlyMap<string, RootState>>(new Map());
+/** Roots read for one row: a missing row is `NotFound`. */
+const SingleRootsContext = createContext<ReadonlySet<string>>(new Set());
+
+/**
+ * Renders its children once the roots they read have data. While one is loading it suspends (the
+ * nearest boundary with a loading view shows it); when one failed, or a row read for one isn't
+ * there, it throws to the nearest boundary that catches that kind.
+ */
+function Gate({ roots, children }: { readonly roots: readonly string[]; readonly children: ReactNode }) {
+    const states = useContext(RootsContext);
+    const single = useContext(SingleRootsContext);
+    for (const root of roots) {
+        const state = states.get(root);
+        if (!state) continue;
+        if (state.status === "error") throw readError(state.error);
+        if (state.status === "loading") use(state.ready);
+        if (state.status === "ready" && single.has(root) && state.value == null)
+            throw { kind: "NotFound", message: "It isn't there anymore." } satisfies ReadError;
+    }
+    return <>{children}</>;
+}
+
+interface BoundaryProps {
+    readonly element: UiElement;
+    readonly roots: readonly string[];
+    readonly resetKey: string;
+    readonly renderSlot: (slot: unknown, extra?: Readonly<Record<string, unknown>>) => ReactNode;
+    /** What the screen shows for a failure that reaches it. */
+    readonly fallback?: (error: ReadError) => ReactNode;
+    readonly children: ReactNode;
+}
+interface BoundaryState {
+    readonly error?: ReadError;
+    readonly resetKey: string;
+}
+/**
+ * A boundary element: Suspense when it has a loading branch, and an error boundary for the kinds
+ * its `catch` names (or `default`). A failure it doesn't catch goes on to the enclosing boundary.
+ * When its roots' states change, it tries its children again.
+ */
+class BoundaryView extends ReactComponent<BoundaryProps, BoundaryState> {
+    override state: BoundaryState = { resetKey: this.props.resetKey };
+    static getDerivedStateFromError(error: unknown): Partial<BoundaryState> {
+        return { error: readError(error) };
+    }
+    static getDerivedStateFromProps(
+        props: BoundaryProps,
+        state: BoundaryState
+    ): Partial<BoundaryState> | null {
+        return props.resetKey === state.resetKey ? null : { error: undefined, resetKey: props.resetKey };
+    }
+    override render() {
+        const { element, roots, renderSlot, fallback, children } = this.props;
+        const branches = (element.props?.catch ?? {}) as Record<string, unknown>;
+        if (this.state.error) {
+            const branch = branches[this.state.error.kind] ?? branches.default;
+            if (branch) return renderSlot(branch, { error: this.state.error });
+            if (fallback) return fallback(this.state.error);
+            throw this.state.error;
+        }
+        const content = <Gate roots={roots}>{children}</Gate>;
+        const loading = element.props?.loading;
+        return loading ? <Suspense fallback={renderSlot(loading)}>{content}</Suspense> : content;
+    }
 }
 
 export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
@@ -275,31 +360,42 @@ export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
     const snapshot = useSyncExternalStore(instance.subscribe, instance.getSnapshot, instance.getSnapshot);
     const inputs = instance.inputs(snapshot);
     // The screen's root queries as one document per ontology they read.
-    const documents = useMemo(() => {
-        const byOntology = new Map<string, QueryDocument["select"]>();
-        for (const root of instance.queries(snapshot)) {
-            const name = root.query.from.source.ontology ?? "";
-            if (!byOntology.has(name)) byOntology.set(name, []);
-            byOntology.get(name)!.push({
-                kind: "sub",
-                value: { name: root.name, query: root.query, cardinality: root.cardinality },
-            });
-        }
-        return [...byOntology].map(([name, select]) => ({ name, document: { select } }));
-    }, [instance, snapshot]);
+    const documents = useMemo(() => instance.documents(snapshot), [instance, snapshot]);
     const data: Record<string, unknown> = {};
+    const roots = new Map<string, RootState>();
     let loading = false;
-    for (const { name, document: queries } of documents) {
+    for (const { ontology: name, document: queries } of documents) {
+        const ontology = host.ontologies[name];
+        if (!ontology) throw new Error(`No ontology named ${JSON.stringify(name)} is open.`);
+        const handle = ontology.liveQuery(queries, { inputs });
         // oxlint-disable-next-line react-hooks/rules-of-hooks -- a document's ontologies are fixed.
-        const state = useOntologyData(host, name, queries, inputs);
-        if (state.status === "ready") Object.assign(data, state.data);
-        else loading = true;
+        const state = useLiveQueryState(handle);
+        for (const selection of queries.select) {
+            if (selection.kind !== "sub") continue;
+            const root = selection.value.name;
+            if (state.status === "ready") {
+                data[root] = state.data[root];
+                roots.set(root, { status: "ready", value: state.data[root] });
+            } else if (state.status === "error") roots.set(root, { status: "error", error: state.error });
+            else roots.set(root, { status: "loading", ready: handle.ready });
+        }
+        if (state.status === "loading") loading = true;
     }
+    const analysis = useMemo(() => analyzeBoundaries(document), [document]);
+    // Only a required root's missing row is NotFound.
+    const single = useMemo(() => new Set(document.required ?? []), [document]);
+    // The screen is the outermost boundary: it waits on what it reads outside boundaries.
+    const screenRoots =
+        document.view.elements[document.view.root]?.type === "boundary"
+            ? []
+            : (analysis.boundaries.find((boundary) => boundary.element === document.view.root)?.roots ?? []);
+    const resetKey = [...roots].map(([root, state]) => `${root}:${state.status}`).join(",");
+    const { Loading, ErrorView } = host.catalog;
     const title = document.title === undefined ? undefined : instance.resolve(document.title, data);
     const Frame = host.catalog.ScreenFrame;
     const stack = useContext(StackDepthContext);
     return (
-        <ScreenContext.Provider value={{ instance, snapshot, loading }}>
+        <ScreenContext.Provider value={{ instance, snapshot, loading, analysis, resetKey }}>
             <Frame
                 {...(typeof title === "string" ? { title } : {})}
                 canGoBack={stack > 0}
@@ -310,7 +406,25 @@ export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
                 dismissError={() => instance.clearError()}
             >
                 <FillContext.Provider value={true}>
-                    <ElementView id={document.view.root} locals={data} />
+                    <RootsContext value={roots}>
+                        <SingleRootsContext value={single}>
+                            <BoundaryView
+                                element={{ type: "boundary" }}
+                                roots={[]}
+                                resetKey={resetKey}
+                                renderSlot={() => null}
+                                fallback={(error) =>
+                                    ErrorView ? <ErrorView error={error} /> : <>{error.message}</>
+                                }
+                            >
+                                <Suspense fallback={Loading ? <Loading /> : null}>
+                                    <Gate roots={screenRoots}>
+                                        <ElementView id={document.view.root} locals={data} />
+                                    </Gate>
+                                </Suspense>
+                            </BoundaryView>
+                        </SingleRootsContext>
+                    </RootsContext>
                 </FillContext.Provider>
             </Frame>
         </ScreenContext.Provider>
@@ -346,12 +460,31 @@ export function ElementView({
     readonly locals: Readonly<Record<string, unknown>>;
 }) {
     const host = useHost();
-    const { instance } = useScreen();
+    const { instance, analysis, resetKey } = useScreen();
     const form = useContext(FormContext);
     const elements = useContext(ElementsContext) ?? instance.document.view.elements;
     const element = elements[id];
     if (!element) return null;
     if (element.visible && evaluate(element.visible, instance.scope(locals)) !== true) return null;
+    if (element.type === "boundary") {
+        const boundary = analysis.boundaries.find((entry) => entry.element === id);
+        const renderSlot = (slot: unknown, extra?: Readonly<Record<string, unknown>>) =>
+            ((slot as ElementsValue | undefined)?.$elements ?? []).map((child) => (
+                <ElementView key={child} id={child} locals={extra ? { ...locals, ...extra } : locals} />
+            ));
+        return (
+            <BoundaryView
+                element={element}
+                roots={boundary?.roots ?? []}
+                resetKey={resetKey}
+                renderSlot={renderSlot}
+            >
+                {element.children?.map((child) => (
+                    <ElementView key={child} id={child} locals={locals} />
+                ))}
+            </BoundaryView>
+        );
+    }
     if (element.type === "component") {
         // A component renders its own tree, reading only its fragment's fields: masking.
         const name = element.props?.component;

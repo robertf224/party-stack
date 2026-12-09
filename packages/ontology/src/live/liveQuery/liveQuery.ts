@@ -1,24 +1,20 @@
-import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 /**
  * `LiveOntology.liveQuery`: a query document kept live, as a small store (`get`, `subscribe`,
  * `ready`) that UI bindings read with `useSyncExternalStore` and Suspense.
  *
- * Handles are shared. Asking again for the same query with the same values for the inputs it
- * reads returns the same handle, and a root query that two documents share runs once. A handle
- * stays live while anything subscribes to it, and for `retainMs` after the last subscriber leaves
- * or after it was made without one (a render that suspended, or one React threw away), so going
- * back to a screen shows its results at once.
+ * The replica keeps the document live (`ReplicaService.watchQuery`): one request per document,
+ * answered from the replica's own state, or forwarded to the replica it syncs from (a worker's,
+ * for an app's child replica). Each result is shared with the previous one, so rows that didn't
+ * change keep their identity.
  *
- * TanStack DB evaluates the queries today (see `compile.ts`); nothing here exposes it.
+ * Handles are shared. Asking again for the same document with the same values for the inputs
+ * it reads returns the same handle. A handle stays live while anything subscribes to it, and for
+ * `retainMs` after the last subscriber leaves or after it was made without one (a render that
+ * suspended, or one React threw away), so going back to a screen shows its results at once.
  */
-import { createLiveQueryCollection } from "@tanstack/db";
-import { compileLiveQuery, JOINED, UnsupportedQueryError } from "./compile.js";
-import type { LiveQueryCompileEnvironment } from "./compile.js";
-import type { Query, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
+import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
+import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
-import type { Collection } from "@tanstack/db";
-
-export { UnsupportedQueryError };
 
 export type LiveQueryState<T> =
     | { readonly status: "loading" }
@@ -34,11 +30,6 @@ export interface LiveQuery<T> {
     readonly ready: Promise<T>;
 }
 
-export interface LiveQueryOptions {
-    readonly inputs?: Readonly<Record<string, unknown>>;
-    readonly signal?: AbortSignal;
-}
-
 export interface LiveQueryEngine {
     readonly document: (
         document: QueryDocument,
@@ -47,32 +38,14 @@ export interface LiveQueryEngine {
     readonly cleanup: () => Promise<void>;
 }
 
-export const LOADING = { status: "loading" } as const;
+/** Keeps a document live: calls `value` with each result and `error` on failure; returns a stop function. */
+export type WatchDocument = (
+    document: QueryDocument,
+    inputs: Readonly<Record<string, unknown>>,
+    on: { readonly value: (value: Record<string, unknown>) => void; readonly error: (error: unknown) => void }
+) => () => void;
 
-/** TanStack DB's per-row metadata, which results don't carry. */
-const virtualKeys = new Set(["$collectionId", "$key", "$origin", "$hasPendingWrites", "$synced"]);
-const cleaned = new WeakMap<object, unknown>();
-/**
- * A result row as the query selects it: without TanStack DB's metadata, and with a to-one link
- * that reaches nothing as `undefined`. Rows TanStack DB didn't change keep their identity.
- */
-function clean(value: unknown): unknown {
-    if (value === null || typeof value !== "object") return value;
-    const cached = cleaned.get(value);
-    if (cached !== undefined || cleaned.has(value)) return cached;
-    let result: unknown;
-    if (Array.isArray(value)) result = value.map(clean);
-    else if (Object.getPrototypeOf(value) !== Object.prototype) result = value;
-    else if (JOINED in value && (value[JOINED] === undefined || value[JOINED] === null)) result = undefined;
-    else
-        result = Object.fromEntries(
-            Object.entries(value)
-                .filter(([key]) => key !== JOINED && !virtualKeys.has(key))
-                .map(([key, field]) => [key, clean(field)])
-        );
-    cleaned.set(value, result);
-    return result;
-}
+export const LOADING = { status: "loading" } as const;
 
 /** The input names a query reads. */
 export function inputsOf(value: unknown, into = new Set<string>()): Set<string> {
@@ -144,149 +117,100 @@ export abstract class LiveQueryStore<T> implements LiveQuery<T> {
     }
 }
 
-/** One root selection, kept live by a TanStack DB live query collection. */
-class RootQuery extends LiveQueryStore<unknown> {
-    private collection: Collection<any, any, any> | undefined;
-    private unsubscribe: (() => void) | undefined;
+/** One document, kept live by the replica. */
+class WatchedQuery extends LiveQueryStore<Record<string, unknown>> {
+    private readonly stop: () => void;
 
     constructor(
-        selection: Extract<QuerySelection, { kind: "sub" }>["value"],
-        env: LiveQueryCompileEnvironment,
+        document: QueryDocument,
+        inputs: Readonly<Record<string, unknown>>,
+        watch: WatchDocument,
         retainMs: number,
         release: () => void
     ) {
         super(retainMs, release);
-        const one = selection.cardinality === "one";
-        try {
-            const collection = createLiveQueryCollection({
-                query: compileLiveQuery(selection.query, env, one ? "one" : "many"),
-                startSync: true,
-            });
-            this.collection = collection;
-            const read = () =>
-                this.set({
-                    status: "ready",
-                    data: one ? clean(collection.toArray[0]) : collection.toArray.map(clean),
-                });
-            collection.toArrayWhenReady().then(
-                () => {
-                    if (!this.collection) return;
-                    read();
-                    const subscription = collection.subscribeChanges(read);
-                    this.unsubscribe = () => subscription.unsubscribe();
-                },
-                (error: unknown) => this.set({ status: "error", error })
-            );
-        } catch (error) {
-            this.set({ status: "error", error });
-        }
+        this.stop = watch(document, inputs, {
+            value: (value) => {
+                const previous = this.get();
+                const data = shareResult(previous.status === "ready" ? previous.data : undefined, value);
+                this.set({ status: "ready", data: data as Record<string, unknown> });
+            },
+            error: (error) => this.set({ status: "error", error }),
+        });
     }
 
     override dispose() {
         super.dispose();
-        this.unsubscribe?.();
-        const collection = this.collection;
-        this.collection = undefined;
-        void collection?.cleanup();
-    }
-}
-
-/** A document: its root queries, as one record by name. */
-class DocumentQuery extends LiveQueryStore<Record<string, unknown>> {
-    private readonly holds: (() => void)[];
-    private readonly unsubscribes: (() => void)[];
-
-    constructor(
-        private readonly roots: readonly (readonly [string, RootQuery])[],
-        retainMs: number,
-        release: () => void
-    ) {
-        super(retainMs, release);
-        this.holds = roots.map(([, root]) => root.hold());
-        this.unsubscribes = roots.map(([, root]) => root.subscribe(() => this.read()));
-        this.read();
-    }
-
-    private read() {
-        const data: Record<string, unknown> = {};
-        for (const [name, root] of this.roots) {
-            const state = root.get();
-            if (state.status !== "ready") return state.status === "error" ? this.set(state) : undefined;
-            data[name] = state.data;
-        }
-        this.set({ status: "ready", data });
-    }
-
-    override dispose() {
-        super.dispose();
-        for (const off of [...this.unsubscribes, ...this.holds]) off();
+        this.stop();
     }
 }
 
 export function makeLiveQueryEngine(options: {
-    readonly env: Omit<LiveQueryCompileEnvironment, "inputs">;
+    readonly watch: WatchDocument;
     /** How long a handle outlives its last subscriber. */
     readonly retainMs?: number;
 }): LiveQueryEngine {
     const retainMs = options.retainMs ?? 10_000;
-    const roots = new Map<string, RootQuery>();
-    const documents = new Map<string, DocumentQuery>();
+    const handles = new Map<string, WatchedQuery>();
     const keys = new WeakMap<object, string>();
-    const keyOf = (value: object) => {
-        let key = keys.get(value);
-        if (key === undefined) keys.set(value, (key = JSON.stringify(value)));
-        return key;
-    };
-    const valuesOf = (query: Query, inputs: Readonly<Record<string, unknown>>) =>
-        inputValuesKey(query, inputs);
     let closed = false;
-
-    const root = (
-        selection: Extract<QuerySelection, { kind: "sub" }>["value"],
-        inputs: Readonly<Record<string, unknown>>
-    ) => {
-        const key = `${keyOf(selection.query)}|${selection.cardinality ?? "many"}|${valuesOf(selection.query, inputs)}`;
-        let query = roots.get(key);
-        if (!query) {
-            query = new RootQuery(selection, { ...options.env, inputs }, retainMs, () => {
-                roots.delete(key);
-                query!.dispose();
-            });
-            roots.set(key, query);
-        }
-        return { key, query };
-    };
-
     return {
         document: (document, inputs) => {
             if (closed) throw new Error("This LiveOntology is closed.");
-            const selections = document.select.map((selection) => {
-                if (selection.kind !== "sub")
-                    throw new UnsupportedQueryError("A live query document selects only named queries.");
-                return selection.value;
-            });
-            const parts = selections.map((s) => ({ name: s.name, ...root(s, inputs) }));
-            // The document's identity is its roots'.
-            const key = JSON.stringify(parts.map((part) => [part.name, part.key]));
-            let query = documents.get(key);
-            if (!query) {
-                const named = parts.map((part) => [part.name, part.query] as const);
-                query = new DocumentQuery(named, retainMs, () => {
-                    documents.delete(key);
-                    query!.dispose();
+            let documentKey = keys.get(document);
+            if (documentKey === undefined) keys.set(document, (documentKey = JSON.stringify(document)));
+            const key = `${documentKey}|${inputValuesKey(document, inputs)}`;
+            let handle = handles.get(key);
+            if (!handle) {
+                handle = new WatchedQuery(document, inputs, options.watch, retainMs, () => {
+                    handles.delete(key);
+                    handle!.dispose();
                 });
-                documents.set(key, query);
+                handles.set(key, handle);
             }
-            return query;
+            return handle;
         },
         cleanup: async () => {
             closed = true;
-            for (const query of documents.values()) query.dispose();
-            for (const query of roots.values()) query.dispose();
-            documents.clear();
-            roots.clear();
+            for (const handle of handles.values()) handle.dispose();
+            handles.clear();
         },
     };
+}
+
+/** Reuses the parts of `previous` that equal `next`, so unchanged rows keep their identity. */
+export function shareResult(previous: unknown, next: unknown): unknown {
+    if (previous === next || typeof next !== "object" || next === null) return next;
+    if (typeof previous !== "object" || previous === null) return next;
+    if (Array.isArray(next)) {
+        if (!Array.isArray(previous)) return next;
+        // Rows usually keep their place; when they move, find them by value.
+        let byValue: Map<string, unknown> | undefined;
+        const result = next.map((item, index) => {
+            const shared = shareResult(previous[index], item);
+            if (shared === previous[index] || typeof item !== "object" || item === null) return shared;
+            byValue ??= new Map(previous.map((old) => [JSON.stringify(old), old]));
+            return byValue.get(JSON.stringify(item)) ?? shared;
+        });
+        return result.length === previous.length && result.every((item, i) => item === previous[i])
+            ? previous
+            : result;
+    }
+    // Plain records only (decoded protocol values may have no prototype); other objects are values.
+    const prototype = Object.getPrototypeOf(next) as unknown;
+    if (Array.isArray(previous) || (prototype !== Object.prototype && prototype !== null)) return next;
+    const keys = Object.keys(next);
+    let same = keys.length === Object.keys(previous).length;
+    const result: Record<string, unknown> = {};
+    for (const key of keys) {
+        const value = shareResult(
+            (previous as Record<string, unknown>)[key],
+            (next as Record<string, unknown>)[key]
+        );
+        result[key] = value;
+        if (value !== (previous as Record<string, unknown>)[key]) same = false;
+    }
+    return same ? previous : result;
 }
 
 const mapped = new WeakMap<LiveQuery<unknown>, Map<string, LiveQuery<unknown>>>();

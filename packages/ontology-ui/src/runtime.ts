@@ -12,7 +12,7 @@ import {
 import { evaluate } from "./expression.js";
 import type { Command, ComponentDocument, ScreenDocument, UiValue } from "./document.js";
 import type { ViewScope } from "./expression.js";
-import type { Query } from "@party-stack/ontology-spec";
+import type { Query, QueryDocument } from "@party-stack/ontology-spec";
 
 /** What the host does for a screen: everything with an effect outside it. */
 export interface ScreenHost {
@@ -121,6 +121,31 @@ export class ScreenInstance {
                 ? root
                 : { ...root, query: { ...root.query, page: { ...root.query.page, limit: raised } } };
         });
+    }
+
+    /**
+     * The screen's root queries as one query document per ontology they read, keyed by ontology
+     * (`""` is the main one): what the host asks each view to keep live. Each document declares
+     * the screen's inputs, and its roots read their own ontology (`source.ontology` is dropped).
+     */
+    documents(snapshot = this.snapshot): { ontology: string; document: QueryDocument }[] {
+        const byOntology = new Map<string, QueryDocument["select"]>();
+        for (const root of this.queries(snapshot)) {
+            const { ontology = "", ...source } = root.query.from.source;
+            if (!byOntology.has(ontology)) byOntology.set(ontology, []);
+            byOntology.get(ontology)!.push({
+                kind: "sub",
+                value: {
+                    name: root.name,
+                    query: { ...root.query, from: { ...root.query.from, source } },
+                    cardinality: root.cardinality,
+                },
+            });
+        }
+        return [...byOntology].map(([ontology, select]) => ({
+            ontology,
+            document: { ...(this.document.data.inputs ? { inputs: this.document.data.inputs } : {}), select },
+        }));
     }
 
     /**

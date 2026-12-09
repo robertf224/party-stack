@@ -49,6 +49,7 @@ export const standardCatalog = {
     hero: "2026-12-01",
     island: "2026-12-01",
     empty: "2026-12-01",
+    boundary: "2026-12-09",
 } as const;
 export type StandardElementType = keyof typeof standardCatalog;
 
@@ -132,6 +133,29 @@ export const barChart = <R>(
 };
 export const empty = (title: Val<string>, props: { readonly message?: Val<string> } = {}) =>
     element("empty", { title, ...props });
+
+// Loading and failure.
+
+/**
+ * What a read can fail with, as a boundary catches it: the kind of the backend's failure, or
+ * `NotFound` when a query for one row finds none.
+ */
+export type ReadFailure = "NotFound" | "Unauthenticated" | "Forbidden" | "Unavailable" | "RateLimited";
+/** Every kind a boundary can name: a read's failures, plus `default` for anything else. */
+export type BoundaryCatch = Partial<Record<ReadFailure | "default", Node>>;
+
+/**
+ * Like Suspense and an error boundary together. While a query its subtree reads is loading, it
+ * shows `loading`; when one fails, the `catch` branch for the failure's kind (or `default`),
+ * with `error` (`{ kind, message }`) in scope. A failure it doesn't catch, or a load with no
+ * `loading`, goes to the enclosing boundary; the screen itself is the outermost one. A query
+ * that keeps showing earlier results while new inputs load (a search) isn't loading.
+ * `analyzeBoundaries` says which queries each boundary waits on and what reaches the screen.
+ */
+export const boundary = (
+    children: Children,
+    props: { readonly loading?: Node; readonly catch?: BoundaryCatch } = {}
+) => element("boundary", props, children);
 
 // Lists.
 

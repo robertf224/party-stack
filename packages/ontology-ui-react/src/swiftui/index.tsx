@@ -638,4 +638,12 @@ export const swiftUICatalog: Catalog = {
     Shell,
     ScreenFrame,
     Unknown: ({ type }) => <Text modifiers={[foregroundStyle("red")]}>{`Unsupported element: ${type}`}</Text>,
+    Loading: () => <ProgressView />,
+    ErrorView: ({ error }) => (
+        <ContentUnavailableView
+            title={error.kind === "NotFound" ? "Not found" : "Couldn't load this"}
+            systemImage={error.kind === "NotFound" ? "questionmark.folder" : "exclamationmark.triangle"}
+            description={error.message}
+        />
+    ),
 };
