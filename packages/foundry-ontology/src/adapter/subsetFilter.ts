@@ -5,6 +5,7 @@ import {
     lengthComparison,
     lengthEmptiness,
 } from "@party-stack/ontology-storage/tables";
+import { on, target, type StructFields, type Target } from "./structFields.js";
 import type { PropertyIdentifier, SearchJsonQueryV2 } from "@osdk/foundry.ontologies";
 import type { SourceQueryPlan } from "@party-stack/ontology-backend";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
@@ -23,19 +24,22 @@ type Translated = Translation | typeof always | undefined;
  * true for an empty array as well as a missing one, so arrays need their own rules. */
 export type ArrayProperties = ReadonlyMap<string, boolean>;
 
-/** Properties whose decoded value is never `null`: the primary key, and every optional
- * property, whose missing value decoding leaves `undefined`. A comparison's guard against
- * `null` is then true of every row. */
+/** Properties and struct fields whose decoded value is never `null`, by path joined with `.`:
+ * the primary key, every optional property, whose missing value decoding leaves `undefined`,
+ * and every optional field of an optional struct, which reads as `undefined` when either is
+ * missing. A comparison's guard against `null` is then true of every row. */
 export function nullFreeProperties(ir: OntologyIR, definition: ObjectTypeDef): ReadonlySet<string> {
-    return new Set(
-        definition.properties
-            .filter(
-                (property) =>
-                    property.name === definition.primaryKey ||
-                    resolveType(ir, property.type).kind === "optional"
-            )
-            .map((property) => property.name)
-    );
+    const paths = new Set<string>();
+    for (const property of definition.properties) {
+        const resolved = resolveType(ir, property.type);
+        if (property.name === definition.primaryKey || resolved.kind === "optional") paths.add(property.name);
+        if (resolved.kind !== "optional") continue;
+        const struct = resolveType(ir, resolved.value.type);
+        if (struct.kind !== "struct") continue;
+        for (const field of struct.value.fields)
+            if (resolveType(ir, field.type).kind === "optional") paths.add(`${property.name}.${field.name}`);
+    }
+    return paths;
 }
 
 export function arrayProperties(ir: OntologyIR, definition: ObjectTypeDef): ArrayProperties {
@@ -60,13 +64,10 @@ const scalar = (value: Scalar): unknown =>
           : value;
 
 const property = (field: Field): string | undefined => (field.path.length === 1 ? field.path[0] : undefined);
-const propertyIdentifier = (field: Field): PropertyIdentifier | undefined =>
-    field.path.length === 1
-        ? { type: "property", apiName: field.path[0]! }
-        : field.path.length === 2
-          ? { type: "structField", propertyApiName: field.path[0]!, structFieldApiName: field.path[1]! }
-          : undefined;
-const isNull = (name: string, value: boolean): SearchJsonQueryV2 => ({ type: "isNull", field: name, value });
+const isNull = (subject: { field: string } | { propertyIdentifier: PropertyIdentifier }, value: boolean) =>
+    ({ type: "isNull", ...subject, value }) as SearchJsonQueryV2;
+/** A term Foundry compares exactly with `eq`, `in` and ranges. */
+const comparable = (term: Target | undefined): term is Target => term?.exact === true;
 
 /** `field == null` with the field on either side. */
 const nullCheck = (filter: Filter): Field | undefined => {
@@ -96,15 +97,24 @@ const sendable = (operand: FilterOperand | undefined): operand is { kind: "liter
  * and a pattern cannot span spaces or punctuation. A LIKE pattern that starts with a word
  * is sent as that word's prefix, which the value's first token must start with. The
  * result is a superset; patterns that start with a wildcard or punctuation stay local. */
-function likeFilter(field: Field, pattern: string, insensitive: boolean): Translation | undefined {
-    const identifier = propertyIdentifier(field);
-    if (!identifier) return;
-    const name = property(field);
-    if (!insensitive && name && !/[%_]/.test(pattern))
-        return { query: { type: "eq", field: name, value: pattern }, exact: true };
+function likeFilter(
+    field: Field,
+    pattern: string,
+    insensitive: boolean,
+    structs: StructFields
+): Translation | undefined {
+    const term = target(field.path, structs);
+    if (!term || (term.kind !== undefined && term.kind !== "string")) return;
+    // Without wildcards, LIKE is equality where Foundry compares exactly, and otherwise a word
+    // prefix like any other pattern.
+    if (!insensitive && !/[%_]/.test(pattern) && comparable(term))
+        return { query: { type: "eq", ...on(term), value: pattern }, exact: true };
     const word = /^[a-z0-9]+/.exec(pattern.toLowerCase())?.[0];
     if (!word) return;
-    return { query: { type: "wildcard", propertyIdentifier: identifier, value: `${word}*` }, exact: false };
+    return {
+        query: { type: "wildcard", propertyIdentifier: term.identifier, value: `${word}*` },
+        exact: false,
+    };
 }
 
 /** Filters Foundry can answer, shared by HTTP reads and WebSocket watches. Unsupported
@@ -120,11 +130,22 @@ function likeFilter(field: Field, pattern: string, insensitive: boolean): Transl
  *   superset. Other array lengths and every string length stay local.
  * - `field != null` on a property that is never `null` once decoded (`nullFree`) is true of
  *   every row: it is not sent, and does not make its filter a superset.
+ * - A struct field is sent with Foundry's struct-field identifier, as a property is by name,
+ *   when `structs` declares it (`structFields.ts`). Other two-segment paths, into a geopoint,
+ *   an attachment or a list, and deeper paths stay local.
+ * - Foundry compares a string struct field exactly only when it has the Selectable render
+ *   hint: without it `eq` and `in` match no row and ranges compare word tokens, with no
+ *   error, and a negation of either is just as wrong. So `eq`, `in` and ranges are sent for a
+ *   string struct field only when `structs` marks it exact, and stay local otherwise; a LIKE
+ *   without wildcards is sent as `eq` then, and otherwise as its word prefix. Numbers and
+ *   timestamps compare exactly without the hint, and missing checks and the LIKE word prefix
+ *   work either way.
  */
 function translate(
     filter: Filter,
     arrays: ArrayProperties,
     nullFree: ReadonlySet<string>,
+    structs: StructFields,
     recurse: (filter: Filter) => Translated
 ): Translated {
     if (filter.kind === "and" || filter.kind === "or") {
@@ -143,7 +164,7 @@ function translate(
     if (filter.kind === "not" || filter.kind === "ne") {
         const negated = filter.kind === "not" ? filter.value.expression : { ...filter, kind: "eq" as const };
         const never = nullCheck(negated);
-        if (never && never.path.length === 1 && nullFree.has(never.path[0]!)) return always;
+        if (never && nullFree.has(never.path.join("."))) return always;
         const inner = recurse(negated);
         return inner !== always && inner?.exact
             ? { query: { type: "not", value: inner.query }, exact: true }
@@ -158,22 +179,24 @@ function translate(
         // String lengths stay local.
         if (!name || !arrays.has(name) || empty === undefined) return;
         return {
-            query: empty ? isNull(name, true) : { type: "not", value: isNull(name, true) },
+            query: empty
+                ? isNull({ field: name }, true)
+                : { type: "not", value: isNull({ field: name }, true) },
             exact: true,
         };
     }
     const absent = missing(filter);
     if (absent) {
-        const name = property(absent);
-        if (!name) return;
-        return { query: isNull(name, true), exact: !arrays.has(name) };
+        const term = target(absent.path, structs);
+        if (!term) return;
+        return { query: isNull(on(term), true), exact: !arrays.has(term.key) };
     }
     if (!("left" in filter.value)) return;
     const left = filterOperand(filter.value.left);
     const right = filterOperand(filter.value.right);
     if (filter.kind === "like" || filter.kind === "ilike") {
         if (left?.kind !== "field" || right?.kind !== "literal" || typeof right.value !== "string") return;
-        return likeFilter(left.field, right.value, filter.kind === "ilike");
+        return likeFilter(left.field, right.value, filter.kind === "ilike", structs);
     }
     if (filter.kind === "contains") {
         const name = left?.kind === "field" ? property(left.field) : undefined;
@@ -181,11 +204,11 @@ function translate(
         return { query: { type: "contains", field: name, value: scalar(right.value) }, exact: true };
     }
     if (filter.kind === "in") {
-        const name = left?.kind === "field" ? property(left.field) : undefined;
+        const term = left?.kind === "field" ? target(left.field.path, structs) : undefined;
         const values = inValues(filter);
-        if (!name || values.some((value) => value == null || typeof value === "bigint")) return;
+        if (!comparable(term) || values.some((value) => value == null || typeof value === "bigint")) return;
         return {
-            query: { type: "in", field: name, value: values.map((value) => scalar(value as Scalar)) },
+            query: { type: "in", ...on(term), value: values.map((value) => scalar(value as Scalar)) },
             exact: true,
         };
     }
@@ -200,16 +223,16 @@ function translate(
     const flipped = { eq: "eq", gt: "lt", gte: "lte", lt: "gt", lte: "gte" } as const;
     const [field, value, op] =
         left?.kind === "field" ? [left, right, filter.kind] : [right, left, flipped[filter.kind]];
-    const name = field?.kind === "field" ? property(field.field) : undefined;
-    if (!name || arrays.has(name) || !sendable(value)) return;
+    const term = field?.kind === "field" ? target(field.field.path, structs) : undefined;
+    if (!comparable(term) || arrays.has(term.key) || !sendable(value)) return;
     // Foundry's string ranges compare by code point, storage's by UTF-16 code unit (as Foundry's
     // ordering also does). They disagree only against a character at U+D800 or later, so such a
     // bound is checked locally instead.
     if (op !== "eq" && typeof value.value === "string" && /[\uD800-\uFFFF]/.test(value.value)) return;
-    const query: SearchJsonQueryV2 = { type: op, field: name, value: scalar(value.value) };
+    const query = { type: op, ...on(term), value: scalar(value.value) } as SearchJsonQueryV2;
     // Storage orders a missing value before every other value; Foundry's ranges exclude null.
     return {
-        query: op === "lt" || op === "lte" ? { type: "or", value: [query, isNull(name, true)] } : query,
+        query: op === "lt" || op === "lte" ? { type: "or", value: [query, isNull(on(term), true)] } : query,
         exact: true,
     };
 }
@@ -220,9 +243,10 @@ const queryOf = (translated: Translated): SearchJsonQueryV2 | undefined =>
 export const subsetFilter = (
     filter: Filter | undefined,
     arrays: ArrayProperties = new Map(),
-    nullFree: ReadonlySet<string> = new Set()
+    nullFree: ReadonlySet<string> = new Set(),
+    structs: StructFields = new Map()
 ): SearchJsonQueryV2 | undefined => {
-    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, recurse);
+    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, structs, recurse);
     return filter ? queryOf(recurse(filter)) : undefined;
 };
 
@@ -232,10 +256,11 @@ export const subsetFilter = (
 export const exactSubsetFilter = (
     filter: Filter | undefined,
     arrays: ArrayProperties = new Map(),
-    nullFree: ReadonlySet<string> = new Set()
+    nullFree: ReadonlySet<string> = new Set(),
+    structs: StructFields = new Map()
 ): { readonly query?: SearchJsonQueryV2 } | undefined => {
     if (!filter) return {};
-    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, recurse);
+    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, structs, recurse);
     const translated = recurse(filter);
     if (translated === always) return {};
     return translated?.exact ? { query: translated.query } : undefined;
@@ -245,11 +270,12 @@ export const exactSubsetFilter = (
 export function analyzeSubsetFilter(
     predicate: Filter | undefined,
     arrays: ArrayProperties = new Map(),
-    nullFree: ReadonlySet<string> = new Set()
+    nullFree: ReadonlySet<string> = new Set(),
+    structs: StructFields = new Map()
 ) {
     const translated = new Map<Filter, Translated>();
     const visit = (predicate: Filter): Translated => {
-        const result = translate(predicate, arrays, nullFree, visit);
+        const result = translate(predicate, arrays, nullFree, structs, visit);
         translated.set(predicate, result);
         return result;
     };

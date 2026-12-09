@@ -9,6 +9,7 @@ import {
     throughCursor,
 } from "@party-stack/ontology-storage";
 import { analyzeSubsetFilter } from "./subsetFilter.js";
+import type { StructFields } from "./structFields.js";
 import type { ArrayProperties } from "./subsetFilter.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
 import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
@@ -127,7 +128,11 @@ export async function loadWindow(
     plan: WindowPlan,
     definition: ObjectTypeDef,
     where: Filter | undefined,
-    properties: { readonly arrays: ArrayProperties; readonly nullFree: ReadonlySet<string> },
+    properties: {
+        readonly arrays: ArrayProperties;
+        readonly nullFree: ReadonlySet<string>;
+        readonly structs?: StructFields;
+    },
     search: WindowSearch
 ): Promise<WindowResult> {
     let requests = 0;
@@ -150,7 +155,7 @@ export async function loadWindow(
     for (const segment of segments) {
         if (matched >= plan.limit) break;
         const translated = segment.where
-            ? analyzeSubsetFilter(segment.where, properties.arrays, properties.nullFree)
+            ? analyzeSubsetFilter(segment.where, properties.arrays, properties.nullFree, properties.structs)
             : undefined;
         const exact =
             !translated || translated.predicates.every((predicate) => predicate.execution === "source");

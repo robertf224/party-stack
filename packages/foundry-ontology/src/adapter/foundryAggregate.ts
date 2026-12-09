@@ -5,6 +5,7 @@ import { scalarKey, timeBucketValue } from "@party-stack/ontology-storage/query"
 import { Temporal } from "temporal-polyfill";
 import { foundryErrorName } from "./foundryErrors.js";
 import { filteredObjectSet } from "./foundryObjectSearch.js";
+import { on, target as pathTarget, type StructFields, type Target } from "./structFields.js";
 import { exactSubsetFilter, arrayProperties, nullFreeProperties } from "./subsetFilter.js";
 import type {
     AggregateObjectSetRequestV2,
@@ -61,16 +62,9 @@ const fieldPath = (e: Expression) =>
     e.kind === "getAt" && e.value.source.kind === "localReference" && e.value.source.value.name === rowBinding
         ? e.value.path
         : undefined;
-/** Foundry aggregates by top-level property. */
-const propertyOf = (e: Expression | undefined, what: string): string => {
-    const path = e && fieldPath(e);
-    return path?.length === 1
-        ? path[0]!
-        : unsupported(`Foundry aggregates ${what} by a top-level property only.`);
-};
 
 /** The literal bounds a top-level conjunction places on one property: `[from, to)`. */
-function bounds(where: Filter | undefined, property: string): { from?: unknown; to?: unknown } {
+function bounds(where: Filter | undefined, key: string): { from?: unknown; to?: unknown } {
     const found: { from?: unknown; to?: unknown } = {};
     const visit = (e: Filter) => {
         if (e.kind === "and") return e.value.expressions.forEach(visit);
@@ -79,7 +73,7 @@ function bounds(where: Filter | undefined, property: string): { from?: unknown; 
         const [path, value, flipped] = fieldPath(left)
             ? [fieldPath(left), literal(right), false]
             : [fieldPath(right), literal(left), true];
-        if (path?.length !== 1 || path[0] !== property || value == null) return;
+        if (path?.join(".") !== key || value == null) return;
         const lower = (e.kind === "gte" || e.kind === "gt") !== flipped;
         if (lower) found.from = value;
         else found.to = value;
@@ -106,7 +100,8 @@ const epochMs = (value: unknown): number | undefined => {
 
 interface Grouping {
     readonly name: string;
-    readonly property: string;
+    /** The grouped property's key in Foundry's groups. */
+    readonly key: string;
     readonly groupBy: AggregationGroupByV2;
     /** Group value from Foundry to the key's value. */
     readonly decode: (raw: unknown) => unknown;
@@ -126,6 +121,9 @@ export interface FoundryAggregateOptions {
     readonly definition: ObjectTypeDef;
     readonly decodeValue: (type: TypeDef, value: unknown) => unknown;
     readonly signal?: AbortSignal;
+    /** The definition's struct fields (`structFields.ts`). Without them struct-field paths are
+     * refused, and with a string field not marked exact, so are filters comparing it. */
+    readonly structFields?: StructFields;
 }
 
 /**
@@ -143,43 +141,61 @@ export async function aggregateFoundryObjects(
     const where = subset.where && local(subset.where);
     const arrays = arrayProperties(ir, definition);
     const nullFree = nullFreeProperties(ir, definition);
+    const structs = options.structFields ?? new Map();
     const translate = (filter: Filter | undefined) =>
-        exactSubsetFilter(filter, arrays, nullFree) ??
+        exactSubsetFilter(filter, arrays, nullFree, structs) ??
         unsupported("Foundry cannot filter these rows exactly for an aggregate.");
     const base = translate(where).query;
-    const typeOf = (property: string) =>
-        definition.properties.find((p) => p.name === property)?.type ??
-        unsupported(`Unknown property ${property}.`);
-    const kindOf = (property: string) => {
-        const resolved = resolveType(ir, typeOf(property));
-        return (resolved.kind === "optional" ? resolveType(ir, resolved.value.type) : resolved).kind;
+    /** A property of the definition, or one of its struct fields, checked before any request. */
+    const targetOf = (e: Expression | undefined, what: string) => {
+        const path = e && fieldPath(e);
+        const found = path && pathTarget(path, structs);
+        if (!found || (path.length === 1 && !definition.properties.some((p) => p.name === path[0])))
+            return unsupported(`Foundry aggregates ${what} by a property or a struct field only.`);
+        return found;
     };
-    const decodeAs = (property: string) => (raw: unknown) => {
+    const present = (type: TypeDef) => {
+        const resolved = resolveType(ir, type);
+        return resolved.kind === "optional" ? resolveType(ir, resolved.value.type) : resolved;
+    };
+    const typeOf = ({ path }: Target): TypeDef => {
+        const property =
+            definition.properties.find((p) => p.name === path[0]) ??
+            unsupported(`Unknown property ${path[0]}.`);
+        if (path.length === 1) return property.type;
+        const struct = present(property.type);
+        const field =
+            struct.kind === "struct" ? struct.value.fields.find((f) => f.name === path[1]) : undefined;
+        return field?.type ?? unsupported(`Unknown struct field ${path.join(".")}.`);
+    };
+    const kindOf = (target: Target) => present(typeOf(target)).kind;
+    // Foundry reports a timestamp metric as epoch milliseconds or as an ISO string.
+    const decodeAs = (target: Target) => (raw: unknown) => {
         if (raw == null) return undefined;
-        const kind = kindOf(property);
+        const kind = kindOf(target);
         if (kind === "timestamp" && typeof raw === "number")
             return Temporal.Instant.fromEpochMilliseconds(raw);
-        return options.decodeValue(typeOf(property), raw);
+        return options.decodeValue(typeOf(target), raw);
     };
 
     const groupings: Grouping[] = subset.keys.map((key) => {
         const e = local(key.expression);
         if (e.kind !== "timeBucket") {
-            const property = propertyOf(e, "groups");
+            const target = targetOf(e, "groups");
             return {
                 name: key.name,
-                property,
+                key: target.key,
                 groupBy: {
                     type: "exact",
-                    field: property,
+                    ...on(target),
                     maxGroupCount: MAX_GROUPS,
                     includeNullValues: true,
                 },
-                decode: decodeAs(property),
+                decode: decodeAs(target),
             };
         }
-        const property = propertyOf(e.value.expression, "time buckets");
-        const kind = kindOf(property);
+        const target = targetOf(e.value.expression, "time buckets");
+        const kind = kindOf(target);
         if (kind !== "timestamp" && kind !== "date")
             unsupported("Time buckets need a timestamp or date property.");
         const step = e.value.step ?? 1;
@@ -196,21 +212,21 @@ export async function aggregateFoundryObjects(
             if (origin % size !== 0) unsupported("Foundry buckets fixed intervals from the Unix epoch only.");
             return {
                 name: key.name,
-                property,
-                groupBy: { type: "duration", field: property, unit: fixedUnit, value: step },
-                decode: (raw) => (raw == null ? undefined : bucket(decodeAs(property)(raw))),
+                key: target.key,
+                groupBy: { type: "duration", ...on(target), unit: fixedUnit, value: step },
+                decode: (raw) => (raw == null ? undefined : bucket(decodeAs(target)(raw))),
             };
         }
         // Foundry's calendar intervals are UTC days, Monday weeks, months and years, one at a time.
         if ((timeZone === "UTC" || kind === "date") && step === 1)
             return {
                 name: key.name,
-                property,
-                groupBy: { type: "duration", field: property, unit: calendarUnits[e.value.unit]!, value: 1 },
-                decode: (raw) => (raw == null ? undefined : bucket(decodeAs(property)(raw))),
+                key: target.key,
+                groupBy: { type: "duration", ...on(target), unit: calendarUnits[e.value.unit]!, value: 1 },
+                decode: (raw) => (raw == null ? undefined : bucket(decodeAs(target)(raw))),
             };
         // Other calendars become one range per bucket, over the window the filter bounds.
-        const { from, to } = bounds(where, property);
+        const { from, to } = bounds(where, target.key);
         if (from == null || to == null)
             unsupported("Local calendar buckets need the query to bound their property on both sides.");
         const advance = (start: unknown) =>
@@ -232,10 +248,10 @@ export async function aggregateFoundryObjects(
         const encode = (value: unknown) => String(value as string);
         return {
             name: key.name,
-            property,
+            key: target.key,
             groupBy: {
                 type: "ranges",
-                field: property,
+                ...on(target),
                 ranges: ranges.map((range) => ({
                     startValue: encode(range.start),
                     endValue: encode(range.end),
@@ -251,7 +267,7 @@ export async function aggregateFoundryObjects(
             },
         };
     });
-    if (new Set(groupings.map((g) => g.property)).size < groupings.length)
+    if (new Set(groupings.map((g) => g.key)).size < groupings.length)
         unsupported("Foundry groups by each property once per request.");
 
     const metrics: Metric[] = subset.measures.map((measure) => {
@@ -260,10 +276,10 @@ export async function aggregateFoundryObjects(
         switch (e.kind) {
             case "count": {
                 if (e.value.distinct) {
-                    const property = propertyOf(e.value.expression, "distinct counts");
+                    const target = targetOf(e.value.expression, "distinct counts");
                     return {
                         name: measure.name,
-                        aggregation: { type: "exactDistinct", field: property, name: measure.name },
+                        aggregation: { type: "exactDistinct", ...on(target), name: measure.name },
                         filter: e.value.where,
                         decode: number,
                         empty: 0,
@@ -271,7 +287,7 @@ export async function aggregateFoundryObjects(
                 }
                 // COUNT(expression) counts the rows where it is present.
                 const present = e.value.expression
-                    ? not(eq(storageField(propertyOf(e.value.expression, "counts")), undefined))
+                    ? not(eq(storageField(...targetOf(e.value.expression, "counts").path), undefined))
                     : undefined;
                 const filter =
                     present && e.value.where ? and(e.value.where, present) : (present ?? e.value.where);
@@ -287,23 +303,23 @@ export async function aggregateFoundryObjects(
             case "avg":
             case "min":
             case "max": {
-                const property = propertyOf(e.value.expression, e.kind);
+                const target = targetOf(e.value.expression, e.kind);
                 return {
                     name: measure.name,
-                    aggregation: { type: e.kind, field: property, name: measure.name },
+                    aggregation: { type: e.kind, ...on(target), name: measure.name },
                     filter: e.value.where,
-                    decode: e.kind === "min" || e.kind === "max" ? decodeAs(property) : number,
+                    decode: e.kind === "min" || e.kind === "max" ? decodeAs(target) : number,
                     empty: undefined,
                 };
             }
             case "percentile": {
                 if (exact) unsupported("Foundry computes percentiles only approximately.");
-                const property = propertyOf(e.value.expression, "percentiles");
+                const target = targetOf(e.value.expression, "percentiles");
                 return {
                     name: measure.name,
                     aggregation: {
                         type: "approximatePercentile",
-                        field: property,
+                        ...on(target),
                         name: measure.name,
                         approximatePercentile: e.value.fraction * 100,
                     },
@@ -378,13 +394,13 @@ export async function aggregateFoundryObjects(
     const responses = await Promise.all(entries.map((request, i) => run(request, i === 0)));
 
     const keyOf = (group: Record<string, unknown>) =>
-        JSON.stringify(groupings.map((g) => scalarKey(g.decode(group[g.property]))));
+        JSON.stringify(groupings.map((g) => scalarKey(g.decode(group[g.key]))));
     const rows = new Map<string, Record<string, unknown>>();
     for (const item of responses[0]!.response.data) {
         // Foundry's interval groupings include empty buckets; a group exists only if rows do.
         if (Number(item.metrics.find((m) => m.name === groupsMetric)?.value ?? 1) === 0) continue;
         const row: Record<string, unknown> = {};
-        for (const g of groupings) row[g.name] = g.decode(item.group[g.property]);
+        for (const g of groupings) row[g.name] = g.decode(item.group[g.key]);
         for (const metric of metrics) row[metric.name] = metric.empty;
         rows.set(keyOf(item.group), row);
     }

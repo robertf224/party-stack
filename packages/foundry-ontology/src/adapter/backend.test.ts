@@ -12,9 +12,13 @@ import {
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
-const mocks = vi.hoisted(() => ({ watcher: vi.fn(), fetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ watcher: vi.fn(), fetch: vi.fn(), selectable: vi.fn() }));
 vi.mock("@party-stack/foundry-client/object-set-watcher", () => ({ makeObjectSetWatcher: mocks.watcher }));
 vi.mock("./foundryObjectSearch.js", () => ({ searchFoundryObjects: mocks.fetch }));
+vi.mock("./structFields.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./structFields.js")>()),
+    loadSelectableStructFields: mocks.selectable,
+}));
 
 const ir: OntologyIR = {
     types: [],
@@ -689,4 +693,128 @@ test("Foundry object updates become row puts and subset exits; anything uncertai
             decode
         )
     ).toBeUndefined();
+});
+
+test("reads ask for hints only when a filter needs them, then send a Selectable struct field's filter; watches keep it local", async () => {
+    const structIr: OntologyIR = {
+        ...ir,
+        objectTypes: [
+            {
+                name: "Task",
+                displayName: "Task",
+                pluralDisplayName: "Tasks",
+                primaryKey: "id",
+                properties: [
+                    { name: "id", displayName: "Id", type: o.string({}) },
+                    {
+                        name: "details",
+                        displayName: "Details",
+                        type: o.optional({
+                            type: o.struct({
+                                fields: [
+                                    {
+                                        name: "status",
+                                        displayName: "Status",
+                                        type: o.optional({ type: o.string({}) }),
+                                    },
+                                ],
+                            }),
+                        }),
+                    },
+                ],
+            },
+        ],
+    };
+    const subscribe = vi.fn(() =>
+        Stream.concat(Stream.make({ type: "state", status: "open" }), Stream.never)
+    );
+    mocks.watcher.mockReturnValue(Effect.succeed({ subscribe }));
+    mocks.fetch.mockReset();
+    mocks.fetch.mockResolvedValue([
+        { id: "a", details: { status: "open" } },
+        { id: "b", details: { status: "closed" } },
+    ]);
+    mocks.selectable.mockReset();
+    mocks.selectable.mockResolvedValue(new Set(["details.status"]));
+    const status = { type: "structField", propertyApiName: "details", structFieldApiName: "status" };
+    const query = { where: eq(field("details", "status"), "open") };
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* makeFoundryBackend({
+                    client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
+                    ir: structIr,
+                    context: {},
+                    submitAction: () => {
+                        throw new Error("Unexpected action");
+                    },
+                    decodeObject: (_type, value) => value,
+                });
+                yield* Effect.forkScoped(
+                    backend.watchSubset!(objectSubset("Task", query))!.pipe(Effect.flatMap(Stream.runDrain)),
+                    { startImmediately: true }
+                );
+                // Foundry's subscription service hasn't been checked with struct-field filters.
+                expect(subscribe).toHaveBeenCalledWith({ type: "base", objectType: "Task" });
+                // A read that compares no struct field doesn't wait for hints.
+                yield* backend.loadSubset(objectSubset("Task", { where: eq(field("id"), "a") }));
+                yield* backend.loadSubset(objectSubset("Task"));
+                expect(mocks.selectable).not.toHaveBeenCalled();
+                const first = yield* backend.loadSubset(objectSubset("Task", query));
+                expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
+                    where: { type: "eq", propertyIdentifier: status, value: "open" },
+                });
+                // Foundry answers it exactly, so its rows aren't rechecked.
+                expect(first.pushdown?.predicates).toEqual([{ path: [], execution: "source" }]);
+                yield* backend.loadSubset(objectSubset("Task", query));
+                expect(mocks.selectable).toHaveBeenCalledTimes(1);
+            })
+        )
+    );
+    // When Foundry can't say which fields are Selectable, the comparison stays local; for a
+    // minute reads don't ask again, and after that they do.
+    mocks.selectable.mockReset();
+    mocks.selectable
+        .mockRejectedValueOnce(new Error("Unavailable"))
+        .mockResolvedValue(new Set(["details.status"]));
+    mocks.fetch.mockClear();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const backend = yield* makeFoundryBackend({
+                        client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
+                        ir: structIr,
+                        context: {},
+                        watch: false,
+                        submitAction: () => {
+                            throw new Error("Unexpected action");
+                        },
+                        decodeObject: (_type, value) => value,
+                    });
+                    const subset = objectSubset("Task", query);
+                    const snapshot = yield* backend.loadSubset(subset).pipe(
+                        Effect.flatMap((loaded) => resolveSubsetSnapshot(structIr, subset, loaded)),
+                        Effect.map((result) => result.snapshot)
+                    );
+                    expect(mocks.fetch.mock.calls.at(-1)?.[3]?.where).toBeUndefined();
+                    expect(snapshot.pushdown?.predicates).toEqual([{ path: [], execution: "engine" }]);
+                    expect(snapshot.rows.map((row) => row.key)).toEqual(["a"]);
+                    now.mockReturnValue(1_000_000 + 59_000);
+                    yield* backend.loadSubset(subset);
+                    expect(mocks.fetch.mock.calls.at(-1)?.[3]?.where).toBeUndefined();
+                    expect(mocks.selectable).toHaveBeenCalledTimes(1);
+                    now.mockReturnValue(1_000_000 + 61_000);
+                    yield* backend.loadSubset(subset);
+                    expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
+                        where: { type: "eq", propertyIdentifier: status, value: "open" },
+                    });
+                    expect(mocks.selectable).toHaveBeenCalledTimes(2);
+                })
+            )
+        );
+    } finally {
+        now.mockRestore();
+    }
 });
