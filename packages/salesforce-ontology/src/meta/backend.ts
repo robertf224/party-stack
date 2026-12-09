@@ -69,8 +69,7 @@ export function makeSalesforceMetadataBackend(
             const values: ReadonlyArray<unknown> = yield* Effect.gen(function* () {
                 const client = options.client;
                 const query = convertStorageMetaNameQuery(subset.query);
-                // Salesforce has no language models for the ontology to call.
-                if (subset.objectType === "ValueType" || subset.objectType === "Model") return [];
+                if (subset.objectType === "ValueType") return [];
                 // Windowing belongs after full predicate evaluation, never before residual filtering.
                 if (subset.objectType === "ActionType")
                     return yield* loadSalesforceActionTypes(options, query);

@@ -5,7 +5,6 @@ import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
-import { modelFunction } from "@party-stack/ontology-spec/models";
 import {
     and,
     context,
@@ -193,53 +192,6 @@ test.each(["inline", "named"] as const)(
         );
     }
 );
-
-test("a model function follows ordinary function rules: a passing rule works, others are hidden", async () => {
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const ir = definition();
-                for (const name of ["open", "admins", "unruled"])
-                    ir.functions.push(modelFunction({ name, displayName: name }));
-                ir.policy!.functions!.push(
-                    { function: "open", check: literal(true) },
-                    { function: "admins", check: eq(context("role"), literal("admin")) }
-                );
-                let calls = 0;
-                const reply = () =>
-                    Effect.sync(() => {
-                        calls++;
-                        return "ok";
-                    });
-                const backend = yield* makeOwnedBackend({
-                    ir,
-                    namespace: "model-function-policy",
-                    tables: yield* Memory.make(),
-                    mutators: {},
-                    functions: { open: reply, admins: reply, unruled: reply },
-                });
-                const view = yield* projectOntologyBackend({ ir, backend, context: principal }, "owned");
-                expect(
-                    view.ir.functions.filter((fn) => fn.contract === "model").map((fn) => fn.name)
-                ).toEqual(["open"]);
-                const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
-                    Effect.provide(ontologyRpcHandlers({ ...view, enableRealtime: true }))
-                );
-                const ask = (name: string) =>
-                    client.ExecuteFunction({
-                        name,
-                        parameters: {
-                            messages: [{ role: "user", content: [{ kind: "text", value: "Hi" }] }],
-                        },
-                    });
-                expect(yield* ask("open")).toEqual({ value: "ok", issues: [] });
-                for (const name of ["admins", "unruled"])
-                    expect(yield* Effect.flip(ask(name))).toMatchObject({ kind: "NotFound" });
-                expect(calls).toBe(1);
-            })
-        )
-    );
-});
 
 test("draft checks preserve unknown parameters without permitting an unknown action check", async () => {
     await Effect.runPromise(

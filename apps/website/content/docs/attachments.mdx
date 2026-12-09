@@ -1,6 +1,6 @@
 ---
 title: Attachments
-description: Attach files to actions, display images, and read file metadata.
+description: Attach files to actions and functions, display images, and read file metadata.
 ---
 
 ## Attach a file to an action
@@ -31,6 +31,25 @@ const { attachment } = await ontology.attachments.create(file, {
 `create` also accepts a byte source. A source can supply an Effect byte stream
 and optional `name`, `type`, and `size`. Unknown sizes are allowed. Streaming
 support at the final provider boundary depends on the adapter.
+
+## Pass files to a function
+
+```ts
+const { attachment } = await ontology.attachments.create(file, {
+    target: { kind: "functionParameter", function: "readPages", parameter: "pages" },
+});
+const result = await ontology.functions.readPages({ pages: [attachment] }, { signal });
+```
+
+A `functionParameter` target checks the file against the attachment type inside
+that parameter's type, through lists, structs and unions. When the function runs,
+attachments the app staged locally go with the call, as for actions: a view over a
+server stages them there first, so the call itself carries handles only, and
+remote handles are never downloaded. Foundry receives them as uploaded attachments
+or media, by their Foundry IDs. An owned function's handler reads them with
+`attachments.blob(value)`.
+
+Function calls take a `signal`; aborting it cancels the call at its source.
 
 ## Display an image
 

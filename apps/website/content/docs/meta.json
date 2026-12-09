@@ -16,7 +16,6 @@
         "authentication",
         "better-auth",
         "queries",
-        "models",
         "actions",
         "attachments",
         "encrypted-values",

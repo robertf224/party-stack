@@ -2,7 +2,6 @@ import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "./errors.js";
-import { withFunctionResults } from "./functionResults.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
@@ -146,7 +145,6 @@ export function makeOntologyBackend(
     const reader = subsetReader(ir, backend);
     return {
         ...backend,
-        executeFunction: withFunctionResults(ir, provider.executeFunction),
         query:
             query ??
             ((document, options) =>

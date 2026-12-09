@@ -38,10 +38,6 @@
             "types": "./lib/json/index.d.ts",
             "default": "./lib/json/index.js"
         },
-        "./models": {
-            "types": "./lib/models/index.d.ts",
-            "default": "./lib/models/index.js"
-        },
         "./generate": {
             "types": "./lib/generate/index.d.ts",
             "default": "./lib/generate/index.js"

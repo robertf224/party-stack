@@ -68,12 +68,6 @@ export interface PullOptions {
     objectTypeNames?: string[];
     actionTypeNames?: string[];
     functionNames?: string[];
-    /**
-     * Model functions (the `model` contract) to add, by name only: omitted or empty adds none. A
-     * name the metadata doesn't have, or that isn't a model, is left out rather than failing the
-     * pull, so an app can tell that a model isn't connected and say so.
-     */
-    modelNames?: string[];
     /** App-specific definition edits, applied before invalid definitions are omitted. */
     transform?: (ontology: OntologyIR) => OntologyIR | Promise<OntologyIR>;
     /** Resolve to `{ ontology, omitted }` instead of the IR alone. */
@@ -102,7 +96,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             .find((type) => type.name === objectType)!
             .properties.map((property) => q.selectField(property.name, q.field("row", property.name))),
     });
-    const { objectTypeNames, actionTypeNames, functionNames, modelNames } = options;
+    const { objectTypeNames, actionTypeNames, functionNames } = options;
     const result = yield* backend.query({
         select: [
             q.sub(
@@ -138,9 +132,6 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             // query cannot follow. There are few, so read them all in the same request and keep
             // the ones the selection uses.
             q.sub("valueTypes", select("ValueType", {})),
-            ...(modelNames?.length
-                ? [q.sub("models", select("Model", { where: inArray(field("name"), modelNames) }))]
-                : []),
         ],
     });
     // A projection reads every meta property; one a row does not set is absent, not undefined.
@@ -152,14 +143,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     const descriptors = rows<OntologyDescriptor>(result.descriptors);
     const linkTypes = rows<OntologyIR["linkTypes"][number]>(result.linkTypes);
     const actionTypes = rows<ActionType>(result.actionTypes);
-    const selectedFunctions = rows<MetaFunction>(result.functions);
-    const selectedNames = new Set(selectedFunctions.map((fn) => fn.name));
-    const functions = [
-        ...selectedFunctions,
-        ...(modelNames?.length ? rows<MetaFunction>(result.models) : []).filter(
-            (fn) => fn.contract === "model" && !selectedNames.has(fn.name)
-        ),
-    ];
+    const functions = rows<MetaFunction>(result.functions);
     const valueTypes = new Map(
         rows<OntologyIR["types"][number]>(result.valueTypes).map((type) => [type.name, type])
     );
@@ -359,7 +343,6 @@ export function makeMetadataBackend(
                         LinkType: ir.linkTypes,
                         ActionType: ir.actionTypes,
                         Function: ir.functions,
-                        Model: ir.functions.filter((fn) => fn.contract === "model"),
                     };
                     const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
                     if (!type)

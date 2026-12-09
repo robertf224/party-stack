@@ -808,19 +808,12 @@ export type FunctionDef = {
     displayName: string;
     /** The function's parameters. */
     parameters: Array<FunctionParameterDef>;
-    /** The function's return type, or the default when the caller supplies none through returnTypeArgument. */
+    /** The function's return type. */
     returnType: TypeDef;
-    /** A parameter whose value is a type: the caller supplies the return type in it, like a generic's type argument. The result is decoded against that type and returned with the issues found. */
-    returnTypeArgument?: string;
-    /** A standard interface the function conforms to, so callers and adapters can rely on its parameters and result. */
-    contract?: FunctionContract;
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
 };
-
-/** A standard function interface. model: a language model call (see ontology-spec/models). */
-export type FunctionContract = "model";
 
 /** Moves a property from one path to another. */
 export type MoveLensOp = {

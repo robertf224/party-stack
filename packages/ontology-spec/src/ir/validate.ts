@@ -1,4 +1,3 @@
-import { checkModelFunction } from "../models/check.js";
 import { validatePolicy } from "../query/policy.js";
 import { analyzeQueryDocument } from "../query/validate.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
@@ -854,20 +853,6 @@ export function validate(ontology: OntologyIR): ValidationResult {
         functionNames.add(fn.name);
 
         errors.push(...validateFunction(fn, functionPath, valueTypeNames, objectTypeNames));
-        if (fn.returnTypeArgument !== undefined) {
-            const argument = fn.parameters.find((parameter) => parameter.name === fn.returnTypeArgument);
-            if (argument?.type.kind !== "optional" || argument.type.value.type.kind !== "unknown")
-                errors.push({
-                    message: `returnTypeArgument "${fn.returnTypeArgument}" must name an optional unknown parameter.`,
-                    path: [...functionPath, "returnTypeArgument"],
-                });
-        }
-        errors.push(
-            ...checkModelFunction(fn).map((issue) => ({
-                ...issue,
-                path: [...functionPath, ...(issue.path ?? [])],
-            }))
-        );
     }
 
     errors.push(...validatePolicy(ontology));

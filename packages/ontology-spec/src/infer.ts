@@ -372,11 +372,7 @@ export type InferOntology<Ontology> = {
         [Name in FunctionName<Ontology>]: {
             parameters: InferFunctionParameters<FunctionParameters<FunctionByName<Ontology, Name>>, Ontology>;
             returnType: InferType<FunctionReturnType<FunctionByName<Ontology, Name>>, Ontology>;
-        } & (FunctionByName<Ontology, Name> extends {
-            readonly returnTypeArgument: infer Argument extends string;
-        }
-            ? { returnTypeArgument: Argument }
-            : unknown);
+        };
     };
 } & OntologyDefinition;
 

@@ -36,12 +36,6 @@ export type {
 } from "./errors.js";
 import { BackendError } from "./errors.js";
 export { makeOntologyBackend } from "./query.js";
-export {
-    checkFunctionCall,
-    decodeFunctionResult,
-    withFunctionResults,
-    type ExecuteFunction,
-} from "./functionResults.js";
 
 export interface ObjectSelection {
     readonly subsets: readonly ObjectSubset[];
@@ -340,9 +334,8 @@ export interface OntologyBackendService {
     ) => Effect.Effect<import("./errors.js").ValidationReport, BackendError>;
     readonly applyAction: (invocation: ActionRequest) => Effect.Effect<ActionReceipt, BackendError>;
     /** Run a function. `attachmentUploads` holds the bytes of attachments in its parameters that
-     * the caller staged locally, as `ActionRequest.attachmentUploads` does for actions. A function
-     * that takes its return type from a parameter (`returnTypeArgument`) returns a
-     * `FunctionResult`: the value decoded against that type, and the issues found. */
+     * the caller staged locally, as `ActionRequest.attachmentUploads` does for actions; a call
+     * without any omits it. */
     readonly executeFunction: (
         name: string,
         parameters: Record<string, unknown>,

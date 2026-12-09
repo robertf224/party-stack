@@ -15,9 +15,6 @@ export interface CompiledEffectSchemas {
     readonly functionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly actionReturnSchemas: Readonly<Record<string, ValueCodec>>;
     readonly functionReturnSchemas: Readonly<Record<string, ValueCodec>>;
-    /** A codec for a type outside the definition, such as a generation request's output type,
-     * resolving named types (`ref`) against the definition. */
-    readonly typeSchema: (type: TypeDef) => ValueCodec;
 }
 
 // Opening one native route compiles the same definition for its server, replica,
@@ -225,6 +222,5 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
         functionReturnSchemas: uniqueRegistry(
             ir.functions.map((query) => [query.name, render(query.returnType)] as const)
         ),
-        typeSchema: render,
     });
 }

@@ -19,7 +19,6 @@ import {
 import { Table, gt } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
-import { checkFunctionCall, decodeFunctionResult } from "./functionResults.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecutionContext } from "./policy.js";
 import { executeQuery } from "./query.js";
@@ -120,9 +119,8 @@ export interface OwnedBackendOptions {
             (tx: OwnedTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
         >
     >;
-    /** Function handlers by name. A handler runs in a read transaction, except a `model`
-     * function's, which waits on a provider: it runs outside one, and its `tx` can't read objects.
-     * `attachments.blob` reads an attachment in the call's parameters. */
+    /** Function handlers by name, each run in a read transaction. `attachments.blob` reads an
+     * attachment in the call's parameters. */
     readonly functions?: Readonly<
         Record<
             string,
@@ -316,15 +314,6 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             ? Effect.succeed(store)
             : Effect.fail(fault("object", "InvalidRequest", `Unknown object type ${JSON.stringify(name)}.`));
     };
-    const unreadable = () =>
-        Effect.fail(
-            fault(
-                "executeFunction",
-                "NotImplemented",
-                "A model function's handler runs outside a transaction and can't read objects."
-            )
-        );
-    const noReads: OwnedReadTransaction = { get: unreadable, loadSubset: unreadable };
     const functionAttachments = (uploads?: readonly AttachmentUpload[]): OwnedFunctionAttachments => ({
         blob: (value) => {
             const upload = uploads?.find((candidate) => candidate.attachment.id === value.id);
@@ -912,57 +901,46 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             }),
         executeFunction: (name, parameters, attachmentUploads) =>
             boundary(
-                Effect.gen(function* () {
-                    const handler = options.functions?.[name];
-                    const definition = options.ir.functions.find((candidate) => candidate.name === name);
-                    if (!definition) return yield* fault("query", "InvalidRequest", "Unknown function.");
-                    if (!handler)
-                        return yield* fault(
-                            "query",
-                            "NotImplemented",
-                            `No query implementation for ${JSON.stringify(name)}.`
-                        );
-                    const parsed = yield* Schema.decodeUnknownEffect(
-                        Schema.toEncoded(schemas.functionParameterSchemas[name]!)
-                    )(parameters).pipe(
-                        Effect.mapError(() =>
-                            fault(
+                storage.read((native) =>
+                    Effect.gen(function* () {
+                        const handler = options.functions?.[name];
+                        const definition = options.ir.functions.find((candidate) => candidate.name === name);
+                        if (!definition) return yield* fault("query", "InvalidRequest", "Unknown function.");
+                        if (!handler)
+                            return yield* fault(
                                 "query",
-                                "ValidationFailed",
-                                "Query parameters do not match their definition."
+                                "NotImplemented",
+                                `No query implementation for ${JSON.stringify(name)}.`
+                            );
+                        const parsed = yield* Schema.decodeUnknownEffect(
+                            Schema.toEncoded(schemas.functionParameterSchemas[name]!)
+                        )(parameters).pipe(
+                            Effect.mapError(() =>
+                                fault(
+                                    "query",
+                                    "ValidationFailed",
+                                    "Query parameters do not match their definition."
+                                )
                             )
-                        )
-                    );
-                    const type = yield* checkFunctionCall(options.ir, name, parsed);
-                    const attachments = functionAttachments(attachmentUploads);
-                    const authorize = yield* CurrentQueryAuthorization;
-                    const result =
-                        definition.contract === "model"
-                            ? // A model call waits on a provider, so it doesn't hold a read transaction
-                              // open; the policy check reads in a short one of its own.
-                              yield* Effect.andThen(
-                                  authorize
-                                      ? storage.read((native) => authorize(read(native), name, parsed))
-                                      : Effect.void,
-                                  handler(noReads, parsed, attachments)
-                              )
-                            : yield* storage.read((native) =>
-                                  Effect.gen(function* () {
-                                      const permittedRead = authorize
-                                          ? yield* authorize(read(native), name, parsed)
-                                          : read(native);
-                                      return yield* handler(permittedRead, parsed, attachments);
-                                  })
-                              );
-                    if (type !== undefined) return yield* decodeFunctionResult(options.ir, type, result);
-                    return yield* Schema.decodeUnknownEffect(
-                        Schema.toEncoded(schemas.functionReturnSchemas[name]!)
-                    )(result).pipe(
-                        Effect.mapError(() =>
-                            fault("query", "Internal", "Query result does not match its definition.")
-                        )
-                    );
-                })
+                        );
+                        const authorize = yield* CurrentQueryAuthorization;
+                        const permittedRead = authorize
+                            ? yield* authorize(read(native), name, parsed)
+                            : read(native);
+                        const result = yield* handler(
+                            permittedRead,
+                            parsed,
+                            functionAttachments(attachmentUploads)
+                        );
+                        return yield* Schema.decodeUnknownEffect(
+                            Schema.toEncoded(schemas.functionReturnSchemas[name]!)
+                        )(result).pipe(
+                            Effect.mapError(() =>
+                                fault("query", "Internal", "Query result does not match its definition.")
+                            )
+                        );
+                    })
+                )
             ),
         changes: {
             pull: (request) =>

@@ -37,7 +37,6 @@
         "@osdk/client.unstable": "^2.65.0",
         "@osdk/foundry.admin": "^2.77.0",
         "@osdk/foundry.core": "^2.77.0",
-        "@osdk/foundry.functions": "^2.77.0",
         "@osdk/foundry.mediasets": "^2.77.0",
         "@osdk/foundry.ontologies": "^2.77.0",
         "@party-stack/connect": "workspace:*",

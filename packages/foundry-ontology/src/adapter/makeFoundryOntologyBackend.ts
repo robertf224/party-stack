@@ -34,7 +34,6 @@ import {
 import { createFoundryCodec } from "./foundryCodec.js";
 import { classifyFoundryFailure } from "./foundryErrors.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
-import { makeFoundryModelCall } from "./foundryModelFunction.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
@@ -398,6 +397,54 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         return { ...result, size: Number(info.sizeBytes), type: info.mediaType, name: info.path };
     });
 
+    /** Upload staged attachments to Foundry: as attachments, or as media for media-typed targets.
+     * Resolves to the uploaded ids, for encoding parameters, and the local-to-remote mappings. */
+    const uploadAttachments = Effect.fnUntraced(function* (
+        attachmentUploads: readonly import("@party-stack/ontology-backend").AttachmentUpload[],
+        onError: (cause: unknown) => BackendError
+    ) {
+        const mediaReferences = new Map<string, Awaited<ReturnType<typeof MediaSets.uploadMedia>>>();
+        const attachmentIdMappings: OntologyAttachmentIdMapping[] = [];
+        const attachmentIds = new Map<string, string>();
+        const uploads = [
+            ...new Map(attachmentUploads.map((upload) => [upload.attachment.id, upload])).values(),
+        ];
+        yield* Effect.forEach(
+            uploads,
+            (upload) =>
+                Effect.gen(function* () {
+                    if (getAttachmentProviderType(upload.target) !== "media") {
+                        const result = yield* materializeAttachment(
+                            upload.attachment,
+                            upload.blob,
+                            upload.target,
+                            onError
+                        );
+                        const id = result?.id ?? upload.attachment.id;
+                        attachmentIds.set(upload.attachment.id, id);
+                        if (id !== upload.attachment.id)
+                            attachmentIdMappings.push({ localId: upload.attachment.id, remoteId: id });
+                        return;
+                    }
+                    const reference = yield* call(
+                        (client, signal) =>
+                            uploadFoundryMedia(client, upload.blob, {
+                                filename: getAttachmentName(upload.blob) ?? upload.attachment.id,
+                                signal,
+                            }),
+                        onError
+                    );
+                    mediaReferences.set(upload.attachment.id, reference);
+                    attachmentIdMappings.push({
+                        localId: upload.attachment.id,
+                        remoteId: mediaReferenceToFoundryMediaId(reference),
+                    });
+                }),
+            { concurrency: "unbounded", discard: true }
+        );
+        return { mediaReferences, attachmentIds, attachmentIdMappings };
+    });
+
     // Submission only calls provider APIs; Replica owns read-back and confirmation.
     const submitAction = Effect.fn("Foundry.submitAction")(function* (
         name: string,
@@ -417,44 +464,9 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             });
         const actionError = (operation: string) => (cause: unknown) =>
             foundryActionError(operation, cause, opts.ir, name, parameters);
-        const mediaReferences = new Map<string, Awaited<ReturnType<typeof MediaSets.uploadMedia>>>();
-        const attachmentIdMappings: OntologyAttachmentIdMapping[] = [];
-        const attachmentIds = new Map<string, string>();
-        const uploads = [
-            ...new Map(attachmentUploads.map((upload) => [upload.attachment.id, upload])).values(),
-        ];
-        yield* Effect.forEach(
-            uploads,
-            (upload) =>
-                Effect.gen(function* () {
-                    if (getAttachmentProviderType(upload.target) !== "media") {
-                        const result = yield* materializeAttachment(
-                            upload.attachment,
-                            upload.blob,
-                            upload.target,
-                            actionError("foundry.upload")
-                        );
-                        const id = result?.id ?? upload.attachment.id;
-                        attachmentIds.set(upload.attachment.id, id);
-                        if (id !== upload.attachment.id)
-                            attachmentIdMappings.push({ localId: upload.attachment.id, remoteId: id });
-                        return;
-                    }
-                    const reference = yield* call(
-                        (client, signal) =>
-                            uploadFoundryMedia(client, upload.blob, {
-                                filename: getAttachmentName(upload.blob) ?? upload.attachment.id,
-                                signal,
-                            }),
-                        actionError("foundry.upload")
-                    );
-                    mediaReferences.set(upload.attachment.id, reference);
-                    attachmentIdMappings.push({
-                        localId: upload.attachment.id,
-                        remoteId: mediaReferenceToFoundryMediaId(reference),
-                    });
-                }),
-            { concurrency: "unbounded", discard: true }
+        const { mediaReferences, attachmentIds, attachmentIdMappings } = yield* uploadAttachments(
+            attachmentUploads,
+            actionError("foundry.upload")
         ).pipe(
             // Nothing was submitted when an upload failed.
             Effect.mapError(
@@ -523,7 +535,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         return { result, attachmentIdMappings };
     });
 
-    const callModel = makeFoundryModelCall({ ir: opts.ir, call });
     const runFunction = Effect.fn("Foundry.runFunction")(function* (
         name: string,
         parameters: Record<string, unknown>,
@@ -537,16 +548,28 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 retryable: false,
                 message: `Unknown Foundry function "${name}".`,
             });
-        // A model function is a Foundry language model, called through the Functions API.
-        if (fn.contract === "model") return yield* callModel(name, parameters, attachmentUploads ?? []);
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
+        // Attachments the caller staged are uploaded first, as for actions, and passed by their ids.
+        const uploaded = attachmentUploads?.length
+            ? yield* uploadAttachments(attachmentUploads, (cause) =>
+                  classifyFoundryFailure("foundry.executeFunction.upload", cause)
+              )
+            : undefined;
+        const callCodec = uploaded
+            ? createFoundryCodec(opts.ir, {
+                  resolveMediaReference: (id) => uploaded.mediaReferences.get(id),
+                  resolveAttachmentId: (id) => uploaded.attachmentIds.get(id),
+              })
+            : codec;
         const requestParameters = yield* Effect.try({
             try: () => {
                 const encoded: Record<string, unknown> = {};
                 for (const [parameterName, value] of Object.entries(parameters)) {
                     if (value === undefined) continue;
                     const parameterType = parameterTypes.get(parameterName);
-                    encoded[parameterName] = parameterType ? codec.encodeValue(parameterType, value) : value;
+                    encoded[parameterName] = parameterType
+                        ? callCodec.encodeValue(parameterType, value)
+                        : value;
                 }
                 return encoded;
             },

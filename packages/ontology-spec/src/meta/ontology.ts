@@ -11,7 +11,6 @@ const identified = new Set([
     "LinkTypeDef",
     "ActionTypeDef",
     "FunctionDef",
-    "ModelDef",
     "NamedTypeDef",
 ]);
 const requireId = (type: NamedTypeDef): NamedTypeDef => {
@@ -26,14 +25,7 @@ const requireId = (type: NamedTypeDef): NamedTypeDef => {
         }),
     };
 };
-const definitionTypes = OntologyIRSchema.types.filter((type) => type.name !== "OntologyIR");
-const functionDef = definitionTypes.find((type) => type.name === "FunctionDef")!;
-// Model functions get their own rows, looked up by name: a provider may run models it can't list,
-// so a load of every function can't stand for them. The rows are function definitions.
-const metaTypes = [
-    ...definitionTypes,
-    { ...functionDef, name: "ModelDef", description: "A function with the model contract, found by name." },
-].map(requireId);
+const metaTypes = OntologyIRSchema.types.filter((type) => type.name !== "OntologyIR").map(requireId);
 
 function lift(
     schema: Pick<OntologyIR, "types">,
@@ -96,12 +88,6 @@ export default {
                 primaryKey: "name",
                 displayName: "Function",
                 pluralDisplayName: "Functions",
-            },
-            ModelDef: {
-                name: "Model",
-                primaryKey: "name",
-                displayName: "Model",
-                pluralDisplayName: "Models",
             },
             NamedTypeDef: {
                 name: "ValueType",
