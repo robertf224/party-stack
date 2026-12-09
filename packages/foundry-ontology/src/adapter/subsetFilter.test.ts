@@ -17,6 +17,7 @@ import {
     or,
 } from "@party-stack/ontology-storage";
 import { expect, test } from "vite-plus/test";
+import { structFields } from "./structFields.js";
 import { analyzeSubsetFilter, exactSubsetFilter, nullFreeProperties, subsetFilter } from "./subsetFilter.js";
 import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
@@ -258,50 +259,62 @@ test("a guard against null on a property that is never null is answered without 
     );
 });
 
-test("struct fields are sent with Foundry's struct-field identifier, as properties are by name", () => {
+test("declared struct fields are sent with Foundry's struct-field identifier, as properties are by name", () => {
+    // `status` is a string Foundry indexes Selectable; `score` an integer, compared exactly without it.
+    const structs = new Map([
+        ["details.status", { kind: "string", exact: true }],
+        ["details.score", { kind: "integer", exact: true }],
+    ]);
+    const send = (filter: Parameters<typeof subsetFilter>[0]) =>
+        subsetFilter(filter, new Map(), new Set(), structs);
     const status = { type: "structField", propertyApiName: "details", structFieldApiName: "status" };
     const score = { type: "structField", propertyApiName: "details", structFieldApiName: "score" };
-    expect(subsetFilter(eq(field("details", "status"), "open"))).toEqual({
+    expect(send(eq(field("details", "status"), "open"))).toEqual({
         type: "eq",
         propertyIdentifier: status,
         value: "open",
     });
-    expect(subsetFilter(inArray(field("details", "status"), ["open", "closed"]))).toEqual({
+    expect(send(inArray(field("details", "status"), ["open", "closed"]))).toEqual({
         type: "in",
         propertyIdentifier: status,
         value: ["open", "closed"],
     });
-    expect(subsetFilter(ne(field("details", "status"), "open"))).toEqual({
+    expect(send(ne(field("details", "status"), "open"))).toEqual({
         type: "not",
         value: { type: "eq", propertyIdentifier: status, value: "open" },
     });
-    expect(subsetFilter(gt(field("details", "score"), 5))).toEqual({
+    expect(send(gt(field("details", "score"), 5))).toEqual({
         type: "gt",
         propertyIdentifier: score,
         value: 5,
     });
     // Foundry's ranges exclude null, which storage orders first.
-    expect(subsetFilter(lt(field("details", "score"), 5))).toEqual({
+    expect(send(lt(field("details", "score"), 5))).toEqual({
         type: "or",
         value: [
             { type: "lt", propertyIdentifier: score, value: 5 },
             { type: "isNull", propertyIdentifier: score, value: true },
         ],
     });
-    expect(subsetFilter(eq(field("details", "score"), undefined))).toEqual({
+    expect(send(eq(field("details", "score"), undefined))).toEqual({
         type: "isNull",
         propertyIdentifier: score,
         value: true,
     });
     // Without wildcards, LIKE is case-sensitive equality on a struct field too.
-    expect(subsetFilter(like(field("details", "status"), "Open"))).toEqual({
+    expect(send(like(field("details", "status"), "Open"))).toEqual({
         type: "eq",
         propertyIdentifier: status,
         value: "Open",
     });
     // Exact, so aggregates can use them.
     expect(
-        exactSubsetFilter(and(eq(field("details", "status"), "open"), gte(field("details", "score"), 1)))
+        exactSubsetFilter(
+            and(eq(field("details", "status"), "open"), gte(field("details", "score"), 1)),
+            new Map(),
+            new Set(),
+            structs
+        )
     ).toEqual({
         query: {
             type: "and",
@@ -311,9 +324,49 @@ test("struct fields are sent with Foundry's struct-field identifier, as properti
             ],
         },
     });
-    expect(analyzeSubsetFilter(eq(field("details", "status"), "open")).predicates).toEqual([
-        { path: [], execution: "source" },
-    ]);
+    expect(
+        analyzeSubsetFilter(eq(field("details", "status"), "open"), new Map(), new Set(), structs).predicates
+    ).toEqual([{ path: [], execution: "source" }]);
+});
+
+test("a string struct field Foundry doesn't index Selectable is compared locally", () => {
+    // Without the hint Foundry's eq and in on it match nothing and its ranges compare word tokens.
+    const structs = new Map([["details.status", { kind: "string", exact: false }]]);
+    const status = { type: "structField", propertyApiName: "details", structFieldApiName: "status" };
+    for (const local of [
+        eq(field("details", "status"), "open"),
+        inArray(field("details", "status"), ["open"]),
+        ne(field("details", "status"), "open"),
+        not(eq(field("details", "status"), "open")),
+        gt(field("details", "status"), "m"),
+        like(field("details", "status"), "Open"),
+    ]) {
+        expect(subsetFilter(local, new Map(), new Set(), structs)).toBeUndefined();
+        expect(exactSubsetFilter(local, new Map(), new Set(), structs)).toBeUndefined();
+    }
+    // Missing checks and the LIKE word prefix work without the hint.
+    expect(subsetFilter(eq(field("details", "status"), undefined), new Map(), new Set(), structs)).toEqual({
+        type: "isNull",
+        propertyIdentifier: status,
+        value: true,
+    });
+    expect(subsetFilter(ilike(field("details", "status"), "Open%"), new Map(), new Set(), structs)).toEqual({
+        type: "wildcard",
+        propertyIdentifier: status,
+        value: "open*",
+    });
+});
+
+test("two-segment paths that aren't declared struct fields stay local", () => {
+    // A geopoint decodes to { lat, lon } and a list of structs to an array: neither is a struct field.
+    for (const local of [
+        gt(field("location", "lat"), 40),
+        eq(field("links", "target"), "a"),
+        eq(field("details", "missing"), "a"),
+        eq(field("details", "missing"), undefined),
+        ilike(field("location", "lat"), "4%"),
+    ])
+        expect(subsetFilter(local, new Map(), new Set(), new Map())).toBeUndefined();
 });
 
 test("an optional field of an optional struct is never null once decoded", () => {
@@ -361,6 +414,7 @@ test("an optional field of an optional struct is never null once decoded", () =>
     // What a range comparison compiles to: its guard against null is true of every row.
     const score = field("details", "score");
     const present = and(ne(score, undefined), ne(score, null), gte(score, 1));
-    expect(exactSubsetFilter(present, new Map(), nullFree)).toBeDefined();
-    expect(exactSubsetFilter(present)).toBeUndefined();
+    const structs = structFields(ir, definition);
+    expect(exactSubsetFilter(present, new Map(), nullFree, structs)).toBeDefined();
+    expect(exactSubsetFilter(present, new Map(), new Set(), structs)).toBeUndefined();
 });

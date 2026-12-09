@@ -9,6 +9,7 @@ import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryA
 import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjects } from "./foundryObjectSearch.js";
 import { loadWindow, planWindow } from "./orderedWindow.js";
+import { hasStructProperties, loadSelectableStructFields, structFields } from "./structFields.js";
 import { analyzeSubsetFilter, arrayProperties, nullFreeProperties, subsetFilter } from "./subsetFilter.js";
 import type { WindowResult, WindowSearch } from "./orderedWindow.js";
 import type { Actions } from "@osdk/foundry.ontologies";
@@ -26,7 +27,7 @@ import type {
     SubsetWatchEvent,
 } from "@party-stack/ontology-backend";
 import type { BackendSnapshot } from "@party-stack/ontology-backend";
-import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
+import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
 
@@ -75,6 +76,8 @@ const unavailable = (cause: unknown) => classifyFoundryFailure("foundry.sync", c
  */
 /** Foundry asked clients to shed subscriptions; do not reconnect for a while. */
 export const foundryWatchQosRetryMs = 2 * 60_000;
+/** How long to wait for an object type's render hints before keeping its string struct-field comparisons local. */
+const selectableLookupMs = 10_000;
 /** Foundry's error code (e.g. `PERMISSION_DENIED`) from a rejected subscription's errors. */
 const subscriptionErrorCode = (detail: unknown): string | undefined => {
     if (!Array.isArray(detail)) return undefined;
@@ -248,6 +251,40 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         options.watch === false
             ? undefined
             : yield* makeObjectSetWatcher(options.client).pipe(Effect.mapError(unavailable));
+    // Which string struct fields Foundry compares exactly, from each object type's render
+    // hints. A successful lookup is kept for the backend's lifetime. A failed or slow one marks
+    // none exact for that call and is asked again next time: reads then filter those fields
+    // locally, and an aggregate that needs one of their comparisons is refused.
+    const selectable = new Map<string, ReadonlySet<string>>();
+    const pending = new Map<string, Promise<ReadonlySet<string>>>();
+    const structsOf = (definition: ObjectTypeDef) => {
+        const known = selectable.get(definition.name);
+        if (known || !hasStructProperties(options.ir, definition))
+            return Effect.succeed(structFields(options.ir, definition, known));
+        return Effect.tryPromise({
+            try: () => {
+                let lookup = pending.get(definition.name);
+                if (!lookup) {
+                    lookup = loadSelectableStructFields(
+                        options.client,
+                        definition.name,
+                        AbortSignal.timeout(selectableLookupMs)
+                    ).finally(() => pending.delete(definition.name));
+                    pending.set(definition.name, lookup);
+                }
+                return lookup;
+            },
+            catch: (cause) => cause,
+        }).pipe(
+            Effect.tap((names) => Effect.sync(() => selectable.set(definition.name, names))),
+            Effect.catch(() =>
+                Effect.logWarning(
+                    `Foundry didn't say which ${definition.name} struct fields are Selectable, so comparisons on its string struct fields stay local this time.`
+                ).pipe(Effect.as(new Set<string>()))
+            ),
+            Effect.map((names) => structFields(options.ir, definition, names))
+        );
+    };
     return makeOntologyBackend({
         ir: options.ir,
         context: options.context,
@@ -278,6 +315,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                     message: "This object type cannot be aggregated in Foundry.",
                     retryable: false,
                 });
+            const structs = yield* structsOf(definition);
             return yield* Effect.tryPromise({
                 try: (signal) =>
                     aggregateFoundryObjects(
@@ -287,6 +325,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             definition,
                             decodeValue: options.decodeValue ?? ((_type, value) => value),
                             signal,
+                            structFields: structs,
                         },
                         subset
                     ),
@@ -336,7 +375,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 : undefined;
             const arrays = arrayProperties(options.ir, definition);
             const nullFree = nullFreeProperties(options.ir, definition);
-            const plan = analyzeSubsetFilter(predicate, arrays, nullFree);
+            const structs = yield* structsOf(definition);
+            const plan = analyzeSubsetFilter(predicate, arrays, nullFree, structs);
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
                 : plan.query;
@@ -372,7 +412,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                                 window,
                                 definition,
                                 predicate,
-                                { arrays, nullFree },
+                                { arrays, nullFree, structs },
                                 search
                             );
                         } catch (cause) {
@@ -528,6 +568,10 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             const definition = options.ir.objectTypes.find(
                                 (type) => type.name === subset.objectType
                             )!;
+                            // Struct-field filters aren't sent to subscriptions: Foundry's subscription
+                            // service hasn't been checked with them, and a watch whose filter matched
+                            // nothing would go quiet without an error. The broader watch is rechecked
+                            // locally.
                             const filter = subsetFilter(
                                 subset.query?.where,
                                 arrayProperties(options.ir, definition),

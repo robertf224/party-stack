@@ -4,6 +4,7 @@ import { Temporal } from "temporal-polyfill";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
 import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryAggregate.js";
 import { createFoundryCodec } from "./foundryCodec.js";
+import { structFields } from "./structFields.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { AggregateSubset } from "@party-stack/ontology-spec/query/ir";
@@ -334,8 +335,10 @@ test("groups by, filters on and measures struct fields with Foundry's struct-fie
             },
         ],
     });
+    // `step` is a string Foundry indexes Selectable.
+    const structs = structFields(ir, ir.objectTypes[0]!, new Set(["details.step"]));
     const result = await aggregateFoundryObjects(
-        options,
+        { ...options, structFields: structs },
         subset({
             where: q.and(
                 q.eq(row("details", "step"), q.literal("intro")),
@@ -380,8 +383,50 @@ test("groups by, filters on and measures struct fields with Foundry's struct-fie
     ]);
     await expect(
         aggregateFoundryObjects(
-            options,
+            { ...options, structFields: structs },
             subset({ keys: [{ name: "x", expression: row("details", "step", "more") }] })
         )
     ).rejects.toThrow("Foundry aggregates groups by a property or a struct field only.");
+});
+
+test("refuses undeclared paths, and comparisons Foundry can't make exactly, before sending anything", async () => {
+    const structs = structFields(ir, ir.objectTypes[0]!);
+    // A struct field the IR doesn't declare, a path into a non-struct, and a missing property.
+    for (const expression of [row("details", "missing"), row("sessionId", "length"), row("missing")])
+        await expect(
+            aggregateFoundryObjects(
+                { ...options, structFields: structs },
+                subset({ measures: [{ name: "m", expression: q.count(expression, { distinct: true }) }] })
+            )
+        ).rejects.toThrow("by a property or a struct field only");
+    // Without the Selectable hint Foundry's eq on a string struct field matches nothing.
+    await expect(
+        aggregateFoundryObjects(
+            { ...options, structFields: structs },
+            subset({ where: q.eq(row("details", "step"), q.literal("intro")) })
+        )
+    ).rejects.toThrow("Foundry cannot filter these rows exactly for an aggregate.");
+    // Without declared struct fields, every struct path is refused.
+    await expect(
+        aggregateFoundryObjects(
+            options,
+            subset({ keys: [{ name: "step", expression: row("details", "step") }] })
+        )
+    ).rejects.toThrow("by a property or a struct field only");
+    expect(mocks.aggregate).not.toHaveBeenCalled();
+});
+
+test("groups by a string struct field without the Selectable hint, which Foundry groups by whole values", async () => {
+    mocks.aggregate.mockResolvedValue({
+        accuracy: "ACCURATE",
+        data: [{ group: { "details.step": "intro-page" }, metrics: [{ name: "count", value: 3 }] }],
+    });
+    const result = await aggregateFoundryObjects(
+        { ...options, structFields: structFields(ir, ir.objectTypes[0]!) },
+        subset({
+            keys: [{ name: "step", expression: row("details", "step") }],
+            measures: [{ name: "count", expression: q.count() }],
+        })
+    );
+    expect(result.rows).toEqual([{ step: "intro-page", count: 3 }]);
 });

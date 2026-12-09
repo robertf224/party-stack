@@ -5,13 +5,13 @@ import { scalarKey, timeBucketValue } from "@party-stack/ontology-storage/query"
 import { Temporal } from "temporal-polyfill";
 import { foundryErrorName } from "./foundryErrors.js";
 import { filteredObjectSet } from "./foundryObjectSearch.js";
+import { on, target as pathTarget, type StructFields, type Target } from "./structFields.js";
 import { exactSubsetFilter, arrayProperties, nullFreeProperties } from "./subsetFilter.js";
 import type {
     AggregateObjectSetRequestV2,
     AggregateObjectsResponseV2,
     AggregationGroupByV2,
     AggregationV2,
-    PropertyIdentifier,
     SearchJsonQueryV2,
     TimeUnit,
 } from "@osdk/foundry.ontologies";
@@ -62,30 +62,6 @@ const fieldPath = (e: Expression) =>
     e.kind === "getAt" && e.value.source.kind === "localReference" && e.value.source.value.name === rowBinding
         ? e.value.path
         : undefined;
-/** A property, or a field of a struct property, that Foundry groups or measures. `key` is its path
- * joined with `.`, which is also how Foundry names it in a group. */
-interface Target {
-    readonly key: string;
-    readonly path: readonly string[];
-    readonly on: { readonly field: string } | { readonly propertyIdentifier: PropertyIdentifier };
-}
-const targetOf = (e: Expression | undefined, what: string): Target => {
-    const path = e && fieldPath(e);
-    if (path?.length === 1) return { key: path[0]!, path, on: { field: path[0]! } };
-    if (path?.length === 2)
-        return {
-            key: path.join("."),
-            path,
-            on: {
-                propertyIdentifier: {
-                    type: "structField",
-                    propertyApiName: path[0]!,
-                    structFieldApiName: path[1]!,
-                },
-            },
-        };
-    return unsupported(`Foundry aggregates ${what} by a property or a struct field only.`);
-};
 
 /** The literal bounds a top-level conjunction places on one property: `[from, to)`. */
 function bounds(where: Filter | undefined, key: string): { from?: unknown; to?: unknown } {
@@ -145,6 +121,9 @@ export interface FoundryAggregateOptions {
     readonly definition: ObjectTypeDef;
     readonly decodeValue: (type: TypeDef, value: unknown) => unknown;
     readonly signal?: AbortSignal;
+    /** The definition's struct fields (`structFields.ts`). Without them struct-field paths are
+     * refused, and with a string field not marked exact, so are filters comparing it. */
+    readonly structFields?: StructFields;
 }
 
 /**
@@ -162,10 +141,19 @@ export async function aggregateFoundryObjects(
     const where = subset.where && local(subset.where);
     const arrays = arrayProperties(ir, definition);
     const nullFree = nullFreeProperties(ir, definition);
+    const structs = options.structFields ?? new Map();
     const translate = (filter: Filter | undefined) =>
-        exactSubsetFilter(filter, arrays, nullFree) ??
+        exactSubsetFilter(filter, arrays, nullFree, structs) ??
         unsupported("Foundry cannot filter these rows exactly for an aggregate.");
     const base = translate(where).query;
+    /** A property of the definition, or one of its struct fields, checked before any request. */
+    const targetOf = (e: Expression | undefined, what: string) => {
+        const path = e && fieldPath(e);
+        const found = path && pathTarget(path, structs);
+        if (!found || (path.length === 1 && !definition.properties.some((p) => p.name === path[0])))
+            return unsupported(`Foundry aggregates ${what} by a property or a struct field only.`);
+        return found;
+    };
     const present = (type: TypeDef) => {
         const resolved = resolveType(ir, type);
         return resolved.kind === "optional" ? resolveType(ir, resolved.value.type) : resolved;
@@ -199,7 +187,7 @@ export async function aggregateFoundryObjects(
                 key: target.key,
                 groupBy: {
                     type: "exact",
-                    ...target.on,
+                    ...on(target),
                     maxGroupCount: MAX_GROUPS,
                     includeNullValues: true,
                 },
@@ -225,7 +213,7 @@ export async function aggregateFoundryObjects(
             return {
                 name: key.name,
                 key: target.key,
-                groupBy: { type: "duration", ...target.on, unit: fixedUnit, value: step },
+                groupBy: { type: "duration", ...on(target), unit: fixedUnit, value: step },
                 decode: (raw) => (raw == null ? undefined : bucket(decodeAs(target)(raw))),
             };
         }
@@ -234,7 +222,7 @@ export async function aggregateFoundryObjects(
             return {
                 name: key.name,
                 key: target.key,
-                groupBy: { type: "duration", ...target.on, unit: calendarUnits[e.value.unit]!, value: 1 },
+                groupBy: { type: "duration", ...on(target), unit: calendarUnits[e.value.unit]!, value: 1 },
                 decode: (raw) => (raw == null ? undefined : bucket(decodeAs(target)(raw))),
             };
         // Other calendars become one range per bucket, over the window the filter bounds.
@@ -263,7 +251,7 @@ export async function aggregateFoundryObjects(
             key: target.key,
             groupBy: {
                 type: "ranges",
-                ...target.on,
+                ...on(target),
                 ranges: ranges.map((range) => ({
                     startValue: encode(range.start),
                     endValue: encode(range.end),
@@ -291,7 +279,7 @@ export async function aggregateFoundryObjects(
                     const target = targetOf(e.value.expression, "distinct counts");
                     return {
                         name: measure.name,
-                        aggregation: { type: "exactDistinct", ...target.on, name: measure.name },
+                        aggregation: { type: "exactDistinct", ...on(target), name: measure.name },
                         filter: e.value.where,
                         decode: number,
                         empty: 0,
@@ -318,7 +306,7 @@ export async function aggregateFoundryObjects(
                 const target = targetOf(e.value.expression, e.kind);
                 return {
                     name: measure.name,
-                    aggregation: { type: e.kind, ...target.on, name: measure.name },
+                    aggregation: { type: e.kind, ...on(target), name: measure.name },
                     filter: e.value.where,
                     decode: e.kind === "min" || e.kind === "max" ? decodeAs(target) : number,
                     empty: undefined,
@@ -331,7 +319,7 @@ export async function aggregateFoundryObjects(
                     name: measure.name,
                     aggregation: {
                         type: "approximatePercentile",
-                        ...target.on,
+                        ...on(target),
                         name: measure.name,
                         approximatePercentile: e.value.fraction * 100,
                     },
