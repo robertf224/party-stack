@@ -21,3 +21,12 @@ if (!crypto.subtle)
             },
         },
     });
+
+// React Native's AbortSignal lacks `throwIfAborted`, which the worker session calls.
+if (typeof AbortSignal !== "undefined" && !("throwIfAborted" in AbortSignal.prototype))
+    Object.defineProperty(AbortSignal.prototype, "throwIfAborted", {
+        configurable: true,
+        value(this: AbortSignal) {
+            if (this.aborted) throw this.reason ?? new Error("Aborted");
+        },
+    });

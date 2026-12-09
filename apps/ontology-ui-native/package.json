@@ -6,6 +6,7 @@
     "main": "index.ts",
     "dependencies": {
         "@expo/ui": "^57.0.26",
+        "@party-stack/expo-worker": "workspace:*",
         "@party-stack/ontology": "workspace:*",
         "@party-stack/ontology-ui": "workspace:*",
         "@party-stack/ontology-ui-demo": "workspace:*",
@@ -26,6 +27,7 @@
         "@babel/core": "^7.29.7",
         "@party-stack/build-config": "workspace:*",
         "@types/react": "^19.3.0",
+        "babel-preset-expo": "^57.0.15",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"

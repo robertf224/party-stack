@@ -11,6 +11,7 @@
         },
         "android": {
             "package": "dev.partystack.ontologyui"
-        }
+        },
+        "plugins": ["@party-stack/expo-worker/plugin"]
     }
 }

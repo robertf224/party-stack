@@ -194,7 +194,10 @@ before rendering anything.
 `@party-stack/ontology-ui-react` interprets documents in React. Its host keeps a screen's
 queries live with `LiveOntology.liveQuery`, one document per ontology the screen reads, and
 reads them with `@party-stack/ontology-react`'s `useLiveQueryState`. While new inputs load (a
-search, a filter), a screen keeps showing its previous results. It runs commands, owns navigation and form drafts, and renders each element with the catalog's
+search, a filter), a screen keeps showing its previous results. The views can live in a worker:
+`@party-stack/ontology/remote` serves them over a message port, the worker evaluates the live
+queries, and the host receives only their results. The web demo runs its scenario in a web
+`Worker`, and the Expo demo in an `@party-stack/expo-worker` Hermes runtime. It runs commands, owns navigation and form drafts, and renders each element with the catalog's
 component for its type. It ships three catalogs over the same vocabulary:
 
 - `@party-stack/ontology-ui-react/dom`: a sidebar shell, virtualized lists that raise their query's
@@ -230,8 +233,8 @@ declared logic. `@party-stack/ontology-ui-demo` generates a project tracker scen
 These are the prototype's shortcuts:
 
 - No schema validation of untrusted documents: `validateScreen` checks structure, not types.
-- `liveQuery` evaluates queries with TanStack DB on the JavaScript thread, where the
-  collections live. `exists`, lookups in expressions, time buckets, `count(distinct)`,
+- `liveQuery` evaluates queries with TanStack DB where the collections live: in the worker
+  when the views are served from one. `exists`, lookups in expressions, time buckets, `count(distinct)`,
   percentiles, cursor pages, `selectCase` and `now()` fail with `UnsupportedQueryError`.
   Grouping by a linked object's property, and ordering by a nested aggregate, need an IR or
   compiler change.
