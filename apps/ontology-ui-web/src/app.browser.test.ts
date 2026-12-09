@@ -50,7 +50,11 @@ const openApp = async (query = "") => {
     return { page, errors };
 };
 const shoot = async (page: Page, name: string) => {
-    if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
+    if (!shots) return;
+    // Wait for live queries to settle, so the screenshot shows data rather than loading states.
+    await expect.poll(() => page.locator(".ou-loading").count(), { timeout: 30_000 }).toBe(0);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(shots, `${name}.png`) });
 };
 /** Live data arrives asynchronously; give it time on slow machines. */
 const poll = <T>(read: () => Promise<T> | T) => expect.poll(read, { timeout: 30_000, interval: 100 });

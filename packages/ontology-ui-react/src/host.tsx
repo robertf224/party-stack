@@ -159,7 +159,12 @@ export function OntologyUiApp({ app, catalog, ontologies, now, context, initial 
         const tab = initial && app.tabs.some((t) => t.screen === initial.screen) ? initial.screen : firstTab;
         const stack = [entry({ screen: tab, params: {} })];
         if (initial && initial.screen !== tab) stack.push(entry(initial));
-        return { tab, stacks: { [tab]: stack } as Record<string, readonly NavEntry[]> };
+        // Every tab has a stack from the start: native tab views keep all tabs mounted. Shells
+        // that show one tab at a time only mount that tab's screens.
+        const stacks: Record<string, readonly NavEntry[]> = Object.fromEntries(
+            app.tabs.map((t) => [t.screen, [entry({ screen: t.screen, params: {} })]])
+        );
+        return { tab, stacks: { ...stacks, [tab]: stack } };
     });
     const change = useCallback(
         (update: (current: typeof navigation) => typeof navigation, transition?: NavEntry["transition"]) => {

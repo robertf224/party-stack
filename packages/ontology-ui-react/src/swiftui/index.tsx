@@ -53,6 +53,7 @@ import {
     tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { Alert } from "react-native";
 import {
     ActionFormProvider,
     FillContext,
@@ -138,7 +139,23 @@ function Shell({ app, tab, stacks, selectTab, popTo, renderScreen }: ShellProps)
     );
 }
 
-function ScreenFrame({ title, canGoBack, children }: ScreenFrameProps) {
+/**
+ * Sheets register here and the frame presents them, outside the screen's list: a `List` realizes
+ * rows lazily, so a sheet declared after many rows would never be created.
+ */
+const SheetsContext = createContext<Map<string, { title: string; children: ReactNode }> | undefined>(
+    undefined
+);
+
+function ScreenFrame({ title, canGoBack, error, dismissError, children }: ScreenFrameProps) {
+    const { snapshot, instance } = useScreen();
+    // A failed action shows as a native alert.
+    useEffect(() => {
+        if (!error) return;
+        console.warn(`[ontology-ui] ${error}`);
+        Alert.alert("That didn't work", error, [{ text: "OK", onPress: dismissError }]);
+    }, [error, dismissError]);
+    const [sheets] = useState(() => new Map<string, { title: string; children: ReactNode }>());
     return (
         <Group
             modifiers={[
@@ -146,7 +163,27 @@ function ScreenFrame({ title, canGoBack, children }: ScreenFrameProps) {
                 navigationBarTitleDisplayMode(canGoBack ? "inline" : "large"),
             ]}
         >
-            {children}
+            <SheetsContext.Provider value={sheets}>{children}</SheetsContext.Provider>
+            {[...sheets].map(([id, sheet]) => (
+                <BottomSheet
+                    key={id}
+                    isPresented={snapshot.sheet === id}
+                    onIsPresentedChange={(presented) => {
+                        if (!presented) instance.closeSheet();
+                    }}
+                >
+                    <NavigationStack>
+                        <Form
+                            modifiers={[
+                                navigationTitle(sheet.title),
+                                navigationBarTitleDisplayMode("inline"),
+                            ]}
+                        >
+                            <InListContext.Provider value={true}>{sheet.children}</InListContext.Provider>
+                        </Form>
+                    </NavigationStack>
+                </BottomSheet>
+            ))}
         </Group>
     );
 }
@@ -521,26 +558,9 @@ function SearchField({ props, set }: ElementProps) {
 }
 
 function SwiftSheet({ id, props, children }: ElementProps) {
-    const { snapshot, instance } = useScreen();
-    return (
-        <BottomSheet
-            isPresented={snapshot.sheet === id}
-            onIsPresentedChange={(presented) => {
-                if (!presented) instance.closeSheet();
-            }}
-        >
-            <NavigationStack>
-                <Form
-                    modifiers={[
-                        navigationTitle(String(props.title ?? "")),
-                        navigationBarTitleDisplayMode("inline"),
-                    ]}
-                >
-                    <InListContext.Provider value={true}>{children}</InListContext.Provider>
-                </Form>
-            </NavigationStack>
-        </BottomSheet>
-    );
+    // Registered during render, presented by the screen frame.
+    useContext(SheetsContext)?.set(id, { title: String(props.title ?? ""), children });
+    return null;
 }
 
 function SwiftForm({
