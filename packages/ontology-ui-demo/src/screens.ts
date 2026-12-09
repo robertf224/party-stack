@@ -999,10 +999,10 @@ export const trackerApp = app({
     id: "tracker",
     title: "Tracker",
     tabs: [
-        { screen: "dashboard", label: "Dashboard" },
-        { screen: "issues", label: "Issues" },
-        { screen: "projects", label: "Projects" },
-        { screen: "people", label: "People" },
+        { screen: "dashboard", label: "Dashboard", icon: "chart.bar.xaxis" },
+        { screen: "issues", label: "Issues", icon: "checklist" },
+        { screen: "projects", label: "Projects", icon: "folder" },
+        { screen: "people", label: "People", icon: "person.2" },
     ],
     screens: Object.values(screens),
 });

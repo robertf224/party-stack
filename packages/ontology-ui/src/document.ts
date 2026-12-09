@@ -117,6 +117,7 @@ export interface ScreenDocument {
 export interface AppTab {
     readonly screen: string;
     readonly label: string;
+    /** An SF Symbol name; hosts without symbols ignore it. */
     readonly icon?: string;
 }
 
@@ -221,6 +222,14 @@ export function validateScreen(
                         issue(`${path}.${key}`, `Sets unknown state ${JSON.stringify(command.cell)}.`);
                 }
         }
+        const formAction = element.type === "actionForm" ? element.props?.action : undefined;
+        if (
+            typeof formAction === "string" &&
+            !element.props?.ontology &&
+            options.actions &&
+            !options.actions.includes(formAction)
+        )
+            issue(`${path}.action`, `Runs unknown action ${JSON.stringify(formAction)}.`);
         element.children?.forEach((child, i) => visit(child, `${path}.children.${i}`));
         if (element.fallback) visit(element.fallback, `${path}.fallback`);
     };

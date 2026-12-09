@@ -3,7 +3,7 @@
  * component catalog. It imports neither react-dom nor react-native, so web and native catalogs
  * share it.
  */
-import { ScreenInstance, evaluate, isBindValue } from "@party-stack/ontology-ui";
+import { ScreenInstance, evaluate, isBindValue, queryInputs } from "@party-stack/ontology-ui";
 import { compileQuery } from "@party-stack/ontology-ui/tanstack";
 import { useLiveQuery } from "@tanstack/react-db";
 import {
@@ -68,7 +68,11 @@ export interface ShellProps {
     readonly app: AppDocument;
     readonly tab: string;
     readonly stack: readonly NavEntry[];
+    /** Every opened tab's stack, for shells that keep all tabs mounted. */
+    readonly stacks: Readonly<Record<string, readonly NavEntry[]>>;
     readonly selectTab: (screen: string) => void;
+    /** Pops a tab's stack to `depth` entries: a native back gesture already happened. */
+    readonly popTo: (tab: string, depth: number) => void;
     readonly renderScreen: (entry: NavEntry) => ReactNode;
 }
 
@@ -201,7 +205,17 @@ export function OntologyUiApp({ app, catalog, ontologies, now, context, initial 
                 app={app}
                 tab={navigation.tab}
                 stack={navigation.stacks[navigation.tab] ?? []}
+                stacks={navigation.stacks}
                 selectTab={selectTab}
+                popTo={(tab, depth) =>
+                    setNavigation((current) => ({
+                        ...current,
+                        stacks: {
+                            ...current.stacks,
+                            [tab]: (current.stacks[tab] ?? []).slice(0, Math.max(1, depth)),
+                        },
+                    }))
+                }
                 renderScreen={(screen) => <ScreenView key={screen.key} entry={screen} />}
             />
         </HostContext.Provider>
@@ -219,24 +233,34 @@ function useDataQuery(
     const ontologyName = root.query.from.source.ontology ?? "";
     const ontology = host.ontologies[ontologyName];
     if (!ontology) throw new Error(`No ontology named ${JSON.stringify(ontologyName)} is open.`);
-    const query = compileQuery(
-        root.query,
-        {
-            ontologies: Object.fromEntries(
-                Object.entries(host.ontologies).map(([name, view]) => [name, view.ir])
+    // Compile once per query and input values: TanStack DB otherwise re-derives the query's
+    // identity from its IR on every render, which is slow on Hermes.
+    const used = queryInputs(root.query);
+    const values = used.map((name) => inputs[name]);
+    const key = JSON.stringify([ontologyName, root.name, root.query, values]);
+    const query = useMemo(
+        () =>
+            compileQuery(
+                root.query,
+                {
+                    ontologies: Object.fromEntries(
+                        Object.entries(host.ontologies).map(([name, view]) => [name, view.ir])
+                    ),
+                    collection: (name, objectType) => {
+                        const collection = host.ontologies[name]?.objects[objectType];
+                        if (!collection) throw new Error(`No collection for ${objectType}.`);
+                        return collection;
+                    },
+                    inputs,
+                    ...(host.context ? { context: host.context } : {}),
+                    now: host.now,
+                },
+                { cardinality: root.cardinality }
             ),
-            collection: (name, objectType) => {
-                const collection = host.ontologies[name]?.objects[objectType];
-                if (!collection) throw new Error(`No collection for ${objectType}.`);
-                return collection;
-            },
-            inputs,
-            ...(host.context ? { context: host.context } : {}),
-            now: host.now,
-        },
-        { cardinality: root.cardinality }
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- `key` covers the query and its inputs.
+        [key, host]
     );
-    const result = useLiveQuery({ query, client: ontology.dbClient } as never) as {
+    const result = useLiveQuery({ query, queryKey: [key], client: ontology.dbClient } as never) as {
         data: unknown;
         isLoading: boolean;
     };
@@ -292,11 +316,18 @@ export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
                 {...(snapshot.error ? { error: snapshot.error } : {})}
                 dismissError={() => instance.clearError()}
             >
-                <ElementView id={document.view.root} locals={data} />
+                <FillContext.Provider value={true}>
+                    <ElementView id={document.view.root} locals={data} />
+                </FillContext.Provider>
             </Frame>
         </ScreenContext.Provider>
     );
 }
+/**
+ * Whether a layout element fills its parent's height. A screen's root does, so a list in it can
+ * scroll; elements nested below it size to their content. Catalogs without CSS read it.
+ */
+export const FillContext = createContext(false);
 /** How deep a screen sits in its tab's stack; shells provide it. */
 export const StackDepthContext = createContext(0);
 

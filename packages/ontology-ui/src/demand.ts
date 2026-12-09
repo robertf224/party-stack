@@ -152,7 +152,16 @@ export function analyzeDemand(document: ScreenDocument, ontologies: Ontologies):
 
     const actions = new Map<string, { ontology?: string; action: string }>();
     const screens = new Set<string>();
-    for (const element of Object.values(document.view.elements))
+    for (const element of Object.values(document.view.elements)) {
+        // An action form runs its action on submit.
+        const formAction = element.type === "actionForm" ? element.props?.action : undefined;
+        if (typeof formAction === "string") {
+            const ontology = typeof element.props?.ontology === "string" ? element.props.ontology : undefined;
+            actions.set(`${ontology ?? ""}/${formAction}`, {
+                ...(ontology ? { ontology } : {}),
+                action: formAction,
+            });
+        }
         for (const value of Object.values(element.props ?? {}))
             if (isCommandsValue(value))
                 for (const command of value.$commands) {
@@ -163,6 +172,7 @@ export function analyzeDemand(document: ScreenDocument, ontologies: Ontologies):
                         });
                     if (command.kind === "navigate") screens.add(command.screen);
                 }
+    }
 
     return {
         objectTypes: Object.fromEntries(
@@ -199,4 +209,19 @@ export function forEachChild(expression: Expression, visit: (child: Expression) 
     };
     if (expression.kind === "literal") return;
     walk(expression.value);
+}
+
+/** The inputs a query reads, at any depth: what its result depends on besides the data. */
+export function queryInputs(query: Query): string[] {
+    const names = new Set<string>();
+    const walk = (value: unknown): void => {
+        if (Array.isArray(value)) return value.forEach(walk);
+        if (value === null || typeof value !== "object") return;
+        const node = value as { kind?: unknown; value?: { name?: unknown } };
+        if (node.kind === "inputReference" && typeof node.value?.name === "string")
+            names.add(node.value.name);
+        else if (node.kind !== "literal") Object.values(value).forEach(walk);
+    };
+    walk(query);
+    return [...names].sort();
 }

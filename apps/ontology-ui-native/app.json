@@ -1,0 +1,16 @@
+{
+    "expo": {
+        "name": "Tracker",
+        "slug": "ontology-ui-native",
+        "version": "0.0.0",
+        "orientation": "portrait",
+        "userInterfaceStyle": "automatic",
+        "ios": {
+            "supportsTablet": true,
+            "bundleIdentifier": "dev.partystack.ontologyui"
+        },
+        "android": {
+            "package": "dev.partystack.ontologyui"
+        }
+    }
+}

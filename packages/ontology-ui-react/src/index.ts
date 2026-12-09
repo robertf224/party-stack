@@ -1,6 +1,7 @@
 export {
     ActionFormProvider,
     ElementView,
+    FillContext,
     OntologyUiApp,
     ScreenView,
     StackDepthContext,

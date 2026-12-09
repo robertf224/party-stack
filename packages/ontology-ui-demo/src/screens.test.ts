@@ -1,0 +1,128 @@
+/**
+ * Every screen's documents against a fixed scenario: each validates, its demand is what it says,
+ * and each of its queries compiles and runs through LiveOntology. The dashboard's numbers are
+ * checked against counts computed straight from the scenario's objects.
+ */
+import {
+    ScreenInstance,
+    analyzeDemand,
+    evaluate,
+    screenQueries,
+    validateScreen,
+} from "@party-stack/ontology-ui";
+import { openScenario } from "@party-stack/ontology-ui/scenario";
+import { compileQuery } from "@party-stack/ontology-ui/tanstack";
+import { createLiveQueryCollection } from "@tanstack/db";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { localIr, trackerIr } from "./ontology.js";
+import { trackerScenario } from "./scenario.js";
+import { screens, trackerApp } from "./screens.js";
+import type { Issue } from "./ontology.js";
+import type { OpenScenario, Scenario } from "@party-stack/ontology-ui/scenario";
+
+const scenario: Scenario = trackerScenario(11, { people: 12, issues: 300, comments: 600 });
+const issues = scenario.ontologies[""]!.objects.Issue as readonly Issue[];
+const open = (issue: Issue) => ["backlog", "todo", "in_progress", "in_review"].includes(issue.status!);
+let world: OpenScenario;
+beforeAll(async () => {
+    world = await openScenario(scenario);
+});
+afterAll(() => world.cleanup());
+
+const params: Record<string, Record<string, unknown>> = {
+    issue: { issueId: issues[0]!.issueId },
+    project: { projectId: "project-atl" },
+    person: { personId: "person-1" },
+};
+/** Runs every root query of a screen once, as the host would, and returns results by name. */
+const load = async (name: keyof typeof screens) => {
+    const instance = new ScreenInstance(screens[name], params[name] ?? {}, {
+        navigate: () => {},
+        back: () => {},
+        runAction: () => Promise.resolve(),
+        now: world.now,
+    });
+    const data: Record<string, unknown> = {};
+    for (const root of instance.queries()) {
+        const collection = createLiveQueryCollection({
+            query: compileQuery(
+                root.query,
+                {
+                    ontologies: { "": trackerIr, local: localIr },
+                    collection: (name, objectType) => world.ontologies[name]!.objects[objectType]!,
+                    inputs: instance.inputs(),
+                    now: world.now,
+                },
+                { cardinality: root.cardinality }
+            ),
+        });
+        await collection.toArrayWhenReady();
+        data[root.name] = root.cardinality === "one" ? collection.toArray[0] : collection.toArray;
+        await collection.cleanup();
+    }
+    return { instance, data };
+};
+
+describe("the tracker's documents", () => {
+    test("validate, and name only screens and actions that exist", () => {
+        for (const screen of Object.values(trackerApp.screens))
+            expect(
+                validateScreen(screen, {
+                    screens: Object.keys(trackerApp.screens),
+                    actions: trackerIr.actionTypes.map((a) => a.name),
+                }),
+                screen.id
+            ).toEqual([]);
+    });
+
+    test("declare their demand statically", () => {
+        const demand = analyzeDemand(screens.issues, { "": trackerIr, local: localIr });
+        expect(Object.keys(demand.objectTypes[""]!).sort()).toEqual(["Issue", "Person", "Project"]);
+        expect(demand.objectTypes[""]!.Issue!.links).toEqual(["assignee", "project"]);
+        expect(demand.queries.find((q) => q.name === "issues")).toMatchObject({
+            limit: 60,
+            inputs: ["filter", "search", "sort"],
+        });
+        expect(demand.actions.map((a) => a.action).sort()).toEqual([
+            "addFavorite",
+            "createIssue",
+            "setIssueStatus",
+        ]);
+        expect(demand.screens).toEqual(["issue"]);
+    });
+
+    test.each(Object.keys(screens) as (keyof typeof screens)[])(
+        "%s's queries compile and run",
+        async (name) => {
+            const { data } = await load(name);
+            expect(Object.keys(data)).toEqual(screenQueries(screens[name]).map((q) => q.name));
+        }
+    );
+
+    test("the dashboard's numbers match the scenario", async () => {
+        const { instance, data } = await load("dashboard");
+        expect(data.totals).toMatchObject({
+            open: issues.filter(open).length,
+            inProgress: issues.filter((i) => i.status === "in_progress").length,
+            urgent: issues.filter((i) => open(i) && i.priority === 1).length,
+        });
+        const stat = Object.values(screens.dashboard.view.elements).find(
+            (element) => element.type === "stat" && element.props?.label === "Open issues"
+        )!;
+        const value = stat.props!.value as { $expr: Parameters<typeof evaluate>[0] };
+        expect(evaluate(value.$expr, instance.scope(data))).toBe(issues.filter(open).length);
+    });
+
+    test("a project's issue list is filtered by its params and state", async () => {
+        const { data } = await load("project");
+        const rows = data.issues as { issueId: string; status: string }[];
+        expect(rows.length).toBe(
+            Math.min(25, issues.filter((i) => i.projectId === "project-atl" && open(i)).length)
+        );
+        expect(
+            rows.every(
+                (row) => row.issueId.startsWith("ATL-") && open({ issueId: "", status: row.status as never })
+            )
+        ).toBe(true);
+    });
+});
