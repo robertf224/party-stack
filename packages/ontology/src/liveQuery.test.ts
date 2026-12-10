@@ -73,12 +73,23 @@ const ir: OntologyIR = {
                 { name: "name", displayName: "Name", type: o.string({}) },
             ],
         },
+        {
+            name: "Event",
+            displayName: "Event",
+            pluralDisplayName: "Events",
+            primaryKey: "id",
+            properties: [
+                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "kind", displayName: "Kind", type: o.string({}) },
+            ],
+        },
     ],
 };
 type TasksOntology = {
     objectTypes: {
         Task: { id: string; title: string; status: string; points?: number; projectId?: string };
         Project: { id: string; name: string };
+        Event: { id: string; kind: string };
     };
     links: {
         Task: { project: { objectType: "Project"; cardinality: "one" } };
@@ -103,12 +114,16 @@ const tasks = Array.from({ length: 40 }, (_, i) => ({
     ...(i % 9 === 8 ? {} : { projectId: i % 2 ? "p1" : "p2" }),
 }));
 
+/** More rows than a child syncs for one root. */
+const events = Array.from({ length: 300 }, (_, i) => ({ id: `e${i}`, kind: i % 3 ? "view" : "edit" }));
+
 const query = queryBuilder<TasksOntology>();
 const open = ["open", "review"];
 let live: LiveOntology<TasksOntology>;
-/** A child of a replica route: its live queries are forwarded there. */
+/** A child of a replica route, as an app's replica syncs from a worker's. */
 let child: LiveOntology<TasksOntology>;
 let cleanup: () => Promise<void>;
+const subsetRequests = new Map<string, number>();
 
 beforeAll(async () => {
     const server = Effect.gen(function* () {
@@ -124,7 +139,11 @@ beforeAll(async () => {
         });
         yield* backend.storage.transaction((tx) =>
             Effect.forEach(
-                [...projects.map((p) => ["Project", p] as const), ...tasks.map((t) => ["Task", t] as const)],
+                [
+                    ...projects.map((p) => ["Project", p] as const),
+                    ...tasks.map((t) => ["Task", t] as const),
+                    ...events.map((e) => ["Event", e] as const),
+                ],
                 ([type, row]) => tx.put(type, row),
                 { discard: true }
             )
@@ -143,7 +162,28 @@ beforeAll(async () => {
             },
         }).pipe(Effect.provideContext(platform));
     });
-    const client = await createOntologyClient(localClient(server));
+    // Count the documents a child asks its parent to plan.
+    const client = await createOntologyClient(
+        Effect.map(localClient(server), (opened) => ({
+            ontology: (name, settings) =>
+                Effect.map(opened.ontology(name, settings), (binding) => {
+                    const watch = binding.backend.watchQueryPlans;
+                    return watch
+                        ? {
+                              ...binding,
+                              backend: {
+                                  ...binding.backend,
+                                  watchQueryPlans: (document, inputs) => {
+                                      const key = JSON.stringify(document);
+                                      subsetRequests.set(key, (subsetRequests.get(key) ?? 0) + 1);
+                                      return watch(document, inputs);
+                                  },
+                              },
+                          }
+                        : binding;
+                }),
+        }))
+    );
     live = await createLiveOntology<TasksOntology>({
         client,
         ontology: "tasks",
@@ -152,8 +192,7 @@ beforeAll(async () => {
     child = await createLiveOntology<TasksOntology>({
         client,
         ontology: "worker",
-        // The child holds no rows for forwarded queries, so the replica it forwards to predicts.
-        writes: { defaultVisibility: "optimistic", outbox: { prediction: "source" } },
+        writes: { defaultVisibility: "optimistic" },
     });
     cleanup = async () => {
         await live.cleanup();
@@ -261,7 +300,7 @@ describe("LiveOntology.liveQuery", () => {
             retainMs: 20,
             watch: (_, inputs, on) => {
                 watches.push(`start ${String(inputs.n)}`);
-                on.value({ n: inputs.n });
+                on.value({ n: inputs.n }, []);
                 return () => watches.push(`stop ${String(inputs.n)}`);
             },
         });
@@ -286,19 +325,78 @@ describe("LiveOntology.liveQuery", () => {
 });
 
 describe("a child replica's live queries", () => {
-    test("are answered by the replica it syncs from, with one request per document", async () => {
+    test("hold the rows they read in the child's own store", async () => {
         const handle = child.liveQuery({ projectStats, page });
         const data = await handle.ready;
         expect(data).toEqual(await live.query({ projectStats, page }));
-        // Nothing was synced into the child to answer them; the parent did the work.
+        // One request named every subset the document reads; their rows were synced into the
+        // child, which evaluated.
+        expect([...subsetRequests.values()]).toEqual([1]);
         const usage = await Effect.runPromise(child.replica.usage);
-        expect(usage.cache.objects.bytes).toBe(0);
-        // A view of an owned route evaluates locally, over rows it syncs.
-        await live.liveQuery({ projectStats, page }).ready;
-        expect((await Effect.runPromise(live.replica.usage)).cache.objects.bytes).toBeGreaterThan(0);
+        expect(usage.cache.objects.bytes).toBeGreaterThan(0);
     });
 
-    test("follow the child's own optimistic writes, through the parent", async () => {
+    test("take a root that reads many rows as its value, without syncing the rows", async () => {
+        // Every event: more rows than the child syncs for one root.
+        const views = query
+            .from({ event: "Event" })
+            .where(({ event }) => inArray(event.kind, ["view", "edit"]))
+            .aggregate(() => ({ count: count() }));
+        const handle = child.liveQuery({ views, page });
+        const data = await handle.ready;
+        expect(data.views).toEqual({ count: events.length });
+        // The parent answered the aggregate; the child synced only the page's rows.
+        const usage = await Effect.runPromise(child.replica.usage);
+        const synced = new Set(
+            usage.cache.objects.byObjectType
+                ?.filter((entry) => entry.bytes > 0)
+                .map((entry) => entry.objectType)
+        );
+        expect(synced.has("Event")).toBe(false);
+        expect(synced.has("Task")).toBe(true);
+    });
+
+    test("answer a root from a row already local at once, while the rest sync", async () => {
+        const list = child.liveQuery({ page });
+        const offList = list.subscribe(() => {});
+        const id = (await list.ready).page[0]!.id;
+        const one = query
+            .from({ task: "Task" })
+            .where(({ task }) => eq(task.id, id))
+            .select(({ task }) => ({ id: task.id, title: task.title }))
+            .first();
+        // Nothing has read this yet.
+        const comet = query
+            .from({ task: "Task" })
+            .where(({ task }) => eq(task.projectId, "p3"))
+            .aggregate(() => ({ tasks: count() }));
+        const handle = child.liveQuery({ one, comet });
+        const states: unknown[] = [];
+        const off = handle.subscribe(() => states.push(handle.get()));
+        const data = await handle.ready;
+        expect(data).toEqual({
+            one: { id, title: tasks.find((t) => t.id === id)!.title },
+            comet: { tasks: 0 },
+        });
+        // The first answer had the local row, and waited only on the aggregate.
+        expect(states[0]).toMatchObject({ status: "partial", pending: ["comet"], data: { one: { id } } });
+        off();
+        offList();
+    });
+
+    test("follow writes made elsewhere, as row changes synced down", async () => {
+        const handle = child.liveQuery({ page });
+        const off = handle.subscribe(() => {});
+        const before = await handle.ready;
+        const first = before.page[0]!.id;
+        // Written through the owned route; the parent replica sees it and patches the child's rows.
+        await live.actions.setStatus({ task: first, status: "done" });
+        const after = await until(handle, (data) => data.page[0]?.id !== first);
+        expect(after.page.map((t) => t.id)).toEqual((await live.query({ page })).page.map((t) => t.id));
+        off();
+    });
+
+    test("follow the child's own optimistic writes, predicted by the child", async () => {
         const handle = child.liveQuery({ page });
         const off = handle.subscribe(() => {});
         const before = await handle.ready;

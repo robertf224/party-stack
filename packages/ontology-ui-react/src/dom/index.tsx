@@ -157,7 +157,7 @@ const components: Catalog["components"] = {
             {children}
         </section>
     ),
-    card: ({ props, children, run }) => {
+    card: ({ props, children, run, preload }) => {
         const press = props.press as CommandsValue | undefined;
         return (
             <div
@@ -168,6 +168,8 @@ const components: Catalog["components"] = {
                           role: "button",
                           tabIndex: 0,
                           onClick: () => run(press),
+                          onPointerEnter: () => preload(press),
+                          onPointerDown: () => preload(press),
                           onKeyDown: onKey(() => run(press)),
                       }
                     : {})}
@@ -206,7 +208,7 @@ const components: Catalog["components"] = {
             </span>
         );
     },
-    stat: ({ props, run }) => {
+    stat: ({ props, run, preload }) => {
         const press = props.press as CommandsValue | undefined;
         return (
             <div
@@ -216,6 +218,8 @@ const components: Catalog["components"] = {
                           role: "button",
                           tabIndex: 0,
                           onClick: () => run(press),
+                          onPointerEnter: () => preload(press),
+                          onPointerDown: () => preload(press),
                           onKeyDown: onKey(() => run(press)),
                       }
                     : {})}
@@ -276,12 +280,13 @@ const components: Catalog["components"] = {
             {props.label}
         </button>
     ),
-    button: ({ props, run }) => (
+    button: ({ props, run, preload }) => (
         <button
             type="button"
             className={`ou-button ou-${props.variant ?? "secondary"} ${tone(props.tone)}`}
             disabled={props.disabled === true}
             onClick={() => run(props.press as CommandsValue)}
+            onPointerEnter={() => preload(props.press as CommandsValue)}
         >
             {props.label}
         </button>
@@ -344,7 +349,7 @@ const components: Catalog["components"] = {
 };
 
 const BarScale = createContext(1);
-function Bar({ props, run }: ElementProps) {
+function Bar({ props, run, preload }: ElementProps) {
     const max = useContext(BarScale);
     const value = Number(props.value ?? 0);
     const press = props.press as CommandsValue | undefined;
@@ -356,6 +361,8 @@ function Bar({ props, run }: ElementProps) {
                       role: "button",
                       tabIndex: 0,
                       onClick: () => run(press),
+                      onPointerEnter: () => preload(press),
+                      onPointerDown: () => preload(press),
                       onKeyDown: onKey(() => run(press)),
                   }
                 : {})}

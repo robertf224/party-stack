@@ -5,9 +5,10 @@
  *
  * A scenario runs the way a mobile app does. `scenarioServer` is what a worker holds: an owned
  * backend per ontology (standing in for the remote source), each behind a replica route, so the
- * worker's replica syncs from the source and answers queries. The app opens a child view of each
- * route (`openScenarioViews`), which forwards its live queries to the worker's replica, one
- * request per document, and leaves predicting its actions to it. `openScenario` does both in
+ * worker's replica syncs from the source. The app opens a child view of each route
+ * (`openScenarioViews`), a memory replica that asks the worker's replica to plan each document
+ * (one request per document), syncs the rows of its small roots into its own store and
+ * evaluates them and predicts its actions locally, and takes large roots' values as they are. `openScenario` does both in
  * process, through a local client. A web worker serves `scenarioServer` with
  * `@party-stack/ontology-server/rpc/worker`; an Expo worker the same way over its port.
  */
@@ -95,9 +96,8 @@ export function scenarioServer(scenario: Scenario) {
 }
 
 /**
- * The app's child views of a scenario's server, through `client`. They hold no rows of their
- * own: their live queries are answered by the server's replicas, which also predict their
- * actions (`outbox.prediction: "source"`).
+ * The app's child views of a scenario's server, through `client`: memory replicas that sync the
+ * rows their live queries read from the server's replicas, and evaluate them locally.
  */
 export async function openScenarioViews(
     names: readonly string[],
@@ -109,7 +109,7 @@ export async function openScenarioViews(
             views[name] = await createLiveOntology({
                 client,
                 ontology: routeName(name),
-                writes: { defaultVisibility: "optimistic", outbox: { prediction: "source" } },
+                writes: { defaultVisibility: "optimistic" },
             });
     } catch (cause) {
         await Promise.all(Object.values(views).map((view) => view.cleanup()));

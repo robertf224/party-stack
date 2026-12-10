@@ -460,6 +460,8 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         },
         observeSubset: (subset) => follow((service) => service.observeSubset(subset)),
         watchQuery: (document, settings) => follow((service) => service.watchQuery(document, settings)),
+        watchQueryPlans: (document, settings) =>
+            follow((service) => service.watchQueryPlans(document, settings)),
         demand: {
             acquire,
             pins: {

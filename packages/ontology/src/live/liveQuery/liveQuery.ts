@@ -2,10 +2,13 @@
  * `LiveOntology.liveQuery`: a query document kept live, as a small store (`get`, `subscribe`,
  * `ready`) that UI bindings read with `useSyncExternalStore` and Suspense.
  *
- * The replica keeps the document live (`ReplicaService.watchQuery`): one request per document,
- * answered from the replica's own state, or forwarded to the replica it syncs from (a worker's,
- * for an app's child replica). Each result is shared with the previous one, so rows that didn't
- * change keep their identity.
+ * The replica keeps the document live (`ReplicaService.watchQuery`), evaluating it over its own
+ * store; an app's child replica asks the replica it syncs from (a worker's) for the document's
+ * subsets in one request and syncs their rows. Each result is shared with the previous one, so
+ * rows that didn't change keep their identity.
+ *
+ * A document with several roots can be `partial`: the replica answered some roots from its own
+ * rows while others still sync. A UI shows the complete roots at once and waits on the rest.
  *
  * Handles are shared. Asking again for the same document with the same values for the inputs
  * it reads returns the same handle. A handle stays live while anything subscribes to it, and for
@@ -18,6 +21,8 @@ import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 
 export type LiveQueryState<T> =
     | { readonly status: "loading" }
+    /** Some roots are complete; `pending` names the ones still syncing, which hold what's local. */
+    | { readonly status: "partial"; readonly data: T; readonly pending: readonly string[] }
     | { readonly status: "ready"; readonly data: T }
     | { readonly status: "error"; readonly error: unknown };
 
@@ -26,7 +31,7 @@ export interface LiveQuery<T> {
     readonly get: () => LiveQueryState<T>;
     /** Calls `listener` when the state changes; returns an unsubscribe function. */
     readonly subscribe: (listener: () => void) => () => void;
-    /** Settles with the first result or failure. The same promise every time, for Suspense. */
+    /** Settles with the first complete result or failure. The same promise every time, for Suspense. */
     readonly ready: Promise<T>;
 }
 
@@ -42,7 +47,10 @@ export interface LiveQueryEngine {
 export type WatchDocument = (
     document: QueryDocument,
     inputs: Readonly<Record<string, unknown>>,
-    on: { readonly value: (value: Record<string, unknown>) => void; readonly error: (error: unknown) => void }
+    on: {
+        readonly value: (value: Record<string, unknown>, pending: readonly string[]) => void;
+        readonly error: (error: unknown) => void;
+    }
 ) => () => void;
 
 export const LOADING = { status: "loading" } as const;
@@ -96,7 +104,7 @@ export abstract class LiveQueryStore<T> implements LiveQuery<T> {
     protected set(state: LiveQueryState<T>) {
         if (state === this.state) return;
         this.state = state;
-        if (!this.settled && state.status !== "loading") {
+        if (!this.settled && state.status !== "loading" && state.status !== "partial") {
             this.settled = true;
             if (state.status === "ready") this.settle.resolve(state.data);
             else this.settle.reject(state.error);
@@ -130,10 +138,13 @@ class WatchedQuery extends LiveQueryStore<Record<string, unknown>> {
     ) {
         super(retainMs, release);
         this.stop = watch(document, inputs, {
-            value: (value) => {
+            value: (value, pending) => {
                 const previous = this.get();
-                const data = shareResult(previous.status === "ready" ? previous.data : undefined, value);
-                this.set({ status: "ready", data: data as Record<string, unknown> });
+                const data = shareResult(
+                    previous.status === "ready" || previous.status === "partial" ? previous.data : undefined,
+                    value
+                ) as Record<string, unknown>;
+                this.set(pending.length ? { status: "partial", data, pending } : { status: "ready", data });
             },
             error: (error) => this.set({ status: "error", error }),
         });
@@ -230,7 +241,12 @@ export function mapLiveQuery<A, B>(source: LiveQuery<A>, kind: string, map: (val
         const state = source.get();
         if (state !== from) {
             from = state;
-            to = state.status === "ready" ? { status: "ready", data: map(state.data) } : state;
+            to =
+                state.status === "ready"
+                    ? { status: "ready", data: map(state.data) }
+                    : state.status === "partial"
+                      ? { status: "partial", data: map(state.data), pending: state.pending }
+                      : state;
         }
         return to;
     };

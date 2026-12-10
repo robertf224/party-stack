@@ -54,6 +54,11 @@ export interface ElementProps {
     ) => ReactNode;
     /** Runs a prop's commands, with extra local bindings. */
     readonly run: (commands: CommandsValue | undefined, locals?: Readonly<Record<string, unknown>>) => void;
+    /** Starts loading what a prop's commands would open; catalogs call it when a press begins. */
+    readonly preload: (
+        commands: CommandsValue | undefined,
+        locals?: Readonly<Record<string, unknown>>
+    ) => void;
     /** Sets a bound prop's state cell. The host owns the value while it is edited. */
     readonly set: (prop: string, value: unknown) => void;
     /** Evaluates a prop in extra local bindings: a list's key for one row. */
@@ -134,7 +139,28 @@ interface Host {
     readonly context?: Readonly<Record<string, unknown>>;
     readonly push: (entry: Omit<NavEntry, "key">) => void;
     readonly pop: () => void;
+    /** Starts a screen's live queries before it opens; they stay for their retention. */
+    readonly preload: (screen: string, params: Record<string, unknown>) => void;
 }
+/** Opens a screen's live queries without rendering it, as `ScreenView` will ask for them. */
+const preloadScreen = (
+    host: Pick<Host, "app" | "ontologies" | "now" | "context">,
+    screen: string,
+    params: Record<string, unknown>
+) => {
+    const document = host.app.screens[screen];
+    if (!document) return;
+    const instance = new ScreenInstance(document, params, {
+        navigate: () => {},
+        back: () => {},
+        runAction: () => Promise.resolve(),
+        now: host.now,
+        ...(host.context ? { context: host.context } : {}),
+    });
+    const inputs = instance.inputs();
+    for (const { ontology, document: queries } of instance.documents())
+        host.ontologies[ontology]?.liveQuery(queries, { inputs });
+};
 const HostContext = createContext<Host | undefined>(undefined);
 const useHost = () => {
     const host = useContext(HostContext);
@@ -161,8 +187,8 @@ export const useScreen = () => {
 export interface OntologyUiAppProps {
     readonly app: AppDocument;
     readonly catalog: Catalog;
-    /** Views by the names documents use; `""` is the main one. A child view of a worker's replica
-     * forwards its live queries there. */
+    /** Views by the names documents use; `""` is the main one: typically child views of a
+     * worker's replica, which sync the rows a screen reads and evaluate it locally. */
     readonly ontologies: Readonly<Record<string, LiveOntology<OntologyDefinition>>>;
     readonly now: () => unknown;
     readonly context?: Readonly<Record<string, unknown>>;
@@ -213,6 +239,8 @@ export function OntologyUiApp({ app, catalog, ontologies, now, context, initial 
                     }),
                     next.transition
                 ),
+            preload: (screen, params) =>
+                preloadScreen({ app, ontologies, now, ...(context ? { context } : {}) }, screen, params),
             pop: () =>
                 change((current) => {
                     const stack = current.stacks[current.tab] ?? [];
@@ -274,14 +302,20 @@ const SingleRootsContext = createContext<ReadonlySet<string>>(new Set());
  * nearest boundary with a loading view shows it); when one failed, or a row read for one isn't
  * there, it throws to the nearest boundary that catches that kind.
  */
+/** An already-settled thenable: `use` reads it without suspending, so a gate calls `use` once per
+ * root on every render, whether or not that root is still loading. */
+const SETTLED: Promise<unknown> = Object.assign(Promise.resolve(undefined), {
+    status: "fulfilled",
+    value: undefined,
+});
 function Gate({ roots, children }: { readonly roots: readonly string[]; readonly children: ReactNode }) {
     const states = useContext(RootsContext);
     const single = useContext(SingleRootsContext);
     for (const root of roots) {
         const state = states.get(root);
+        use(state?.status === "loading" ? state.ready : SETTLED);
         if (!state) continue;
         if (state.status === "error") throw readError(state.error);
-        if (state.status === "loading") use(state.ready);
         if (state.status === "ready" && single.has(root) && state.value == null)
             throw { kind: "NotFound", message: "It isn't there anymore." } satisfies ReadError;
     }
@@ -343,6 +377,7 @@ export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
             navigate: (name, params, transition) =>
                 hostRef.current.push({ screen: name, params, ...(transition ? { transition } : {}) }),
             back: () => hostRef.current.pop(),
+            preload: (name, params) => hostRef.current.preload(name, params),
             runAction: async (ontologyName, action, parameters) => {
                 const ontology = hostRef.current.ontologies[ontologyName ?? ""];
                 const run = ontology?.actions[action] as
@@ -373,13 +408,14 @@ export function ScreenView({ entry: screen }: { readonly entry: NavEntry }) {
         for (const selection of queries.select) {
             if (selection.kind !== "sub") continue;
             const root = selection.value.name;
-            if (state.status === "ready") {
+            // A partial document's complete roots render now; its pending ones wait.
+            if (state.status === "ready" || (state.status === "partial" && !state.pending.includes(root))) {
                 data[root] = state.data[root];
                 roots.set(root, { status: "ready", value: state.data[root] });
             } else if (state.status === "error") roots.set(root, { status: "error", error: state.error });
             else roots.set(root, { status: "loading", ready: handle.ready });
         }
-        if (state.status === "loading") loading = true;
+        if (state.status === "loading" || state.status === "partial") loading = true;
     }
     const analysis = useMemo(() => analyzeBoundaries(document), [document]);
     // Only a required root's missing row is NotFound.
@@ -519,6 +555,13 @@ export function ElementView({
             form?.draft
         );
     };
+    const preload = (commands: CommandsValue | undefined, extra?: Readonly<Record<string, unknown>>) => {
+        if (commands)
+            instance.preload(
+                commands.$commands as readonly Command[],
+                extra ? { ...locals, ...extra } : locals
+            );
+    };
     const set = (prop: string, value: unknown) => {
         const bound = element.props?.[prop];
         if (isBindValue(bound)) instance.setCell(bound.$bind, value);
@@ -541,6 +584,7 @@ export function ElementView({
             props={props}
             render={render}
             run={run}
+            preload={preload}
             set={set}
             resolveIn={resolveIn}
             resolveSlot={resolveSlot}

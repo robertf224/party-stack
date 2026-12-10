@@ -29,6 +29,8 @@ export interface ScreenHost {
     ) => Promise<void>;
     /** Asks the user to confirm; absent means yes. */
     readonly confirm?: (message: string) => Promise<boolean>;
+    /** Starts loading a screen's data before it opens (a press began on what opens it). */
+    readonly preload?: (screen: string, params: Record<string, unknown>) => void;
     readonly now: () => unknown;
     readonly context?: Readonly<Record<string, unknown>>;
 }
@@ -179,6 +181,20 @@ export class ScreenInstance {
     }
     closeSheet() {
         this.update({ sheet: undefined });
+    }
+
+    /** Starts loading the data of the screens these commands would open, without running them:
+     * a host calls it when a press begins, so the screen's rows are on their way before it opens. */
+    preload(commands: readonly Command[], locals: Readonly<Record<string, unknown>>) {
+        if (!this.host.preload) return;
+        for (const command of commands) {
+            if (command.kind !== "navigate") continue;
+            const scope = this.scope(locals);
+            const params = Object.fromEntries(
+                Object.entries(command.params ?? {}).map(([key, e]) => [key, evaluate(e, scope)])
+            );
+            this.host.preload(command.screen, params);
+        }
     }
 
     /** Runs commands in order. An action failure stops the rest and is reported in the snapshot. */

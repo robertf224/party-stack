@@ -125,6 +125,28 @@ describe("the tracker's documents", () => {
         expect(Object.keys(locals.issue as object)).toEqual(screens.issues.components!.issueRow!.fields);
     });
 
+    test("a press on an issue row preloads the issue screen it opens", async () => {
+        const { data } = await load("issues");
+        const row = (data.issues as Record<string, unknown>[])[0]!;
+        const component = screens.issues.components!.issueRow!;
+        const item = Object.values(component.view.elements).find((element) => element.type === "listItem")!;
+        const press = item.props!.press as { $commands: Parameters<ScreenInstance["preload"]>[0] };
+        const preloaded: [string, Record<string, unknown>][] = [];
+        const instance = new ScreenInstance(
+            screens.issues,
+            {},
+            {
+                navigate: () => {},
+                back: () => {},
+                runAction: () => Promise.resolve(),
+                now: world.now,
+                preload: (screen, values) => preloaded.push([screen, values]),
+            }
+        );
+        instance.preload(press.$commands, componentLocals(component, row));
+        expect(preloaded).toEqual([["issue", { issueId: row.issueId }]]);
+    });
+
     test("the dashboard's numbers match the scenario", async () => {
         const { instance, data } = await load("dashboard");
         expect(data.totals).toMatchObject({

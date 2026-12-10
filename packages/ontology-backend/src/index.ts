@@ -289,13 +289,22 @@ export interface OntologyBackendService {
         document: QueryDocument,
         options?: { readonly inputs?: Record<string, unknown> }
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
-    /** Optional live Query IR: the document's result, again each time it changes. A replica
-     * served over RPC implements it, so a child replica asks its parent with one request per
-     * document instead of evaluating over subsets it syncs one at a time. */
-    readonly watchQuery?: (
+    /** Optional: how a child replica should answer a query document, once the backend covers
+     * everything it reads, and again whenever that changes. `subsets` are what the child syncs and
+     * evaluates over (the backend holds them for as long as the stream runs); `values` answer the
+     * roots that read too many rows to send, such as an aggregate over a whole type. A replica
+     * served over RPC implements it, so a child replica plans a document in one request instead of
+     * discovering its subsets a level at a time. */
+    readonly watchQueryPlans?: (
         document: QueryDocument,
         options?: { readonly inputs?: Record<string, unknown> }
-    ) => Stream.Stream<Record<string, unknown>, BackendError>;
+    ) => Stream.Stream<
+        {
+            readonly subsets: readonly import("./subset.js").CompiledSubset[];
+            readonly values: Readonly<Record<string, unknown>>;
+        },
+        BackendError
+    >;
     /** Optional native aggregation of one object type: filter, group by keys, reduce measures.
      * It answers exactly what it is asked, or fails NotImplemented; it never scans rows to
      * fake an answer. Under exact accuracy it never returns an estimate or drops groups.

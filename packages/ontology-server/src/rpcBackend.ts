@@ -57,14 +57,14 @@ export function makeRpcBackend(
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
         query: (document, settings) => operations.query(document, settings?.inputs),
-        // Only an endpoint backed by a replica watches queries; a consumer of any other
-        // evaluates them over its own state.
-        ...(description.watchQueries
+        // Only an endpoint backed by a replica plans documents; a consumer of any other discovers
+        // their subsets itself.
+        ...(description.queryPlans
             ? {
-                  watchQuery: (
+                  watchQueryPlans: (
                       document: QueryDocument,
                       settings?: { readonly inputs?: Record<string, unknown> }
-                  ) => operations.watchQuery(document, settings?.inputs),
+                  ) => operations.watchQueryPlans(document, settings?.inputs),
               }
             : {}),
         resolveActionParameters: description.actionParameterResolution

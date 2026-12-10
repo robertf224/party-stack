@@ -22,8 +22,8 @@ export const OntologyDescriptionCodec = Schema.Struct({
     watchSubset: Schema.optional(Schema.Boolean),
     actionParameterResolution: Schema.optional(Schema.Boolean),
     queries: Schema.optional(Schema.Boolean),
-    /** The endpoint keeps query documents live from its replica's state (`WatchQuery`). */
-    watchQueries: Schema.optional(Schema.Boolean),
+    /** The endpoint plans query documents for child replicas: subsets to sync, values for the rest (`WatchQueryPlans`). */
+    queryPlans: Schema.optional(Schema.Boolean),
     /** The endpoint serves its system ontology (downloads and replica status) as the `system` resource. */
     system: Schema.optional(Schema.Boolean),
     /** The definition is also served as meta ontology rows on the `meta` resource. */

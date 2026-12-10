@@ -224,8 +224,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                         return () => {};
                     }
                     const fiber = Effect.runForkWith(captured)(
-                        Stream.runForEach(replica.watchQuery(document, { inputs }), (value) =>
-                            Effect.sync(() => on.value(value))
+                        Stream.runForEach(replica.watchQuery(document, { inputs }), (result) =>
+                            Effect.sync(() => on.value(result.values, result.pending))
                         ).pipe(Effect.catch((error) => Effect.sync(() => on.error(error))))
                     );
                     return () => void Effect.runFork(Fiber.interrupt(fiber));

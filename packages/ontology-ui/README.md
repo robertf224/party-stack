@@ -220,8 +220,14 @@ before rendering anything.
 queries live with `LiveOntology.liveQuery`, one document per ontology the screen reads, and
 reads them with `@party-stack/ontology-react`'s `useLiveQueryState`. While new inputs load (a
 search, a filter), a screen keeps showing its previous results. The views are ordinary child
-views of the replica a worker holds, as on mobile: each forwards its live queries to that
-replica, one request per screen and ontology, and receives only results. The web demo's worker is
+views of the replica a worker holds, as on mobile: memory replicas that ask the worker's replica
+for a plan of what a screen reads (one request per screen and ontology): they sync the rows of
+roots that read few rows into their own store, as the worker's replica keeps them current, and
+evaluate those roots locally; roots that read many rows (the dashboard's aggregates) arrive as
+values. A root
+whose rows are already local (the issue a list just showed) renders at once, while the rest of
+the screen waits in its boundary; a press on a row that opens a screen starts that screen's
+queries before the screen opens. The web demo's worker is
 a web `Worker`; the Expo demo's is an `@party-stack/expo-worker` Hermes runtime. It runs commands, owns navigation and form drafts, and renders each element with the catalog's
 component for its type. It ships three catalogs over the same vocabulary:
 

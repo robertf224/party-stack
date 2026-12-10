@@ -38,6 +38,8 @@ export type { PinWrite, PinRecord, PinUpdate, ReplicaStatusRecord } from "./syst
 export type { ReplicaPins } from "./systemControl.js";
 export type { DemandPolicy, DemandRefreshPolicy } from "./demandCache.js";
 export { ReplicaUpstream } from "./upstream.js";
+export type { WatchQueryOptions, WatchQueryResult, WatchQueryPlan, WatchQueryPlans } from "./watchQuery.js";
+export { LOCAL_ROW_LIMIT } from "./watchQuery.js";
 export type { ReplicaUpstreamService } from "./upstream.js";
 export type {
     ActionWaitOptions,

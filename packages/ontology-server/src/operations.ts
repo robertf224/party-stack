@@ -36,6 +36,7 @@ import {
 } from "./attachmentTransfers.js";
 import { projectValidationReport, type ErrorProjectionOptions } from "./errorProjection.js";
 import type { AttachmentTransferPolicy } from "./attachmentTransfers.js";
+import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { AttachmentCreateOptions } from "@party-stack/ontology-replica";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
@@ -87,11 +88,19 @@ const HelperRpcs = RpcGroup.make(
         success: protocolValueCodec(Parameters),
         error: BackendError,
     }),
-    Rpc.make("WatchQuery", {
+    Rpc.make("WatchQueryPlans", {
         payload: protocolValueCodec(
             Schema.Struct({ document: QueryDocumentSchema, inputs: Schema.optional(Parameters) })
         ),
-        success: protocolValueCodec(Parameters),
+        // Compiled subsets as the server's replica read them, so the child's reads find them.
+        success: protocolValueCodec(
+            Schema.Struct({
+                subsets: Schema.Array(
+                    Schema.Struct({ objectType: Schema.String, query: Schema.optional(Schema.Unknown) })
+                ),
+                values: Parameters,
+            })
+        ),
         error: BackendError,
         stream: true,
     }),
@@ -181,7 +190,7 @@ export type OntologyOperationRequest =
           readonly inputs?: Record<string, unknown>;
       }
     | {
-          readonly operation: "WatchQuery";
+          readonly operation: "WatchQueryPlans";
           readonly document: import("@party-stack/ontology-spec").QueryDocument;
           readonly inputs?: Record<string, unknown>;
       }
@@ -349,15 +358,17 @@ export const ontologyOperationHandlers = <R>(
                           })),
                       };
             }),
-        // A replica answers from its own state; a backend that watches queries answers itself.
-        WatchQuery: (request, context) =>
+        // The server's replica plans a document: subsets for the child to sync, values for the rest.
+        WatchQueryPlans: (request, context) =>
             Stream.unwrap(
                 Effect.gen(function* () {
-                    yield* authorize({ operation: "WatchQuery", ...request }, context.headers);
+                    yield* authorize({ operation: "WatchQueryPlans", ...request }, context.headers);
                     yield* options.ready ?? Effect.void;
-                    const watch = options.replica?.watchQuery ?? options.backend?.watchQuery;
-                    if (!watch) return yield* missing("WatchQuery");
-                    return watch(request.document, { inputs: request.inputs });
+                    const watch = options.replica?.watchQueryPlans ?? options.backend?.watchQueryPlans;
+                    if (!watch) return yield* missing("WatchQueryPlans");
+                    return watch(request.document, { inputs: request.inputs }).pipe(
+                        Stream.map((plan) => ({ subsets: plan.subsets, values: plan.values }))
+                    );
                 })
             ),
         WatchChanges: (_, context) =>
@@ -599,11 +610,14 @@ export interface OntologyOperationsClient {
         document: import("@party-stack/ontology-spec").QueryDocument,
         inputs?: Record<string, unknown>
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
-    /** The document's result, again each time it changes, evaluated by the server's replica. */
-    readonly watchQuery: (
+    /** The server's replica's plan for the document (subsets and values), again when it changes. */
+    readonly watchQueryPlans: (
         document: import("@party-stack/ontology-spec").QueryDocument,
         inputs?: Record<string, unknown>
-    ) => Stream.Stream<Record<string, unknown>, BackendError>;
+    ) => Stream.Stream<
+        { readonly subsets: readonly CompiledSubset[]; readonly values: Readonly<Record<string, unknown>> },
+        BackendError
+    >;
     /** Portable plaintext; the view decodes it against its ontology definition. Cache policy runs at the owner. */
     readonly decrypt: (
         value: import("@party-stack/ontology-spec/values").Encrypted,
@@ -802,8 +816,14 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
     };
     return {
         query: (document, inputs) => client.Query({ document, inputs }).pipe(Effect.mapError(failure)),
-        watchQuery: (document, inputs) =>
-            client.WatchQuery({ document, inputs }).pipe(Stream.mapError(failure)),
+        watchQueryPlans: (document, inputs) =>
+            client.WatchQueryPlans({ document, inputs }).pipe(
+                Stream.map((result) => ({
+                    subsets: result.subsets as readonly CompiledSubset[],
+                    values: result.values,
+                })),
+                Stream.mapError(failure)
+            ),
         decrypt: (value, settings) =>
             client.Decrypt({ value, cache: settings?.cache }).pipe(
                 Effect.map((result) => result.value),

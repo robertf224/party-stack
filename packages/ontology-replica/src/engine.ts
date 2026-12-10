@@ -216,10 +216,11 @@ export interface ReplicaService extends OwnedReadTransaction {
         ) => Effect.Effect<A, BackendError | OntologyStorageError>
     ) => Effect.Effect<A, BackendError>;
     readonly visibleChanges: Effect.Effect<Stream.Stream<void>, BackendError, Scope.Scope>;
-    /** `visibleChanges` with the rows each commit changed (their new values; no value for a
-     * removed row); `undefined` for a commit that reset visible state, which may change anything. */
+    /** `visibleChanges` with each commit's visible revision and the rows it changed (their new
+     * values; no value for a removed row); `changes` is `undefined` for a commit that reset
+     * visible state, which may change anything. */
     readonly visibleChangedRows: Effect.Effect<
-        Stream.Stream<VisibleCommit["changes"] | undefined>,
+        Stream.Stream<{ readonly revision: number; readonly changes: VisibleCommit["changes"] | undefined }>,
         BackendError,
         Scope.Scope
     >;
@@ -5463,7 +5464,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         visibleChangedRows: access(PubSub.subscribe(visibleEvents)).pipe(
             Effect.map((subscription) =>
                 Stream.fromSubscription(subscription).pipe(
-                    Stream.map((commit) => (commit.reset ? undefined : commit.changes))
+                    Stream.map((commit) => ({
+                        revision: commit.revision,
+                        changes: commit.reset ? undefined : commit.changes,
+                    }))
                 )
             )
         ),

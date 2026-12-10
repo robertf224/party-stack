@@ -62,8 +62,8 @@ Validation rules:
 - **Backend contract.** `aggregateSubset?(AggregateSubset) → AggregateSnapshot`, wrapped by
   `guardBackend` and the replica's definition checks.
 - **App API.** `ReplicaService.query` and `LiveOntology.query(document, { inputs, signal })`.
-    - A child replica forwards to its parent, so a tab's query crosses the worker over the existing
-      `Query` RPC.
+    - A child replica passes one-shot queries to its parent, so a tab's query crosses the worker
+      over the existing `Query` RPC.
     - Nothing is installed in the replica.
 
 ### Adapters
@@ -117,15 +117,28 @@ same handle, and a handle stays live a few seconds after its last subscriber lea
 suspends until the first result; it and `useLiveQueryState` keep the previous result, marked
 `stale`, while new inputs load.
 
-The replica answers a watch with one request per document. A child replica whose upstream
-endpoint has a replica (an app's child of its worker's replica) forwards the whole document
-there, and lets that replica predict its actions (`outbox.prediction: "source"`). A replica that
-evaluates locally runs the document over its own state in one transaction, holds demand for the
-subsets it reads (discovering correlated subsets a level per pass, and loading per-row lookups on
-one link as one `in` subset), and evaluates again only after a change to a row it read or one
-that now matches a filter it read through. This is section 7 of the backend layering spec's
-strategy 1 ("sync and evaluate locally") without its `execute` negotiation: subsets are still
-the request, and evaluation is not incremental.
+Every replica evaluates a watched document over its own state, in one transaction per
+evaluation, and holds demand for the subsets it reads. It evaluates again only after a change to
+a row it read or one that now matches a filter it read through. Its results name the roots that
+are still pending, so a screen shows complete roots while the rest sync. A primary-key lookup
+whose row is already local counts as answered.
+
+- **Discovery.** A replica with its own source finds the subsets a level per pass (correlated
+  subsets appear once their parents are local), and loads per-row lookups on one link as one
+  `in` subset.
+- **From a parent.** A child replica whose upstream endpoint has a replica (an app's child of its
+  worker's replica) asks it once per document for a plan (`WatchQueryPlans`). The parent
+  evaluates the document itself and answers once that evaluation is complete, again whenever the
+  plan changes. A root that read few rows is planned as its subsets: the child holds them, their
+  rows arrive over its ordinary delivery stream (snapshots, then row patches), and the child
+  evaluates the root and predicts its own actions over them. A root that read more than
+  `LOCAL_ROW_LIMIT` (200) rows, such as an aggregate over a whole type, is planned as its value:
+  syncing every row to count them would cost the app far more than the answer.
+
+This is section 7 of the backend layering spec's strategy 1 ("sync and evaluate locally")
+without its `execute` negotiation: subsets are still the request, and evaluation is not
+incremental. A parent re-runs the document on a relevant change and sends the plan again only
+when it differs.
 
 - **Names.** The key in `from({ task: "Task" })` is the row's binding in the IR and in every
   callback. A grouped query's callbacks read each key by its name, next to the rows; the IR

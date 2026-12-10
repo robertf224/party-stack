@@ -249,7 +249,7 @@ const textVariants: Record<string, TextStyle> = {
     mono: { fontSize: 12, fontFamily: "Menlo" },
 };
 
-function Card({ props, children, run }: ElementProps) {
+function Card({ props, children, run, preload }: ElementProps) {
     const theme = useTheme();
     const press = props.press as CommandsValue | undefined;
     const style: ViewStyle = {
@@ -259,7 +259,7 @@ function Card({ props, children, run }: ElementProps) {
         overflow: "hidden",
     };
     return press ? (
-        <Pressable style={style} onPress={() => run(press)}>
+        <Pressable style={style} onPress={() => run(press)} onPressIn={() => preload(press)}>
             {children}
         </Pressable>
     ) : (
@@ -372,13 +372,14 @@ const components: Catalog["components"] = {
             </View>
         );
     },
-    stat: ({ props, run }) => {
+    stat: ({ props, run, preload }) => {
         const theme = useTheme();
         const press = props.press as CommandsValue | undefined;
         return (
             <Pressable
                 disabled={!press}
                 onPress={() => run(press)}
+                onPressIn={() => preload(press)}
                 style={{ backgroundColor: theme.surface, borderRadius: 14, padding: 14, gap: 2 }}
             >
                 <Text style={{ color: theme.muted, fontSize: 13, fontWeight: "500" }}>{props.label}</Text>
@@ -434,7 +435,7 @@ const components: Catalog["components"] = {
             </View>
         );
     },
-    bar: ({ props, run }) => {
+    bar: ({ props, run, preload }) => {
         const theme = useTheme();
         const max = useContext(BarScale);
         const value = Number(props.value ?? 0);
@@ -443,6 +444,7 @@ const components: Catalog["components"] = {
             <Pressable
                 disabled={!press}
                 onPress={() => run(press)}
+                onPressIn={() => preload(press)}
                 style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
             >
                 <Text numberOfLines={1} style={{ width: 96, color: theme.muted, fontSize: 13 }}>
@@ -496,11 +498,12 @@ const components: Catalog["components"] = {
     },
     list: List,
     listItem: ListItem,
-    swipeAction: ({ props, run }) => {
+    swipeAction: ({ props, run, preload }) => {
         const theme = useTheme();
         return (
             <Pressable
                 onPress={() => run(props.press as CommandsValue)}
+                onPressIn={() => preload(props.press as CommandsValue)}
                 style={{
                     backgroundColor: toneOf(theme, props.tone).fg,
                     justifyContent: "center",
@@ -511,7 +514,7 @@ const components: Catalog["components"] = {
             </Pressable>
         );
     },
-    button: ({ props, run }) => {
+    button: ({ props, run, preload }) => {
         const theme = useTheme();
         const variant = (props.variant as string | undefined) ?? "secondary";
         const tone = toneOf(theme, props.tone ?? "accent");
@@ -520,6 +523,7 @@ const components: Catalog["components"] = {
                 accessibilityRole="button"
                 disabled={props.disabled === true}
                 onPress={() => run(props.press as CommandsValue)}
+                onPressIn={() => preload(props.press as CommandsValue)}
                 style={({ pressed }) => ({
                     opacity: pressed ? 0.7 : 1,
                     backgroundColor:
@@ -713,7 +717,7 @@ function List({ props, render }: ElementProps) {
     );
 }
 
-function ListItem({ props, render, run }: ElementProps) {
+function ListItem({ props, render, run, preload }: ElementProps) {
     const theme = useTheme();
     const press = props.press as CommandsValue | undefined;
     const leading = props.swipeLeading as ElementsValue | undefined;
@@ -723,6 +727,7 @@ function ListItem({ props, render, run }: ElementProps) {
         <Pressable
             disabled={!press}
             onPress={() => run(press)}
+            onPressIn={() => preload(press)}
             style={({ pressed }) => ({
                 flexDirection: "row",
                 alignItems: "center",
