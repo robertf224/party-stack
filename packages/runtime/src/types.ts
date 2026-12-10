@@ -1,3 +1,4 @@
+import type { Alarm } from "./Alarm.js";
 import type { BrowserAuthenticationError } from "./BrowserAuthenticationError.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
@@ -67,6 +68,8 @@ export interface RuntimeOptions {
     /** Acquired by the platform layer in its scope, including explicit memory tables. */
     tables: TablesService;
     destroy?: Effect.Effect<void, RuntimeError>;
+    /** The platform's wake-up slot, where it has one. */
+    alarm?: Alarm;
 }
 
 export type RuntimeAcquisitionError = RuntimeError | OntologyStorageError | EncryptionError;
