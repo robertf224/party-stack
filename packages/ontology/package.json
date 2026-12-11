@@ -93,6 +93,7 @@
         "zod": "^4.4.3"
     },
     "devDependencies": {
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
         "@tanstack/db": "1.0.0-rc.1.8",
         "@types/node": "^24.10.1",

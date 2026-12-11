@@ -23,8 +23,9 @@ export interface ReplicaOutboxPolicy {
     readonly prediction?: "local" | "source";
 }
 export interface ObjectCacheSweepOptions {
-    /** Minimum time since a row was last accessed before it can be considered. Defaults to 24 hours.
-     * Active demand, pending actions and explicit pins still protect older rows. */
+    /** Minimum time since a row was last accessed before it can be considered. Defaults to 10
+     * minutes. Active demand, pending actions and explicit pins still protect older rows. A replica
+     * with durable storage that should keep an offline cache longer sets this explicitly. */
     readonly minUnusedAgeMs?: number;
     /** Maximum candidates examined, including protected rows. Defaults to 100; maximum 10,000. */
     readonly maxCandidates?: number;

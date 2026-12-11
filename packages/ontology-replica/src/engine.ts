@@ -89,6 +89,10 @@ import type { ReplicaLoad, ReplicaStatus, ReplicaUsage } from "./status.js";
 // immutable batch bytes or persisted replay fingerprint.
 /** Default `demand.idleRetentionMs` for live replicas. */
 export const DEFAULT_IDLE_RETENTION_MS = 5_000;
+/** Default `objectCacheGc.minUnusedAgeMs`: how long a cached row nothing holds stays after its
+ * last read. Short, so an in-memory replica does not keep a session's history of rows; a
+ * replica with durable storage that wants a longer offline cache sets it explicitly. */
+export const DEFAULT_MIN_UNUSED_AGE_MS = 10 * 60 * 1000;
 const deliveryGeneration = Context.Reference<number | undefined>(
     "@party-stack/ontology-replica/deliveryGeneration",
     { defaultValue: () => undefined }
@@ -770,7 +774,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                           ? undefined
                           : Math.floor(options.objectCacheGc.maxBytes * 0.8)),
                   sweepIntervalMs: options.objectCacheGc?.sweepIntervalMs ?? 60_000,
-                  minUnusedAgeMs: options.objectCacheGc?.minUnusedAgeMs ?? 24 * 60 * 60 * 1000,
+                  minUnusedAgeMs: options.objectCacheGc?.minUnusedAgeMs ?? DEFAULT_MIN_UNUSED_AGE_MS,
                   maxCandidates: options.objectCacheGc?.maxCandidates ?? 100,
               };
     if (
@@ -5248,6 +5252,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             idleRetentionMs,
         },
         acquire: (key) => acquireDemand(demandCodec.decode(key)),
+        // Kept for the idle window only if the replica holds a confirmation of it, in stored
+        // coverage. That survives a restart, so a restarted replica keeps its previous run's
+        // loaded view; a subset that never loaded has only a fetch to cancel.
+        retainIdle: (key) =>
+            access(tables.read((tx) => cachedCoverageFor(tx, demandCodec.decode(key)))).pipe(
+                Effect.map((covered) => covered !== undefined),
+                Effect.orElseSucceed(() => true)
+            ),
     });
     const waitForDelivery = (
         subset: CompiledSubset | undefined,
@@ -5268,6 +5280,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         return yield* fault(replicationError.kind, replicationError.message);
                     const refused = subset && deliveredFailures.get(subsetKey(subset));
                     if (refused) return yield* refused;
+                    // A subset nobody demands any more will not be delivered: return, as a
+                    // replica that loads for itself does when a demand is released.
+                    if (subset && !demands.has(subsetKey(subset))) return;
                     const installed = yield* receiver.installed;
                     const proof =
                         subset && installed?.metadata
@@ -6799,7 +6814,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 (before > max || Boolean((yield* access(tables.get(sweep, "position")))?.reclaiming));
             if (pressure && (yield* demandCache.evictIdle()) > 0)
                 yield* Queue.offer(cachePressure, undefined);
-            const age = pressure ? 0 : (settings?.minUnusedAgeMs ?? 24 * 60 * 60 * 1000);
+            const age = pressure ? 0 : (settings?.minUnusedAgeMs ?? DEFAULT_MIN_UNUSED_AGE_MS);
             if (
                 !Number.isSafeInteger(limit) ||
                 limit < 1 ||

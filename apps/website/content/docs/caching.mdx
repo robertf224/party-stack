@@ -1,0 +1,93 @@
+---
+title: Caching and retention
+description: Every setting that decides how long data, demand and sessions are kept, with its default.
+---
+
+A replica keeps two kinds of things, with separate lifetimes:
+
+- **Demand** is upstream work for a query: a load, then a watch or polling that keeps its rows
+  current. It lasts while something uses the query, plus a short idle window.
+- **Cached rows** are the data itself. Releasing a query stops protecting its rows but does not
+  delete them. A sweep removes rows nothing protects once they have gone unread for a while.
+
+Active demand, [pins](/docs/offline) and pending actions protect the rows they need, whatever
+these settings say.
+
+## Where to set them
+
+Pass these options where the replica is created: to `createLiveOntology`, or on a server route
+returning `kind: "replica"` alongside `ir`, `context` and `backend`. A replica that owns durable
+storage, such as a SharedWorker or an Expo device server, is usually where a longer offline cache
+belongs:
+
+```ts
+const settings = {
+    demand: { idleRetentionMs: 5_000 },
+    cache: {
+        // Keep unread rows for a day on a device that should work offline.
+        objects: { minUnusedAgeMs: 24 * 60 * 60 * 1000, maxBytes: 64 * 1024 * 1024 },
+        attachments: { maxBytes: 256 * 1024 * 1024 },
+    },
+};
+```
+
+## Demand (`demand`)
+
+| Setting                    | Default                          | What it does                                                                                                                             |
+| -------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `idleRetentionMs`          | 5 s (0 for `live: false`)        | Keeps a released query's demand, its watch or polling and any load in flight, this long, so a screen that comes straight back reuses it. |
+| `maxSubsets`               | 1,024                            | Active and idle demands together. Idle ones are evicted first.                                                                           |
+| `maxConcurrentLoads`       | 6                                | Fetches in flight at once, for backends without a change journal.                                                                        |
+| `refresh.maxCoverageAgeMs` | 60 s                             | How long a load's confirmation counts as current without a live feed. Older coverage is revalidated on the next demand.                  |
+| `refresh.maxStaleAgeMs`    | 10 × `maxCoverageAgeMs` (10 min) | How long expired coverage is still served immediately while a background refresh replaces it. `0` never serves stale data.               |
+| `refresh.pollIntervalMs`   | Off, unless the adapter asks     | Background polling for sources without a change feed.                                                                                    |
+
+## Cached rows (`cache.objects`)
+
+| Setting               | Default           | What it does                                                                                                                   |
+| --------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `minUnusedAgeMs`      | 10 min            | A row nothing protects is removed once it has gone unread this long.                                                           |
+| `sweepIntervalMs`     | 60 s              | How often the sweep runs.                                                                                                      |
+| `maxCandidates`       | 100               | Rows a sweep examines.                                                                                                         |
+| `maxBytes`            | None              | A cap on cached row payloads. Over it, the sweep evicts idle demand first and then removes unprotected rows regardless of age. |
+| `targetBytes`         | 80% of `maxBytes` | Where a sweep over the cap stops.                                                                                              |
+| `storeBroaderSubsets` | `false`           | Keep the extra rows a looser query returned, as ordinary cache.                                                                |
+
+Set `cache.objects: false` to turn the sweep off.
+
+## Attachment bytes (`cache.attachments`)
+
+| Setting           | Default           | What it does                                                    |
+| ----------------- | ----------------- | --------------------------------------------------------------- |
+| `minUnusedAgeMs`  | 5 min             | Unprotected attachment bytes are removed once unread this long. |
+| `sweepIntervalMs` | `minUnusedAgeMs`  | How often the sweep runs.                                       |
+| `maxBytes`        | None              | A cap on stored attachment bytes.                               |
+| `targetBytes`     | 80% of `maxBytes` | Where a sweep over the cap stops.                               |
+
+## Actions (`outbox`)
+
+| Setting             | Default | What it does                                         |
+| ------------------- | ------- | ---------------------------------------------------- |
+| `resultRetentionMs` | 7 days  | How long a completed action's result stays readable. |
+
+## Child replicas (`clientSessions`)
+
+These apply to a replica that serves child replicas, such as a SharedWorker serving tabs.
+
+| Setting                    | Default | What it does                                                                              |
+| -------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `deliveryRetentionMs`      | 60 s    | Keeps a disconnected child's delivery state, so it can resume where it left off.          |
+| `sessionIdleTimeoutMs`     | 7 days  | When an inactive child's resumable session expires. Accepted actions are never discarded. |
+| `maxSessions`              | 256     | Sessions kept, including disconnected ones.                                               |
+| `maxUnacknowledgedActions` | 1,024   | Accepted actions per session the child has not acknowledged yet.                          |
+
+## Servers
+
+A [server](/docs/server) keeps an opened route, and the replica behind it, warm for its
+`idleRetentionMs` after the last request: 60 seconds by default.
+
+## Collections
+
+TanStack DB's own `gcTime` decides how long a live query's result collection lingers after its
+last subscriber. The query's demand is released when that collection goes, and the replica's
+settings above take over from there.
