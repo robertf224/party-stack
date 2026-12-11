@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/durable-object-ontology-storage",
-    "version": "0.6.3",
+    "version": "0.6.4",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

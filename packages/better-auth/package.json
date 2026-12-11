@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/better-auth",
-    "version": "0.5.17",
+    "version": "0.6.0",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

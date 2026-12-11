@@ -1,5 +1,16 @@
 # @party-stack/salesforce-ontology
 
+## 0.8.2
+
+### Patch Changes
+
+- Updated dependencies [8d41be5]
+- Updated dependencies [47380d7]
+- Updated dependencies [67af9f5]
+    - @party-stack/ontology@0.29.0
+    - @party-stack/ontology-backend@0.10.4
+    - @party-stack/connect@0.5.2
+
 ## 0.8.1
 
 ### Patch Changes
