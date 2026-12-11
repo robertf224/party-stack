@@ -463,4 +463,6 @@ test("a load returns the query's rows under Foundry's ordering, and is bounded",
         )
     );
     expect(Arbitrary.formatCheckFailure(result)).toBeUndefined();
-});
+    // 1,500 generated windows take about 300 ms alone, and far longer on a CI runner busy with
+    // the rest of the workspace: Vitest's 5 second default made the release flaky.
+}, 60_000);
