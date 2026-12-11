@@ -51,10 +51,11 @@ export interface DemandPolicy {
 export const makeDemandCache = Effect.fnUntraced(function* (options: {
     readonly policy?: DemandPolicy;
     readonly acquire: (key: string) => Effect.Effect<void, BackendError, Scope.Scope>;
-    /** Whether a subset nobody holds is worth keeping for the idle window. The replica keeps
-     * subsets that have loaded or that a reader still waits for: an unfinished first load
-     * is cancelled rather than left running for nobody. Omitted: every subset is kept. */
-    readonly retainIdle?: (key: string) => boolean;
+    /** Whether a subset nobody holds any more is worth keeping for the idle window. The replica
+     * keeps a subset it holds a confirmation of, in its stored coverage: there is a watch or
+     * poll to keep warm. Anything else is released at once, cancelling a first load that would
+     * otherwise run on for nobody. Omitted: every subset is kept. */
+    readonly retainIdle?: (key: string) => Effect.Effect<boolean>;
 }) {
     const idle = options.policy?.idleRetentionMs ?? 0;
     const capacity = options.policy?.maxSubsets ?? 1_024;
@@ -75,31 +76,21 @@ export const makeDemandCache = Effect.fnUntraced(function* (options: {
             retryable: true,
             actionOutcome: "not-committed",
         });
-    // Consumers per key. RcMap counts its own references, but has no hook for the moment the
-    // last one leaves; the idle window starts then.
-    const consumers = new Map<string, number>();
-    /** Ends `key`'s idle window now unless the replica still wants it. Callers hold `admission`. */
-    const releaseIfUnwanted = (key: string) =>
-        Effect.gen(function* () {
-            if (idle === 0 || consumers.has(key) || (options.retainIdle?.(key) ?? true)) return;
-            const entry =
-                leases.state._tag === "Open"
-                    ? Option.getOrUndefined(MutableHashMap.get(leases.state.map, key))
-                    : undefined;
-            if (entry?.refCount === 0) yield* RcMap.invalidate(leases, key);
-        });
-    const leave = (key: string, keepIdle: () => boolean) =>
+    const entryOf = (key: string) =>
+        leases.state._tag === "Open"
+            ? Option.getOrUndefined(MutableHashMap.get(leases.state.map, key))
+            : undefined;
+    // Runs after RcMap has released the caller's reference, under the permit acquisition takes,
+    // so a reference count of zero means nobody holds the subset now.
+    const leave = (key: string) =>
         admission.withPermit(
             Effect.gen(function* () {
-                const remaining = (consumers.get(key) ?? 1) - 1;
-                if (remaining > 0) return void consumers.set(key, remaining);
-                consumers.delete(key);
-                // RcMap released its reference before this runs, and acquisition takes the same
-                // permit, so no consumer holds the subset now.
-                if (!keepIdle()) yield* releaseIfUnwanted(key);
+                if (idle === 0 || !options.retainIdle || entryOf(key)?.refCount !== 0) return;
+                if (yield* options.retainIdle(key)) return;
+                yield* RcMap.invalidate(leases, key);
             })
         );
-    const lease = (key: string, held: () => void) =>
+    const lease = (key: string) =>
         admission.withPermit(
             RcMap.get(leases, key).pipe(
                 Effect.catchTag("ExceededCapacityError", () =>
@@ -115,34 +106,21 @@ export const makeDemandCache = Effect.fnUntraced(function* (options: {
                             Effect.catchTag("ExceededCapacityError", full)
                         );
                     })
-                ),
-                // Counted under the permit `leave` takes, so a departing consumer sees this one.
-                Effect.tap(() =>
-                    Effect.sync(() => {
-                        consumers.set(key, (consumers.get(key) ?? 0) + 1);
-                        held();
-                    })
                 )
             )
         );
-    /** Hold `key` for the caller's scope. `keepIdle`, asked when the caller releases it, keeps
-     * the subset for the idle window even if it never loaded: for demand that bridges a gap,
-     * such as a restart or a delivery subscription that is about to be opened again. */
-    const acquire = (key: string, settings?: { readonly keepIdle?: () => boolean }) =>
+    /** Hold `key` for the caller's scope. On release, `retainIdle` decides whether it is kept
+     * for the idle window or released at once. */
+    const acquire = (key: string) =>
         Effect.gen(function* () {
             let held = false;
-            const keepIdle = settings?.keepIdle ?? (() => false);
             // Added before the lease, so it runs after RcMap has released its reference.
-            yield* Effect.addFinalizer(() => (held ? leave(key, keepIdle) : Effect.void));
-            yield* lease(key, () => {
-                held = true;
-            });
+            yield* Effect.addFinalizer(() => (held ? leave(key) : Effect.void));
+            yield* lease(key);
+            held = true;
         });
     return {
         acquire,
-        /** The replica stopped wanting `key` for its own reasons (its last waiting reader left):
-         * end its idle window now if no consumer holds it and `retainIdle` agrees. */
-        releaseIfUnwanted: (key: string) => admission.withPermit(releaseIfUnwanted(key)),
         evictIdle: (limit = 16) =>
             admission.withPermit(
                 Effect.gen(function* () {
@@ -158,10 +136,7 @@ export const makeDemandCache = Effect.fnUntraced(function* (options: {
                 })
             ),
         state: (key: string) => {
-            const entry =
-                leases.state._tag === "Open"
-                    ? Option.getOrUndefined(MutableHashMap.get(leases.state.map, key))
-                    : undefined;
+            const entry = entryOf(key);
             return {
                 references: entry?.refCount ?? 0,
                 idleUntil: entry?.refCount === 0 ? entry.expiresAt : undefined,

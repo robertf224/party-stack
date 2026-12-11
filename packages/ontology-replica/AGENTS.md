@@ -54,13 +54,18 @@ the state involved. Each fact below cites where to verify it.
   released remote demand keeps its `roots` row with `releasedAt`, and a delivery-fed replica
   that opens within the window holds that demand idle again before it subscribes, so it resumes
   with the same view. Released rows select and protect nothing, and collection prunes them once
-  the window passes. The window applies only to demand worth keeping: when the last consumer
-  releases a subset whose first load has not finished and no `syncSubset` reader waits for it,
-  `demandCache` invalidates it at once, cancelling the fetch (`retainIdle`, `waitFor`). A
-  subscription that closes and the previous run's demand keep the window regardless
-  (`keepIdle`); a subset an in-place view change drops does not. Opening the new
-  subscription before closing the old does not work: both would resume the same
+  the window passes. The window applies only to a
+  subset the replica holds a confirmation of in stored `coverage` (`retainIdle` in
+  `makeDemandCache`): a released subset that never loaded is invalidated at once, which cancels
+  its fetch. Stored coverage, not the in-memory `installed` counter, decides, so a restarted
+  replica keeps its previous run's loaded view. A closed delivery subscription is treated like a
+  disconnect: its loaded subsets keep the window, unfinished fetches are cancelled. Opening
+  the new subscription before closing the old does not work: both would resume the same
   `streamId`, and the delivery manager allows one producer per stream.
+- **`syncSubset` returns when its subset is released.** It waits for a demanded subset and
+  holds no demand itself. When the subset stops being demanded it returns: a replica that
+  loads for itself through `demand.released`, a delivery-fed child by checking `demands` in
+  `waitForDelivery`.
 - **Coverage.** A `coverage` row records that a subset was loaded completely, when
   (`updatedAt`, taken when the fetch returned), and whether it is `invalidated` or due
   (`revalidate`). In memory, each type has a coverage generation and each demand a

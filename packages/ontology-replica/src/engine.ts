@@ -1068,9 +1068,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             coverageProof?: ReplicaStatus["demands"][number]["coverageProof"];
         }
     >();
-    // `syncSubset` callers per subset key. A subset a reader still waits for keeps its idle
-    // window even if its first load has not finished: releasing it would strand the reader.
-    const waitingReaders = new Map<string, number>();
     // A delivered child: subsets whose parent reported a load that failed for good, by key.
     const deliveredFailures = new Map<string, BackendError>();
     // Wakes client deliveries when a load fails for good, so they report it (captureSelection).
@@ -5251,40 +5248,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             idleRetentionMs,
         },
         acquire: (key) => acquireDemand(demandCodec.decode(key)),
-        // A subset that has never loaded has nothing to keep warm, only a fetch for rows its
-        // consumer no longer wants: release it at once so the fetch is cancelled and its load
-        // slot goes to current reads. A loaded subset keeps its watch or polling for the window.
-        retainIdle: (key) => (waitingReaders.get(key) ?? 0) > 0 || (demands.get(key)?.installed ?? 1) > 0,
+        // Kept for the idle window only if the replica holds a confirmation of it, in stored
+        // coverage. That survives a restart, so a restarted replica keeps its previous run's
+        // loaded view; a subset that never loaded has only a fetch to cancel.
+        retainIdle: (key) =>
+            access(tables.read((tx) => cachedCoverageFor(tx, demandCodec.decode(key)))).pipe(
+                Effect.map((covered) => covered !== undefined),
+                Effect.orElseSucceed(() => true)
+            ),
     });
-    /** `keepIdle` holds demand for the idle window on release even if it never loaded, for the
-     * previous run's demand a restarted replica holds only to bridge the restart. */
-    const holdDemand = Effect.fnUntraced(function* (subset: CompiledSubset, keepIdle?: () => boolean) {
-        const key = yield* Effect.try({
-            try: () => subsetKey(subset),
-            catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
-        });
-        yield* Effect.addFinalizer(() => diagnostics.changed);
-        yield* demandCache.acquire(key, { keepIdle });
-        yield* diagnostics.changed;
-    });
-    const keepIdle = () => true;
-    /** Counts a reader waiting for `subset` while `wait` runs. When the last one leaves, a subset
-     * nobody holds and that never loaded is released, as it would have been when its last
-     * consumer left. */
-    const waitFor = <A, E, R>(subset: CompiledSubset, wait: Effect.Effect<A, E, R>) => {
-        const key = subsetKey(subset);
-        return Effect.acquireUseRelease(
-            Effect.sync(() => waitingReaders.set(key, (waitingReaders.get(key) ?? 0) + 1)),
-            () => wait,
-            () =>
-                Effect.suspend(() => {
-                    const remaining = (waitingReaders.get(key) ?? 1) - 1;
-                    if (remaining > 0) return Effect.sync(() => waitingReaders.set(key, remaining));
-                    waitingReaders.delete(key);
-                    return demandCache.releaseIfUnwanted(key);
-                })
-        );
-    };
     const waitForDelivery = (
         subset: CompiledSubset | undefined,
         resultType: "cached" | "complete" = "complete"
@@ -5304,6 +5276,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         return yield* fault(replicationError.kind, replicationError.message);
                     const refused = subset && deliveredFailures.get(subsetKey(subset));
                     if (refused) return yield* refused;
+                    // A subset nobody demands any more will not be delivered: return, as a
+                    // replica that loads for itself does when a demand is released.
+                    if (subset && !demands.has(subsetKey(subset))) return;
                     const installed = yield* receiver.installed;
                     const proof =
                         subset && installed?.metadata
@@ -5527,9 +5502,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         subscribeSelection: (selection, policy, resume) =>
             traceDelivery(
                 Effect.gen(function* () {
-                    // A closed selection may be opened again at once: keep its demand for the
-                    // idle window, loaded or not, so the next subscription reuses its loads.
-                    for (const subset of selection.subsets) yield* holdDemand(subset, keepIdle);
+                    for (const subset of selection.subsets) yield* service.demand(subset);
                     yield* syncSelection(selection.subsets);
                     return yield* committedDeliveries.open({
                         policy: { retentionMs: options.clients?.deliveryRetentionMs, ...policy },
@@ -5576,16 +5549,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     // subsets it still selects and releases only the ones it drops.
                     const subscription = yield* Effect.scope;
                     const leases = new Map<string, Scope.Closeable>();
-                    // Subsets a view change dropped. The client no longer wants them, so one
-                    // that never loaded is released at once. When the subscription itself
-                    // closes, its client may be about to open another: every subset keeps
-                    // the idle window, so the next subscription reuses its loads.
-                    const dropped = new Set<string>();
                     const hold = Effect.fnUntraced(function* (subset: CompiledSubset) {
                         const key = subsetKey(subset);
                         if (leases.has(key)) return;
                         const lease = yield* Scope.fork(subscription);
-                        yield* holdDemand(subset, () => !dropped.has(key)).pipe(Scope.provide(lease));
+                        yield* service.demand(subset).pipe(Scope.provide(lease));
                         leases.set(key, lease);
                     });
                     for (const subset of selected.selection.subsets) yield* hold(subset);
@@ -5624,9 +5592,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 for (const [key, lease] of leases)
                                     if (!kept.has(key)) {
                                         leases.delete(key);
-                                        dropped.add(key);
                                         yield* Scope.close(lease, Exit.void);
-                                        dropped.delete(key);
                                     }
                                 yield* Queue.offer(viewChanged, undefined);
                                 yield* syncSelection(added).pipe(
@@ -6609,16 +6575,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             );
         }),
         syncSubset: (subset, settings) =>
-            waitFor(
-                subset,
-                settings?.resultType === "cached"
-                    ? access(tables.read((tx) => cachedCoverageFor(tx, subset))).pipe(
-                          Effect.flatMap((cached) =>
-                              cached ? Effect.void : syncSelection([subset], "cached")
-                          )
-                      )
-                    : syncSelection([subset])
-            ),
+            settings?.resultType === "cached"
+                ? access(tables.read((tx) => cachedCoverageFor(tx, subset))).pipe(
+                      Effect.flatMap((cached) => (cached ? Effect.void : syncSelection([subset], "cached")))
+                  )
+                : syncSelection([subset]),
         syncOnce: syncOnce.pipe(Effect.andThen(waitForDelivery(undefined))),
         enqueue: Effect.fn("Replica.enqueue", { root: true })(function* (
             invocation: ActionRequest,
@@ -6787,7 +6748,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             ).pipe(Effect.andThen(wakeState)),
-        demand: (subset) => holdDemand(subset),
+        demand: Effect.fnUntraced(function* (subset) {
+            const key = yield* Effect.try({
+                try: () => subsetKey(subset),
+                catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
+            });
+            yield* Effect.addFinalizer(() => diagnostics.changed);
+            yield* demandCache.acquire(key);
+            yield* diagnostics.changed;
+        }),
         retainLocal: (objectType, query) =>
             Effect.gen(function* () {
                 const subset = { objectType, query };
@@ -7014,7 +6983,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // definition is skipped.
     if (deliveryActive)
         for (const subset of previousDemand)
-            yield* Effect.scoped(holdDemand(subset, keepIdle)).pipe(Effect.catch(() => Effect.void));
+            yield* Effect.scoped(service.demand(subset)).pipe(Effect.catch(() => Effect.void));
     if (options.startSync !== false && options.source) {
         yield* options.source.subscribe
             ? connectReplicaDelivery(service, options.source, { authentication })

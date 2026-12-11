@@ -156,18 +156,42 @@ it.live("a child that drops a search it never received cancels its owner's fetch
     )
 );
 
-it.live("a reader still waiting for a released subset keeps its load until the rows arrive", () =>
+// `syncSubset` waits for a demanded subset. When the subset is no longer demanded it returns,
+// whether the replica loads for itself or is fed by an owner's delivery, rather than wait
+// for rows nothing will load.
+it.live("a reader waiting for a released subset returns, and its fetch is cancelled", () =>
     Effect.scoped(
         Effect.gen(function* () {
-            const { replica, fetches, startedFor } = yield* fixture(200);
+            const { replica, fetches, startedFor } = yield* fixture(10_000);
             const consumer = yield* Scope.make();
             yield* replica.demand(named("a")).pipe(Scope.provide(consumer));
             const read = yield* Effect.forkScoped(replica.syncSubset(named("a")));
             yield* Deferred.await(startedFor("a")).pipe(Effect.timeout("2 seconds"));
             yield* Scope.close(consumer, Exit.void);
             yield* Fiber.join(read).pipe(Effect.timeout("2 seconds"));
-            expect(fetches.map((fetch) => fetch.outcome)).toEqual(["finished"]);
-            expect(yield* replica.readCovered(named("a"))).toEqual(evaluateQuery(rows, named("a").query));
+            yield* Effect.sleep("50 millis");
+            expect(fetches.map((fetch) => fetch.outcome)).toEqual(["cancelled"]);
+        })
+    )
+);
+
+it.live("a child's reader waiting for a subset it dropped returns", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const { replica: owner, startedFor } = yield* fixture(10_000);
+            const child = yield* makeReplica({
+                namespace: "idle-release-reader-child",
+                ir,
+                tables: yield* Memory.make(),
+                source: replicaStateSource(owner),
+                execute: () => Effect.void,
+            });
+            const consumer = yield* Scope.make();
+            yield* child.demand(named("a")).pipe(Scope.provide(consumer));
+            const read = yield* Effect.forkScoped(child.syncSubset(named("a")));
+            yield* Deferred.await(startedFor("a")).pipe(Effect.timeout("2 seconds"));
+            yield* Scope.close(consumer, Exit.void);
+            yield* Fiber.join(read).pipe(Effect.timeout("2 seconds"));
         })
     )
 );

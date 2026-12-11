@@ -75,7 +75,8 @@ const lazySubscriptions = (
 // A child replica fed by its owner's client delivery, as a browser tab is by its worker.
 // The owner holds a selection's demand only while a subscription selects it. A view
 // change either edits the open subscription in place, keeping the demand both views
-// share, or replaces it, relying on idle retention to bridge the gap.
+// share, or replaces it. A replaced subscription ends like a disconnect: idle retention
+// keeps the subsets that loaded, and a fetch that had not finished is cancelled.
 const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: number }) =>
     Effect.scoped(
         Effect.gen(function* () {
@@ -146,8 +147,9 @@ const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: 
 
             expect(yield* child.get("Item", "a1")).toMatchObject({ id: "a1" });
             expect(yield* child.get("Item", "b1")).toMatchObject({ id: "b1" });
-            // Group A's fetch survives the view change instead of starting again.
-            expect(fetchesOf(groupA)).toBe(1);
+            // In place, group A's fetch survives the view change. Replacing the subscription ends
+            // the old one, which cancels group A's unfinished fetch, so the new one fetches it again.
+            expect(fetchesOf(groupA)).toBe(options.inPlace ? 1 : 2);
             expect(fetchesOf(groupB)).toBe(1);
         })
     );
@@ -163,12 +165,12 @@ it.live(
     20_000
 );
 it.live(
-    "replacing a child's view reuses its loads within the default idle retention",
+    "replacing a child's view cancels its unfinished loads and fetches them again",
     () => handoff({ rapid: false, inPlace: false }),
     20_000
 );
 it.live(
-    "rapid replaced views reuse their loads within the default idle retention",
+    "rapid replaced views cancel their unfinished loads and fetch them again",
     () => handoff({ rapid: true, inPlace: false }),
     20_000
 );
