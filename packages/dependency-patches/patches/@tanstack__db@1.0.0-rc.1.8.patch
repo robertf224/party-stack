@@ -1,0 +1,650 @@
+diff --git a/dist/cjs/client.d.cts b/dist/cjs/client.d.cts
+index aaac712..3428ab4 100644
+--- a/dist/cjs/client.d.cts
++++ b/dist/cjs/client.d.cts
+@@ -115,10 +115,10 @@ export declare class DbClient {
+     preloadLiveQuery(options: LiveQueryOptions): Promise<void>;
+     private discardPreloadedLiveQuery;
+     private startLiveQueryPreload;
+-    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & NonSingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & NonSingleResult;
+-    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & SingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & SingleResult;
+     collection<T extends object, TKey extends string | number = string | number, TUtils extends UtilsRecord = UtilsRecord>(options: CollectionOptions<T, TKey, never, TUtils> & NonSingleResult, materializeOptions?: CollectionMaterializeOptions<T>): Collection<T, TKey, TUtils, never, T> & NonSingleResult;
+     collection<T extends object, TKey extends string | number = string | number, TUtils extends UtilsRecord = UtilsRecord>(options: CollectionOptions<T, TKey, never, TUtils> & SingleResult, materializeOptions?: CollectionMaterializeOptions<T>): Collection<T, TKey, TUtils, never, T> & SingleResult;
++    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & NonSingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & NonSingleResult;
++    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & SingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & SingleResult;
+     /** @internal */
+     _materializeCollectionForRender<T extends object, TKey extends string | number, TSchema extends StandardSchemaV1, TUtils extends UtilsRecord>(options: CollectionOptions<T, TKey, TSchema, TUtils>): Collection<T, TKey, TUtils, TSchema, [
+         TSchema
+diff --git a/dist/cjs/query/compiler/order-by.cjs b/dist/cjs/query/compiler/order-by.cjs
+index dfaf41b..546d783 100644
+--- a/dist/cjs/query/compiler/order-by.cjs
++++ b/dist/cjs/query/compiler/order-by.cjs
+@@ -93,9 +93,33 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+ 				index,
+ 				orderBy: sourceOrderBy,
+ 				joinedFilterSourceIds: joinedFilterSourceId ? [joinedFilterSourceId] : void 0,
++				exactOrderedWindow: false,
+ 				sourceHoldsAllRows: followRefResult.collection.config.syncMode !== `on-demand`,
+ 				requiresFullSource: sourceOrderBy.some(({ compareOptions }) => compareOptions.stringSort === `custom`) || !sourceOrderIsDirect || rawQuery.from.type !== `collectionRef` || rawQuery.from.sourceId !== orderBySourceId || (rawQuery.join?.some(({ type }) => type !== `left`) ?? false) || (rawQuery.where?.some(require_ir.isResidualWhere) ?? false) || hasCrossAliasWhere && joinedFilterSourceId === void 0 || (rawQuery.fnWhere?.length ?? 0) > 0 || rawQuery.groupBy !== void 0 || rawQuery.having !== void 0 || rawQuery.fnHaving !== void 0 || rawQuery.distinct === true
+ 			};
++			if (!info.requiresFullSource && !rawQuery.join?.length && (offset ?? 0) >= 0) {
++				const predicates = (rawQuery.where ?? []).map((where) => require_expressions.normalizeExpressionPaths(require_ir.getWhereExpression(where), orderByAlias));
++				const where = predicates.length === 0 ? void 0 : predicates.length === 1 ? predicates[0] : new require_ir.Func(`and`, predicates);
++				info.exactOrderedWindow = followRefResult.collection.config.sync.supportsOrderedWindow?.({
++					where,
++					orderBy: require_expressions.normalizeOrderByPaths(sourceOrderBy, orderByAlias),
++					limit: (offset ?? 0) + limit
++				}) === true;
++				if (info.exactOrderedWindow) {
++					const terms = sourceOrderBy.map((term) => ({
++						extract: require_evaluators.compileExpression(new require_ir.PropRef(require_ir.followRef(rawQuery, term.expression, collection).path), true),
++						compare: require_comparison.makeComparator(term.compareOptions)
++					}));
++					const sourceCollection = followRefResult.collection;
++					info.comparator = (a, b) => {
++						for (const term of terms) {
++							const compared = term.compare(a ? term.extract(a) : a, b ? term.extract(b) : b);
++							if (compared !== 0) return compared;
++						}
++						return a && b ? _tanstack_db_ivm.compareKeys(sourceCollection.getKeyFromItem(a), sourceCollection.getKeyFromItem(b)) : 0;
++					};
++				}
++			}
+ 			orderByOptimizationInfo = info;
+ 			const previous = optimizableOrderByCollections[orderBySourceId];
+ 			optimizableOrderByCollections[orderBySourceId] = previous ? {
+@@ -107,13 +131,15 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+ 				get limit() {
+ 					return Math.max(previous.offset + previous.limit, info.offset + info.limit) - this.offset;
+ 				},
+-				requiresFullSource: !require_utils.deepEquals(previous.orderBy, info.orderBy) || previous.requiresFullSource || info.requiresFullSource,
++				exactOrderedWindow: previous.exactOrderedWindow && info.exactOrderedWindow && require_utils.deepEquals(previous.orderBy, info.orderBy),
++				comparator: previous.exactOrderedWindow && info.exactOrderedWindow && require_utils.deepEquals(previous.orderBy, info.orderBy) ? info.comparator : compareSourceRows,
++				requiresFullSource: previous.exactOrderedWindow !== info.exactOrderedWindow || !require_utils.deepEquals(previous.orderBy, info.orderBy) || previous.requiresFullSource || info.requiresFullSource,
+ 				dataNeeded: (boundary) => Math.max(previous.dataNeeded?.(boundary) ?? 0, info.dataNeeded?.(boundary) ?? 0)
+ 			} : info;
+ 			const needsCount = joinedFilterSourceId !== void 0 && !info.sourceHoldsAllRows;
+-			if (index || needsCount) setSizeCallback = (getSize) => {
++			if (index || needsCount || info.exactOrderedWindow) setSizeCallback = (getSize) => {
+ 				info.dataNeeded = (boundary) => {
+-					const size = getSize(boundary && ((row) => compareSourceRows(row[orderByAlias], boundary) <= 0));
++					const size = getSize(boundary && ((row) => info.comparator(row[orderByAlias], boundary) <= 0));
+ 					return Math.max(0, info.limit - size);
+ 				};
+ 			};
+@@ -163,4 +189,3 @@ function resolveCompareOptions(clause, defaults) {
+ exports.buildCompareOptions = buildCompareOptions;
+ exports.processOrderBy = processOrderBy;
+ 
+-//# sourceMappingURL=order-by.cjs.map
+\ No newline at end of file
+diff --git a/dist/cjs/query/compiler/order-by.d.cts b/dist/cjs/query/compiler/order-by.d.cts
+index 8c78809..fe8348e 100644
+--- a/dist/cjs/query/compiler/order-by.d.cts
++++ b/dist/cjs/query/compiler/order-by.d.cts
+@@ -31,6 +31,8 @@ export type OrderByOptimizationInfo = {
+     requiresFullSource: boolean;
+     /** Whether the ordered source's installed rows are the whole source. */
+     sourceHoldsAllRows: boolean;
++    /** Adapter-proven exact full-order prefixes; no leading-value tie is owed. */
++    exactOrderedWindow?: boolean;
+     /** Sources whose lazy demand must settle before a joined-filter page. */
+     joinedFilterSourceIds?: ReadonlyArray<string>;
+ };
+diff --git a/dist/cjs/query/live/ordered-source-loader.cjs b/dist/cjs/query/live/ordered-source-loader.cjs
+index 1d60942..6c3286b 100644
+--- a/dist/cjs/query/live/ordered-source-loader.cjs
++++ b/dist/cjs/query/live/ordered-source-loader.cjs
+@@ -39,7 +39,7 @@ var OrderedSourceLoader = class {
+ 		this.hc = 0;
+ 		this.h3 = false;
+ 		this.info.e4 = () => this.gN;
+-		this.hN = info.sourceHoldsAllRows && info.index !== void 0 && info.orderBy.length === 1 && !info.joinedFilterSourceIds?.length;
++		this.hN = info.exactOrderedWindow || info.sourceHoldsAllRows && info.index !== void 0 && info.orderBy.length === 1 && !info.joinedFilterSourceIds?.length;
+ 	}
+ 	get g6() {
+ 		return this.gF !== `none`;
+@@ -102,7 +102,7 @@ var OrderedSourceLoader = class {
+ 			this.loadFullSource();
+ 			return;
+ 		}
+-		if (!index) {
++		if (this.info.exactOrderedWindow || !index) {
+ 			this.ig(offset + limit);
+ 			return;
+ 		}
+@@ -143,12 +143,13 @@ var OrderedSourceLoader = class {
+ 			};
+ 			return this.pending;
+ 		}
+-		if (this.g6 && !(continuesOrderedPrefixRepair && this.work.kind === `repair`) || this.info.requiresFullSource) {
+-			if (this.gF === `bounded` && !this.info.requiresFullSource) this.iQ(windowOperationGeneration);
++		const requiresFullSource = this.info.requiresFullSource || this.info.exactOrderedWindow && this.info.offset < 0;
++		if (this.g6 && !(continuesOrderedPrefixRepair && this.work.kind === `repair`) || requiresFullSource) {
++			if (this.gF === `bounded` && !requiresFullSource) this.iQ(windowOperationGeneration);
+ 			else this.loadFullSource(windowOperationGeneration);
+ 			return this.pending;
+ 		}
+-		if (!this.info.index) {
++		if (this.info.exactOrderedWindow || !this.info.index) {
+ 			if (windowOperationGeneration !== void 0 || this.hp || (this.info.dataNeeded?.(this.gD) ?? 0) > 0 || this.g5 !== void 0 && this.g5 < this.info.offset + this.info.limit) {
+ 				this.hp = false;
+ 				this.ig(this.info.offset + this.info.limit, windowOperationGeneration, continuesOrderedPrefixRepair);
+@@ -319,7 +320,7 @@ var OrderedSourceLoader = class {
+ 	revalidateLoadedCoverage() {
+ 		if (!this.g3) return;
+ 		const end = this.jE();
+-		if (end !== void 0 && ((this.hs ?? 0) > this.info.offset + this.info.limit || Object.is(this.info.valueExtractorForRawRow(end), this.gY))) return;
++		if (end !== void 0 && (this.info.exactOrderedWindow || (this.hs ?? 0) > this.info.offset + this.info.limit || Object.is(this.info.valueExtractorForRawRow(end), this.gY))) return;
+ 		this.invalidateSourceOrdering();
+ 	}
+ 	jE() {
+@@ -444,6 +445,7 @@ var OrderedSourceLoader = class {
+ 		}
+ 	}
+ 	jC(windowOperationGeneration, continuesOrderedPrefixRepair = false) {
++		if (this.info.exactOrderedWindow) return this.loadMore(windowOperationGeneration, continuesOrderedPrefixRepair);
+ 		const biggest = this.gD;
+ 		if (biggest === void 0) return continuesOrderedPrefixRepair ? this.loadMore(windowOperationGeneration, true) : void 0;
+ 		const value = this.info.valueExtractorForRawRow(biggest);
+@@ -733,4 +735,3 @@ var OrderedSourceLoader = class {
+ exports.OrderedLoaderInvariantError = OrderedLoaderInvariantError;
+ exports.OrderedSourceLoader = OrderedSourceLoader;
+ 
+-//# sourceMappingURL=ordered-source-loader.cjs.map
+\ No newline at end of file
+diff --git a/dist/cjs/types.d.cts b/dist/cjs/types.d.cts
+index bf2ab45..35122c5 100644
+--- a/dist/cjs/types.d.cts
++++ b/dist/cjs/types.d.cts
+@@ -354,6 +354,8 @@ export type SyncConfigRes = {
+     restartAfterScopedRecovery?: (cacheRotated: Promise<void>) => void | Promise<void>;
+ };
+ export interface SyncConfig<T extends object = Record<string, unknown>, TKey extends string | number = string | number> {
++    /** Exact full-order prefix support for every finite window of this fixed normalized query. Not freshness. */
++    supportsOrderedWindow?: (options: LoadSubsetOptions) => boolean;
+     sync: (params: {
+         collection: Collection<T, TKey, any, any, any>;
+         /**
+diff --git a/dist/esm/client.d.ts b/dist/esm/client.d.ts
+index 2b36269..cd8a11f 100644
+--- a/dist/esm/client.d.ts
++++ b/dist/esm/client.d.ts
+@@ -115,10 +115,10 @@ export declare class DbClient {
+     preloadLiveQuery(options: LiveQueryOptions): Promise<void>;
+     private discardPreloadedLiveQuery;
+     private startLiveQueryPreload;
+-    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & NonSingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & NonSingleResult;
+-    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & SingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & SingleResult;
+     collection<T extends object, TKey extends string | number = string | number, TUtils extends UtilsRecord = UtilsRecord>(options: CollectionOptions<T, TKey, never, TUtils> & NonSingleResult, materializeOptions?: CollectionMaterializeOptions<T>): Collection<T, TKey, TUtils, never, T> & NonSingleResult;
+     collection<T extends object, TKey extends string | number = string | number, TUtils extends UtilsRecord = UtilsRecord>(options: CollectionOptions<T, TKey, never, TUtils> & SingleResult, materializeOptions?: CollectionMaterializeOptions<T>): Collection<T, TKey, TUtils, never, T> & SingleResult;
++    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & NonSingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & NonSingleResult;
++    collection<T extends StandardSchemaV1, TKey extends string | number, TUtils extends UtilsRecord>(options: CollectionOptions<InferSchemaOutput<T>, TKey, T, TUtils> & SingleResult, materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> & SingleResult;
+     /** @internal */
+     _materializeCollectionForRender<T extends object, TKey extends string | number, TSchema extends StandardSchemaV1, TUtils extends UtilsRecord>(options: CollectionOptions<T, TKey, TSchema, TUtils>): Collection<T, TKey, TUtils, TSchema, [
+         TSchema
+diff --git a/dist/esm/query/compiler/order-by.d.ts b/dist/esm/query/compiler/order-by.d.ts
+index fb7a5e4..0aa8bc8 100644
+--- a/dist/esm/query/compiler/order-by.d.ts
++++ b/dist/esm/query/compiler/order-by.d.ts
+@@ -31,6 +31,8 @@ export type OrderByOptimizationInfo = {
+     requiresFullSource: boolean;
+     /** Whether the ordered source's installed rows are the whole source. */
+     sourceHoldsAllRows: boolean;
++    /** Adapter-proven exact full-order prefixes; no leading-value tie is owed. */
++    exactOrderedWindow?: boolean;
+     /** Sources whose lazy demand must settle before a joined-filter page. */
+     joinedFilterSourceIds?: ReadonlyArray<string>;
+ };
+diff --git a/dist/esm/query/compiler/order-by.js b/dist/esm/query/compiler/order-by.js
+index 06f4b6e..b41de2e 100644
+--- a/dist/esm/query/compiler/order-by.js
++++ b/dist/esm/query/compiler/order-by.js
+@@ -1,12 +1,12 @@
+ import { defaultComparator, makeComparator } from "../../utils/comparison.js";
+-import { PropRef, collectCollectionSources, followRef, getWhereExpression, isResidualWhere } from "../ir.js";
++import { Func, PropRef, collectCollectionSources, followRef, getWhereExpression, isResidualWhere } from "../ir.js";
+ import { ensureCollectionIndexForField, findCollectionIndex, supportsOrderedIndexStructure, supportsOrderedRange } from "../../indexes/index-runtime.js";
+ import { hasVirtualPropPath } from "../../virtual-props.js";
+ import { deepEquals } from "../../utils.js";
+ import { devBuild } from "../../error-message.js";
+ import { compileExpression } from "./evaluators.js";
+-import { getSourceAliasesFromExpression } from "./expressions.js";
+-import { normalizeWindowCount, orderByWithFractionalIndex } from "@tanstack/db-ivm";
++import { getSourceAliasesFromExpression, normalizeExpressionPaths, normalizeOrderByPaths } from "./expressions.js";
++import { compareKeys, normalizeWindowCount, orderByWithFractionalIndex } from "@tanstack/db-ivm";
+ function warnOrderIndexFallback(collection, path, options, index) {
+ 	if (/* @__PURE__ */ devBuild() && process.env.NODE_ENV !== `production`) {
+ 		const field = path.join(`.`);
+@@ -93,9 +93,33 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+ 				index,
+ 				orderBy: sourceOrderBy,
+ 				joinedFilterSourceIds: joinedFilterSourceId ? [joinedFilterSourceId] : void 0,
++				exactOrderedWindow: false,
+ 				sourceHoldsAllRows: followRefResult.collection.config.syncMode !== `on-demand`,
+ 				requiresFullSource: sourceOrderBy.some(({ compareOptions }) => compareOptions.stringSort === `custom`) || !sourceOrderIsDirect || rawQuery.from.type !== `collectionRef` || rawQuery.from.sourceId !== orderBySourceId || (rawQuery.join?.some(({ type }) => type !== `left`) ?? false) || (rawQuery.where?.some(isResidualWhere) ?? false) || hasCrossAliasWhere && joinedFilterSourceId === void 0 || (rawQuery.fnWhere?.length ?? 0) > 0 || rawQuery.groupBy !== void 0 || rawQuery.having !== void 0 || rawQuery.fnHaving !== void 0 || rawQuery.distinct === true
+ 			};
++			if (!info.requiresFullSource && !rawQuery.join?.length && (offset ?? 0) >= 0) {
++				const predicates = (rawQuery.where ?? []).map((where) => normalizeExpressionPaths(getWhereExpression(where), orderByAlias));
++				const where = predicates.length === 0 ? void 0 : predicates.length === 1 ? predicates[0] : new Func(`and`, predicates);
++				info.exactOrderedWindow = followRefResult.collection.config.sync.supportsOrderedWindow?.({
++					where,
++					orderBy: normalizeOrderByPaths(sourceOrderBy, orderByAlias),
++					limit: (offset ?? 0) + limit
++				}) === true;
++				if (info.exactOrderedWindow) {
++					const terms = sourceOrderBy.map((term) => ({
++						extract: compileExpression(new PropRef(followRef(rawQuery, term.expression, collection).path), true),
++						compare: makeComparator(term.compareOptions)
++					}));
++					const sourceCollection = followRefResult.collection;
++					info.comparator = (a, b) => {
++						for (const term of terms) {
++							const compared = term.compare(a ? term.extract(a) : a, b ? term.extract(b) : b);
++							if (compared !== 0) return compared;
++						}
++						return a && b ? compareKeys(sourceCollection.getKeyFromItem(a), sourceCollection.getKeyFromItem(b)) : 0;
++					};
++				}
++			}
+ 			orderByOptimizationInfo = info;
+ 			const previous = optimizableOrderByCollections[orderBySourceId];
+ 			optimizableOrderByCollections[orderBySourceId] = previous ? {
+@@ -107,13 +131,15 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
+ 				get limit() {
+ 					return Math.max(previous.offset + previous.limit, info.offset + info.limit) - this.offset;
+ 				},
+-				requiresFullSource: !deepEquals(previous.orderBy, info.orderBy) || previous.requiresFullSource || info.requiresFullSource,
++				exactOrderedWindow: previous.exactOrderedWindow && info.exactOrderedWindow && deepEquals(previous.orderBy, info.orderBy),
++				comparator: previous.exactOrderedWindow && info.exactOrderedWindow && deepEquals(previous.orderBy, info.orderBy) ? info.comparator : compareSourceRows,
++				requiresFullSource: previous.exactOrderedWindow !== info.exactOrderedWindow || !deepEquals(previous.orderBy, info.orderBy) || previous.requiresFullSource || info.requiresFullSource,
+ 				dataNeeded: (boundary) => Math.max(previous.dataNeeded?.(boundary) ?? 0, info.dataNeeded?.(boundary) ?? 0)
+ 			} : info;
+ 			const needsCount = joinedFilterSourceId !== void 0 && !info.sourceHoldsAllRows;
+-			if (index || needsCount) setSizeCallback = (getSize) => {
++			if (index || needsCount || info.exactOrderedWindow) setSizeCallback = (getSize) => {
+ 				info.dataNeeded = (boundary) => {
+-					const size = getSize(boundary && ((row) => compareSourceRows(row[orderByAlias], boundary) <= 0));
++					const size = getSize(boundary && ((row) => info.comparator(row[orderByAlias], boundary) <= 0));
+ 					return Math.max(0, info.limit - size);
+ 				};
+ 			};
+@@ -162,4 +188,3 @@ function resolveCompareOptions(clause, defaults) {
+ }
+ export { buildCompareOptions, processOrderBy };
+ 
+-//# sourceMappingURL=order-by.js.map
+\ No newline at end of file
+diff --git a/dist/esm/query/live/ordered-source-loader.js b/dist/esm/query/live/ordered-source-loader.js
+index 1697e0b..66ae4d8 100644
+--- a/dist/esm/query/live/ordered-source-loader.js
++++ b/dist/esm/query/live/ordered-source-loader.js
+@@ -39,7 +39,7 @@ var OrderedSourceLoader = class {
+ 		this.hc = 0;
+ 		this.h3 = false;
+ 		this.info.e4 = () => this.gN;
+-		this.hN = info.sourceHoldsAllRows && info.index !== void 0 && info.orderBy.length === 1 && !info.joinedFilterSourceIds?.length;
++		this.hN = info.exactOrderedWindow || info.sourceHoldsAllRows && info.index !== void 0 && info.orderBy.length === 1 && !info.joinedFilterSourceIds?.length;
+ 	}
+ 	get g6() {
+ 		return this.gF !== `none`;
+@@ -102,7 +102,7 @@ var OrderedSourceLoader = class {
+ 			this.loadFullSource();
+ 			return;
+ 		}
+-		if (!index) {
++		if (this.info.exactOrderedWindow || !index) {
+ 			this.ig(offset + limit);
+ 			return;
+ 		}
+@@ -143,12 +143,13 @@ var OrderedSourceLoader = class {
+ 			};
+ 			return this.pending;
+ 		}
+-		if (this.g6 && !(continuesOrderedPrefixRepair && this.work.kind === `repair`) || this.info.requiresFullSource) {
+-			if (this.gF === `bounded` && !this.info.requiresFullSource) this.iQ(windowOperationGeneration);
++		const requiresFullSource = this.info.requiresFullSource || this.info.exactOrderedWindow && this.info.offset < 0;
++		if (this.g6 && !(continuesOrderedPrefixRepair && this.work.kind === `repair`) || requiresFullSource) {
++			if (this.gF === `bounded` && !requiresFullSource) this.iQ(windowOperationGeneration);
+ 			else this.loadFullSource(windowOperationGeneration);
+ 			return this.pending;
+ 		}
+-		if (!this.info.index) {
++		if (this.info.exactOrderedWindow || !this.info.index) {
+ 			if (windowOperationGeneration !== void 0 || this.hp || (this.info.dataNeeded?.(this.gD) ?? 0) > 0 || this.g5 !== void 0 && this.g5 < this.info.offset + this.info.limit) {
+ 				this.hp = false;
+ 				this.ig(this.info.offset + this.info.limit, windowOperationGeneration, continuesOrderedPrefixRepair);
+@@ -319,7 +320,7 @@ var OrderedSourceLoader = class {
+ 	revalidateLoadedCoverage() {
+ 		if (!this.g3) return;
+ 		const end = this.jE();
+-		if (end !== void 0 && ((this.hs ?? 0) > this.info.offset + this.info.limit || Object.is(this.info.valueExtractorForRawRow(end), this.gY))) return;
++		if (end !== void 0 && (this.info.exactOrderedWindow || (this.hs ?? 0) > this.info.offset + this.info.limit || Object.is(this.info.valueExtractorForRawRow(end), this.gY))) return;
+ 		this.invalidateSourceOrdering();
+ 	}
+ 	jE() {
+@@ -444,6 +445,7 @@ var OrderedSourceLoader = class {
+ 		}
+ 	}
+ 	jC(windowOperationGeneration, continuesOrderedPrefixRepair = false) {
++		if (this.info.exactOrderedWindow) return this.loadMore(windowOperationGeneration, continuesOrderedPrefixRepair);
+ 		const biggest = this.gD;
+ 		if (biggest === void 0) return continuesOrderedPrefixRepair ? this.loadMore(windowOperationGeneration, true) : void 0;
+ 		const value = this.info.valueExtractorForRawRow(biggest);
+@@ -732,4 +734,3 @@ var OrderedSourceLoader = class {
+ };
+ export { OrderedLoaderInvariantError, OrderedSourceLoader };
+ 
+-//# sourceMappingURL=ordered-source-loader.js.map
+\ No newline at end of file
+diff --git a/dist/esm/types.d.ts b/dist/esm/types.d.ts
+index d5d9953..426c6c5 100644
+--- a/dist/esm/types.d.ts
++++ b/dist/esm/types.d.ts
+@@ -351,6 +351,8 @@ export type SyncConfigRes = {
+     restartAfterScopedRecovery?: (cacheRotated: Promise<void>) => void | Promise<void>;
+ };
+ export interface SyncConfig<T extends object = Record<string, unknown>, TKey extends string | number = string | number> {
++    /** Exact full-order prefix support for every finite window of this fixed normalized query. Not freshness. */
++    supportsOrderedWindow?: (options: LoadSubsetOptions) => boolean;
+     sync: (params: {
+         collection: Collection<T, TKey, any, any, any>;
+         /**
+diff --git a/src/client.ts b/src/client.ts
+index 4d0cc83..6bb13b4 100644
+--- a/src/client.ts
++++ b/src/client.ts
+@@ -562,6 +562,24 @@ export class DbClient {
+     }
+   }
+ 
++  // Schema-less descriptors first: TypeScript 7.1 infers `T = never` from their `never` schema
++  // in the schema overloads, which would type their rows as `never`.
++  collection<
++    T extends object,
++    TKey extends string | number = string | number,
++    TUtils extends UtilsRecord = UtilsRecord,
++  >(
++    options: CollectionOptions<T, TKey, never, TUtils> & NonSingleResult,
++    materializeOptions?: CollectionMaterializeOptions<T>,
++  ): Collection<T, TKey, TUtils, never, T> & NonSingleResult
++  collection<
++    T extends object,
++    TKey extends string | number = string | number,
++    TUtils extends UtilsRecord = UtilsRecord,
++  >(
++    options: CollectionOptions<T, TKey, never, TUtils> & SingleResult,
++    materializeOptions?: CollectionMaterializeOptions<T>,
++  ): Collection<T, TKey, TUtils, never, T> & SingleResult
+   collection<
+     T extends StandardSchemaV1,
+     TKey extends string | number,
+@@ -582,22 +600,6 @@ export class DbClient {
+     materializeOptions?: CollectionMaterializeOptions<InferSchemaInput<T>>,
+   ): Collection<InferSchemaOutput<T>, TKey, TUtils, T, InferSchemaInput<T>> &
+     SingleResult
+-  collection<
+-    T extends object,
+-    TKey extends string | number = string | number,
+-    TUtils extends UtilsRecord = UtilsRecord,
+-  >(
+-    options: CollectionOptions<T, TKey, never, TUtils> & NonSingleResult,
+-    materializeOptions?: CollectionMaterializeOptions<T>,
+-  ): Collection<T, TKey, TUtils, never, T> & NonSingleResult
+-  collection<
+-    T extends object,
+-    TKey extends string | number = string | number,
+-    TUtils extends UtilsRecord = UtilsRecord,
+-  >(
+-    options: CollectionOptions<T, TKey, never, TUtils> & SingleResult,
+-    materializeOptions?: CollectionMaterializeOptions<T>,
+-  ): Collection<T, TKey, TUtils, never, T> & SingleResult
+   collection(
+     options: AnyCollectionOptions,
+     materializeOptions?: CollectionMaterializeOptions<any>,
+diff --git a/src/query/compiler/order-by.ts b/src/query/compiler/order-by.ts
+index 33e6f1c..4c99162 100644
+--- a/src/query/compiler/order-by.ts
++++ b/src/query/compiler/order-by.ts
+@@ -1,9 +1,11 @@
+ import {
++  compareKeys,
+   normalizeWindowCount,
+   orderByWithFractionalIndex,
+ } from '@tanstack/db-ivm'
+ import { defaultComparator, makeComparator } from '../../utils/comparison.js'
+ import {
++  Func,
+   PropRef,
+   collectCollectionSources,
+   followRef,
+@@ -20,7 +22,11 @@ import { hasVirtualPropPath } from '../../virtual-props.js'
+ import { deepEquals } from '../../utils.js'
+ import { devBuild } from '../../error-message.js'
+ import { compileExpression } from './evaluators.js'
+-import { getSourceAliasesFromExpression } from './expressions.js'
++import {
++  getSourceAliasesFromExpression,
++  normalizeExpressionPaths,
++  normalizeOrderByPaths,
++} from './expressions.js'
+ import type {
+   IStreamBuilder,
+   KeyValue,
+@@ -68,6 +74,8 @@ export type OrderByOptimizationInfo = {
+   requiresFullSource: boolean
+   /** Whether the ordered source's installed rows are the whole source. */
+   sourceHoldsAllRows: boolean
++  /** Adapter-proven exact full-order prefixes; no leading-value tie is owed. */
++  exactOrderedWindow?: boolean
+   /** Sources whose lazy demand must settle before a joined-filter page. */
+   joinedFilterSourceIds?: ReadonlyArray<string>
+ }
+@@ -306,6 +314,7 @@ export function processOrderBy(
+         joinedFilterSourceIds: joinedFilterSourceId
+           ? [joinedFilterSourceId]
+           : undefined,
++        exactOrderedWindow: false,
+         sourceHoldsAllRows:
+           followRefResult.collection.config.syncMode !== `on-demand`,
+         requiresFullSource:
+@@ -328,6 +337,51 @@ export function processOrderBy(
+           rawQuery.fnHaving !== undefined ||
+           rawQuery.distinct === true,
+       }
++      // Core admits only a direct plan. The adapter additionally proves its
++      // typed comparison domains, exact pushdown and unique final sort key.
++      if (!info.requiresFullSource && !rawQuery.join?.length && (offset ?? 0) >= 0) {
++        const predicates = (rawQuery.where ?? []).map((where) =>
++          normalizeExpressionPaths(getWhereExpression(where), orderByAlias),
++        )
++        const where =
++          predicates.length === 0
++            ? undefined
++            : predicates.length === 1
++              ? predicates[0]
++              : new Func<boolean>(`and`, predicates)
++        info.exactOrderedWindow =
++          followRefResult.collection.config.sync.supportsOrderedWindow?.({
++            where,
++            orderBy: normalizeOrderByPaths(sourceOrderBy, orderByAlias),
++            limit: (offset ?? 0) + limit,
++          }) === true
++        if (info.exactOrderedWindow) {
++          const terms = sourceOrderBy.map((term) => ({
++            extract: compileExpression(
++              new PropRef(
++                followRef(rawQuery, term.expression as PropRef, collection)!.path,
++              ),
++              true,
++            ) as CompiledSingleRowExpression,
++            compare: makeComparator(term.compareOptions),
++          }))
++          const sourceCollection = followRefResult.collection
++          info.comparator = (a, b) => {
++            for (const term of terms) {
++              const compared = term.compare(
++                a ? term.extract(a) : a,
++                b ? term.extract(b) : b,
++              )
++              if (compared !== 0) return compared
++            }
++            // Rows that tie on every term order by key, as the query's result does,
++            // so an ordering without its primary key is still a total order.
++            return a && b
++              ? compareKeys(sourceCollection.getKeyFromItem(a), sourceCollection.getKeyFromItem(b))
++              : 0
++          }
++        }
++      }
+       orderByOptimizationInfo = info
+ 
+       // Ordered loading is owned by one lexical source. A collection can occur
+@@ -358,8 +412,19 @@ export function processOrderBy(
+                 ) - this.offset
+               )
+             },
++            exactOrderedWindow:
++              previous.exactOrderedWindow &&
++              info.exactOrderedWindow &&
++              deepEquals(previous.orderBy, info.orderBy),
++            comparator:
++              previous.exactOrderedWindow &&
++              info.exactOrderedWindow &&
++              deepEquals(previous.orderBy, info.orderBy)
++                ? info.comparator
++                : compareSourceRows,
+             // Plan shape is fixed at compilation; only window bounds move.
+             requiresFullSource:
++              previous.exactOrderedWindow !== info.exactOrderedWindow ||
+               !deepEquals(previous.orderBy, info.orderBy) ||
+               previous.requiresFullSource ||
+               info.requiresFullSource,
+@@ -375,7 +440,7 @@ export function processOrderBy(
+       // index, only an on-demand joined filter can leave the window short.
+       const needsCount =
+         joinedFilterSourceId !== undefined && !info.sourceHoldsAllRows
+-      if (index || needsCount) {
++      if (index || needsCount || info.exactOrderedWindow) {
+         setSizeCallback = (getSize) => {
+           info.dataNeeded = (boundary) => {
+             // Window rows at or before the boundary are a leading run of
+@@ -383,7 +448,7 @@ export function processOrderBy(
+             const size = getSize(
+               boundary &&
+                 ((row) =>
+-                  compareSourceRows(
++                  info.comparator(
+                     (row as NamespacedRow)[orderByAlias],
+                     boundary,
+                   ) <= 0),
+diff --git a/src/query/live/ordered-source-loader.ts b/src/query/live/ordered-source-loader.ts
+index baff6f4..56e316f 100644
+--- a/src/query/live/ordered-source-loader.ts
++++ b/src/query/live/ordered-source-loader.ts
+@@ -164,10 +164,11 @@ export class OrderedSourceLoader {
+     // A joined filter drops rows after the source's limit, so a full window
+     // after a bounded read would not prove it holds the first eligible rows.
+     this.readsBoundedPrefix =
+-      info.sourceHoldsAllRows &&
+-      info.index !== undefined &&
+-      info.orderBy.length === 1 &&
+-      !info.joinedFilterSourceIds?.length
++      info.exactOrderedWindow ||
++      (info.sourceHoldsAllRows &&
++        info.index !== undefined &&
++        info.orderBy.length === 1 &&
++        !info.joinedFilterSourceIds?.length)
+   }
+ 
+   private get needsOrderingRepair(): boolean {
+@@ -294,7 +295,7 @@ export class OrderedSourceLoader {
+       this.loadFullSource()
+       return
+     }
+-    if (!index) {
++    if (this.info.exactOrderedWindow || !index) {
+       this.loadPrefix(offset + limit)
+       return
+     }
+@@ -387,19 +388,22 @@ export class OrderedSourceLoader {
+       }
+       return this.pending
+     }
++    const requiresFullSource =
++      this.info.requiresFullSource ||
++      (this.info.exactOrderedWindow && this.info.offset < 0)
+     if (
+       (this.needsOrderingRepair &&
+         !(continuesOrderedPrefixRepair && this.work.kind === `repair`)) ||
+-      this.info.requiresFullSource
++      requiresFullSource
+     ) {
+-      if (this.debt === `bounded` && !this.info.requiresFullSource) {
++      if (this.debt === `bounded` && !requiresFullSource) {
+         this.loadOrderedPrefixRepair(windowOperationGeneration)
+       } else {
+         this.loadFullSource(windowOperationGeneration)
+       }
+       return this.pending
+     }
+-    if (!this.info.index) {
++    if (this.info.exactOrderedWindow || !this.info.index) {
+       const shouldLoad =
+         windowOperationGeneration !== undefined ||
+         this.needsOptimisticRefill ||
+@@ -741,7 +745,8 @@ export class OrderedSourceLoader {
+     // loader has started or will start a full-source read, which covers it.
+     if (
+       end !== undefined &&
+-      ((this.ownPrefixCount ?? 0) > this.info.offset + this.info.limit ||
++      (this.info.exactOrderedWindow ||
++        (this.ownPrefixCount ?? 0) > this.info.offset + this.info.limit ||
+         Object.is(this.info.valueExtractorForRawRow(end), this.lastBoundary))
+     )
+       return
+@@ -998,6 +1003,12 @@ export class OrderedSourceLoader {
+     windowOperationGeneration?: number,
+     continuesOrderedPrefixRepair = false,
+   ): Promise<void> | undefined {
++    if (this.info.exactOrderedWindow) {
++      return this.loadMore(
++        windowOperationGeneration,
++        continuesOrderedPrefixRepair,
++      )
++    }
+     const biggest = this.settledSourceBoundary
+     if (biggest === undefined) {
+       return continuesOrderedPrefixRepair
+diff --git a/src/types.ts b/src/types.ts
+index 6d58da9..bedca66 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -332,8 +332,9 @@ export type CursorExpressions = {
+  * the start of the order through its boundary, the leading order value of the
+  * last row the request returned, ties included. A request that returned no
+  * rows served no prefix. The ordered loader treats every row in a served
+- * prefix as loaded. See `LoadSubsetFn` for what a sync adapter owes after it
+- * refetches.
++ * prefix as loaded. An adapter-declared exact ordered window instead proves
++ * the complete ORDER BY boundary, including its unique final key; core need not
++ * acquire the rest of the leading-value tie. See `LoadSubsetFn` for refetch.
+  */
+ export type LoadSubsetOptions = {
+   /**
+@@ -447,6 +448,15 @@ export interface SyncConfig<
+   T extends object = Record<string, unknown>,
+   TKey extends string | number = string | number,
+ > {
++  /**
++   * Declares exact full-order prefix support for this normalized source query.
++   * Core calls this pure function only for direct, fully pushed ordered plans.
++   * Returning true promises matching comparison domains and a unique non-null
++   * final key: every finite prefix of this fixed WHERE/ORDER is exact, including
++   * after refetch, window changes and optimistic headroom. This is not readiness.
++   * Absent or false preserves conservative leading-value tie acquisition.
++   */
++  supportsOrderedWindow?: (options: LoadSubsetOptions) => boolean
+   sync: (params: {
+     collection: Collection<T, TKey, any, any, any>
+     /**

@@ -9,9 +9,11 @@ Consumers of published Party Stack libraries do not inherit workspace install
 settings: run setup in each consumer repository. Version `0.1.0` is
 currently unpublished; its README documents tarball use and future registry setup.
 
-## `@tanstack/react-db@1.0.0-rc.1.4`
+## `@tanstack/react-db@1.0.0-rc.1.8`
 
-Explicitly approved on November 8, 2026. Browser Suspense queries now start through
+Explicitly approved on November 8, 2026, and ported to rc.1.8 on December 11, 2026
+(the published files were rebundled in rc.1.7, so the runtime edits were reapplied by
+hand; the source edits apply unchanged). Browser Suspense queries now start through
 the observer's explicit preload before their first snapshot. Previously a
 DbClient-backed graph started before preload registered demand, making a
 synchronous on-demand answer suspend unnecessarily.
@@ -30,9 +32,11 @@ Readiness, StrictMode, asynchronous loading, errors and SSR/hydration regression
 live in `packages/ontology-react/src/*readiness*` and `query-lifecycle.browser.test.ts`.
 Remove the patch when an upstream release passes those regressions unmodified.
 
-## `@tanstack/db@1.0.0-rc.1.4`
+## `@tanstack/db@1.0.0-rc.1.8`
 
-Explicitly approved on November 9, 2026. Adds the optional adapter declaration
+Explicitly approved on November 9, 2026, and ported to rc.1.8 on December 11, 2026
+(the published files were rebundled in rc.1.7, so the runtime edits were reapplied by
+hand; two source import hunks were resolved by hand). Adds the optional adapter declaration
 `sync.supportsOrderedWindow(options)` for exact finite prefixes under the full
 ordering. Party Stack derives its declaration from typed ontology metadata:
 filters and ordering must push down exactly, comparisons must match, and the
@@ -49,8 +53,8 @@ index, query-result cache, or new transport.
 
 Absent or declined declarations preserve DB's conservative loading. Joins,
 residual filters, computed sorts, unsupported comparison domains and incompatible
-merged source views retain their existing fallback. An admitted window moved to
-a negative offset uses the full-source path. Existing optimistic headroom, request receipts, invalidation,
+merged source views retain their existing fallback. DB rejects a negative window offset
+since rc.1.8, so the patch's full-source path for one is no longer reachable. Existing optimistic headroom, request receipts, invalidation,
 cancellation, ownership and retry machinery still apply.
 
 The patch touches three modules: `types.ts`, `query/compiler/order-by.ts` and
@@ -91,7 +95,10 @@ fragment queries and reads internal parent-correlation metadata. This lets
 `useListFragment` create an independently paginated root query over the original
 sources while TanStack lacks child-collection window controls. It does not modify
 the global runtime or installed dependency files, but it is coupled to the pinned
-DB RC's internals. Unlike workspace pnpm patches, this adapter ships in
+DB RC's internals. It reads an include route's fields by the route's shape, since
+published DB builds shorten their names (rc.1.8 calls the correlation key `B`), and
+builds include wrappers with its own runtime, since DB registers a wrapper's runtime
+when it constructs it. Unlike workspace pnpm patches, this adapter ships in
 `@party-stack/db-fragments`; it should be replaced when native child pagination
 provides the same behavior.
 

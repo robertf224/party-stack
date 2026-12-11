@@ -22,30 +22,30 @@ it("merges portable patch paths without mutating or discarding unrelated configu
         "other@1.0.0": external,
         "inside@2.0.0": "patches/inside.patch",
         "relative@3.0.0": "patches/relative.patch",
-        "@tanstack/db@1.0.0-rc.1.4":
-            "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch",
-        "@tanstack/react-db@1.0.0-rc.1.4":
-            "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.4.patch",
+        "@tanstack/db@1.0.0-rc.1.8":
+            "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.8.patch",
+        "@tanstack/react-db@1.0.0-rc.1.8":
+            "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.8.patch",
     });
     expect(mergePatches(root, result, directory, false)).toEqual(result);
 });
 
 it("refuses a conflicting target patch before changing any entries", () => {
-    const existing = { "@tanstack/db@1.0.0-rc.1.4": "patches/custom-db.patch" };
+    const existing = { "@tanstack/db@1.0.0-rc.1.8": "patches/custom-db.patch" };
     expect(() => mergePatches(root, existing, directory, false)).toThrow(SetupError);
-    expect(existing).toEqual({ "@tanstack/db@1.0.0-rc.1.4": "patches/custom-db.patch" });
+    expect(existing).toEqual({ "@tanstack/db@1.0.0-rc.1.8": "patches/custom-db.patch" });
 });
 
 it("core-only setup leaves an independently managed React patch alone", () => {
     const result = mergePatches(
         root,
-        { "@tanstack/react-db@1.0.0-rc.1.4": "patches/custom-react.patch" },
+        { "@tanstack/react-db@1.0.0-rc.1.8": "patches/custom-react.patch" },
         directory,
         true
     );
-    expect(result["@tanstack/react-db@1.0.0-rc.1.4"]).toBe("patches/custom-react.patch");
-    expect(result["@tanstack/db@1.0.0-rc.1.4"]).toBe(
-        "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch"
+    expect(result["@tanstack/react-db@1.0.0-rc.1.8"]).toBe("patches/custom-react.patch");
+    expect(result["@tanstack/db@1.0.0-rc.1.8"]).toBe(
+        "node_modules/.pnpm-config/@party-stack/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.8.patch"
     );
 });
 
@@ -121,7 +121,7 @@ it("migrates the preview SQLite mapping without changing core or custom React se
     const preview = path.join(root, "node_modules/.pnpm-config/@party-stack/patches");
     const db = mergePatches(
         root,
-        { "@tanstack/react-db@1.0.0-rc.1.4": "patches/react.patch" },
+        { "@tanstack/react-db@1.0.0-rc.1.8": "patches/react.patch" },
         preview,
         true
     );

@@ -493,14 +493,18 @@ test("cleanup aborts a held prefix growth and releases all acquisition owners", 
     }
 });
 
-test("a later negative offset uses the established full-source fallback", async () => {
+// DB rejects a negative window count since rc.1.8, so an admitted window can no longer move
+// to a negative offset. The rejected move leaves the window and its source reads as they were.
+test("a later negative offset is rejected and leaves the window as it was", async () => {
     const s = source();
     const result = notes(s);
     try {
         await result.preload();
-        await result.utils.setWindow({ offset: -3, limit: 5 });
-        expect(s.calls.some((call) => call.options.limit === undefined && call.count === 1400)).toBe(true);
-        expect(ids(result.toArray)).toEqual(oracle(s.rows, 0, 2));
+        const before = ids(result.toArray);
+        const calls = s.calls.length;
+        expect(() => result.utils.setWindow({ offset: -3, limit: 5 })).toThrow(RangeError);
+        expect(ids(result.toArray)).toEqual(before);
+        expect(s.calls.length).toBe(calls);
     } finally {
         await result.cleanup();
         await s.collection.cleanup();
