@@ -1,0 +1,99 @@
+{
+    "name": "@party-stack/ontology-ui-react",
+    "version": "0.0.0",
+    "private": true,
+    "description": "React host and component catalogs (DOM and React Native) for ontology UI documents (prototype).",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-ui-react"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        },
+        "./dom": {
+            "types": "./lib/dom/index.d.ts",
+            "default": "./lib/dom/index.js"
+        },
+        "./native": {
+            "types": "./lib/native/index.d.ts",
+            "default": "./lib/native/index.js"
+        },
+        "./swiftui": {
+            "types": "./lib/swiftui/index.d.ts",
+            "default": "./lib/swiftui/index.js"
+        }
+    },
+    "dependencies": {
+        "@party-stack/ontology-react": "workspace:*",
+        "@party-stack/ontology-spec": "workspace:*",
+        "@party-stack/ontology-ui": "workspace:*"
+    },
+    "devDependencies": {
+        "@expo/ui": "^57.0.26",
+        "@party-stack/build-config": "workspace:*",
+        "@party-stack/ontology": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/react-db": "1.0.0-rc.1.4",
+        "@types/react": "^19.3.0",
+        "@types/react-dom": "^19.3.0",
+        "expo-glass-effect": "^57.0.5",
+        "expo-symbols": "^57.0.2",
+        "react": "^19.3.0",
+        "react-dom": "^19.3.0",
+        "react-native": "^0.86.3",
+        "react-native-gesture-handler": "^2.32.0",
+        "react-native-safe-area-context": "^5.7.0",
+        "react-native-screens": "^4.26.0",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    },
+    "peerDependencies": {
+        "@expo/ui": "*",
+        "@party-stack/ontology": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/react-db": "1.0.0-rc.1.4",
+        "expo-glass-effect": "*",
+        "expo-symbols": "*",
+        "react": "^19.2.0",
+        "react-dom": "^19.2.0",
+        "react-native": "*",
+        "react-native-gesture-handler": "*",
+        "react-native-safe-area-context": "*",
+        "react-native-screens": "*"
+    },
+    "peerDependenciesMeta": {
+        "@expo/ui": {
+            "optional": true
+        },
+        "expo-glass-effect": {
+            "optional": true
+        },
+        "expo-symbols": {
+            "optional": true
+        },
+        "react-dom": {
+            "optional": true
+        },
+        "react-native": {
+            "optional": true
+        },
+        "react-native-gesture-handler": {
+            "optional": true
+        },
+        "react-native-safe-area-context": {
+            "optional": true
+        },
+        "react-native-screens": {
+            "optional": true
+        }
+    }
+}

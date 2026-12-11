@@ -15,10 +15,12 @@ export {
     divide,
     eq,
     exprIr,
+    expressionRef,
     gt,
     gte,
     ilike,
     inArray,
+    inputRef,
     isTypedQuery,
     length,
     like,
@@ -58,6 +60,7 @@ export type {
     Related,
     RowRef,
     Selected,
+    SelectionResult,
     TypedQuery,
 } from "./typed.js";
 export type { Query, QueryDocument } from "./ir.js";

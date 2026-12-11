@@ -1,0 +1,39 @@
+{
+    "name": "@party-stack/ontology-ui-native",
+    "version": "0.0.0",
+    "private": true,
+    "description": "The ontology UI demo tracker on iOS and Android: the same documents rendered by the React Native catalog.",
+    "main": "index.ts",
+    "dependencies": {
+        "@expo/ui": "^57.0.26",
+        "@party-stack/expo-runtime": "workspace:*",
+        "@party-stack/expo-worker": "workspace:*",
+        "@party-stack/ontology": "workspace:*",
+        "@party-stack/ontology-server": "workspace:*",
+        "@party-stack/ontology-ui": "workspace:*",
+        "@party-stack/ontology-ui-demo": "workspace:*",
+        "@party-stack/ontology-ui-react": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/react-db": "1.0.0-rc.1.4",
+        "effect": "^4.1.7",
+        "expo": "^57.0.29",
+        "expo-crypto": "^57.0.4",
+        "expo-glass-effect": "^57.0.5",
+        "expo-symbols": "^57.0.2",
+        "react": "^19.3.0",
+        "react-native": "^0.86.3",
+        "react-native-gesture-handler": "^2.32.0",
+        "react-native-safe-area-context": "^5.7.0",
+        "react-native-screens": "^4.26.0"
+    },
+    "devDependencies": {
+        "@babel/core": "^7.29.7",
+        "@party-stack/build-config": "workspace:*",
+        "@types/react": "^19.3.0",
+        "babel-preset-expo": "^57.0.15",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    }
+}

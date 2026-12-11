@@ -1,0 +1,32 @@
+{
+    "name": "@party-stack/ontology-ui-web",
+    "version": "0.0.0",
+    "private": true,
+    "description": "The ontology UI demo tracker on the web: documents rendered by the React DOM catalog.",
+    "type": "module",
+    "dependencies": {
+        "@effect/platform-browser": "^4.1.7",
+        "@party-stack/ontology": "workspace:*",
+        "@party-stack/ontology-server": "workspace:*",
+        "@party-stack/ontology-ui": "workspace:*",
+        "@party-stack/ontology-ui-demo": "workspace:*",
+        "@party-stack/ontology-ui-react": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/react-db": "1.0.0-rc.1.4",
+        "effect": "^4.1.7",
+        "react": "^19.3.0",
+        "react-dom": "^19.3.0"
+    },
+    "devDependencies": {
+        "@party-stack/build-config": "workspace:*",
+        "@types/node": "^24.10.1",
+        "@types/react": "^19.3.0",
+        "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-react": "^6.1.2",
+        "playwright": "^1.61.1",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    }
+}

@@ -1,0 +1,8 @@
+---
+"@party-stack/ontology-replica": minor
+"@party-stack/ontology-backend": minor
+"@party-stack/ontology-server": minor
+"@party-stack/ontology-storage": minor
+---
+
+Keep query documents live in the replica. `ReplicaService.watchQuery(document, { inputs })` evaluates the document over the replica's own state and streams `{ values, pending }` each time it could have changed, where `pending` names the roots still syncing. A root that read only covered subsets, or a primary-key lookup whose row is already local, is complete; a complete root keeps its last complete value if it waits again. The replica holds demand for what the document reads. A replica with its own source discovers it a level per pass, loading the per-row lookups the shared executor makes as one `in` subset per link. A child replica whose endpoint has a replica (`queryPlans` in its description) asks it once per document for a plan (`ReplicaService.watchQueryPlans`, the `WatchQueryPlans` RPC, `watchQueryPlans` on the backend): the subsets of the roots that read few rows, which the child holds and receives over its delivery stream so it evaluates and predicts them locally, and the values of roots that read more than `LOCAL_ROW_LIMIT` rows, such as aggregates over a whole type. A change re-evaluates a document only after a commit its last evaluation hasn't read. A change re-evaluates a document only when it touches a row the last evaluation read or one that now matches a filter it read through. The engine reports the rows each visible commit changed (`visibleChangedRows`) and keys each subset once, and `@party-stack/ontology-storage` exports `matches` and caches compiled input schemas and document validation per definition and document.

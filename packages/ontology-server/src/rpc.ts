@@ -464,6 +464,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                 options.backend?.resolveActionParameters || options.replica
                             ),
                             queries: Boolean(options.backend),
+                            queryPlans: Boolean(options.replica),
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: options.backend
@@ -830,6 +831,7 @@ const protocolIdentity = (description: OntologyDescription) => ({
     watchSubset: Boolean(description.watchSubset),
     actionParameterResolution: Boolean(description.actionParameterResolution),
     queries: Boolean(description.queries),
+    queryPlans: Boolean(description.queryPlans),
     system: Boolean(description.system),
     meta: Boolean(description.meta),
     attachments: Boolean(description.attachments),

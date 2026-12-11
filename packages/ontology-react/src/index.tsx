@@ -2,6 +2,8 @@
 import { OntologyContext } from "./context.js";
 export { useOntology } from "./context.js";
 export { useReplicaStatus } from "./replicaStatus.js";
+export { useLiveQuery, useLiveQueryState } from "./liveQuery.js";
+export type { LiveQueryResult } from "./liveQuery.js";
 
 import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";

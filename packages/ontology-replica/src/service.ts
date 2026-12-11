@@ -14,6 +14,7 @@ import { kernel, upstream } from "./internal.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
 import { replicaStatusRecord } from "./systemOntology.js";
+import { makeWatchQuery } from "./watchQuery.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -21,6 +22,7 @@ import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
 import type { ReplicaPins } from "./systemControl.js";
 import type { ReplicaRowsBatch } from "./visible.js";
+import type { WatchQueryOptions, WatchQueryResult, WatchQueryPlans } from "./watchQuery.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type {
     ActionReceipt,
@@ -33,7 +35,7 @@ import type { ActionMutatorRegistry } from "@party-stack/ontology-backend/action
 import type { ClientPolicy } from "@party-stack/ontology-backend/clients";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
 import type { OntologySource, PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Encrypted, attachment } from "@party-stack/ontology-spec/values";
 import type { Key, Row, Query } from "@party-stack/ontology-storage";
@@ -203,6 +205,18 @@ export interface ReplicaService extends ReplicaReads {
     /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
      * cached or synced. Grouped queries are aggregated where the source supports it. */
     readonly query: OntologyBackendService["query"];
+    /** Live Query IR against the replica's own state: the result, again on each visible change,
+     * with the roots still syncing. The replica holds demand for what the document reads; a child
+     * of a replica served over RPC asks its parent for a plan in one request: the subsets to sync,
+     * and values for roots that read too many rows (see `watchQuery.ts`). */
+    readonly watchQuery: (
+        document: QueryDocument,
+        settings?: WatchQueryOptions
+    ) => Stream.Stream<WatchQueryResult, BackendError>;
+    /** A child's plan for a document, once the replica covers what it reads, and again when it
+     * changes; its subsets are held for as long as the stream runs. Served to child replicas
+     * (`WatchQueryPlans`). */
+    readonly watchQueryPlans: WatchQueryPlans;
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -706,6 +720,12 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           message: "This replica has no query backend.",
                       })
                   ),
+        ...makeWatchQuery({
+            engine,
+            ir: options.ir,
+            context: options.context,
+            ...(options.backend?.watchQueryPlans ? { plans: options.backend.watchQueryPlans } : {}),
+        }),
         executeFunction: (name, parameters) =>
             options.backend
                 ? options.backend.executeFunction(name, parameters)

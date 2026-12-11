@@ -1120,15 +1120,17 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         lower,
         run: Effect.fnUntraced(function* (document: QueryDocument) {
             const issues = yield* attempt(() =>
-                validateQueryDocument(ir, document, {
-                    untypedSources: options.reader.untypedSources,
-                    untypedContext: options.reader.untypedSources !== undefined,
-                    mode: options.mode,
-                    inputs: options.inputDefinitions,
-                    sources:
-                        options.sources &&
-                        Object.fromEntries(Object.entries(options.sources).map(([k, v]) => [k, v.ir])),
-                })
+                validated(ir, document, options, () =>
+                    validateQueryDocument(ir, document, {
+                        untypedSources: options.reader.untypedSources,
+                        untypedContext: options.reader.untypedSources !== undefined,
+                        mode: options.mode,
+                        inputs: options.inputDefinitions,
+                        sources:
+                            options.sources &&
+                            Object.fromEntries(Object.entries(options.sources).map(([k, v]) => [k, v.ir])),
+                    })
+                )
             );
             if (issues.length)
                 return yield* Effect.fail(
@@ -1143,6 +1145,34 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }),
     };
 }
+// A live query runs the same document against the same definition again on every change, and
+// compiling the definition's schemas and validating the document dominate a small evaluation.
+// Both depend only on the objects passed in, so each is kept per definition and document object.
+type Validation = ReturnType<typeof validateQueryDocument>;
+const validations = new WeakMap<object, WeakMap<object, Map<string, Validation>>>();
+function validated<E>(
+    ir: OntologyIR,
+    document: QueryDocument,
+    options: QueryExecutionOptions<E>,
+    validate: () => Validation
+): Validation {
+    // Validation against other sources' definitions isn't cached.
+    if (options.sources) return validate();
+    const key = JSON.stringify([
+        options.mode ?? null,
+        options.inputDefinitions ?? null,
+        options.reader.untypedSources ? [...options.reader.untypedSources].sort() : null,
+    ]);
+    let byDocument = validations.get(ir);
+    if (!byDocument) validations.set(ir, (byDocument = new WeakMap()));
+    let byOptions = byDocument.get(document);
+    if (!byOptions) byDocument.set(document, (byOptions = new Map()));
+    let issues = byOptions.get(key);
+    if (issues === undefined) byOptions.set(key, (issues = validate()));
+    return issues;
+}
+const inputSchemas = new WeakMap<object, Map<string, ReturnType<typeof compileEffectSchemas>>>();
+
 export const executeQuery = Effect.fn("Query.execute")(function* <E>(
     document: QueryDocument,
     options: QueryExecutionOptions<E>
@@ -1151,27 +1181,36 @@ export const executeQuery = Effect.fn("Query.execute")(function* <E>(
     let name = "QueryInputs";
     while ([...options.reader.ir.types, ...options.reader.ir.objectTypes].some((type) => type.name === name))
         name += "_";
-    const schemas = yield* Effect.try({
-        try: () =>
-            compileEffectSchemas({
-                ...options.reader.ir,
-                types: [
-                    ...options.reader.ir.types,
-                    {
-                        name,
-                        type: {
-                            kind: "struct",
-                            value: { fields: [...(options.inputDefinitions ?? document.inputs ?? [])] },
+    const definitions = options.inputDefinitions ?? document.inputs ?? [];
+    const schemaKey = JSON.stringify([name, definitions]);
+    let byInputs = inputSchemas.get(options.reader.ir);
+    if (!byInputs) inputSchemas.set(options.reader.ir, (byInputs = new Map()));
+    const cached = byInputs.get(schemaKey);
+    const schemas =
+        cached ??
+        (yield* Effect.try({
+            try: () =>
+                compileEffectSchemas({
+                    ...options.reader.ir,
+                    types: [
+                        ...options.reader.ir.types,
+                        {
+                            name,
+                            type: {
+                                kind: "struct",
+                                value: { fields: [...(options.inputDefinitions ?? document.inputs ?? [])] },
+                            },
                         },
-                    },
-                ],
-            }),
-        catch: (cause) =>
-            options.error({
-                kind: "InvalidRequest",
-                message: cause instanceof Error ? cause.message : "Query input schema compilation failed.",
-            }),
-    });
+                    ],
+                }),
+            catch: (cause) =>
+                options.error({
+                    kind: "InvalidRequest",
+                    message:
+                        cause instanceof Error ? cause.message : "Query input schema compilation failed.",
+                }),
+        }));
+    if (!cached) byInputs.set(schemaKey, schemas);
     const inputs = yield* Schema.decodeUnknownEffect(Schema.toEncoded(schemas.namedSchemas[name]!))(
         options.inputs ?? {}
     ).pipe(

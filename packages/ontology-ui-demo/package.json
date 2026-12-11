@@ -1,0 +1,36 @@
+{
+    "name": "@party-stack/ontology-ui-demo",
+    "version": "0.0.0",
+    "private": true,
+    "description": "A made-up project tracker built only from ontology UI documents, with a generated scenario.",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/robertf224/party-stack.git",
+        "directory": "packages/ontology-ui-demo"
+    },
+    "files": [
+        "lib"
+    ],
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "default": "./lib/index.js"
+        }
+    },
+    "dependencies": {
+        "@party-stack/ontology-spec": "workspace:*",
+        "@party-stack/ontology-ui": "workspace:*"
+    },
+    "devDependencies": {
+        "@party-stack/build-config": "workspace:*",
+        "@party-stack/ontology": "workspace:*",
+        "@tanstack/db": "1.0.0-rc.1.4",
+        "@types/node": "^24.10.1",
+        "effect": "^4.1.7",
+        "typescript": "~7.0.2",
+        "vite": "catalog:",
+        "vite-plus": "catalog:"
+    }
+}

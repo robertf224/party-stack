@@ -7,6 +7,7 @@ import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
 import { Effect, Scope, Fiber, Stream } from "effect";
 import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
+import { makeLiveQuery, makeLiveQueryEngine } from "../live/liveQuery/liveQuery.js";
 import { makeOntologyPins } from "../live/pins.js";
 import { ontologyCollections, ontologyCollectionDependency } from "../tanstack/descriptors.js";
 import {
@@ -206,6 +207,33 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     };
     const objects = objectCollections(false);
     const cachedObjects = objectCollections(true);
+    // The replica keeps each document live; this view only holds the handles.
+    const liveQueries = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+            makeLiveQueryEngine({
+                watch: (document, inputs, on) => {
+                    if (owner.state._tag === "Closed") {
+                        on.error(
+                            new BackendError({
+                                operation: "ontology.liveQuery",
+                                kind: "InvalidRequest",
+                                retryable: false,
+                                message: "Ontology view is closed.",
+                            })
+                        );
+                        return () => {};
+                    }
+                    const fiber = Effect.runForkWith(captured)(
+                        Stream.runForEach(replica.watchQuery(document, { inputs }), (result) =>
+                            Effect.sync(() => on.value(result.values, result.pending))
+                        ).pipe(Effect.catch((error) => Effect.sync(() => on.error(error))))
+                    );
+                    return () => void Effect.runFork(Fiber.interrupt(fiber));
+                },
+            })
+        ),
+        (engine) => Effect.promise(() => engine.cleanup())
+    );
     const enqueue = async (
         request: Omit<OntologyActionRequest, "idempotencyKey"> & { idempotencyKey?: string },
         visibility?: "confirmed" | "optimistic"
@@ -355,6 +383,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             );
             return typed ? typed.unwrap(result) : result;
         }) as LiveOntology["query"],
+        liveQuery: makeLiveQuery(liveQueries.document) as LiveOntology["liveQuery"],
         functions: Object.fromEntries(
             ir.functions.map((query) => [
                 query.name,

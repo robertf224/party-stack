@@ -1,5 +1,6 @@
 export type { OntologyApplyActionResult, OntologyAttachmentIdMapping } from "./actions/types.js";
 export * from "./LiveOntology.js";
+export type { LiveQuery, LiveQueryState } from "./liveQuery/liveQuery.js";
 export * from "./pins.js";
 export type { AttachmentMetadata, PartialAttachmentMetadata } from "./attachments/types.js";
 export * from "./mutators/types.js";

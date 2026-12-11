@@ -15,6 +15,7 @@ import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
+import type { LiveQuery } from "./liveQuery/liveQuery.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
 import type { OntologyCollection } from "./objects/types.js";
 import type { OntologyOutbox } from "./outbox/types.js";
@@ -117,6 +118,13 @@ export interface LiveOntologyQueryOptions {
 export type LiveOntologyTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveOntologyQueryOptions, "inputs">]
     : [options: Omit<LiveOntologyQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
+export interface LiveOntologyLiveQueryOptions {
+    readonly inputs?: Readonly<Record<string, unknown>>;
+}
+/** A typed live query's options: its inputs are required, and typed, when it reads any. */
+export type LiveOntologyTypedLiveQueryOptions<Q> = [QueryInputs<Q>] extends [never]
+    ? [options?: Omit<LiveOntologyLiveQueryOptions, "inputs">]
+    : [options: Omit<LiveOntologyLiveQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 export type LiveOntologyDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
 export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefinition> {
@@ -152,6 +160,21 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
             ...options: LiveOntologyTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
+    };
+    /**
+     * Keep a query live: a store (`get`, `subscribe`, `ready`) for UI bindings, whose results
+     * follow the replica, optimistic writes included.
+     *
+     * Takes what `query` takes. The same query with the same values for the inputs it reads
+     * returns the same handle, and root queries shared between documents run once. A handle stays
+     * live while subscribed, and a few seconds after its last subscriber leaves.
+     */
+    liveQuery: {
+        <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+            query: Q,
+            ...options: LiveOntologyTypedLiveQueryOptions<Q>
+        ): LiveQuery<QueryResult<Q>>;
+        (document: QueryDocument, options?: LiveOntologyLiveQueryOptions): LiveQuery<Record<string, unknown>>;
     };
     attachments: LiveOntologyAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
