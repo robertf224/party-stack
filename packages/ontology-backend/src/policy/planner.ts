@@ -41,7 +41,12 @@ function restriction(filter: Filter): { expression?: Filter; exact: boolean } {
  * same type must not remove a different grant reached through its descendants.
  * Windows and singular cardinality are semantic barriers, not planner hints.
  */
-export function authorizationPlans(document: QueryDocument, objectType: string, scan: Scan): QueryDocument[] {
+export function authorizationPlans(
+    document: QueryDocument,
+    objectType: string,
+    scan: Scan,
+    singleDocument = false
+): QueryDocument[] {
     const paths = (items: readonly QuerySelection[]): QuerySelection[][] =>
         items.flatMap((item): QuerySelection[][] => {
             if (item.kind === "field") return [];
@@ -115,5 +120,51 @@ export function authorizationPlans(document: QueryDocument, objectType: string, 
                 ]);
             return result;
         });
-    return paths(document.select).map((select) => ({ ...document, select }));
+    const plans = paths(document.select).map((select) => ({ ...document, select }));
+    const grant = plans.length === 1 ? plans[0]?.select[0] : undefined;
+    if (!singleDocument || grant?.kind !== "sub") return plans;
+    const { query, cardinality } = grant.value;
+    const offset = scan.offset ?? 0;
+    // The view unions grants and applies the caller's offset after masking. Only
+    // a single flat grant can supply that entire ordered prefix on its own.
+    if (
+        query.from.source.objectType !== objectType ||
+        query.from.source.related ||
+        query.page ||
+        query.orderBy?.length ||
+        query.groupBy ||
+        cardinality === "one" ||
+        query.select.some((selection) => selection.kind !== "field") ||
+        scan.after ||
+        !scan.orderBy?.length ||
+        scan.orderBy.some((order) => order.field.path.length !== 1) ||
+        scan.limit === undefined ||
+        !Number.isSafeInteger(scan.limit) ||
+        scan.limit < 0 ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(offset + scan.limit) ||
+        (scan.where && !restriction(scan.where).exact)
+    )
+        return plans;
+    const source = o.Expression.localReference({ name: query.from.binding });
+    const orderBy = scan.orderBy.map(({ field, direction, nulls }) => ({
+        expression: o.Expression.getAt({ source, path: [...field.path] }),
+        direction,
+        nulls,
+    }));
+    return [
+        {
+            ...document,
+            select: [
+                {
+                    ...grant,
+                    value: {
+                        ...grant.value,
+                        query: { ...query, orderBy, page: { limit: offset + scan.limit } },
+                    },
+                },
+            ],
+        },
+    ];
 }
