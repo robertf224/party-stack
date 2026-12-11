@@ -35,7 +35,7 @@
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/db": "1.0.0-rc.1.8",
         "playwright": "^1.61.1",
         "typescript": "~7.0.2",
         "vite": "catalog:",

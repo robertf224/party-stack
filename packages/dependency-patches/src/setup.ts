@@ -10,8 +10,8 @@ const groups = {
     "tanstack-db": [
         {
             name: "@tanstack/db",
-            version: "1.0.0-rc.1.4",
-            file: "@tanstack__db@1.0.0-rc.1.4.patch",
+            version: "1.0.0-rc.1.8",
+            file: "@tanstack__db@1.0.0-rc.1.8.patch",
             checks: [
                 ["dist/esm/query/compiler/order-by.js", /supportsOrderedWindow/],
                 ["dist/cjs/query/compiler/order-by.cjs", /supportsOrderedWindow/],
@@ -19,8 +19,8 @@ const groups = {
         },
         {
             name: "@tanstack/react-db",
-            version: "1.0.0-rc.1.4",
-            file: "@tanstack__react-db@1.0.0-rc.1.4.patch",
+            version: "1.0.0-rc.1.8",
+            file: "@tanstack__react-db@1.0.0-rc.1.8.patch",
             checks: [
                 ["dist/esm/useLiveQuery.js", /startSync:\s*!forSuspense\s*[,}]/],
                 ["dist/cjs/useLiveQuery.cjs", /startSync:\s*!forSuspense\s*[,}]/],

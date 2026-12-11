@@ -35,12 +35,12 @@ overrides:
   '@voidzero-dev/vite-plus-core>esbuild': 0.28.2
 
 patchedDependencies:
-  '@tanstack/db@1.0.0-rc.1.4':
-    hash: d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b
-    path: packages/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.4.patch
-  '@tanstack/react-db@1.0.0-rc.1.4':
-    hash: 98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa
-    path: packages/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.4.patch
+  '@tanstack/db@1.0.0-rc.1.8':
+    hash: 9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9
+    path: packages/dependency-patches/patches/@tanstack__db@1.0.0-rc.1.8.patch
+  '@tanstack/react-db@1.0.0-rc.1.8':
+    hash: 7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade
+    path: packages/dependency-patches/patches/@tanstack__react-db@1.0.0-rc.1.8.patch
 
 importers:
 
@@ -253,11 +253,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/web-runtime
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -368,11 +368,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/web-runtime
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -519,11 +519,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/web-runtime
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -598,11 +598,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/web-runtime
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-router':
         specifier: ^1.168.7
         version: 1.168.7(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -1033,8 +1033,8 @@ importers:
         specifier: workspace:*
         version: link:../sql-ontology-storage
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       better-auth:
         specifier: ^1.7.1
         version: 1.7.1(@cloudflare/workers-types@5.20261203.1)(@tanstack/react-start@1.167.12(@voidzero-dev/vite-plus-core@8.4.0)(crossws@0.4.17(srvx@1.0.8))(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(better-sqlite3@12.9.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)(vitest@5.1.2)
@@ -1119,11 +1119,11 @@ importers:
         specifier: workspace:*
         version: link:../build-config
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       react:
         specifier: ^19.3.0
         version: 19.3.0
@@ -1271,8 +1271,8 @@ importers:
         specifier: workspace:*
         version: link:../ontology-replica
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       alchemy:
         specifier: 2.0.0-beta.87
         version: 2.0.0-beta.87(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.3.1))(@types/react@19.3.0)(@voidzero-dev/vite-plus-core@8.4.0)(effect@4.1.7)(react-devtools-core@6.1.5)(ws@8.23.1)
@@ -1568,8 +1568,8 @@ importers:
         specifier: workspace:*
         version: link:../build-config
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -1921,8 +1921,8 @@ importers:
         specifier: workspace:*
         version: link:../build-config
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -2028,11 +2028,11 @@ importers:
         specifier: ^4.1.17
         version: 4.1.17
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -2095,11 +2095,11 @@ importers:
         specifier: ^0.2.4
         version: 0.2.4(@babel/core@7.29.7)(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7))(@babel/runtime@7.29.7)(@voidzero-dev/vite-plus-core@8.4.0)(rolldown@1.2.16)
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -2479,8 +2479,8 @@ importers:
         specifier: workspace:*
         version: link:../build-config
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
@@ -2780,8 +2780,8 @@ importers:
         specifier: workspace:*
         version: link:../ontology-spec
       '@tanstack/db':
-        specifier: 1.0.0-rc.1.4
-        version: 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+        specifier: 1.0.0-rc.1.8
+        version: 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       playwright:
         specifier: ^1.61.1
         version: 1.61.1
@@ -7657,15 +7657,21 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7
 
-  '@tanstack/db-ivm@1.0.0-rc.1.2':
-    resolution: {integrity: sha512-kF5XbkzNmDuJBr+p2//ijZO9CzAGp0fK8gRGRX6gzt9QZM9RNIizAPVLdXM9kcg+VlZC6xB28ZmScsX9j4LMuw==}
+  '@tanstack/db-ivm@1.0.0-rc.1.6':
+    resolution: {integrity: sha512-dMuXUsama1Cr1l2oC7Vyhzd6kxF3GUO6Cgz/Ur8KJ/ekX8M3UWSp8LsSpGes6N7HgGGqElbQigxAoHWFhSZasg==}
     peerDependencies:
       typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
 
-  '@tanstack/db@1.0.0-rc.1.4':
-    resolution: {integrity: sha512-UaBXdnoACdauRb0tdav0TqwGE/viWWTHssnPKOC4sd3jiLdS5Jb2KFunW4wflfQpJHxSD+12wAIO7J8uMXQGgA==}
+  '@tanstack/db@1.0.0-rc.1.8':
+    resolution: {integrity: sha512-DvYb2YwXb8/O+tNR7GTtyaRmxPil3xYHxEdcTx8xYJR87jqBbdL76ahjdjswlJXUyFDo/eByQuW/QIrNIPxj8w==}
     peerDependencies:
       typescript: '>=4.7'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
 
   '@tanstack/devtools-client@0.0.6':
     resolution: {integrity: sha512-f85ZJXJnDIFOoykG/BFIixuAevJovCvJF391LPs6YjBAPhGYC50NWlx1y4iF/UmK5/cCMx+/JqI5SBOz7FanQQ==}
@@ -7745,15 +7751,15 @@ packages:
     resolution: {integrity: sha512-NaOGLRrddszbQj9upGat6HG/4TKvXLvu+osAIgfxPYA+eIvYKv8GKDJOrY2D3/U9MRnKfMWD7bU4jeD4xmqyIg==}
     engines: {node: '>=20.19'}
 
-  '@tanstack/pacer-lite@0.2.2':
-    resolution: {integrity: sha512-eQ1MyLKCHyXiH7NbdmB80W77OhiMgGBUb+qDx/8WMGbwg5Lf/NlfD0TfNYAqY77i8V3AxoDoYdICrQE5ADw4Yw==}
-    engines: {node: '>=18'}
+  '@tanstack/pacer-lite@0.3.0':
+    resolution: {integrity: sha512-+YeHKWX5Zd1Irga2smwAolGtzOcf8VVYhM2QI5XEA5TN58iKKufTjhvrbTCEgLLglR1ynHMGVT/l4m5PkwOdaw==}
+    engines: {node: '>=20'}
 
   '@tanstack/query-core@5.90.10':
     resolution: {integrity: sha512-EhZVFu9rl7GfRNuJLJ3Y7wtbTnENsvzp+YpcAV7kCYiXni1v8qZh++lpw4ch4rrwC0u/EZRnBHIehzCGzwXDSQ==}
 
-  '@tanstack/react-db@1.0.0-rc.1.4':
-    resolution: {integrity: sha512-lA5KrIHCwfuLLvcYMoUIc6biihiFBE4K6piAKsW4DdRC2I2qssxyzyeHyYcBdGFhia+fPAel7Iu8pjvgjlgqYA==}
+  '@tanstack/react-db@1.0.0-rc.1.8':
+    resolution: {integrity: sha512-YzjVC335bCogHIU1oZOmAjolbe3asswJ8SLFn1aFX6yd82j8MigiPfPXV03UwFjvjk1hEes9kdSxuvihKlvGkA==}
     peerDependencies:
       react: '>=18.0.0'
 
@@ -10414,10 +10420,6 @@ packages:
   foreground-child@3.3.1:
     resolution: {integrity: sha512-gIXjKqtFuWEgzFRJA9WCQeSJLZDjgJUOMCMzxtvFq/37KojM1BFGufqsCy0r4qSQmYLsZYMeyRqzIWOMup03sw==}
     engines: {node: '>=14'}
-
-  fractional-indexing@3.4.0:
-    resolution: {integrity: sha512-8J3glhz2rrpKG6KmI7wmJo3zH1VjeOpN+vTJSw1fOyO+Viqq3zX6/5NGh6oaZB2qIAYdOYuu5Dz9xp4faOO0Pg==}
-    engines: {node: ^14.13.1 || >=16.0.0}
 
   framer-motion@12.43.0:
     resolution: {integrity: sha512-1eaL3RvR/kAlbG7UYcpMptEyzPoENO0c6w7ZnB3/hh2vSAz/6uGAFn6fdoqTBguNstf3MsFhJHsD/0DHiclG+g==}
@@ -19043,16 +19045,16 @@ snapshots:
       tailwindcss: 4.1.17
       vite: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
 
-  '@tanstack/db-ivm@1.0.0-rc.1.2(typescript@7.0.2)':
-    dependencies:
-      fractional-indexing: 3.4.0
+  '@tanstack/db-ivm@1.0.0-rc.1.6(typescript@7.0.2)':
+    optionalDependencies:
       typescript: 7.0.2
 
-  '@tanstack/db@1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)':
+  '@tanstack/db@1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)':
     dependencies:
       '@standard-schema/spec': 1.1.0
-      '@tanstack/db-ivm': 1.0.0-rc.1.2(typescript@7.0.2)
-      '@tanstack/pacer-lite': 0.2.2
+      '@tanstack/db-ivm': 1.0.0-rc.1.6(typescript@7.0.2)
+      '@tanstack/pacer-lite': 0.3.0
+    optionalDependencies:
       typescript: 7.0.2
 
   '@tanstack/devtools-client@0.0.6':
@@ -19132,13 +19134,13 @@ snapshots:
 
   '@tanstack/history@1.161.6': {}
 
-  '@tanstack/pacer-lite@0.2.2': {}
+  '@tanstack/pacer-lite@0.3.0': {}
 
   '@tanstack/query-core@5.90.10': {}
 
-  '@tanstack/react-db@1.0.0-rc.1.4(patch_hash=98f11c24b412f86e326a29584aef79d8724b6364d93faa8263bca927b9eabffa)(react@19.3.0)(typescript@7.0.2)':
+  '@tanstack/react-db@1.0.0-rc.1.8(patch_hash=7d663a88348c5bb1d34f625fcd6a35efb0187ded6b101d2e27738bc0e23b9ade)(react@19.3.0)(typescript@7.0.2)':
     dependencies:
-      '@tanstack/db': 1.0.0-rc.1.4(patch_hash=d65eb7990f4eb0c411fd49285e4844d73a033f1616426bba5c6308f9684cf67b)(typescript@7.0.2)
+      '@tanstack/db': 1.0.0-rc.1.8(patch_hash=9934f8fdb8f0ff8f0eb9c5e4bf4963683389cb3527363ac1b12e094c825943b9)(typescript@7.0.2)
       react: 19.3.0
     transitivePeerDependencies:
       - typescript
@@ -22098,8 +22100,6 @@ snapshots:
     dependencies:
       cross-spawn: 7.0.6
       signal-exit: 4.1.0
-
-  fractional-indexing@3.4.0: {}
 
   framer-motion@12.43.0(@emotion/is-prop-valid@1.4.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0):
     dependencies:
