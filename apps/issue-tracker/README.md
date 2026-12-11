@@ -16,7 +16,9 @@ bindings under `src/ontology`.
 The example includes an explicit migration for the former reversed Issue/Project
 link metadata. It accepts only the exact previous definition and updates the replica
 definition marker transactionally; stored rows, cursors and pending writes are
-preserved. Other definition or source changes still require an explicit migration.
+preserved. Other definition changes reset only the cached object types whose definition
+changed (`onDefinitionChange: "reset"`), which then reload; a source change still requires an
+explicit migration.
 
 ## Development
 
