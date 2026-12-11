@@ -2,6 +2,7 @@ import { o } from "../ir/generated/builders.js";
 import type { ConstTypeDef, InferType, MutableDeep } from "../infer.js";
 import type {
     Expression,
+    TextMatchExpression,
     FieldDef,
     Query,
     QueryDocument,
@@ -196,7 +197,7 @@ export const contains = <
 ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
     expr(o.Expression.contains({ left: irOf(list), right: lower(item) }), list, item);
 const pattern =
-    (kind: "like" | "ilike" | "phrasePrefix") =>
+    (kind: "like" | "ilike") =>
     <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
         value: Expr<string | Nullish, S, I>,
         pattern: R
@@ -204,8 +205,13 @@ const pattern =
         expr(o.Expression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
 export const like = pattern("like");
 export const ilike = pattern("ilike");
-/** Match adjacent words anywhere in the text. The last word may be a prefix. */
-export const phrasePrefix = pattern("phrasePrefix");
+/** Full-text match on a string property. Defaults to all complete query terms, in any order. */
+export const textMatch = <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
+    text: Expr<string | Nullish, S, I>,
+    query: R,
+    options: Pick<TextMatchExpression, "mode"> = {}
+): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
+    expr(o.Expression.textMatch({ left: irOf(text), right: lower(query), ...options }), text, query);
 export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
     ...values: E
 ): Expr<string, ScopeOf<E[number]>, InputsOf<E[number]>> =>

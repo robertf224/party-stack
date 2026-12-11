@@ -45,7 +45,7 @@ test.each([
     [q.add(q.input("label"), q.literal(1)), "Arithmetic requires numeric operands."],
     [q.and(q.input("label")), "Expected a boolean expression."],
     [q.contains(q.input("amount"), q.literal(1)), "Membership requires a list operand."],
-    [q.phrasePrefix(q.input("amount"), q.literal("gar")), "Expected a string expression."],
+    [q.textMatch(q.input("amount"), q.literal("gar")), "Expected a string expression."],
     [q.ilike(q.input("amount"), q.literal("%")), "Expected a string expression."],
     [q.gt(q.literal([1]), q.literal([2])), "Ordered comparisons require compatible scalar operands."],
     [

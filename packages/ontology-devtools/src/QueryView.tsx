@@ -38,7 +38,7 @@ const operators = {
     contains: "contains",
     like: "matches",
     ilike: "matches (ignore case)",
-    phrasePrefix: "matches phrase prefix",
+    textMatch: "matches text",
     add: "+",
     subtract: "−",
     multiply: "×",
@@ -203,7 +203,13 @@ export function QueryExpression({
             <div className="ps-query-comparison" data-execution={execution}>
                 {child(expression.value.left)}
                 <span className="ps-query-operator">
-                    {nullish ? (expression.kind === "ne" ? "is not" : "is") : operators[expression.kind]}
+                    {expression.kind === "textMatch"
+                        ? `matches text (${expression.value.mode ?? "all"})`
+                        : nullish
+                          ? expression.kind === "ne"
+                              ? "is not"
+                              : "is"
+                          : operators[expression.kind]}
                 </span>
                 {child(expression.value.right, 1, expression.kind === "like" || expression.kind === "ilike")}
                 {execution && (

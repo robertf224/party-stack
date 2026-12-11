@@ -55,6 +55,8 @@ test.each([
     [q.contains(q.literal(["Alpha", "Beta"]), q.input("text")), true],
     [q.like(q.input("text"), q.literal("A_ph%")), true],
     [q.ilike(q.input("text"), q.literal("a%")), true],
+    [q.textMatch(q.input("text"), q.literal("alp")), false],
+    [q.textMatch(q.input("text"), q.literal("alp"), { mode: "phrasePrefix" }), true],
     [q.concat(q.input("text"), q.literal("!")), "Alpha!"],
     [q.not(q.input("flag")), false],
     [q.coalesce(q.literal(undefined), q.literal(null), q.input("text")), "Alpha"],

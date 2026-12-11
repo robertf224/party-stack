@@ -1,6 +1,6 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
-import { eq, evaluateQuery, field, gte, like, phrasePrefix } from "@party-stack/ontology-storage";
+import { eq, evaluateQuery, field, gte, like, textMatch } from "@party-stack/ontology-storage";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -166,7 +166,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                 ir,
                 context: {},
                 watch: false,
-                phrasePrefixFields: { Task: ["title"] },
+                textMatchFields: { Task: ["title"] },
                 submitAction: () => {
                     throw new Error("Unexpected action");
                 },
@@ -479,7 +479,11 @@ test("a typed word prefix in a later position fills one ordered page at the sour
     const f = foundry(
         tasks(1000, (index) => ({ title: index % 3 ? "River Garden Center" : "Kindergarten" }))
     );
-    const query = { where: phrasePrefix(field("title"), "gar"), orderBy: recent, limit: 20 };
+    const query = {
+        where: textMatch(field("title"), "gar", { mode: "phrasePrefix" }),
+        orderBy: recent,
+        limit: 20,
+    };
     const loaded = await f.load(query);
     expect(loaded.keys).toEqual(f.expected(query));
     expect(loaded.keys).toHaveLength(20);

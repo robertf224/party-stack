@@ -1,4 +1,4 @@
-import { matchesPhrasePrefix } from "@party-stack/ontology-spec/query/ir";
+import { isTextMatchMode, matchesText } from "@party-stack/ontology-spec/query/ir";
 import { Temporal } from "temporal-polyfill";
 import { filterOperand, inValues } from "./filter.js";
 import { validateQueryShape } from "./schema.js";
@@ -162,10 +162,11 @@ export function matches(value: unknown, filter?: Filter): boolean {
             return filter.value.expressions.some((p) => matches(value, p));
         case "not":
             return !matches(value, filter.value.expression);
-        case "phrasePrefix":
-            return matchesPhrasePrefix(
+        case "textMatch":
+            return matchesText(
                 operandValue(value, filter.value.left),
-                operandValue(value, filter.value.right)
+                operandValue(value, filter.value.right),
+                filter.value.mode
             );
         case "like":
         case "ilike": {
@@ -287,7 +288,11 @@ export function validateFilter(filter: unknown, depth = 0): asserts filter is Fi
         case "contains":
             value(node.value.left, "field");
             return value(node.value.right);
-        case "phrasePrefix":
+        case "textMatch":
+            if (node.value.mode !== undefined && !isTextMatchMode(node.value.mode))
+                throw new Error("Unknown text match mode.");
+            value(node.value.left);
+            return value(node.value.right, "string");
         case "like":
         case "ilike":
             value(node.value.left);

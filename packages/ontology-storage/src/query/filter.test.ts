@@ -11,7 +11,7 @@ import {
     lt,
     ne,
     not,
-    phrasePrefix,
+    textMatch,
     or,
     type Filter,
 } from "../model.js";
@@ -121,7 +121,7 @@ test("phrase prefixes match adjacent tokens anywhere, with only the last token p
         undefined,
     ].map((title, key) => ({ key, value: { title } }));
     const search = (text: string) => {
-        const where = phrasePrefix(field("title"), text);
+        const where = textMatch(field("title"), text, { mode: "phrasePrefix" });
         validateQuery({ where });
         return applyQuery(rows, { where }).map((row) => row.key);
     };
@@ -133,7 +133,29 @@ test("phrase prefixes match adjacent tokens anywhere, with only the last token p
     expect(search("afé")).toEqual([]);
     expect(search("café_c")).toEqual([3]);
     expect(search("café.c")).toEqual([4]);
-    expect(mapFilterFields(phrasePrefix(field("title"), "gar"), () => ["name"])).toEqual(
-        phrasePrefix(field("name"), "gar")
-    );
+    expect(
+        mapFilterFields(textMatch(field("title"), "gar", { mode: "phrasePrefix" }), () => ["name"])
+    ).toEqual(textMatch(field("name"), "gar", { mode: "phrasePrefix" }));
+});
+
+test("full-text matching defaults to all terms and distinguishes order, adjacency and partial words", () => {
+    const rows = [
+        "Garden center",
+        "Center garden",
+        "Garden event center",
+        "Garden",
+        "Gardens center",
+        null,
+    ].map((title, key) => ({ key, value: { title } }));
+    const search = (query: string, mode?: "all" | "any" | "phrase" | "phrasePrefix") =>
+        applyQuery(rows, { where: textMatch(field("title"), query, { mode }) }).map((r) => r.key);
+    expect(search("garden center")).toEqual([0, 1, 2]);
+    expect(search("garden center", "any")).toEqual([0, 1, 2, 3, 4]);
+    expect(search("garden center", "phrase")).toEqual([0]);
+    expect(search("garden cen", "phrase")).toEqual([]);
+    expect(search("garden cen", "phrasePrefix")).toEqual([0]);
+    expect(search("", "any")).toEqual([]);
+    expect(() =>
+        validateQuery({ where: textMatch(field("title"), "garden", { mode: "unknown" as never }) })
+    ).toThrow("Unknown text match mode");
 });

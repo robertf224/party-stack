@@ -12,7 +12,7 @@ export {
     contains,
     like,
     ilike,
-    phrasePrefix,
+    textMatch,
     isNull,
     isUndefined,
     length,

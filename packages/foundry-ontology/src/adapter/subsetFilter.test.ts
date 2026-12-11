@@ -8,7 +8,7 @@ import {
     gte,
     inArray,
     ilike,
-    phrasePrefix,
+    textMatch,
     length,
     like,
     lt,
@@ -429,9 +429,14 @@ test("an optional field of an optional struct is never null once decoded", () =>
     expect(exactSubsetFilter(present, new Map(), new Set(), structs)).toBeUndefined();
 });
 
-test("only an explicit phrase prefix on a compatible field is an exact native text search", () => {
-    const filter = phrasePrefix(field("title"), "garden ce");
-    const native = { type: "containsAllTermsInOrderPrefixLastTerm", field: "title", value: "garden ce" };
+test.each([
+    ["all", "containsAllTerms"],
+    ["any", "containsAnyTerm"],
+    ["phrase", "containsAllTermsInOrder"],
+    ["phrasePrefix", "containsAllTermsInOrderPrefixLastTerm"],
+] as const)("pushes %s exactly only on a compatible field", (mode, type) => {
+    const filter = textMatch(field("title"), "garden center", { mode });
+    const native = { type, field: "title", value: "garden center" };
     expect(exactSubsetFilter(filter, undefined, undefined, undefined, ["title"])).toEqual({ query: native });
     expect(subsetFilter(not(filter), undefined, undefined, undefined, ["title"])).toEqual({
         type: "not",
@@ -440,8 +445,15 @@ test("only an explicit phrase prefix on a compatible field is an exact native te
     expect(subsetFilter(filter)).toBeUndefined();
     expect(subsetFilter(or(filter, eq(field("id"), 1)))).toBeUndefined();
     expect(
-        subsetFilter(phrasePrefix(field("title"), "%"), undefined, undefined, undefined, ["title"])
+        subsetFilter(textMatch(field("title"), "%", { mode }), undefined, undefined, undefined, ["title"])
     ).toBeUndefined();
+});
+test("uses all terms by default and preserves LIKE's candidate semantics", () => {
+    expect(
+        exactSubsetFilter(textMatch(field("title"), "garden center"), undefined, undefined, undefined, [
+            "title",
+        ])
+    ).toEqual({ query: { type: "containsAllTerms", field: "title", value: "garden center" } });
     expect(
         exactSubsetFilter(ilike(field("title"), "gar%"), undefined, undefined, undefined, ["title"])
     ).toBeUndefined();

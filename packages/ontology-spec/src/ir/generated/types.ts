@@ -2,6 +2,15 @@
 
 import * as v from "../../utils/values.js";
 
+export type TextMatchMode = "all" | "any" | "phrase" | "phrasePrefix";
+
+/** Matches analyzed string operands. The default mode requires all terms. */
+export type TextMatchExpression = {
+    left: Expression;
+    right: Expression;
+    mode?: TextMatchMode;
+};
+
 /** Two operands for a top-level binary expression variant. */
 export type BinaryExpression = {
     left: Expression;
@@ -710,7 +719,6 @@ export type Expression = v.Union<{
     contains: BinaryExpression;
     like: BinaryExpression;
     ilike: BinaryExpression;
-    phrasePrefix: BinaryExpression;
     add: BinaryExpression;
     subtract: BinaryExpression;
     multiply: BinaryExpression;
@@ -721,6 +729,7 @@ export type Expression = v.Union<{
     coalesce: VariadicExpression;
     not: NotExpression;
     length: LengthExpression;
+    textMatch: TextMatchExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;

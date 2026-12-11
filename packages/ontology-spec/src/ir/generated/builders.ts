@@ -197,9 +197,6 @@ export const Expression = {
         kind: "ilike" as const,
         value,
     }),
-    phrasePrefix: <const Value extends Extract<t.Expression, { kind: "phrasePrefix" }>["value"]>(
-        value: Value
-    ) => ({ kind: "phrasePrefix" as const, value }),
     add: <const Value extends Extract<t.Expression, { kind: "add" }>["value"]>(value: Value) => ({
         kind: "add" as const,
         value,
@@ -238,6 +235,10 @@ export const Expression = {
     }),
     length: <const Value extends Extract<t.Expression, { kind: "length" }>["value"]>(value: Value) => ({
         kind: "length" as const,
+        value,
+    }),
+    textMatch: <const Value extends Extract<t.Expression, { kind: "textMatch" }>["value"]>(value: Value) => ({
+        kind: "textMatch" as const,
         value,
     }),
     case: <const Value extends Extract<t.Expression, { kind: "case" }>["value"]>(value: Value) => ({

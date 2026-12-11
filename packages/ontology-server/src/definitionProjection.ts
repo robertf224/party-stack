@@ -341,7 +341,7 @@ function projectExpression(opts: {
         case "in":
         case "contains":
         case "like":
-        case "phrasePrefix":
+        case "textMatch":
         case "ilike":
         case "add":
         case "subtract":
@@ -349,7 +349,9 @@ function projectExpression(opts: {
         case "divide": {
             const left = projectExpression({ ...opts, expression: opts.expression.value.left });
             const right = projectExpression({ ...opts, expression: opts.expression.value.right });
-            return left && right ? { kind: opts.expression.kind, value: { left, right } } : undefined;
+            return left && right
+                ? { kind: opts.expression.kind, value: { ...opts.expression.value, left, right } }
+                : undefined;
         }
         case "exists":
             return undefined;

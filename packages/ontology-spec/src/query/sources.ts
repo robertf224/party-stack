@@ -145,7 +145,10 @@ export function resolveQuerySources(
                     },
                 };
             default:
-                return { ...e, value: { left: visit(e.value.left), right: visit(e.value.right) } };
+                return {
+                    ...e,
+                    value: { ...e.value, left: visit(e.value.left), right: visit(e.value.right) },
+                };
         }
     }
     function selections(items: QuerySelection[], scope: Scope): QuerySelection[] {

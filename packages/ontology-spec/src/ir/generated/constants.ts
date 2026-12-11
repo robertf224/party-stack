@@ -1,5 +1,12 @@
 // Auto-generated file - do not edit manually
 
+export const TextMatchModeOptions = [
+    { value: "all" },
+    { value: "any" },
+    { value: "phrase" },
+    { value: "phrasePrefix" },
+] as const;
+
 export const IconNameOptions = [
     { value: "activity" },
     { value: "add" },

@@ -196,8 +196,8 @@ export interface FoundryOntologyBackendOptions {
     ir: OntologyIR;
     users?: FoundryUsersIntegration;
     watch?: boolean;
-    /** Searchable properties by object type whose analyzer matches the local phrasePrefix tokenizer. */
-    phrasePrefixFields?: Readonly<Record<string, readonly string[]>>;
+    /** Searchable properties by object type whose analyzer matches the local textMatch tokenizer. */
+    textMatchFields?: Readonly<Record<string, readonly string[]>>;
     context?: Record<string, unknown>;
 }
 
@@ -692,7 +692,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         ir: opts.ir,
         context,
         watch: opts.watch,
-        phrasePrefixFields: opts.phrasePrefixFields,
+        textMatchFields: opts.textMatchFields,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
         users: opts.users && {
             objectType: opts.users.objectType,

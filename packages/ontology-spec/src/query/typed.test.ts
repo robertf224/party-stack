@@ -20,6 +20,7 @@ import {
     selectCase,
     sum,
     timeBucket,
+    textMatch,
     type Expr,
     type QueryInputs,
     type QueryResult,
@@ -107,6 +108,14 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("keeps the text-match mode when compiling string fields", () => {
+        const list = from({ task: "Task" })
+            .where(({ task }) => textMatch(task.status, "in prog", { mode: "phrasePrefix" }))
+            .select(({ task }) => ({ id: task.id }));
+        expect(list.ir.where).toEqual(
+            raw.textMatch(raw.field("task", "status"), raw.literal("in prog"), { mode: "phrasePrefix" })
+        );
+    });
     it("compile to the same IR as the low-level builders, with bindings named by their aliases", () => {
         const byStatus = from({ task: "Task" })
             .where(({ task }) => ne(task.status, "Archived"))
@@ -641,7 +650,7 @@ describe("typed queries", () => {
                 expectTypeOf(item.project).toEqualTypeOf<undefined>();
             }
         };
-        void narrow;
+        narrow;
         valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({

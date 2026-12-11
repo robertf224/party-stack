@@ -18,7 +18,7 @@ export {
     gt,
     gte,
     ilike,
-    phrasePrefix,
+    textMatch,
     inArray,
     isTypedQuery,
     length,

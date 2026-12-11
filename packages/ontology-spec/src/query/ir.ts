@@ -9,6 +9,7 @@ import type {
     QueryFieldSelection,
     SelectCaseSelection,
     TimeBucketExpression,
+    TextMatchExpression,
 } from "../ir/generated/types.js";
 
 export type {
@@ -34,6 +35,7 @@ export type {
     AggregateExpression,
     PercentileExpression,
     TimeBucketExpression,
+    TextMatchExpression,
 } from "../ir/generated/types.js";
 export { aggregateExpressionKinds, timeBucketUnits } from "../ir/query-schema.js";
 
@@ -72,7 +74,6 @@ const binary =
             | "contains"
             | "like"
             | "ilike"
-            | "phrasePrefix"
             | "add"
             | "subtract"
             | "multiply"
@@ -90,7 +91,12 @@ export const inArray = binary("in");
 export const contains = binary("contains");
 export const like = binary("like");
 export const ilike = binary("ilike");
-export const phrasePrefix = binary("phrasePrefix");
+export const textMatch = (
+    left: Expression,
+    right: Expression,
+    options: Pick<TextMatchExpression, "mode"> = {}
+): Expression => o.Expression.textMatch({ left, right, ...options });
+export { matchesText, isTextMatchMode } from "./textMatch.js";
 export const add = binary("add");
 export const subtract = binary("subtract");
 export const multiply = binary("multiply");
@@ -169,14 +175,7 @@ export const selectCase = (options: SelectCaseSelection): QuerySelection =>
 
 export { validateQueryDocument, selectedProperty } from "./validate.js";
 export type { QueryValidationOptions } from "./validate.js";
-export {
-    equalValues,
-    compareValues,
-    evaluateOperator,
-    matchPattern,
-    matchesPhrasePrefix,
-    booleanValue,
-} from "./operators.js";
+export { equalValues, compareValues, evaluateOperator, matchPattern, booleanValue } from "./operators.js";
 
 export { validatePolicy } from "./policy.js";
 

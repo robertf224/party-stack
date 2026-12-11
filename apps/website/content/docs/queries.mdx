@@ -353,6 +353,22 @@ type IssueStats = QueryResult<typeof issueStats>;
 Results are a snapshot: run the query again when its data changes. Reads outside
 their scope fail to compile, such as a row read outside an aggregate.
 
+### Full-text filters
+
+Use `textMatch` on a string property to match words anywhere in the value. The default mode requires all query words in any order. Use `any` for at least one complete word, `phrase` for adjacent complete words, or `phrasePrefix` to match a partially typed final word.
+
+```ts
+import { textMatch } from "@party-stack/ontology/query";
+
+query
+    .from({ issue: "Issue" })
+    .where(({ issue }) => textMatch(issue.title, "build cach", { mode: "phrasePrefix" }))
+    .orderBy(({ issue }) => issue.title, "asc")
+    .limit(20);
+```
+
+The same matching rules apply to local rows. Blank queries match zero rows. Omit the filter to return the unfiltered list. On Foundry, `textMatchFields` enables native search for properties with a compatible analyzer.
+
 ### Conditions
 
 `caseWhen` picks a value, like SQL's `CASE WHEN`. `selectCase` includes fields by

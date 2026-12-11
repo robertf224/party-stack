@@ -132,7 +132,7 @@ export async function loadWindow(
         readonly arrays: ArrayProperties;
         readonly nullFree: ReadonlySet<string>;
         readonly structs?: StructFields;
-        readonly phrasePrefixFields?: readonly string[];
+        readonly textMatchFields?: readonly string[];
     },
     search: WindowSearch
 ): Promise<WindowResult> {
@@ -161,7 +161,7 @@ export async function loadWindow(
                   properties.arrays,
                   properties.nullFree,
                   properties.structs,
-                  properties.phrasePrefixFields
+                  properties.textMatchFields
               )
             : undefined;
         const exact =

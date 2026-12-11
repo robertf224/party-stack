@@ -1,3 +1,4 @@
+import { textMatchModes } from "../query/textMatch.js";
 import { o } from "./generated/builders.js";
 import type { FieldDef, NamedTypeDef, TypeDef } from "./generated/types.js";
 
@@ -33,7 +34,6 @@ export const queryExpressionVariants = [
         "contains",
         "like",
         "ilike",
-        "phrasePrefix",
         "add",
         "subtract",
         "multiply",
@@ -42,6 +42,7 @@ export const queryExpressionVariants = [
     ...["and", "or", "concat", "coalesce"].map((name) => ({ name, type: ref("VariadicExpression") })),
     { name: "not", type: ref("NotExpression") },
     { name: "length", type: ref("LengthExpression") },
+    { name: "textMatch", type: ref("TextMatchExpression") },
     { name: "case", type: ref("CaseExpression") },
     { name: "exists", type: ref("ExistsExpression") },
     { name: "count", type: ref("CountExpression") },
@@ -67,6 +68,12 @@ export const timeBucketUnits = [
 
 /** Portable grammar. Interpreters validate capabilities, types and binding scopes. */
 export const queryTypes: NamedTypeDef[] = [
+    { name: "TextMatchMode", type: options(...textMatchModes) },
+    struct("TextMatchExpression", "Matches analyzed string operands. The default mode requires all terms.", [
+        field("left", ref("Expression")),
+        field("right", ref("Expression")),
+        field("mode", optional(ref("TextMatchMode"))),
+    ]),
     struct("BinaryExpression", "Two operands for a top-level binary expression variant.", [
         field("left", ref("Expression")),
         field("right", ref("Expression")),
