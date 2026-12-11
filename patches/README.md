@@ -53,8 +53,8 @@ index, query-result cache, or new transport.
 
 Absent or declined declarations preserve DB's conservative loading. Joins,
 residual filters, computed sorts, unsupported comparison domains and incompatible
-merged source views retain their existing fallback. An admitted window moved to
-a negative offset uses the full-source path. Existing optimistic headroom, request receipts, invalidation,
+merged source views retain their existing fallback. DB rejects a negative window offset
+since rc.1.8, so the patch's full-source path for one is no longer reachable. Existing optimistic headroom, request receipts, invalidation,
 cancellation, ownership and retry machinery still apply.
 
 The patch touches three modules: `types.ts`, `query/compiler/order-by.ts` and
