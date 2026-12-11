@@ -5252,6 +5252,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             idleRetentionMs,
         },
         acquire: (key) => acquireDemand(demandCodec.decode(key)),
+        // Kept for the idle window only if the replica holds a confirmation of it, in stored
+        // coverage. That survives a restart, so a restarted replica keeps its previous run's
+        // loaded view; a subset that never loaded has only a fetch to cancel.
+        retainIdle: (key) =>
+            access(tables.read((tx) => cachedCoverageFor(tx, demandCodec.decode(key)))).pipe(
+                Effect.map((covered) => covered !== undefined),
+                Effect.orElseSucceed(() => true)
+            ),
     });
     const waitForDelivery = (
         subset: CompiledSubset | undefined,
@@ -5272,6 +5280,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         return yield* fault(replicationError.kind, replicationError.message);
                     const refused = subset && deliveredFailures.get(subsetKey(subset));
                     if (refused) return yield* refused;
+                    // A subset nobody demands any more will not be delivered: return, as a
+                    // replica that loads for itself does when a demand is released.
+                    if (subset && !demands.has(subsetKey(subset))) return;
                     const installed = yield* receiver.installed;
                     const proof =
                         subset && installed?.metadata

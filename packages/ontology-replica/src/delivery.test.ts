@@ -1010,6 +1010,8 @@ test("idle demand retention preserves upstream watches across child selection re
                 const first = yield* Scope.make();
                 yield* Scope.provide(source.subscribe!(client, { generation: 1, selection }), first);
                 expect(starts).toBe(1);
+                // Retention keeps a subset that has loaded; one that had not is cancelled.
+                yield* parent.syncSubset({ objectType: "Counter" });
                 yield* Scope.close(first, Exit.void);
                 expect(stops).toBe(0);
                 const second = yield* Scope.make();
