@@ -25,23 +25,29 @@ const changedUseErrors: ReadonlySet<string> = new Set([
 
 const Failure = Schema.Struct({
     errorName: Schema.optional(Schema.String),
+    parameters: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
     cause: Schema.optional(Schema.Unknown),
     reason: Schema.optional(Schema.Unknown),
 });
 
-/** The name of Foundry's error, such as `PropertiesNotSortable`, when the failure carries one. */
-export const foundryErrorName = (cause: unknown) => {
+/** Foundry's error, such as `PropertiesNotSortable`, and its parameters, when the failure carries one. */
+export const foundryError = (
+    cause: unknown
+): { readonly name: string; readonly parameters: Readonly<Record<string, unknown>> } | undefined => {
     let candidate = cause;
     for (let depth = 0; depth < 5; depth++) {
         if (candidate instanceof BackendError) return undefined;
         const decoded = Schema.decodeUnknownOption(Failure)(candidate);
         if (decoded._tag === "None") return undefined;
         const name = decoded.value.errorName?.split(":").at(-1);
-        if (name) return name;
+        if (name) return { name, parameters: decoded.value.parameters ?? {} };
         candidate = decoded.value.reason ?? decoded.value.cause;
     }
     return undefined;
 };
+
+/** The name of Foundry's error, such as `PropertiesNotSortable`, when the failure carries one. */
+export const foundryErrorName = (cause: unknown) => foundryError(cause)?.name;
 
 /** `classifyBackendFailure` plus Foundry's errors about a changed ontology. */
 export function classifyFoundryFailure(operation: string, cause: unknown): BackendError {

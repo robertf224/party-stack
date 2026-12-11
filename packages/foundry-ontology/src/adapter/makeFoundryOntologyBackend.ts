@@ -32,7 +32,8 @@ import {
     validateFoundryActionDraftCriteria,
 } from "./foundryActionValidation.js";
 import { createFoundryCodec } from "./foundryCodec.js";
-import { classifyFoundryFailure } from "./foundryErrors.js";
+import { classifyFoundryFailure, foundryError } from "./foundryErrors.js";
+import { foundryIdempotencyKey } from "./foundryIdempotencyKey.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
@@ -84,6 +85,12 @@ export interface FoundryUsersIntegration {
 type ApplyActionResult = Awaited<ReturnType<typeof Actions.applyWithOverrides>> & {
     operationId?: string;
 };
+
+/** What Foundry said about one action request. */
+export type FoundrySubmission =
+    | { readonly result: ApplyActionResult; readonly attachmentIdMappings: OntologyAttachmentIdMapping[] }
+    /** An earlier attempt with the same idempotency key committed the action. */
+    | { readonly alreadyCompleted: { readonly providerOperationId?: string } };
 
 function serializeOverrideValue(value: unknown): string {
     if (typeof value === "string") {
@@ -398,13 +405,11 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
 
     // Submission only calls provider APIs; Replica owns read-back and confirmation.
     const submitAction = Effect.fn("Foundry.submitAction")(function* (
+        id: string,
         name: string,
         parameters: Record<string, unknown>,
         attachmentUploads: readonly import("@party-stack/ontology-backend").AttachmentUpload[] = []
-    ): Effect.fn.Return<
-        { result: ApplyActionResult; attachmentIdMappings: OntologyAttachmentIdMapping[] },
-        BackendError
-    > {
+    ): Effect.fn.Return<FoundrySubmission, BackendError> {
         if (!opts.ir.actionTypes.some((action) => action.name === name))
             return yield* new BackendError({
                 operation: "foundry.applyAction",
@@ -479,11 +484,13 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             parameters,
             codec: actionCodec,
         });
-        const result: ApplyActionResult = yield* call(
-            (client) =>
+        // Every attempt of this request sends the same key, so Foundry applies it at most once.
+        const idempotencyKey = yield* Effect.promise(() => foundryIdempotencyKey(id));
+        const applied = yield* Effect.tryPromise({
+            try: (signal) =>
                 Actions.applyWithOverrides(
-                    client,
-                    client.ontologyRid,
+                    withRequestSignal(opts.client, signal),
+                    opts.client.ontologyRid,
                     toFoundryActionTypeName(name),
                     {
                         request: {
@@ -492,10 +499,29 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                         },
                         overrides: invocation.overrides,
                     },
-                    { preview: true }
-                ),
-            actionError("foundry.applyAction")
+                    { preview: true, idempotencyKey }
+                ) as Promise<ApplyActionResult>,
+            catch: (cause) => cause,
+        }).pipe(
+            Effect.map((result) => ({ result })),
+            Effect.catch((cause) => {
+                // An earlier attempt with this key already committed it, so this one changed
+                // nothing. Its edits and the remote IDs of its attachments aren't returned.
+                const failure = foundryError(cause);
+                if (failure?.name === "ApplyActionAlreadyCompleted")
+                    return Effect.succeed({
+                        alreadyCompleted: {
+                            providerOperationId:
+                                typeof failure.parameters.actionRid === "string"
+                                    ? failure.parameters.actionRid
+                                    : undefined,
+                        },
+                    });
+                return Effect.fail(actionError("foundry.applyAction")(cause));
+            })
         );
+        if ("alreadyCompleted" in applied) return applied;
+        const { result } = applied;
         yield* Schema.decodeUnknownEffect(ActionResponse)(result).pipe(
             Effect.mapError(
                 (cause) =>
@@ -696,7 +722,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
             loadSubset: (query, signal) => opts.users!.loadSubset(opts.client, query, signal),
         },
         submitAction: (invocation) =>
-            submitAction(invocation.name, invocation.parameters, invocation.attachmentUploads),
+            submitAction(invocation.id, invocation.name, invocation.parameters, invocation.attachmentUploads),
         decodeObject: (objectType, value) => codec.decodeObject(objectType, value),
         decodeValue: (type, value) => codec.decodeValue(type, value),
         executeFunction: runFunction,

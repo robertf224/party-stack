@@ -294,7 +294,10 @@ function convertActionParameterType(
             case "objectType":
             case "interfaceObject":
             case "objectSet":
+            case "interfaceObjectSet":
             case "scenarioReference":
+            case "timeSeriesReference":
+            case "geotimeSeriesReference":
                 return stringType();
             default: {
                 const unsupported: never = type;

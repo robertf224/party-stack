@@ -233,10 +233,12 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         loadSubset: (query: Query, signal: AbortSignal) => Promise<BackendSnapshot>;
     };
     submitAction: (invocation: ActionRequest) => Effect.Effect<
-        {
-            result: Awaited<ReturnType<typeof Actions.applyWithOverrides>> & { operationId?: string };
-            attachmentIdMappings: readonly { localId: string; remoteId: string }[];
-        },
+        | {
+              result: Awaited<ReturnType<typeof Actions.applyWithOverrides>> & { operationId?: string };
+              attachmentIdMappings: readonly { localId: string; remoteId: string }[];
+          }
+        /** An earlier attempt with the same idempotency key committed the action. */
+        | { alreadyCompleted: { providerOperationId?: string } },
         BackendError
     >;
     executeFunction?: (
@@ -305,7 +307,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         context: options.context,
         name: "foundry",
         sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
-        supportsIdempotency: false,
+        // Actions are applied with their request ID as Foundry's idempotency key.
+        supportsIdempotency: true,
         executeFunction: (name: string, parameters: Record<string, unknown>) =>
             options.executeFunction
                 ? options.executeFunction(name, parameters)
@@ -527,7 +530,18 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             };
         }),
         applyAction: Effect.fn("Foundry.applyAction")(function* (invocation: ActionRequest) {
-            const { result: rawResult, attachmentIdMappings } = yield* options.submitAction(invocation);
+            const submitted = yield* options.submitAction(invocation);
+            // A retry of a request Foundry already committed. Its edits aren't known, so the
+            // receipt names no affected objects and every modeled type is read back.
+            if ("alreadyCompleted" in submitted)
+                return {
+                    operationId: invocation.id,
+                    outcome: "committed",
+                    ...(submitted.alreadyCompleted.providerOperationId
+                        ? { providerOperationId: submitted.alreadyCompleted.providerOperationId }
+                        : {}),
+                } satisfies ActionReceipt;
+            const { result: rawResult, attachmentIdMappings } = submitted;
             const result = yield* Schema.decodeUnknownEffect(ActionResult)(rawResult).pipe(
                 Effect.mapError((cause) => invalidResponse("foundry.applyAction", cause))
             );
