@@ -54,7 +54,11 @@ the state involved. Each fact below cites where to verify it.
   released remote demand keeps its `roots` row with `releasedAt`, and a delivery-fed replica
   that opens within the window holds that demand idle again before it subscribes, so it resumes
   with the same view. Released rows select and protect nothing, and collection prunes them once
-  the window passes. Opening the new
+  the window passes. The window applies only to demand worth keeping: when the last consumer
+  releases a subset whose first load has not finished and no `syncSubset` reader waits for it,
+  `demandCache` invalidates it at once, cancelling the fetch (`retainIdle`, `waitFor`). A
+  subscription that closes and the previous run's demand keep the window regardless
+  (`keepIdle`); a subset an in-place view change drops does not. Opening the new
   subscription before closing the old does not work: both would resume the same
   `streamId`, and the delivery manager allows one producer per stream.
 - **Coverage.** A `coverage` row records that a subset was loaded completely, when

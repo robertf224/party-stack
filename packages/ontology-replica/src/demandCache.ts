@@ -21,9 +21,12 @@ export interface DemandRefreshPolicy {
 
 export interface DemandPolicy {
     readonly refresh?: DemandRefreshPolicy;
-    /** Keep an unused subset's upstream demand (its watch or polling, and any load in
+    /** Keep an unused subset's upstream demand (its watch or polling, and any refresh in
      * flight) this long after its last consumer releases it, so a consumer that returns
      * reuses it. Rows stay cached either way; this only decides how long they stay live.
+     * A subset whose first load has not finished is released at once instead: its fetch
+     * would otherwise keep running, and keep a load slot, for rows nobody is waiting for,
+     * such as a search the next keystroke replaced.
      * Default 5 seconds for live replicas and 0 for one-shot ones; zero releases at once.
      * A delivery-fed replica that restarts within this window holds its previous run's demand
      * again, so it resumes with the same view instead of dropping and re-receiving rows.
@@ -48,6 +51,10 @@ export interface DemandPolicy {
 export const makeDemandCache = Effect.fnUntraced(function* (options: {
     readonly policy?: DemandPolicy;
     readonly acquire: (key: string) => Effect.Effect<void, BackendError, Scope.Scope>;
+    /** Whether a subset nobody holds is worth keeping for the idle window. The replica keeps
+     * subsets that have loaded or that a reader still waits for: an unfinished first load
+     * is cancelled rather than left running for nobody. Omitted: every subset is kept. */
+    readonly retainIdle?: (key: string) => boolean;
 }) {
     const idle = options.policy?.idleRetentionMs ?? 0;
     const capacity = options.policy?.maxSubsets ?? 1_024;
@@ -68,7 +75,31 @@ export const makeDemandCache = Effect.fnUntraced(function* (options: {
             retryable: true,
             actionOutcome: "not-committed",
         });
-    const acquire = (key: string) =>
+    // Consumers per key. RcMap counts its own references, but has no hook for the moment the
+    // last one leaves; the idle window starts then.
+    const consumers = new Map<string, number>();
+    /** Ends `key`'s idle window now unless the replica still wants it. Callers hold `admission`. */
+    const releaseIfUnwanted = (key: string) =>
+        Effect.gen(function* () {
+            if (idle === 0 || consumers.has(key) || (options.retainIdle?.(key) ?? true)) return;
+            const entry =
+                leases.state._tag === "Open"
+                    ? Option.getOrUndefined(MutableHashMap.get(leases.state.map, key))
+                    : undefined;
+            if (entry?.refCount === 0) yield* RcMap.invalidate(leases, key);
+        });
+    const leave = (key: string, keepIdle: () => boolean) =>
+        admission.withPermit(
+            Effect.gen(function* () {
+                const remaining = (consumers.get(key) ?? 1) - 1;
+                if (remaining > 0) return void consumers.set(key, remaining);
+                consumers.delete(key);
+                // RcMap released its reference before this runs, and acquisition takes the same
+                // permit, so no consumer holds the subset now.
+                if (!keepIdle()) yield* releaseIfUnwanted(key);
+            })
+        );
+    const lease = (key: string, held: () => void) =>
         admission.withPermit(
             RcMap.get(leases, key).pipe(
                 Effect.catchTag("ExceededCapacityError", () =>
@@ -84,11 +115,34 @@ export const makeDemandCache = Effect.fnUntraced(function* (options: {
                             Effect.catchTag("ExceededCapacityError", full)
                         );
                     })
+                ),
+                // Counted under the permit `leave` takes, so a departing consumer sees this one.
+                Effect.tap(() =>
+                    Effect.sync(() => {
+                        consumers.set(key, (consumers.get(key) ?? 0) + 1);
+                        held();
+                    })
                 )
             )
         );
+    /** Hold `key` for the caller's scope. `keepIdle`, asked when the caller releases it, keeps
+     * the subset for the idle window even if it never loaded: for demand that bridges a gap,
+     * such as a restart or a delivery subscription that is about to be opened again. */
+    const acquire = (key: string, settings?: { readonly keepIdle?: () => boolean }) =>
+        Effect.gen(function* () {
+            let held = false;
+            const keepIdle = settings?.keepIdle ?? (() => false);
+            // Added before the lease, so it runs after RcMap has released its reference.
+            yield* Effect.addFinalizer(() => (held ? leave(key, keepIdle) : Effect.void));
+            yield* lease(key, () => {
+                held = true;
+            });
+        });
     return {
         acquire,
+        /** The replica stopped wanting `key` for its own reasons (its last waiting reader left):
+         * end its idle window now if no consumer holds it and `retainIdle` agrees. */
+        releaseIfUnwanted: (key: string) => admission.withPermit(releaseIfUnwanted(key)),
         evictIdle: (limit = 16) =>
             admission.withPermit(
                 Effect.gen(function* () {
