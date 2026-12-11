@@ -36,6 +36,7 @@ it.effect("fails for a package that doesn't trust this job", () =>
     Effect.gen(function* () {
         const result = yield* Effect.flip(run({ trusted: [] }));
         assert.match(result.message, /@acme\/bumped doesn't trust this workflow/);
+        assert.match(result.message, /npm answered 404: No trusted publisher matches/);
     })
 );
 
