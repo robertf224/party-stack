@@ -40,6 +40,18 @@ describe.each([
         ]);
     });
 
+    it("keeps the workspace lockfile out of test and app build inputs", () => {
+        const lockfile = { pattern: "!node_modules/.pnpm/lock.yaml", base: "workspace" };
+        for (const config of [defineLibraryConfig(), defineAppConfig()]) {
+            expect(config.run?.tasks?.test).toMatchObject({
+                cache: { input: [{ auto: true }, lockfile] },
+            });
+        }
+        expect(defineAppConfig().run?.tasks?.build).toMatchObject({
+            cache: { input: expect.arrayContaining([lockfile]) },
+        });
+    });
+
     it("keeps directory listings out of the check task's cache inputs", () => {
         expect(defineConfig().run?.tasks?.check).toMatchObject({
             cache: { input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}"] },
