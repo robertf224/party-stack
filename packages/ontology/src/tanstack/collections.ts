@@ -2,7 +2,14 @@ import { coversSubset } from "@party-stack/ontology-backend/subset";
 import { readVisibleRevision } from "@party-stack/ontology-replica/infrastructure";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
-import { BasicIndex, createCollection, collectionOptions, whenSyncAccepted, IR } from "@tanstack/db";
+import {
+    BasicIndex,
+    compileSingleRowExpression,
+    createCollection,
+    collectionOptions,
+    whenSyncAccepted,
+    IR,
+} from "@tanstack/db";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream, Queue } from "effect";
 import { registerCollectionDemands, type CollectionDemandDiagnostic } from "./diagnostics.js";
 import { analyzeOntologySubset, analyzeStorageSubset, storageSubset, ontologySubset } from "./subset.js";
@@ -77,6 +84,10 @@ interface PersistedCollectionOptions<A extends object, K extends Key> {
     readonly covers?: (requested: LoadSubsetOptions, held: LoadSubsetOptions) => boolean;
     readonly supportsOrderedWindow?: (subset: LoadSubsetOptions) => boolean;
 }
+/** How long publication must be quiet before rows released demands held are swept, and the
+ * longest a sweep waits while it keeps being pushed back. */
+const SWEEP_IDLE_MS = 250;
+const SWEEP_MAX_MS = 2_000;
 /** Options creators are Effects: their callback fibers and subscriptions belong to the caller's scope. */
 export const persistedCollectionOptions = <A extends object, K extends Key>(
     options: PersistedCollectionOptions<A, K>
@@ -210,8 +221,60 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                 );
                 const dirtyKeys = new Set<Key>();
                 let reconcileInstalled = installed.size > 0;
+                // Rows no received demand holds that a pending demand's filter matches, so it may
+                // return them. They stay until no pending demand could, instead of being deleted
+                // and published again when its first batch arrives.
+                const held = new Set<Key>();
+                // Rows that left only because their demand was released. They are garbage, not
+                // data changes, so they are removed in one sweep once publication goes quiet
+                // (or after `SWEEP_MAX_MS`), rather than in each release's own commit.
+                const collectable = new Set<Key>();
+                let sweepTimer: ReturnType<typeof setTimeout> | undefined;
+                let sweepSince: number | undefined;
+                const scheduleSweep = () => {
+                    const now = Date.now();
+                    sweepSince ??= now;
+                    if (sweepTimer !== undefined) clearTimeout(sweepTimer);
+                    sweepTimer = setTimeout(
+                        () => {
+                            sweepTimer = undefined;
+                            sweepSince = undefined;
+                            if (alive && active) void load(undefined, true).catch(stop);
+                        },
+                        Math.max(0, Math.min(SWEEP_IDLE_MS, sweepSince + SWEEP_MAX_MS - now))
+                    );
+                };
+                const cancelSweep = () => {
+                    if (sweepTimer !== undefined) clearTimeout(sweepTimer);
+                    sweepTimer = undefined;
+                    sweepSince = undefined;
+                };
+                const filters = new WeakMap<Demand, (row: A) => boolean>();
+                // Whether a pending demand could return `row`: its filter matches, or it has none.
+                // A filter that cannot be evaluated holds the row, as the whole guard used to.
+                const mayReturn = (pending: readonly Demand[], row: A) =>
+                    pending.some((demand) => {
+                        let matches = filters.get(demand);
+                        if (!matches) {
+                            const where = demand.subset.where;
+                            if (!where) matches = () => true;
+                            else {
+                                const evaluate = compileSingleRowExpression(where);
+                                matches = (value) => {
+                                    try {
+                                        return evaluate(value as Record<string, unknown>) === true;
+                                    } catch {
+                                        return true;
+                                    }
+                                };
+                            }
+                            filters.set(demand, matches);
+                        }
+                        return matches(row);
+                    });
                 const stop = (error: unknown) => {
                     if (!alive || !active) return;
+                    cancelSweep();
                     alive = false;
                     fail(error);
                     for (const demand of demands.values()) demand.release();
@@ -231,7 +294,8 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                 const writeRows = async (
                     rows: ReadonlyMap<Key, A>,
                     changed?: ReadonlySet<Key>,
-                    parent?: Tracer.AnySpan
+                    parent?: Tracer.AnySpan,
+                    sweep = false
                 ) => {
                     if (!active || !alive) return;
                     const selected = Effect.runSyncWith(context)(
@@ -239,7 +303,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                             "Ontology.collection.compare",
                             parent,
                             { candidates: changed?.size ?? rows.size },
-                            Effect.sync(() => selectWrites(rows, changed))
+                            Effect.sync(() => selectWrites(rows, changed, sweep))
                         )
                     );
                     if (!selected) return;
@@ -261,10 +325,22 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     for (const key of stale) installed.delete(key);
                     for (const [key, , next] of updates) installed.set(key, next);
                 };
-                const selectWrites = (rows: ReadonlyMap<Key, A>, changed?: ReadonlySet<Key>) => {
+                const selectWrites = (
+                    rows: ReadonlyMap<Key, A>,
+                    changed: ReadonlySet<Key> | undefined,
+                    sweep: boolean
+                ) => {
+                    const considered = new Set<Key>(changed ?? installed.keys());
+                    for (const key of held) considered.add(key);
+                    if (sweep) for (const key of collectable) considered.add(key);
+                    if (reconcileInstalled) for (const key of installed.keys()) considered.add(key);
+                    reconcileInstalled = false;
+                    held.clear();
                     const stale = new Set<Key>();
-                    for (const key of changed ?? installed.keys())
-                        if (installed.has(key) && !rows.has(key)) stale.add(key);
+                    for (const key of considered) {
+                        if (rows.has(key)) collectable.delete(key);
+                        else if (installed.has(key)) stale.add(key);
+                    }
                     const candidates = changed
                         ? [...changed].flatMap((key) =>
                               rows.has(key) ? [[key, rows.get(key)!] as const] : []
@@ -285,19 +361,27 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                             continue;
                         updates.push([key, value, next]);
                     }
-                    // A reload can receive its demanded subsets independently.
-                    // Keep the old rows until every active subset has a first batch.
-                    if (observing && [...demands.values()].some((demand) => !demand.received)) {
-                        if (stale.size) reconcileInstalled = true;
-                        stale.clear();
-                    } else if (reconcileInstalled) {
-                        for (const key of installed.keys()) if (!rows.has(key)) stale.add(key);
-                        reconcileInstalled = false;
+                    // A demand without its first batch may return rows no other demand holds, such
+                    // as a reload's or a replacement search's. Keep those it could return; delete
+                    // the rest. Rows only a released demand held wait for the next sweep.
+                    const pending = observing
+                        ? [...demands.values()].filter((demand) => !demand.received)
+                        : [];
+                    let deferred = false;
+                    for (const key of stale) {
+                        if (pending.length && mayReturn(pending, installed.get(key)!.value)) {
+                            held.add(key);
+                            stale.delete(key);
+                        } else if (!sweep && collectable.has(key)) {
+                            deferred = true;
+                            stale.delete(key);
+                        } else collectable.delete(key);
                     }
+                    if (deferred) scheduleSweep();
                     if (!updates.length && !stale.size) return undefined;
                     return { updates, stale };
                 };
-                const load = (parent?: Tracer.AnySpan) => {
+                const load = (parent?: Tracer.AnySpan, sweep = false) => {
                     const work = async () => {
                         if (!active || !alive) return;
                         // Observation batches identify every key whose winning
@@ -321,7 +405,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                                 for (const row of loaded) rows.set(row.key, row.value);
                             }
                         }
-                        await writeRows(rows, changed, parent);
+                        await writeRows(rows, changed, parent, sweep);
                     };
                     // Start an idle publisher in this turn. Its first sync commit
                     // can install a native memory snapshot before a query reads it.
@@ -543,7 +627,10 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                                     subset.signal?.removeEventListener("abort", demand!.release);
                                     if (!demand || demands.get(key) !== demand) return;
                                     if (demand.received)
-                                        for (const rowKey of demand.rows.keys()) dirtyKeys.add(rowKey);
+                                        for (const rowKey of demand.rows.keys()) {
+                                            dirtyKeys.add(rowKey);
+                                            collectable.add(rowKey);
+                                        }
                                     demands.delete(key);
                                     const group = demand.group;
                                     group?.members.delete(demand);
@@ -703,6 +790,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     },
                     cleanup: async () => {
                         releaseDiagnostics?.();
+                        cancelSweep();
                         alive = false;
                         refresh = undefined;
                         await watcher.then(

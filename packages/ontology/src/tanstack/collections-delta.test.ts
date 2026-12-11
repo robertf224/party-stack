@@ -317,7 +317,13 @@ test("a new demand interval reconciles retained rows after every first snapshot 
                 current.publish(second, snapshot());
                 yield* Effect.promise(() => Promise.all([loadingFirst, loadingSecond]));
                 yield* Effect.promise(() => current.ready(second));
-                expect(current.values()).toEqual([{ id: "first", value: "New" }]);
+                // The released demand's row is garbage once no pending demand could return it,
+                // and the next sweep removes it.
+                yield* Effect.promise(() =>
+                    vi.waitFor(() => expect(current.values()).toEqual([{ id: "first", value: "New" }]), {
+                        timeout: 3_000,
+                    })
+                );
             })
         )
     );
@@ -363,6 +369,155 @@ test("batches arriving during a held publication keep their dirty keys for the n
                         ])
                     )
                 );
+            })
+        )
+    );
+});
+
+const valued = (value: string): LoadSubsetOptions => ({
+    where: new IR.Func("eq", [new IR.PropRef(["value"]), new IR.Value(value)]),
+});
+/** Samples `present` every few milliseconds until stopped: whether it ever saw it false. */
+const watch = (present: () => boolean) => {
+    let missed = false;
+    const timer = setInterval(() => {
+        if (!present()) missed = true;
+    }, 2);
+    return {
+        missed: () => missed,
+        stop: () => clearInterval(timer),
+    };
+};
+
+// Safety: a released row a pending demand's filter matches is never deleted while that demand
+// could still return it. Progress: rows no pending demand could return are swept while the
+// demand is still pending, rather than waiting for its first batch.
+test("a pending demand keeps the released rows its filter matches, and the rest are swept", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const broad = {};
+                const narrow = valued("x");
+                const current = yield* fixture((subset) =>
+                    subset === broad
+                        ? snapshot({ id: "x1", value: "x" }, { id: "y1", value: "y" })
+                        : undefined
+                );
+                yield* Effect.promise(() => current.load(broad));
+                yield* Effect.promise(() => current.ready(broad));
+                const kept = watch(() => current.source.has("x1"));
+                const loading = current.load(narrow);
+                yield* Effect.promise(() => current.observing(narrow));
+                current.unload(broad);
+                yield* Effect.promise(() =>
+                    vi.waitFor(() => expect(current.source.has("y1")).toBe(false), { timeout: 3_000 })
+                );
+                expect(current.source.get("x1")?.value).toBe("x");
+                current.publish(narrow, snapshot({ id: "x1", value: "x" }));
+                yield* Effect.promise(() => loading);
+                yield* Effect.promise(() => current.ready(narrow));
+                expect(current.values()).toEqual([{ id: "x1", value: "x" }]);
+                kept.stop();
+                expect(kept.missed()).toBe(false);
+            })
+        )
+    );
+});
+
+test("a row its demand's data no longer includes leaves at once, without waiting for a sweep", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const subset = {};
+                const current = yield* fixture(() => snapshot({ id: "one", value: "Initial" }));
+                yield* Effect.promise(() => current.load(subset));
+                yield* Effect.promise(() => current.ready(subset));
+                current.publish(subset, { reset: false, rows: [], removed: ["one"] });
+                yield* Effect.promise(() =>
+                    vi.waitFor(() => expect(current.source.has("one")).toBe(false), { timeout: 100 })
+                );
+            })
+        )
+    );
+});
+
+// Progress under interference: demands keep arriving and leaving, each pending for a while, as
+// a search box's do while someone types. A released demand's rows that none of them could
+// return are still swept within the sweep's longest wait, before the churn stops.
+test("released rows are swept while new demands keep arriving", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const first = {};
+                const terms = new Map<LoadSubsetOptions, string>();
+                // Each search receives a row of its own, so every release defers another sweep.
+                const current = yield* fixture((subset) =>
+                    subset === first
+                        ? snapshot({ id: "old", value: "old" })
+                        : terms.has(subset)
+                          ? snapshot({ id: terms.get(subset)!, value: terms.get(subset)! })
+                          : undefined
+                );
+                yield* Effect.promise(() => current.load(first));
+                yield* Effect.promise(() => current.ready(first));
+                // Keep one demand alive so releases publish, then release the first.
+                const keep = valued("kept");
+                void current.load(keep);
+                yield* Effect.promise(() => current.observing(keep));
+                current.unload(first);
+                let typing = true;
+                const churn = (async () => {
+                    let index = 0;
+                    let previous: LoadSubsetOptions | undefined;
+                    while (typing) {
+                        const term = `term-${index++}`;
+                        const next = valued(term);
+                        terms.set(next, term);
+                        void current.load(next);
+                        if (previous) current.unload(previous);
+                        previous = next;
+                        await new Promise((resolve) => setTimeout(resolve, 40));
+                    }
+                    if (previous) current.unload(previous);
+                })();
+                const swept = yield* Effect.promise(() =>
+                    vi
+                        .waitFor(() => expect(current.source.has("old")).toBe(false), { timeout: 2_600 })
+                        .then(
+                            () => true,
+                            () => false
+                        )
+                );
+                typing = false;
+                yield* Effect.promise(() => churn);
+                expect(swept).toBe(true);
+            })
+        )
+    );
+});
+
+test("rows of demands released together leave in one sweep commit", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const keep = valued("kept");
+                const released = ["a", "b", "c"].map((id) => ({ id, subset: valued(id) }));
+                const current = yield* fixture((subset) => {
+                    const match = released.find((entry) => entry.subset === subset);
+                    return match ? snapshot({ id: match.id, value: match.id }) : snapshot();
+                });
+                yield* Effect.promise(() => current.load(keep));
+                yield* Effect.promise(() => current.ready(keep));
+                for (const { subset } of released) {
+                    yield* Effect.promise(() => current.load(subset));
+                    yield* Effect.promise(() => current.ready(subset));
+                }
+                const before = current.commits();
+                for (const { subset } of released) current.unload(subset);
+                yield* Effect.promise(() =>
+                    vi.waitFor(() => expect(current.values()).toEqual([]), { timeout: 3_000 })
+                );
+                expect(current.commits() - before).toBe(1);
             })
         )
     );
