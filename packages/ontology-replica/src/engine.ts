@@ -11,6 +11,7 @@ import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connec
 import type { DeliveryManager, DeliveryPosition } from "@party-stack/ontology-backend/delivery";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { NetworkConnectivity } from "@party-stack/runtime";
+
 export { makeCachedProxy } from "./proxy.js";
 import { BackendError, classifyBackendFailure, ActionReceiptSchema } from "@party-stack/ontology-backend";
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
@@ -981,6 +982,28 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     );
     const deliveryActive =
         options.startSync !== false && Boolean(options.source?.subscribe || adapter?.subscribeSelection);
+    // Where committed state comes from, for status: a demand waits on a different thing in each.
+    const syncPath = options.source
+        ? options.source.subscribe
+            ? ("parent-delivery" as const)
+            : ("parent" as const)
+        : deliveryActive
+          ? ("selected-delivery" as const)
+          : adapter?.changes
+            ? ("journal" as const)
+            : ("loads" as const);
+    // What a delivery-fed replica last sent upstream and last installed, for status.
+    const deliveryProgress: {
+        subscriptions: number;
+        subscribed?: { readonly generation: number; readonly at: number };
+        lastFrame?: {
+            readonly sequence: number;
+            readonly kind: "snapshot" | "patch";
+            readonly generation?: number;
+            readonly coverage: readonly string[];
+            readonly receivedAt: number;
+        };
+    } = { subscriptions: 0 };
     const events = yield* PubSub.sliding<void>(1);
     const queue = yield* Queue.sliding<void>(1);
     const outboxWake = yield* Queue.sliding<void>(1);
@@ -2034,6 +2057,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const demandKey = subsetKey(subset);
         const capturedDemand = demands.get(demandKey);
         const demandRevision = capturedDemand?.revision;
+        // A provisional install stores the rows and leaves coverage as it was: its fetch was
+        // invalidated, so it proves nothing, and the load that refetches writes the coverage
+        // (see `runLoad`). Earlier confirmed coverage keeps serving cached reads meanwhile.
+        let provisional = false;
         const invalidated = () =>
             coverageGenerations.get(subset.objectType) !== generation ||
             demands.get(demandKey) !== capturedDemand ||
@@ -2270,7 +2297,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         )
                         .pipe(Effect.withSpan("Replica.snapshot.putRetention", { attributes }));
                 }
-                if (broader && subsetKey(storedSubset) !== subsetKey(subset))
+                if (!provisional && broader && subsetKey(storedSubset) !== subsetKey(subset))
                     yield* tx.put(coverage, subsetKey(storedSubset), {
                         subset: storedSubset,
                         complete: snapshot.complete,
@@ -2283,18 +2310,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         updatedAt: now,
                         ...(due ? { revalidate: true } : {}),
                     });
-                yield* tx.put(coverage, subsetKey(subset), {
-                    subset,
-                    complete: snapshot.complete,
-                    invalidated: invalidated(),
-                    snapshotCursor: snapshot.cursor,
-                    barrierCursor:
-                        snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
-                    rowKeys: snapshot.rows.map((row) => row.key),
-                    ...(requestEnd ? { windowEnd: requestEnd } : {}),
-                    updatedAt: now,
-                    ...(due ? { revalidate: true } : {}),
-                });
+                if (!provisional)
+                    yield* tx.put(coverage, subsetKey(subset), {
+                        subset,
+                        complete: snapshot.complete,
+                        invalidated: invalidated(),
+                        snapshotCursor: snapshot.cursor,
+                        barrierCursor:
+                            snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
+                        rowKeys: snapshot.rows.map((row) => row.key),
+                        ...(requestEnd ? { windowEnd: requestEnd } : {}),
+                        updatedAt: now,
+                        ...(due ? { revalidate: true } : {}),
+                    });
                 // This install's own window, when a newer write kept one of its rows out, and
                 // any other window of the type a changed or removed row may have left.
                 if (requestEnd || storedEnd || updated + removed + superseded > 0)
@@ -2321,6 +2349,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             );
         let settled = false;
         return Object.assign(write, {
+            provisional: () => {
+                provisional = true;
+            },
             settle: (committed: boolean) => {
                 if (settled) return;
                 settled = true;
@@ -3367,6 +3398,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     // unproven, and fetch again. Bounded, so constant invalidation cannot
                     // starve the install.
                     yield* Effect.annotateCurrentSpan("refetches", refetches + 1);
+                    write.provisional();
                     if (yield* install(write)) yield* notify;
                     // A pass replaced this load while it installed.
                     if (loadTasks.get(key) !== task) return;
@@ -4565,6 +4597,34 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // it was deleted. Membership lets view repair remove that stale copy even
     // when neither the previous nor the new upstream target includes it.
     const deliveryRows = Table.make<boolean>({ name: name("delivery-seen") });
+    // Base keys a view-changing delivery may have to repair: rows whose committed value matches a
+    // filter the view adds for the type, and rows the inherited or override layer changes, whose
+    // baseline or visible value may match. Subsets the view already had are kept exact by the
+    // deliveries themselves, as on a patch that leaves the view alone. Undefined means the view
+    // adds the whole collection, so every key of the type is a candidate.
+    const repairCandidates = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        objectType: string,
+        v: Overlay<ObjectValue>,
+        added: readonly CompiledSubset[]
+    ) {
+        const found = new Map<string, Key>();
+        for (const subset of added) {
+            if (subset.objectType !== objectType) continue;
+            const where = subset.query?.where;
+            if (!where) return undefined;
+            for (const row of yield* tx.query(v.base, { where }))
+                found.set(identity(objectType, row.key), row.key);
+        }
+        const layered = new Map<string, Key>();
+        for (const layer of v.inherited ? [v.inherited, v.overrides] : [v.overrides])
+            for (const key of yield* tx.keys(layer)) layered.set(identity(objectType, key), key);
+        for (const code of found.keys()) layered.delete(code);
+        if (layered.size)
+            for (const row of yield* tx.getMany(v.base, [...layered.values()]))
+                found.set(identity(objectType, row.key), row.key);
+        return [...found.values()];
+    });
     const receiver = yield* makeDeliveryReceiver({
         tables,
         namespace: name("upstream"),
@@ -4746,6 +4806,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         )
                         .pipe(Effect.andThen(flushBase()), Effect.withSpan("Replica.delivery.applyRecords"));
                     if (batch.kind === "snapshot" || changedView) {
+                        const previousSelection = new Set<string>(
+                            current.deliverySelection ? JSON.parse(current.deliverySelection) : []
+                        );
+                        const addedSubsets = batch.metadata.coverage
+                            .map((entry) => entry.subset)
+                            .filter((subset) => !previousSelection.has(subsetKey(subset)));
                         yield* Effect.gen(function* () {
                             // Membership is small metadata in this transaction.
                             // Reading it once avoids a separately guarded lookup
@@ -4759,12 +4825,22 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     ["override", v.inherited],
                                 ] as const) {
                                     if (!table) continue;
+                                    // A view change outside a snapshot repairs only the region it
+                                    // adds (see `repairCandidates`), so it costs that region, not
+                                    // the whole cache. A snapshot also retains every row's
+                                    // attachments, and the sparse override table stays a scan.
+                                    const candidates =
+                                        batch.kind === "snapshot" || kind === "override"
+                                            ? undefined
+                                            : yield* repairCandidates(tx, objectType, v, addedSubsets);
                                     let after: Key | undefined;
                                     for (;;) {
-                                        const keys = yield* tx.keys(
-                                            table as Table<ObjectValue | Override<ObjectValue>>,
-                                            { after, limit: 128 }
-                                        );
+                                        const keys = candidates
+                                            ? candidates
+                                            : yield* tx.keys(
+                                                  table as Table<ObjectValue | Override<ObjectValue>>,
+                                                  { after, limit: 128 }
+                                              );
                                         for (const key of keys)
                                             yield* boundary(
                                                 Effect.gen(function* () {
@@ -4823,7 +4899,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                                         updateRoots(objectType, key);
                                                 })
                                             );
-                                        if (keys.length < 128) break;
+                                        if (candidates || keys.length < 128) break;
                                         after = keys.at(-1);
                                     }
                                 }
@@ -4836,6 +4912,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     // work and can temporarily protect the wrong attachment.
                     yield* Effect.gen(function* () {
                         for (const [objectType, changed] of rootUpdates) {
+                            // Nothing to retain for a type that cannot hold attachments: skip
+                            // reading its rows back.
+                            if (!options.blobs || !attachmentTypes.has(objectType)) continue;
                             const v = views.get(objectType)!;
                             const keys = [...changed];
                             for (let offset = 0; offset < keys.length; offset += 128) {
@@ -5074,16 +5153,31 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             other.installed === other.revision
                         );
                     });
+                    // A healthy watcher maintains its actual requested scope, never a broader
+                    // expanded fulfillment advertised by its adapter. A watch reports every change
+                    // relevant to its window, though, and while a window is short (complete, with
+                    // fewer rows than its limit) every row its filter matches is in it and a new
+                    // match enters it: the watch then maintains the filter itself, which is the
+                    // record the short window wrote for it (see `shortWindowFilter`). The change
+                    // that fills the window is reported too, and invalidates the type's coverage.
+                    const scope = (proof: Coverage): CompiledSubset => {
+                        const whole = shortWindowFilter(
+                            proof.subset.query,
+                            proof.complete === true,
+                            proof.rowKeys?.length ?? Number.POSITIVE_INFINITY
+                        );
+                        return whole === false
+                            ? proof.subset
+                            : { objectType: proof.subset.objectType, ...(whole ? { query: whole } : {}) };
+                    };
                     for (const record of records) {
-                        // A healthy watcher maintains its actual requested scope, never
-                        // a broader expanded fulfillment advertised by its adapter.
                         if (
                             !record.value.invalidated &&
-                            !maintained.some((proof) => coversSubset(record.value.subset, proof.value.subset))
+                            !maintained.some((proof) => coversSubset(record.value.subset, scope(proof.value)))
                         )
                             yield* tx.put(coverage, record.key, { ...record.value, invalidated: true });
                     }
-                    return maintained.some((proof) => coversSubset(copy, proof.value.subset));
+                    return maintained.some((proof) => coversSubset(copy, scope(proof.value)));
                 })
             )
         );
@@ -5598,12 +5692,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                         leases.delete(key);
                                         yield* Scope.close(lease, Exit.void);
                                     }
-                                yield* Queue.offer(viewChanged, undefined);
+                                // Start loading the added subsets before announcing the view: a load
+                                // first proves coverage in a small read, which would otherwise queue
+                                // behind the delivery's capture of the rows already here.
                                 yield* syncSelection(added).pipe(
                                     Effect.catch(reportRefused(added)),
                                     Effect.catch(() => Effect.void),
-                                    Effect.forkIn(subscription)
+                                    Effect.forkIn(subscription, { startImmediately: true })
                                 );
+                                yield* Queue.offer(viewChanged, undefined);
                             })
                         );
                     ready = true;
@@ -5672,6 +5769,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 if (!source.updateView || !session) return undefined;
                 const selected = yield* requestedView();
                 yield* source.updateView(session, selected);
+                deliveryProgress.subscribed = {
+                    generation: selected.generation,
+                    at: yield* Clock.currentTimeMillis,
+                };
+                yield* diagnostics.changed;
                 return selected.generation;
             }),
         parentDeliveryGeneration: requestedView().pipe(Effect.map((selected) => selected.generation)),
@@ -5696,6 +5798,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                           resume
                       );
                 parentDeliveryFloor = source?.updateView ? selected.generation : undefined;
+                deliveryProgress.subscriptions++;
+                deliveryProgress.subscribed = {
+                    generation: selected.generation,
+                    at: yield* Clock.currentTimeMillis,
+                };
+                yield* diagnostics.changed;
                 return {
                     generation: selected.generation,
                     session,
@@ -5710,6 +5818,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     ? gate.withPermits(1)(Effect.andThen(requestedView(), receiver.receive(frame)))
                     : receiver.receive(frame);
             const result = yield* receive.pipe(Effect.provideService(deliveryGeneration, generation));
+            if (result && !result.duplicate && frame.end)
+                deliveryProgress.lastFrame = {
+                    sequence: result.position.sequence,
+                    kind: frame.kind,
+                    generation,
+                    coverage: result.metadata.coverage
+                        .filter((entry) => entry.complete)
+                        .map((entry) => entry.subset.objectType),
+                    receivedAt: yield* Clock.currentTimeMillis,
+                };
             if (result && !result.duplicate) {
                 for (const demand of demands.values())
                     if (
@@ -5758,6 +5876,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 sourceId: ownSourceId,
                 upstreamId: sourceId,
                 mode: options.source ? ("protocol" as const) : ("adapter" as const),
+                sync: syncPath,
+                delivery: deliveryActive
+                    ? {
+                          requestedGeneration: yield* requestedView().pipe(
+                              Effect.map((selected) => selected.generation)
+                          ),
+                          subscribedGeneration: deliveryProgress.subscribed?.generation,
+                          subscribedAt: deliveryProgress.subscribed?.at,
+                          subscriptions: deliveryProgress.subscriptions,
+                          lastFrame: deliveryProgress.lastFrame,
+                      }
+                    : undefined,
                 networkOnline: yield* connectivity.online,
                 authentication: connection?.state,
                 definition: { hash: schemaHash },
@@ -5785,6 +5915,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     },
                     revision: demand.revision,
                     installed: demand.installed,
+                    waitingFor:
+                        demand.installed === demand.revision
+                            ? undefined
+                            : deliveryActive
+                              ? ("delivery" as const)
+                              : options.source
+                                ? ("parent" as const)
+                                : ("load" as const),
                     coveredBy: demand.installed === demand.revision ? demand.coveredBy : undefined,
                     coverageProof: demand.installed === demand.revision ? demand.coverageProof : undefined,
                 })),

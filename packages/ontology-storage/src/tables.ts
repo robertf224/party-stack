@@ -21,10 +21,12 @@ import {
 import {
     caseInsensitiveIndex,
     applyQuery,
+    cursorOf,
     decodeKey,
     fieldIndex,
     sizeKey,
     keyCode,
+    matches,
     readField,
     sameField,
     scalarKey,
@@ -35,7 +37,14 @@ import { FieldSchema, IndexSchema } from "./query/schema.js";
 import { StoredIndexSchema } from "./storage/schema.js";
 import { utf8Bytes } from "./storage/values.js";
 import { CurrentTransactions, provideTransaction, TransactionIdentity } from "./transactionContext.js";
-import type { Driver, DriverTransaction, Entry, StoredIndex, StoredRow } from "./driver/index.js";
+import type {
+    Driver,
+    DriverQueryResult,
+    DriverTransaction,
+    Entry,
+    StoredIndex,
+    StoredRow,
+} from "./driver/index.js";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
 
 export interface TableQueryOptions {
@@ -339,13 +348,38 @@ function transaction(
         yield* attempt("query", () => validateQuery(query));
         if (query.limit === 0) return [];
         const indexes = yield* definitions(table);
-        const result = yield* raw.query(table, indexes, query);
-        const decoded = result.decodedRows
-            ? [...result.decodedRows]
-            : yield* codec("decode", () =>
-                  result.rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
-              );
-        return result.complete ? decoded : yield* attempt("query", () => applyQuery(decoded, query));
+        const decode = (result: DriverQueryResult<A>) =>
+            result.decodedRows
+                ? Effect.succeed([...result.decodedRows])
+                : codec("decode", () =>
+                      result.rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
+                  );
+        let result = yield* raw.query(table, indexes, query);
+        if (result.complete) return yield* decode(result);
+        if (!result.orderedBatch || query.limit === undefined) {
+            const decoded = yield* decode(result);
+            return yield* attempt("query", () => applyQuery(decoded, query));
+        }
+        // The driver orders the candidates natively but cannot apply the whole filter. Filter its
+        // ordered batches until the window is full, instead of reading every candidate.
+        const wanted = (query.offset ?? 0) + query.limit;
+        const matched: Row<A>[] = [];
+        for (;;) {
+            const candidates = yield* decode(result);
+            for (const row of candidates) if (matches(row.value, query.where)) matched.push(row);
+            if (
+                matched.length >= wanted ||
+                !candidates.length ||
+                !result.orderedBatch ||
+                result.orderedBatch.exhausted
+            )
+                break;
+            result = yield* raw.query(table, indexes, {
+                ...query,
+                after: cursorOf(candidates.at(-1)!, query),
+            });
+        }
+        return yield* attempt("query", () => applyQuery(matched, query));
     });
     const keys = Effect.fnUntraced(function* <A>(table: ReadTable<A>, options: TableKeysOptions = {}) {
         const query: Query = {

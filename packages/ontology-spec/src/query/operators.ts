@@ -1,5 +1,6 @@
 import { Temporal } from "temporal-polyfill";
 import { certain, uncertain } from "../utils/uncertain.js";
+import { likeTokens } from "./like.js";
 import type { Uncertain } from "../utils/uncertain.js";
 
 const temporalTag = (value: unknown): string | undefined =>
@@ -51,22 +52,23 @@ export function compareValues(a: unknown, b: unknown): number | undefined {
     }
     throw new TypeError("Ordered operands have incompatible scalar types.");
 }
-/** SQL wildcards over UTF-16 strings; no implicit regexp or escape syntax. */
+/** SQL wildcards over UTF-16 strings, with backslash escapes (see `likeTokens`). */
 export function matchPattern(value: unknown, pattern: unknown, insensitive = false): boolean {
     if (value == null || pattern == null) return false;
     if (typeof value !== "string" || typeof pattern !== "string")
         throw new TypeError("LIKE operands must be strings.");
     const input = insensitive ? value.toLowerCase() : value;
-    const search = insensitive ? pattern.toLowerCase() : pattern;
+    const search = likeTokens(insensitive ? pattern.toLowerCase() : pattern);
     let i = 0,
         p = 0,
         star = -1,
         restart = 0;
     while (i < input.length) {
-        if (search[p] === "%") {
+        const token = search[p];
+        if (token?.kind === "any") {
             star = p++;
             restart = i;
-        } else if (p < search.length && (search[p] === "_" || search[p] === input[i])) {
+        } else if (token && (token.kind === "one" || token.char === input[i])) {
             i++;
             p++;
         } else if (star >= 0) {
@@ -74,7 +76,7 @@ export function matchPattern(value: unknown, pattern: unknown, insensitive = fal
             i = ++restart;
         } else return false;
     }
-    while (search[p] === "%") p++;
+    while (search[p]?.kind === "any") p++;
     return p === search.length;
 }
 export function booleanValue(value: unknown): boolean {

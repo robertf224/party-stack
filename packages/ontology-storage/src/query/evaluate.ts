@@ -1,3 +1,4 @@
+import { likeTokens } from "@party-stack/ontology-spec/query/ir";
 import { Temporal } from "temporal-polyfill";
 import { filterOperand, inValues } from "./filter.js";
 import { validateQueryShape } from "./schema.js";
@@ -101,23 +102,24 @@ export const compareScalar = (a: unknown, b: unknown): number => {
         right = scalarKey(b);
     return left < right ? -1 : left > right ? 1 : 0;
 };
-/** SQL-style wildcards, matching TanStack's UTF-16 / JS lowercase semantics.
- * Backslashes and regexp punctuation are ordinary characters, not an escape syntax.
- * The iterative wildcard walk avoids regexp backtracking for hostile patterns.
+/** SQL-style wildcards with backslash escapes (see `likeTokens`), matching TanStack's UTF-16 /
+ * JS lowercase semantics. The iterative wildcard walk avoids regexp backtracking for hostile
+ * patterns.
  */
 export function matchLike(value: unknown, pattern: string, insensitive: boolean): boolean {
     if (typeof value !== "string") return false;
     const input = insensitive ? value.toLowerCase() : value;
-    const search = insensitive ? pattern.toLowerCase() : pattern;
+    const search = likeTokens(insensitive ? pattern.toLowerCase() : pattern);
     let i = 0,
         p = 0,
         star = -1,
         restart = 0;
     while (i < input.length) {
-        if (search[p] === "%") {
+        const token = search[p];
+        if (token?.kind === "any") {
             star = p++;
             restart = i;
-        } else if (p < search.length && (search[p] === "_" || search[p] === input[i])) {
+        } else if (token && (token.kind === "one" || token.char === input[i])) {
             i++;
             p++;
         } else if (star >= 0) {
@@ -125,7 +127,7 @@ export function matchLike(value: unknown, pattern: string, insensitive: boolean)
             p = star + 1;
         } else return false;
     }
-    while (search[p] === "%") p++;
+    while (search[p]?.kind === "any") p++;
     return p === search.length;
 }
 export const caseInsensitiveIndex = (name: string): string => `\0${name}`;

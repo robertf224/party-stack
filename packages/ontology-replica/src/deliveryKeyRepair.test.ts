@@ -58,7 +58,7 @@ const ir: OntologyIR = {
 };
 
 test.each(["committed", "speculative"] as const)(
-    "%s delivery repairs wider cached identities without decoding installed pages",
+    "%s delivery repairs wider cached identities without walking or decoding the cached table",
     async (kind) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -116,7 +116,7 @@ test.each(["committed", "speculative"] as const)(
                     const inheritedName = JSON.stringify(["replica", namespace, "parent-overlay:Item"]);
                     let record = false,
                         valuePages = 0;
-                    const keyPages: { limit: number | undefined; count: number }[] = [];
+                    const keyPages: { table: string; limit: number | undefined; count: number }[] = [];
                     const tables: TablesService = {
                         ...storage,
                         transaction: (body) =>
@@ -152,6 +152,7 @@ test.each(["committed", "speculative"] as const)(
                                             Effect.sync(() => {
                                                 if (record && [baseName, inheritedName].includes(table.name))
                                                     keyPages.push({
+                                                        table: table.name,
                                                         limit: options?.limit,
                                                         count: values.length,
                                                     });
@@ -233,10 +234,9 @@ test.each(["committed", "speculative"] as const)(
                     ).toEqual([{ key: "own-matches", value: optimistic }]);
                     expect((yield* child.actionStatus("pending-write")).pending).toBeDefined();
                     expect(valuePages).toBe(0);
-                    expect(keyPages.reduce((total, page) => total + page.count, 0)).toBeGreaterThanOrEqual(
-                        260
-                    );
-                    expect(keyPages.every((page) => page.limit === 128 && page.count <= 128)).toBe(true);
+                    // The repair reads the region the new view selects through its filter, not
+                    // every cached key: a search's small view must not cost the whole cache.
+                    expect(keyPages.filter((page) => page.table === baseName)).toEqual([]);
                 })
             )
         );

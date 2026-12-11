@@ -47,7 +47,8 @@ contract that null/undefined are ordinary comparable values. There is no SQL
 user-space entries table or JavaScript mini planner.
 
 Fully supported queries push predicates, ordering, exclusive cursors, and
-pagination into the engine. Static LIKE/ILIKE patterns use native matching on the
+pagination into the engine. A backslash in a LIKE/ILIKE pattern makes the next
+character literal, as in PostgreSQL. Static LIKE/ILIKE patterns use native matching on the
 UTF-16 encoded string projections: PostgreSQL supports arbitrary static patterns within a bounded native-pattern budget;
 SQLite supports underscore patterns and at most one nonadjacent percent segment.
 Large patterns and SQLite patterns with multiple percent segments retain an exact residual because

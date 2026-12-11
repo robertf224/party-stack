@@ -40,6 +40,14 @@ export interface DriverQueryResult<A> {
      * Raw/native results omit this and decode at the public table boundary.
      */
     readonly decodedRows?: readonly Row<A>[];
+    /**
+     * Set when the driver could order the candidates natively but not apply the whole filter: `rows`
+     * is then a prefix of the candidates in the query's order (its `orderBy`, then primary key),
+     * starting after `query.after` and ignoring `query.offset`. The caller filters them and, while
+     * it needs more matches and `exhausted` is false, asks again after the last candidate. Without
+     * it, an incomplete result holds every candidate.
+     */
+    readonly orderedBatch?: { readonly exhausted: boolean };
 }
 export interface DriverTransaction {
     /** Exact per-partition windows only. Undefined declines the optimization;
