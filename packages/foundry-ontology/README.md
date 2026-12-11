@@ -98,3 +98,9 @@ identity verification, and authenticated HTTP/WebSocket egress. Credentials rema
 beside the backend. Interactive OAuth uses the ordinary Connect actions and the
 tab runtime's browser presentation capability. Opening a saved connection does
 not start interactive authentication.
+
+### Full-text typeahead
+
+Use `phrasePrefix(field("name"), "garden ce")` from `@party-stack/ontology-storage` to find names such as **River Garden Center**. It matches adjacent words anywhere in the value, ignoring case, and accepts a prefix for the final word. Local evaluation splits on punctuation and whitespace, retaining internal periods and underscores. Blank searches match zero rows. Omit the predicate to browse all rows.
+
+Set `phrasePrefixFields: { Venue: ["name"] }` on the Foundry backend for searchable fields whose configured analyzer matches those rules for your data. The adapter sends Foundry's `containsAllTermsInOrderPrefixLastTerm` filter on these fields and can page the results in display-name order. Other fields use local matching. Foundry analyzers can preserve case, remove stopwords, or stem words. [Foundry text analyzers](https://www.palantir.com/docs/foundry/object-explorer/understanding-text-search)

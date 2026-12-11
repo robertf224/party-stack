@@ -21,6 +21,7 @@ export {
     contains,
     like,
     ilike,
+    phrasePrefix,
     isNull,
     isUndefined,
     length,

@@ -12,6 +12,7 @@ import {
     exists,
     field,
     ilike,
+    phrasePrefix,
     input,
     literal,
     not,
@@ -59,6 +60,7 @@ describe("portable Query IR grammar", () => {
         const subset: Subset = {
             where: and(
                 ilike(field("post", "name"), input("search")),
+                phrasePrefix(field("post", "name"), input("search")),
                 not(eq(field("post", "id"), literal("hidden")))
             ),
             orderBy: [{ expression: field("post", "name"), direction: "asc" }],

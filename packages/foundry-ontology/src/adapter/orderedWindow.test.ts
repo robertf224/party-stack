@@ -1,6 +1,6 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
-import { eq, evaluateQuery, field, gte, like } from "@party-stack/ontology-storage";
+import { eq, evaluateQuery, field, gte, like, phrasePrefix } from "@party-stack/ontology-storage";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -64,6 +64,15 @@ const matches = (row: Stored, filter: SearchJsonQueryV2 | undefined): boolean =>
             return (node.value as SearchJsonQueryV2[]).some((child) => matches(row, child));
         case "not":
             return !matches(row, node.value as SearchJsonQueryV2);
+        case "containsAllTermsInOrderPrefixLastTerm":
+            // This fixture only sends a single search term.
+            return (
+                typeof value === "string" &&
+                value
+                    .toLowerCase()
+                    .split(" ")
+                    .some((word) => word.startsWith(String(node.value)))
+            );
         case "isNull":
             return (value === undefined) === node.value;
         case "eq":
@@ -157,6 +166,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                 ir,
                 context: {},
                 watch: false,
+                phrasePrefixFields: { Task: ["title"] },
                 submitAction: () => {
                     throw new Error("Unexpected action");
                 },
@@ -463,4 +473,19 @@ test("a load returns the query's rows under Foundry's ordering, and is bounded",
         )
     );
     expect(Arbitrary.formatCheckFailure(result)).toBeUndefined();
+});
+
+test("a typed word prefix in a later position fills one ordered page at the source", async () => {
+    const f = foundry(
+        tasks(1000, (index) => ({ title: index % 3 ? "River Garden Center" : "Kindergarten" }))
+    );
+    const query = { where: phrasePrefix(field("title"), "gar"), orderBy: recent, limit: 20 };
+    const loaded = await f.load(query);
+    expect(loaded.keys).toEqual(f.expected(query));
+    expect(loaded.keys).toHaveLength(20);
+    expect(loaded.raw.pushdown).toMatchObject({
+        predicates: [{ execution: "source" }],
+        pagination: "source",
+    });
+    expect(f.requests.map((r) => [r.pageSize, r.returned])).toEqual([[20, 20]]);
 });

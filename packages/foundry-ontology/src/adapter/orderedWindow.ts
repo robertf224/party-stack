@@ -132,6 +132,7 @@ export async function loadWindow(
         readonly arrays: ArrayProperties;
         readonly nullFree: ReadonlySet<string>;
         readonly structs?: StructFields;
+        readonly phrasePrefixFields?: readonly string[];
     },
     search: WindowSearch
 ): Promise<WindowResult> {
@@ -155,7 +156,13 @@ export async function loadWindow(
     for (const segment of segments) {
         if (matched >= plan.limit) break;
         const translated = segment.where
-            ? analyzeSubsetFilter(segment.where, properties.arrays, properties.nullFree, properties.structs)
+            ? analyzeSubsetFilter(
+                  segment.where,
+                  properties.arrays,
+                  properties.nullFree,
+                  properties.structs,
+                  properties.phrasePrefixFields
+              )
             : undefined;
         const exact =
             !translated || translated.predicates.every((predicate) => predicate.execution === "source");

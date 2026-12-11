@@ -1,3 +1,4 @@
+import { matchesPhrasePrefix } from "@party-stack/ontology-spec/query/ir";
 import { Temporal } from "temporal-polyfill";
 import { filterOperand, inValues } from "./filter.js";
 import { validateQueryShape } from "./schema.js";
@@ -161,6 +162,11 @@ export function matches(value: unknown, filter?: Filter): boolean {
             return filter.value.expressions.some((p) => matches(value, p));
         case "not":
             return !matches(value, filter.value.expression);
+        case "phrasePrefix":
+            return matchesPhrasePrefix(
+                operandValue(value, filter.value.left),
+                operandValue(value, filter.value.right)
+            );
         case "like":
         case "ilike": {
             const pattern = operandValue(value, filter.value.right);
@@ -281,6 +287,7 @@ export function validateFilter(filter: unknown, depth = 0): asserts filter is Fi
         case "contains":
             value(node.value.left, "field");
             return value(node.value.right);
+        case "phrasePrefix":
         case "like":
         case "ilike":
             value(node.value.left);

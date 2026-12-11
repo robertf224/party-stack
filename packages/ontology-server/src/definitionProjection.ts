@@ -341,6 +341,7 @@ function projectExpression(opts: {
         case "in":
         case "contains":
         case "like":
+        case "phrasePrefix":
         case "ilike":
         case "add":
         case "subtract":

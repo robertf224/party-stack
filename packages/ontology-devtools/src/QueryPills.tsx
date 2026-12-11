@@ -16,6 +16,7 @@ const operators: Record<string, string> = {
     gte: "≥",
     like: "matches",
     ilike: "matches (ignore case)",
+    phrasePrefix: "matches phrase prefix",
     contains: "contains",
 };
 

@@ -18,6 +18,7 @@ export {
     gt,
     gte,
     ilike,
+    phrasePrefix,
     inArray,
     isTypedQuery,
     length,

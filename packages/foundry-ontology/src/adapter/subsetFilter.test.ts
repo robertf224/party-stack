@@ -8,6 +8,7 @@ import {
     gte,
     inArray,
     ilike,
+    phrasePrefix,
     length,
     like,
     lt,
@@ -426,4 +427,22 @@ test("an optional field of an optional struct is never null once decoded", () =>
     const structs = structFields(ir, definition);
     expect(exactSubsetFilter(present, new Map(), nullFree, structs)).toBeDefined();
     expect(exactSubsetFilter(present, new Map(), new Set(), structs)).toBeUndefined();
+});
+
+test("only an explicit phrase prefix on a compatible field is an exact native text search", () => {
+    const filter = phrasePrefix(field("title"), "garden ce");
+    const native = { type: "containsAllTermsInOrderPrefixLastTerm", field: "title", value: "garden ce" };
+    expect(exactSubsetFilter(filter, undefined, undefined, undefined, ["title"])).toEqual({ query: native });
+    expect(subsetFilter(not(filter), undefined, undefined, undefined, ["title"])).toEqual({
+        type: "not",
+        value: native,
+    });
+    expect(subsetFilter(filter)).toBeUndefined();
+    expect(subsetFilter(or(filter, eq(field("id"), 1)))).toBeUndefined();
+    expect(
+        subsetFilter(phrasePrefix(field("title"), "%"), undefined, undefined, undefined, ["title"])
+    ).toBeUndefined();
+    expect(
+        exactSubsetFilter(ilike(field("title"), "gar%"), undefined, undefined, undefined, ["title"])
+    ).toBeUndefined();
 });

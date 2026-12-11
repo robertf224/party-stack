@@ -11,6 +11,7 @@ import {
     lt,
     ne,
     not,
+    phrasePrefix,
     or,
     type Filter,
 } from "../model.js";
@@ -106,5 +107,33 @@ test("filters move between bindings and lenses without changing their operators"
     expect(rebindFilter(filter, "row")).toBe(filter);
     expect(mapFilterFields(filter, (path) => ["source", ...path])).toEqual(
         and(eq(field("source", "a"), 1), gt(length(field("source", "tags")), 0))
+    );
+});
+
+test("phrase prefixes match adjacent tokens anywhere, with only the last token partial", () => {
+    const rows = [
+        "West CAFÉ-Center",
+        "West café care center",
+        "A garden center",
+        "café_center",
+        "café.center",
+        "paracafé center",
+        undefined,
+    ].map((title, key) => ({ key, value: { title } }));
+    const search = (text: string) => {
+        const where = phrasePrefix(field("title"), text);
+        validateQuery({ where });
+        return applyQuery(rows, { where }).map((row) => row.key);
+    };
+    expect(search("CAFÉ")).toEqual([0, 1, 3, 4]);
+    expect(search("café ce")).toEqual([0]);
+    expect(search("west café")).toEqual([0, 1]);
+    expect(search("  ")).toEqual([]);
+    expect(search("%*")).toEqual([]);
+    expect(search("afé")).toEqual([]);
+    expect(search("café_c")).toEqual([3]);
+    expect(search("café.c")).toEqual([4]);
+    expect(mapFilterFields(phrasePrefix(field("title"), "gar"), () => ["name"])).toEqual(
+        phrasePrefix(field("name"), "gar")
     );
 });

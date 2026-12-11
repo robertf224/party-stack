@@ -37,7 +37,7 @@ export const rowBinding = "row";
 /** A storage filter: a spec expression from the storage subset, over the single
  * `rowBinding` row. Fields are `getAt` paths of that binding; other operands are
  * literals or `length` of a field. Supported operators are eq/ne/lt/lte/gt/gte,
- * in (with a literal list), contains, like/ilike, and/or/not.
+ * in (with a literal list), contains, like/ilike, phrasePrefix, and/or/not.
  *
  * Storage semantics differ from general query evaluation in two documented ways:
  * a missing value is `undefined` and compares two-valued (it equals only another
@@ -132,7 +132,7 @@ export const operand = (value: Operand): Expression =>
           ? value
           : literal(value);
 const binary =
-    (kind: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "like" | "ilike") =>
+    (kind: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "like" | "ilike" | "phrasePrefix") =>
     (left: Operand, right: Operand): Filter =>
         ({ kind, value: { left: operand(left), right: operand(right) } }) as Filter;
 export const eq = binary("eq");
@@ -148,6 +148,8 @@ export const inArray = (left: Operand, values: readonly Scalar[]): Filter => ({
 export const contains: (array: Field, value: Operand) => Filter = binary("contains");
 export const like: (left: Operand, right: string | Field) => Filter = binary("like");
 export const ilike: (left: Operand, right: string | Field) => Filter = binary("ilike");
+/** Case-insensitive phrase anywhere in the field, with a prefix match on the last word. */
+export const phrasePrefix: (left: Field, query: string | Field) => Filter = binary("phrasePrefix");
 export const isNull = (value: Operand): Filter => eq(value, null);
 export const isUndefined = (value: Operand): Filter => eq(value, undefined);
 /** Element count of a list field, or UTF-16 length of a string field. A missing value
@@ -172,6 +174,7 @@ export const where = {
     length,
     like,
     ilike,
+    phrasePrefix,
     isNull,
     isUndefined,
     and,

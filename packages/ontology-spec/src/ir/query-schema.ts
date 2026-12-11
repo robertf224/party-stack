@@ -33,6 +33,7 @@ export const queryExpressionVariants = [
         "contains",
         "like",
         "ilike",
+        "phrasePrefix",
         "add",
         "subtract",
         "multiply",

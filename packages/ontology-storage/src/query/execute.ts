@@ -431,7 +431,19 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }
         if (
             !("left" in e.value) ||
-            !["eq", "ne", "lt", "lte", "gt", "gte", "in", "contains", "like", "ilike"].includes(e.kind)
+            ![
+                "eq",
+                "ne",
+                "lt",
+                "lte",
+                "gt",
+                "gte",
+                "in",
+                "contains",
+                "like",
+                "ilike",
+                "phrasePrefix",
+            ].includes(e.kind)
         )
             return { exact: false };
         const rowField = (node: Expression): Field | undefined =>
@@ -497,7 +509,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         const where = { kind: e.kind, value: { left: a, right: b } } as Filter;
         if (e.kind === "eq" || e.kind === "ne") return { where, exact: true };
         if (e.kind === "contains") return a.kind === "getAt" ? { where, exact: true } : { exact: false };
-        if (e.kind === "like" || e.kind === "ilike")
+        if (e.kind === "like" || e.kind === "ilike" || e.kind === "phrasePrefix")
             return b.kind === "literal" && typeof b.value.value === "string"
                 ? { where, exact: true }
                 : { exact: false };

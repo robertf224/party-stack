@@ -38,6 +38,7 @@ const operators = {
     contains: "contains",
     like: "matches",
     ilike: "matches (ignore case)",
+    phrasePrefix: "matches phrase prefix",
     add: "+",
     subtract: "−",
     multiply: "×",

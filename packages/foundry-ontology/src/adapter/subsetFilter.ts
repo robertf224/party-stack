@@ -146,6 +146,7 @@ function translate(
     arrays: ArrayProperties,
     nullFree: ReadonlySet<string>,
     structs: StructFields,
+    phrasePrefixFields: readonly string[],
     recurse: (filter: Filter) => Translated
 ): Translated {
     if (filter.kind === "and" || filter.kind === "or") {
@@ -194,6 +195,21 @@ function translate(
     if (!("left" in filter.value)) return;
     const left = filterOperand(filter.value.left);
     const right = filterOperand(filter.value.right);
+    if (filter.kind === "phrasePrefix") {
+        const name = left?.kind === "field" ? property(left.field) : undefined;
+        if (
+            !name ||
+            !phrasePrefixFields.includes(name) ||
+            right?.kind !== "literal" ||
+            typeof right.value !== "string" ||
+            !/[\p{L}\p{N}]/u.test(right.value)
+        )
+            return;
+        return {
+            query: { type: "containsAllTermsInOrderPrefixLastTerm", field: name, value: right.value },
+            exact: true,
+        };
+    }
     if (filter.kind === "like" || filter.kind === "ilike") {
         if (left?.kind !== "field" || right?.kind !== "literal" || typeof right.value !== "string") return;
         return likeFilter(left.field, right.value, filter.kind === "ilike", structs);
@@ -244,9 +260,11 @@ export const subsetFilter = (
     filter: Filter | undefined,
     arrays: ArrayProperties = new Map(),
     nullFree: ReadonlySet<string> = new Set(),
-    structs: StructFields = new Map()
+    structs: StructFields = new Map(),
+    phrasePrefixFields: readonly string[] = []
 ): SearchJsonQueryV2 | undefined => {
-    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, structs, recurse);
+    const recurse = (child: Filter): Translated =>
+        translate(child, arrays, nullFree, structs, phrasePrefixFields, recurse);
     return filter ? queryOf(recurse(filter)) : undefined;
 };
 
@@ -257,10 +275,12 @@ export const exactSubsetFilter = (
     filter: Filter | undefined,
     arrays: ArrayProperties = new Map(),
     nullFree: ReadonlySet<string> = new Set(),
-    structs: StructFields = new Map()
+    structs: StructFields = new Map(),
+    phrasePrefixFields: readonly string[] = []
 ): { readonly query?: SearchJsonQueryV2 } | undefined => {
     if (!filter) return {};
-    const recurse = (child: Filter): Translated => translate(child, arrays, nullFree, structs, recurse);
+    const recurse = (child: Filter): Translated =>
+        translate(child, arrays, nullFree, structs, phrasePrefixFields, recurse);
     const translated = recurse(filter);
     if (translated === always) return {};
     return translated?.exact ? { query: translated.query } : undefined;
@@ -271,11 +291,12 @@ export function analyzeSubsetFilter(
     predicate: Filter | undefined,
     arrays: ArrayProperties = new Map(),
     nullFree: ReadonlySet<string> = new Set(),
-    structs: StructFields = new Map()
+    structs: StructFields = new Map(),
+    phrasePrefixFields: readonly string[] = []
 ) {
     const translated = new Map<Filter, Translated>();
     const visit = (predicate: Filter): Translated => {
-        const result = translate(predicate, arrays, nullFree, structs, visit);
+        const result = translate(predicate, arrays, nullFree, structs, phrasePrefixFields, visit);
         translated.set(predicate, result);
         return result;
     };

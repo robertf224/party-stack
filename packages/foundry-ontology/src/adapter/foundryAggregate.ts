@@ -124,6 +124,7 @@ export interface FoundryAggregateOptions {
     /** The definition's struct fields (`structFields.ts`). Without them struct-field paths are
      * refused, and with a string field not marked exact, so are filters comparing it. */
     readonly structFields?: StructFields;
+    readonly phrasePrefixFields?: readonly string[];
 }
 
 /**
@@ -143,7 +144,7 @@ export async function aggregateFoundryObjects(
     const nullFree = nullFreeProperties(ir, definition);
     const structs = options.structFields ?? new Map();
     const translate = (filter: Filter | undefined) =>
-        exactSubsetFilter(filter, arrays, nullFree, structs) ??
+        exactSubsetFilter(filter, arrays, nullFree, structs, options.phrasePrefixFields) ??
         unsupported("Foundry cannot filter these rows exactly for an aggregate.");
     const base = translate(where).query;
     /** A property of the definition, or one of its struct fields, checked before any request. */

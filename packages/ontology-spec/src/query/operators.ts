@@ -77,6 +77,26 @@ export function matchPattern(value: unknown, pattern: unknown, insensitive = fal
     while (search[p] === "%") p++;
     return p === search.length;
 }
+/** Words contain Unicode letters, marks and numbers; internal dots and underscores join words. */
+const words = (text: string) =>
+    text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[._]+[\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu) ??
+    [];
+
+/** Case-insensitive phrase anywhere in a string, with a prefix match on its final token. */
+export function matchesPhrasePrefix(value: unknown, query: unknown): boolean {
+    if (typeof value !== "string" || typeof query !== "string") return false;
+    const terms = words(query);
+    if (!terms.length) return false;
+    const tokens = words(value);
+    return tokens.some((_, start) =>
+        terms.every((term, index) =>
+            index === terms.length - 1
+                ? tokens[start + index]?.startsWith(term)
+                : tokens[start + index] === term
+        )
+    );
+}
+
 export function booleanValue(value: unknown): boolean {
     if (typeof value !== "boolean") throw new TypeError("A condition must evaluate to a boolean.");
     return value;
@@ -120,6 +140,7 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
         if (!Array.isArray(array)) throw new TypeError("Membership requires a list.");
         return certain(array.some((v) => equalValues(v, value)));
     }
+    if (kind === "phrasePrefix") return certain(matchesPhrasePrefix(a, b));
     if (kind === "like" || kind === "ilike") return certain(matchPattern(a, b, kind === "ilike"));
     if (kind === "concat") {
         if (values.some((v) => typeof v !== "string"))
