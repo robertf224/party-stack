@@ -33,14 +33,14 @@ const settings = {
 
 ## Demand (`demand`)
 
-| Setting                    | Default                          | What it does                                                                                                                             |
-| -------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `idleRetentionMs`          | 5 s (0 for `live: false`)        | Keeps a released query's demand, its watch or polling and any load in flight, this long, so a screen that comes straight back reuses it. |
-| `maxSubsets`               | 1,024                            | Active and idle demands together. Idle ones are evicted first.                                                                           |
-| `maxConcurrentLoads`       | 6                                | Fetches in flight at once, for backends without a change journal.                                                                        |
-| `refresh.maxCoverageAgeMs` | 60 s                             | How long a load's confirmation counts as current without a live feed. Older coverage is revalidated on the next demand.                  |
-| `refresh.maxStaleAgeMs`    | 10 × `maxCoverageAgeMs` (10 min) | How long expired coverage is still served immediately while a background refresh replaces it. `0` never serves stale data.               |
-| `refresh.pollIntervalMs`   | Off, unless the adapter asks     | Background polling for sources without a change feed.                                                                                    |
+| Setting                    | Default                          | What it does                                                                                                                                                                                                                                |
+| -------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idleRetentionMs`          | 5 s (0 for `live: false`)        | Keeps a released query's watch or polling running this long, so a screen that comes straight back reuses it. Only queries the replica has loaded are kept: one whose first load had not finished is released at once, cancelling its fetch. |
+| `maxSubsets`               | 1,024                            | Active and idle demands together. Idle ones are evicted first.                                                                                                                                                                              |
+| `maxConcurrentLoads`       | 6                                | Fetches in flight at once, for backends without a change journal.                                                                                                                                                                           |
+| `refresh.maxCoverageAgeMs` | 60 s                             | How long a load's confirmation counts as current without a live feed. Older coverage is revalidated on the next demand.                                                                                                                     |
+| `refresh.maxStaleAgeMs`    | 10 × `maxCoverageAgeMs` (10 min) | How long expired coverage is still served immediately while a background refresh replaces it. `0` never serves stale data.                                                                                                                  |
+| `refresh.pollIntervalMs`   | Off, unless the adapter asks     | Background polling for sources without a change feed.                                                                                                                                                                                       |
 
 ## Cached rows (`cache.objects`)
 
@@ -88,6 +88,10 @@ A [server](/docs/server) keeps an opened route, and the replica behind it, warm 
 
 ## Collections
 
+A replica's TanStack DB collections mirror it: each holds every row the replica makes visible for
+its object type, and applies the replica's changes, deletions by the sweep above included. They
+keep no cache of their own. A query's demand lasts while the query is loaded, and the rows leave
+the collection when the replica removes them, not when the query unmounts.
+
 TanStack DB's own `gcTime` decides how long a live query's result collection lingers after its
-last subscriber. The query's demand is released when that collection goes, and the replica's
-settings above take over from there.
+last subscriber; its demand is released when that collection goes.
