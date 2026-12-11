@@ -1,5 +1,18 @@
 # @party-stack/ontology-replica
 
+## 0.10.0
+
+### Minor Changes
+
+- df4c276: Cached rows nothing protects are now collected 10 minutes after their last read, instead of 24 hours. Active demand, pins and pending actions still protect the rows they need. A replica with durable storage that should keep a longer offline cache, such as a SharedWorker or a device server, sets `cache.objects.minUnusedAgeMs` where it is created.
+
+### Patch Changes
+
+- 573d0b8: A released subset the replica holds no confirmation of is released at once instead of after the idle window. Its fetch is cancelled and its load slot goes to current reads, so a search replaced by the next keystroke no longer holds a slot for rows nobody wants. Whether a subset has loaded is read from stored coverage, so a restarted replica keeps its previous run's loaded view. A closed delivery subscription keeps its loaded subsets for the window and cancels unfinished fetches, like a disconnect. A child replica's `syncSubset` now returns when its subset is no longer demanded, as an owner's already did, instead of waiting for a delivery that will not come.
+- Updated dependencies [47380d7]
+    - @party-stack/ontology-backend@0.10.4
+    - @party-stack/connect@0.5.2
+
 ## 0.9.5
 
 ### Patch Changes

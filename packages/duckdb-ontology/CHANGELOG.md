@@ -1,5 +1,12 @@
 # @party-stack/duckdb-ontology
 
+## 0.1.5
+
+### Patch Changes
+
+- Updated dependencies [47380d7]
+    - @party-stack/ontology-backend@0.10.4
+
 ## 0.1.4
 
 ### Patch Changes

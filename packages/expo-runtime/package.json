@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/expo-runtime",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

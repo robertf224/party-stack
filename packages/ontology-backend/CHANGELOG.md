@@ -1,5 +1,11 @@
 # @party-stack/ontology-backend
 
+## 0.10.4
+
+### Patch Changes
+
+- 47380d7: Push the sort and bounded prefix of an ordered subset into a single flat authorization grant. Row restrictions, field masking, and final offsets still apply.
+
 ## 0.10.3
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @party-stack/connections
 
+## 0.5.2
+
+### Patch Changes
+
+- Updated dependencies [47380d7]
+    - @party-stack/ontology-backend@0.10.4
+
 ## 0.5.1
 
 ### Patch Changes

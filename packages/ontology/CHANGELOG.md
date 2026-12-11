@@ -1,5 +1,23 @@
 # @party-stack/ontology
 
+## 0.29.0
+
+### Minor Changes
+
+- 8d41be5: A replica's TanStack DB collections now mirror the replica. Each collection holds every row the replica makes visible for its object type, predictions included, and applies the replica's changes as they happen, deletions by garbage collection included. A query's `loadSubset` acquires the matching replica demand and resolves once the replica's coverage proves it and the mirror has caught up to that point; `unloadSubset` releases the demand. Which rows exist is now decided only by the replica: releasing a query no longer removes rows from the collection, and a collection can show cached rows the replica still holds. The per-query observation sharing that rebuilt this membership inside the collection is removed.
+- 67af9f5: Move to TanStack DB and React DB 1.0.0-rc.1.8. The peer dependencies now require that exact release, and `@party-stack/dependency-patches` ships its patches ported to it: run `dependency-patches setup` again after upgrading. The patches change nothing in behavior: exact ordered windows (`sync.supportsOrderedWindow`), `DbClient.collection` row types on TypeScript 7.1, synchronous Suspense readiness and initial-load retries. rc.1.6 through rc.1.8 fix ordered-window repairs that issued an extra request after their ordering changed, revalidate an ordered prefix when a retired request deletes one of its rows, and batch ordered cold loads. `@party-stack/db-fragments` adapts its list adapter to rc.1.8: DB now records an include wrapper's runtime when it constructs the wrapper, and its published build shortens the internal names of an include route's fields, which the adapter now reads by the route's shape. `@party-stack/ontology-devtools` finds a live query's source collections through DB's public `IR.collectCollectionSources`, because the published build renames the private method it used.
+
+### Patch Changes
+
+- Updated dependencies [47380d7]
+- Updated dependencies [573d0b8]
+- Updated dependencies [df4c276]
+    - @party-stack/ontology-backend@0.10.4
+    - @party-stack/ontology-replica@0.10.0
+    - @party-stack/connect@0.5.2
+    - @party-stack/ontology-server@0.16.6
+    - @party-stack/sql-ontology-storage@0.4.4
+
 ## 0.28.4
 
 ### Patch Changes
