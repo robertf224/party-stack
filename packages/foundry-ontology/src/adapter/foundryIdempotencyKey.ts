@@ -1,11 +1,13 @@
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { Schema } from "effect";
+
+const isUuid = Schema.is(Schema.String.check(Schema.isUUID()));
 
 /**
  * Foundry's `idempotencyKey` for an action request: its ID when that is a UUID, as Foundry asks,
  * and otherwise a UUID derived from it, so every attempt of one request sends the same key.
  */
 export async function foundryIdempotencyKey(id: string): Promise<string> {
-    if (uuid.test(id)) return id.toLowerCase();
+    if (isUuid(id)) return id.toLowerCase();
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
     // An RFC 9562 version 8 (custom) UUID from the first 16 bytes of the digest.
     digest[6] = (digest[6]! & 0x0f) | 0x80;
