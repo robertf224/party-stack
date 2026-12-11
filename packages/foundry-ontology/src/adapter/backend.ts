@@ -228,6 +228,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     ir: OntologyIR;
     context: Record<string, unknown>;
     watch?: boolean;
+    /** Searchable properties by object type whose analyzer matches the local textMatch tokenizer. */
+    textMatchFields?: Readonly<Record<string, readonly string[]>>;
     users?: {
         objectType: string;
         loadSubset: (query: Query, signal: AbortSignal) => Promise<BackendSnapshot>;
@@ -258,6 +260,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     // lookup is kept for the backend's lifetime. A failed or slow one marks none exact, and for
     // a minute after it reads go ahead without asking: they filter those fields locally, and an
     // aggregate that needs one of their comparisons is refused.
+    const searchFields = new Map(Object.entries(options.textMatchFields ?? {}));
     const selectable = new Map<string, ReadonlySet<string>>();
     const pending = new Map<string, Promise<ReadonlySet<string>>>();
     const failedAt = new Map<string, number>();
@@ -348,6 +351,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             decodeValue: options.decodeValue ?? ((_type, value) => value),
                             signal,
                             structFields: structs,
+                            textMatchFields: searchFields.get(definition.name),
                         },
                         subset
                     ),
@@ -398,7 +402,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const arrays = arrayProperties(options.ir, definition);
             const nullFree = nullFreeProperties(options.ir, definition);
             const structs = yield* structsOf(definition, predicate);
-            const plan = analyzeSubsetFilter(predicate, arrays, nullFree, structs);
+            const textMatchFields = searchFields.get(definition.name);
+            const plan = analyzeSubsetFilter(predicate, arrays, nullFree, structs, textMatchFields);
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
                 : plan.query;
@@ -434,7 +439,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                                 window,
                                 definition,
                                 predicate,
-                                { arrays, nullFree, structs },
+                                { arrays, nullFree, structs, textMatchFields },
                                 search
                             );
                         } catch (cause) {
@@ -597,7 +602,9 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             const filter = subsetFilter(
                                 subset.query?.where,
                                 arrayProperties(options.ir, definition),
-                                nullFreeProperties(options.ir, definition)
+                                nullFreeProperties(options.ir, definition),
+                                undefined,
+                                searchFields.get(definition.name)
                             );
                             return yield* acquireWatch(
                                 watcher.subscribe(

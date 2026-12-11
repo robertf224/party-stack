@@ -1,5 +1,7 @@
 import { Temporal } from "temporal-polyfill";
 import { certain, uncertain } from "../utils/uncertain.js";
+import { matchesText } from "./textMatch.js";
+import type { TextMatchMode } from "../ir/generated/types.js";
 import type { Uncertain } from "../utils/uncertain.js";
 
 const temporalTag = (value: unknown): string | undefined =>
@@ -81,7 +83,11 @@ export function booleanValue(value: unknown): boolean {
     if (typeof value !== "boolean") throw new TypeError("A condition must evaluate to a boolean.");
     return value;
 }
-export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>[]): Uncertain<unknown> {
+export function evaluateOperator(
+    kind: string,
+    args: readonly Uncertain<unknown>[],
+    mode?: TextMatchMode
+): Uncertain<unknown> {
     if (kind === "and" || kind === "or") {
         const terminal = kind === "or";
         if (args.some((v) => v.certain && booleanValue(v.value) === terminal)) return certain(terminal);
@@ -120,6 +126,7 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
         if (!Array.isArray(array)) throw new TypeError("Membership requires a list.");
         return certain(array.some((v) => equalValues(v, value)));
     }
+    if (kind === "textMatch") return certain(matchesText(a, b, mode));
     if (kind === "like" || kind === "ilike") return certain(matchPattern(a, b, kind === "ilike"));
     if (kind === "concat") {
         if (values.some((v) => typeof v !== "string"))

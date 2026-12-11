@@ -16,6 +16,7 @@ const operators: Readonly<Record<string, string>> = {
     lte: "≤",
     like: "matches",
     ilike: "matches (ignore case)",
+    textMatch: "matches text",
     in: "in",
 };
 function Expression({

@@ -18,6 +18,7 @@ export {
     gt,
     gte,
     ilike,
+    textMatch,
     inArray,
     isTypedQuery,
     length,

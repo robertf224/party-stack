@@ -21,6 +21,7 @@ export {
     contains,
     like,
     ilike,
+    textMatch,
     isNull,
     isUndefined,
     length,

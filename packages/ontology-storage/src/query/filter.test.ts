@@ -11,6 +11,7 @@ import {
     lt,
     ne,
     not,
+    textMatch,
     or,
     type Filter,
 } from "../model.js";
@@ -107,4 +108,54 @@ test("filters move between bindings and lenses without changing their operators"
     expect(mapFilterFields(filter, (path) => ["source", ...path])).toEqual(
         and(eq(field("source", "a"), 1), gt(length(field("source", "tags")), 0))
     );
+});
+
+test("phrase prefixes match adjacent tokens anywhere, with only the last token partial", () => {
+    const rows = [
+        "West CAFÉ-Center",
+        "West café care center",
+        "A garden center",
+        "café_center",
+        "café.center",
+        "paracafé center",
+        undefined,
+    ].map((title, key) => ({ key, value: { title } }));
+    const search = (text: string) => {
+        const where = textMatch(field("title"), text, { mode: "phrasePrefix" });
+        validateQuery({ where });
+        return applyQuery(rows, { where }).map((row) => row.key);
+    };
+    expect(search("CAFÉ")).toEqual([0, 1, 3, 4]);
+    expect(search("café ce")).toEqual([0]);
+    expect(search("west café")).toEqual([0, 1]);
+    expect(search("  ")).toEqual([]);
+    expect(search("%*")).toEqual([]);
+    expect(search("afé")).toEqual([]);
+    expect(search("café_c")).toEqual([3]);
+    expect(search("café.c")).toEqual([4]);
+    expect(
+        mapFilterFields(textMatch(field("title"), "gar", { mode: "phrasePrefix" }), () => ["name"])
+    ).toEqual(textMatch(field("name"), "gar", { mode: "phrasePrefix" }));
+});
+
+test("full-text matching defaults to all terms and distinguishes order, adjacency and partial words", () => {
+    const rows = [
+        "Garden center",
+        "Center garden",
+        "Garden event center",
+        "Garden",
+        "Gardens center",
+        null,
+    ].map((title, key) => ({ key, value: { title } }));
+    const search = (query: string, mode?: "all" | "any" | "phrase" | "phrasePrefix") =>
+        applyQuery(rows, { where: textMatch(field("title"), query, { mode }) }).map((r) => r.key);
+    expect(search("garden center")).toEqual([0, 1, 2]);
+    expect(search("garden center", "any")).toEqual([0, 1, 2, 3, 4]);
+    expect(search("garden center", "phrase")).toEqual([0]);
+    expect(search("garden cen", "phrase")).toEqual([]);
+    expect(search("garden cen", "phrasePrefix")).toEqual([0]);
+    expect(search("", "any")).toEqual([]);
+    expect(() =>
+        validateQuery({ where: textMatch(field("title"), "garden", { mode: "unknown" as never }) })
+    ).toThrow("Unknown text match mode");
 });

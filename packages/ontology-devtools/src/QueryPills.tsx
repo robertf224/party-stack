@@ -16,6 +16,7 @@ const operators: Record<string, string> = {
     gte: "≥",
     like: "matches",
     ilike: "matches (ignore case)",
+    textMatch: "matches text",
     contains: "contains",
 };
 
@@ -38,6 +39,8 @@ export function predicateText(predicate: Predicate, object?: ObjectTypeDef): str
     if (predicate.kind === "not") return `NOT (${predicateText(predicate.value.expression, object)})`;
     if (!("left" in predicate.value)) return operand(predicate, object);
     const { left, right } = predicate.value;
+    if (predicate.kind === "textMatch")
+        return `${operand(left, object)} matches text (${predicate.value.mode ?? "all"}) ${operand(right, object)}`;
     if (predicate.kind === "in" && right.kind === "literal" && Array.isArray(right.value.value))
         return `${operand(left, object)} in [${right.value.value.map((value) => operandText(value)).join(", ")}]`;
     if (

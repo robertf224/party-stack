@@ -1,5 +1,5 @@
 import { decodeValue, encodeValue } from "./storage/values.js";
-import type { Expression } from "@party-stack/ontology-spec";
+import type { Expression, TextMatchExpression } from "@party-stack/ontology-spec";
 
 export type Key = string | number;
 export type Scalar =
@@ -37,7 +37,7 @@ export const rowBinding = "row";
 /** A storage filter: a spec expression from the storage subset, over the single
  * `rowBinding` row. Fields are `getAt` paths of that binding; other operands are
  * literals or `length` of a field. Supported operators are eq/ne/lt/lte/gt/gte,
- * in (with a literal list), contains, like/ilike, and/or/not.
+ * in (with a literal list), contains, like/ilike, textMatch, and/or/not.
  *
  * Storage semantics differ from general query evaluation in two documented ways:
  * a missing value is `undefined` and compares two-valued (it equals only another
@@ -148,6 +148,12 @@ export const inArray = (left: Operand, values: readonly Scalar[]): Filter => ({
 export const contains: (array: Field, value: Operand) => Filter = binary("contains");
 export const like: (left: Operand, right: string | Field) => Filter = binary("like");
 export const ilike: (left: Operand, right: string | Field) => Filter = binary("ilike");
+/** Match analyzed words of a string field, in all-terms mode by default. */
+export const textMatch = (
+    text: Field,
+    query: string | Field,
+    options: Pick<TextMatchExpression, "mode"> = {}
+): Filter => ({ kind: "textMatch", value: { left: operand(text), right: operand(query), ...options } });
 export const isNull = (value: Operand): Filter => eq(value, null);
 export const isUndefined = (value: Operand): Filter => eq(value, undefined);
 /** Element count of a list field, or UTF-16 length of a string field. A missing value
@@ -172,6 +178,7 @@ export const where = {
     length,
     like,
     ilike,
+    textMatch,
     isNull,
     isUndefined,
     and,

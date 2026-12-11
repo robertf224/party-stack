@@ -10,7 +10,10 @@ export type FilterOperand =
     | { readonly kind: "length"; readonly field: Field };
 export type ComparisonKind = "eq" | "ne" | "lt" | "lte" | "gt" | "gte";
 export type FilterComparison = Extract<Filter, { kind: ComparisonKind }>;
-export type FilterBinary = Extract<Filter, { kind: ComparisonKind | "contains" | "like" | "ilike" | "in" }>;
+export type FilterBinary = Extract<
+    Filter,
+    { kind: ComparisonKind | "contains" | "like" | "ilike" | "textMatch" | "in" }
+>;
 
 const record = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object";
@@ -119,8 +122,12 @@ function rewrite(expression: Expression, replace: (e: Expression) => Expression 
             case "in":
             case "contains":
             case "like":
+            case "textMatch":
             case "ilike":
-                return { kind: e.kind, value: { left: visit(e.value.left), right: visit(e.value.right) } };
+                return {
+                    kind: e.kind,
+                    value: { ...e.value, left: visit(e.value.left), right: visit(e.value.right) },
+                };
             // Aggregate measures and bucket keys read row fields the same way filters do.
             case "count":
                 return {

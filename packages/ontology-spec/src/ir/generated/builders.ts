@@ -237,6 +237,10 @@ export const Expression = {
         kind: "length" as const,
         value,
     }),
+    textMatch: <const Value extends Extract<t.Expression, { kind: "textMatch" }>["value"]>(value: Value) => ({
+        kind: "textMatch" as const,
+        value,
+    }),
     case: <const Value extends Extract<t.Expression, { kind: "case" }>["value"]>(value: Value) => ({
         kind: "case" as const,
         value,

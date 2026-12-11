@@ -31,6 +31,8 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     context: Record<string, unknown>;
     users?: FoundryUsersIntegration;
     watch?: boolean;
+    /** Searchable properties by object type whose analyzer matches the local textMatch tokenizer. */
+    textMatchFields?: Readonly<Record<string, readonly string[]>>;
 }) {
     return yield* makeFoundryOntologyBackend({
         ...options,

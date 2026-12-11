@@ -98,3 +98,16 @@ identity verification, and authenticated HTTP/WebSocket egress. Credentials rema
 beside the backend. Interactive OAuth uses the ordinary Connect actions and the
 tab runtime's browser presentation capability. Opening a saved connection does
 not start interactive authentication.
+
+### Full-text search
+
+Use `textMatch(field("name"), "garden ce", { mode: "phrasePrefix" })` from `@party-stack/ontology-storage` to find names such as **River Garden Center**. The typed query builder accepts the same options. Both operands use the same case-insensitive tokenizer, which retains internal dots and underscores. Blank or punctuation-only queries match zero rows. Omit the predicate to browse all rows.
+
+| Mode            | Match                                                    |
+| --------------- | -------------------------------------------------------- |
+| `all` (default) | Every complete query word occurs, in any order           |
+| `any`           | At least one complete query word occurs                  |
+| `phrase`        | All words occur consecutively in the given order         |
+| `phrasePrefix`  | The phrase occurs with a prefix allowed on the last word |
+
+Set `textMatchFields: { Venue: ["name"] }` on the Foundry backend for searchable fields whose configured analyzer matches those rules for your data. The adapter sends the native Foundry text predicate for that mode. Ordered reads can then stop at the requested page size. Other fields use local matching. Foundry analyzers can preserve case, remove stopwords, or stem words. [Foundry text analyzers](https://www.palantir.com/docs/foundry/object-explorer/understanding-text-search)

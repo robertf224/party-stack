@@ -400,7 +400,9 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                         break;
                     if (e.kind === "coalesce" && (!v.certain || v.value != null)) break;
                 }
-                return yield* attempt(() => evaluateOperator(e.kind, values));
+                return yield* attempt(() =>
+                    evaluateOperator(e.kind, values, e.kind === "textMatch" ? e.value.mode : undefined)
+                );
             }
         }
     });
@@ -431,7 +433,9 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }
         if (
             !("left" in e.value) ||
-            !["eq", "ne", "lt", "lte", "gt", "gte", "in", "contains", "like", "ilike"].includes(e.kind)
+            !["eq", "ne", "lt", "lte", "gt", "gte", "in", "contains", "like", "ilike", "textMatch"].includes(
+                e.kind
+            )
         )
             return { exact: false };
         const rowField = (node: Expression): Field | undefined =>
@@ -494,10 +498,10 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }
         const b = yield* operand(e.value.right, presence(e.value.left));
         if (!b) return { exact: false };
-        const where = { kind: e.kind, value: { left: a, right: b } } as Filter;
+        const where = { kind: e.kind, value: { ...e.value, left: a, right: b } } as Filter;
         if (e.kind === "eq" || e.kind === "ne") return { where, exact: true };
         if (e.kind === "contains") return a.kind === "getAt" ? { where, exact: true } : { exact: false };
-        if (e.kind === "like" || e.kind === "ilike")
+        if (e.kind === "like" || e.kind === "ilike" || e.kind === "textMatch")
             return b.kind === "literal" && typeof b.value.value === "string"
                 ? { where, exact: true }
                 : { exact: false };

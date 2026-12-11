@@ -2,6 +2,7 @@ import { o } from "../ir/generated/builders.js";
 import type { ConstTypeDef, InferType, MutableDeep } from "../infer.js";
 import type {
     Expression,
+    TextMatchExpression,
     FieldDef,
     Query,
     QueryDocument,
@@ -204,6 +205,13 @@ const pattern =
         expr(o.Expression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
 export const like = pattern("like");
 export const ilike = pattern("ilike");
+/** Full-text match on a string property. Defaults to all complete query terms, in any order. */
+export const textMatch = <S extends ExprScope = never, I = never, const R extends AnyOperand<string> = never>(
+    text: Expr<string | Nullish, S, I>,
+    query: R,
+    options: Pick<TextMatchExpression, "mode"> = {}
+): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
+    expr(o.Expression.textMatch({ left: irOf(text), right: lower(query), ...options }), text, query);
 export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
     ...values: E
 ): Expr<string, ScopeOf<E[number]>, InputsOf<E[number]>> =>

@@ -388,7 +388,7 @@ export function analyzeQueryDocument(
                         issue("Membership requires a list operand.", path);
                     else if (list.kind === "list" && !same(list.value.elementType, item))
                         issue("Membership element types do not match.", path);
-                } else if (e.kind === "like" || e.kind === "ilike") {
+                } else if (e.kind === "like" || e.kind === "ilike" || e.kind === "textMatch") {
                     expect(left, "string", path);
                     expect(right, "string", path);
                 } else if (["add", "subtract", "multiply", "divide"].includes(e.kind)) {
