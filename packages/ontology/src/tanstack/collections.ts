@@ -5,6 +5,7 @@ import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createCollection, collectionOptions, whenSyncAccepted, IR } from "@tanstack/db";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream, Queue } from "effect";
 import { registerCollectionDemands, type CollectionDemandDiagnostic } from "./diagnostics.js";
+import { mirroredCollectionOptions } from "./mirror.js";
 import { analyzeOntologySubset, analyzeStorageSubset, storageSubset, ontologySubset } from "./subset.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { Key } from "@party-stack/ontology-storage";
@@ -38,18 +39,6 @@ function lookupKeys(subset: LoadSubsetOptions, primaryKey: string | undefined): 
     }
     return;
 }
-interface RowsBatch<A> {
-    readonly reset: boolean;
-    readonly rows: readonly { key: Key; value: A }[];
-    readonly removed: readonly Key[];
-}
-interface NativeObservations<A> {
-    readonly key: (subset: LoadSubsetOptions) => string;
-    readonly revision: Effect.Effect<number, unknown>;
-    readonly observe: (
-        subset: LoadSubsetOptions
-    ) => Stream.Stream<RowsBatch<A> & { readonly revision: number }, unknown>;
-}
 interface PersistedCollectionOptions<A extends object, K extends Key> {
     readonly id: string;
     readonly getKey: (value: A) => K;
@@ -82,10 +71,9 @@ export const persistedCollectionOptions = <A extends object, K extends Key>(
     options: PersistedCollectionOptions<A, K>
 ) => collectionOptionsImpl(options);
 const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K extends Key>(
-    options: PersistedCollectionOptions<A, K>,
-    native?: NativeObservations<A>
+    options: PersistedCollectionOptions<A, K>
 ) {
-    const observing = options.observe !== undefined || native !== undefined;
+    const observing = options.observe !== undefined;
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     let active = true;
@@ -148,18 +136,8 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                     settled: boolean;
                     observed: Deferred.Deferred<void, unknown>;
                     keys?: readonly Key[];
-                    requiredRevision?: number;
-                    group?: Observation;
-                }
-                interface Observation {
-                    key: string;
-                    scope: Scope.Closeable;
-                    rows: Map<Key, A>;
-                    revision?: number;
-                    members: Set<Demand>;
                 }
                 const demands = new Map<LoadSubsetOptions, Demand>();
-                const observations = new Map<string, Observation>();
                 const releaseDiagnostics = options.describeSubset
                     ? registerCollectionDemands(collection, () =>
                           [...demands.values()].map(({ subset, received, settled }) => ({
@@ -355,124 +333,6 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         }
                     );
                 };
-                const publishObservation = async (
-                    group: Observation,
-                    batch?: RowsBatch<A> & { readonly revision: number },
-                    parent?: Tracer.AnySpan
-                ) => {
-                    if (!alive || !active || observations.get(group.key) !== group) return;
-                    let changed = false;
-                    if (batch) {
-                        if (batch.reset) {
-                            for (const key of group.rows.keys()) dirtyKeys.add(key);
-                            changed = group.rows.size > 0;
-                            group.rows.clear();
-                        }
-                        for (const key of batch.removed) {
-                            if (!group.rows.delete(key)) continue;
-                            dirtyKeys.add(key);
-                            changed = true;
-                        }
-                        for (const row of batch.rows) {
-                            dirtyKeys.add(row.key);
-                            group.rows.set(row.key, row.value);
-                            changed = true;
-                        }
-                        // Admission must see this before load(): a DB commit can
-                        // acquire another identical include synchronously.
-                        group.revision = batch.revision;
-                    }
-                    let admitted = false;
-                    for (const member of group.members) {
-                        if (
-                            member.received ||
-                            group.revision === undefined ||
-                            group.revision < member.requiredRevision!
-                        )
-                            continue;
-                        member.received = true;
-                        admitted = true;
-                        // The new logical demand can change overlap precedence.
-                        for (const key of group.rows.keys()) dirtyKeys.add(key);
-                    }
-                    const published = [...group.members].filter((member) => member.received);
-                    if (changed || admitted || reconcileInstalled) await load(parent);
-                    for (const member of published) {
-                        if (!alive || !active || !group.members.has(member)) continue;
-                        if (member.keys?.every((key) => group.rows.has(key)))
-                            Effect.runSync(Deferred.succeed(member.available, undefined));
-                        Effect.runSync(Deferred.succeed(member.observed, undefined));
-                    }
-                };
-                const observeNative = Effect.fnUntraced(function* (demand: Demand) {
-                    const revision = yield* native!.revision;
-                    const joined = yield* Effect.uninterruptible(
-                        Effect.gen(function* () {
-                            if (demands.get(demand.subset) !== demand) return;
-                            const key = native!.key(demand.subset);
-                            let group = observations.get(key);
-                            const created = !group;
-                            if (!group) {
-                                // Lookup, allocation and registration are one synchronous
-                                // operation, including under cooperative Effect scheduling.
-                                group = {
-                                    key,
-                                    scope: Scope.forkUnsafe(runScope),
-                                    rows: new Map(),
-                                    members: new Set(),
-                                };
-                                observations.set(key, group);
-                            }
-                            const current = group;
-                            demand.rows = current.rows;
-                            demand.requiredRevision = revision;
-                            demand.group = current;
-                            current.members.add(demand);
-                            if (created) {
-                                yield* Stream.runForEach(native!.observe(demand.subset), (batch) =>
-                                    Effect.flatMap(Effect.currentSpan, (span) =>
-                                        Effect.tryPromise({
-                                            try: () => publishObservation(current, batch, span),
-                                            catch: (cause) => cause,
-                                        })
-                                    ).pipe(
-                                        Effect.withSpan("Ontology.collection.publish", {
-                                            attributes: {
-                                                collection: options.id,
-                                                rows: batch.rows.length,
-                                                removed: batch.removed.length,
-                                                reset: batch.reset,
-                                            },
-                                        })
-                                    )
-                                ).pipe(
-                                    Effect.catch((error) =>
-                                        Effect.sync(() => {
-                                            if (observations.get(key) !== current) return;
-                                            for (const member of current.members)
-                                                Effect.runSync(Deferred.fail(member.observed, error));
-                                            stop(error);
-                                        })
-                                    ),
-                                    Effect.interruptible,
-                                    Effect.forkIn(current.scope, { startImmediately: true })
-                                );
-                            }
-                            // Only registration is uninterruptible. The shared observer
-                            // belongs to its own scope before the first caller can leave.
-                            return { current, created };
-                        })
-                    );
-                    if (!joined) return;
-                    const { current, created } = joined;
-                    if (!created && current.revision !== undefined && current.revision >= revision) {
-                        yield* Effect.tryPromise({
-                            try: () => publishObservation(current),
-                            catch: (cause) => cause,
-                        });
-                    }
-                    yield* Deferred.await(demand.observed);
-                });
                 refresh = () => load();
                 const watcher = run(
                     Effect.forkIn(
@@ -545,12 +405,6 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                                     if (demand.received)
                                         for (const rowKey of demand.rows.keys()) dirtyKeys.add(rowKey);
                                     demands.delete(key);
-                                    const group = demand.group;
-                                    group?.members.delete(demand);
-                                    if (group && !group.members.size) {
-                                        observations.delete(group.key);
-                                        close(group.scope);
-                                    }
                                     close(child);
                                     if (alive && active && demands.size) void load().catch(stop);
                                 },
@@ -571,22 +425,7 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                                                   })
                                                 : undefined;
                                         if (!observing && acquisition) yield* acquisition;
-                                        if (native) {
-                                            const observed = yield* Effect.forkIn(
-                                                observeNative(demand!),
-                                                child,
-                                                {
-                                                    startImmediately: true,
-                                                }
-                                            );
-                                            yield* Effect.all(
-                                                [
-                                                    Fiber.join(observed),
-                                                    ...(acquiring ? [Fiber.join(acquiring)] : []),
-                                                ],
-                                                { concurrency: "unbounded", discard: true }
-                                            );
-                                        } else if (options.observe) {
+                                        if (options.observe) {
                                             const ready = yield* Deferred.make<void, unknown>();
                                             yield* Stream.runForEach(options.observe(subset), (batch) =>
                                                 Effect.tryPromise({
@@ -679,7 +518,6 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                         );
                         // Reusing rows or coverage never bypasses the new lease's
                         // local revision fence, including a complete empty answer.
-                        if (native && !current.received) cached = false;
                         const completed = Promise.race([
                             current.ready,
                             ...(keys ? [run(Deferred.await(current.available), current.scope)] : []),
@@ -717,7 +555,6 @@ const collectionOptionsImpl = Effect.fnUntraced(function* <A extends object, K e
                             }),
                         ]);
                         demands.clear();
-                        observations.clear();
                         dirtyKeys.clear();
                         await Effect.runPromise(Scope.close(runScope, Exit.void));
                     },
@@ -794,81 +631,50 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
     /** Observe and retain local cache only; never acquire upstream demand. */
     readonly localOnly?: boolean;
 }) {
-    const subsetCodec = Table.make({ name: "native-observation-subset" });
-    const revision = readVisibleRevision(options.replica);
-    const observe = (subset: LoadSubsetOptions) =>
-        options.replica.observeSubset(ontologySubset(subset, options.replica.ir, options.objectType)).pipe(
+    const { replica, objectType } = options;
+    const ir = replica.ir;
+    const subset = (requested: LoadSubsetOptions) => ontologySubset(requested, ir, objectType);
+    const revision = readVisibleRevision(replica);
+    return yield* mirroredCollectionOptions<A>({
+        id: options.id,
+        getKey: options.getKey,
+        primaryKey: ir.objectTypes.find((type) => type.name === objectType)?.primaryKey,
+        // Every visible row of the type: an empty TanStack subset is the whole type.
+        rows: replica.observeSubset(subset({})).pipe(
             Stream.map((batch) => ({
                 ...batch,
                 rows: batch.rows.map((row) => ({ key: row.key, value: row.value as A })),
             }))
-        );
-    return yield* collectionOptionsImpl<A, Key>(
-        {
-            id: options.id,
-            getKey: options.getKey,
-            primaryKey: options.replica.ir.objectTypes.find((type) => type.name === options.objectType)
-                ?.primaryKey,
-            supportsOrderedWindow: (subset) => {
-                const analysis = analyzeOntologySubset(subset, options.replica.ir, options.objectType);
-                if (!analysis.orderedWindowExact && subset.limit !== undefined)
-                    warnUnboundedList(options.objectType, analysis);
-                return analysis.orderedWindowExact;
-            },
-            covers: (requested, held) =>
-                coversSubset(
-                    {
-                        objectType: options.objectType,
-                        query: storageSubset(requested, options.replica.ir, options.objectType),
-                    },
-                    {
-                        objectType: options.objectType,
-                        query: storageSubset(held, options.replica.ir, options.objectType),
-                    }
-                ),
-            describeSubset: (subset) => ({
-                objectType: options.objectType,
-                ...analyzeStorageSubset(subset, options.replica.ir, options.objectType),
-                requested: {
-                    where: subset.where,
-                    orderBy: subset.orderBy,
-                    limit: subset.limit,
-                    offset: subset.offset,
-                    cursor: subset.cursor,
-                },
-            }),
-            load: (subset) =>
-                Effect.map(
-                    options.replica.readSubset(
-                        ontologySubset(subset, options.replica.ir, options.objectType)
-                    ),
-                    (rows) =>
-                        rows.map((row) => ({
-                            key: row.key,
-                            value: row.value as A,
-                        }))
-                ),
-            changes: Stream.empty,
-            observe,
-            acquireDemand: (subset) =>
-                options.localOnly
-                    ? options.replica.demand.acquire(
-                          ontologySubset(subset, options.replica.ir, options.objectType),
-                          { localOnly: true }
-                      )
-                    : options.replica.demand.acquire(
-                          ontologySubset(subset, options.replica.ir, options.objectType)
-                      ),
+        ),
+        // Without the replica's kernel, wait for nothing: readiness then relies on the demand.
+        revision: revision ?? Effect.succeed(-1),
+        acquire: (requested) =>
+            options.localOnly
+                ? replica.demand.acquire(subset(requested), { localOnly: true })
+                : replica.demand.acquire(subset(requested)),
+        supportsOrderedWindow: (requested) => {
+            const analysis = analyzeOntologySubset(requested, ir, objectType);
+            if (!analysis.orderedWindowExact && requested.limit !== undefined)
+                warnUnboundedList(objectType, analysis);
+            return analysis.orderedWindowExact;
         },
-        revision
-            ? {
-                  key: (subset) =>
-                      subsetCodec.encode(ontologySubset(subset, options.replica.ir, options.objectType)),
-                  revision,
-                  observe,
-              }
-            : undefined
-    );
+        covers: (requested, held) =>
+            coversSubset(
+                { objectType, query: storageSubset(requested, ir, objectType) },
+                { objectType, query: storageSubset(held, ir, objectType) }
+            ),
+        describeSubset: (requested) => ({
+            objectType,
+            ...analyzeStorageSubset(requested, ir, objectType),
+            requested: {
+                where: requested.where,
+                orderBy: requested.orderBy,
+                limit: requested.limit,
+                offset: requested.offset,
+                cursor: requested.cursor,
+            },
+        }),
+    });
 });
 export const scopedCollection = <A extends object, K extends Key>(
     options: CollectionConfig<A, K>,
