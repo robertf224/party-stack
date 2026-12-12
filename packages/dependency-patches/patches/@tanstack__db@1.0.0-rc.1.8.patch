@@ -1,5 +1,5 @@
 diff --git a/dist/cjs/client.d.cts b/dist/cjs/client.d.cts
-index aaac712..3428ab4 100644
+index aaac7124b28be623a4dcecb3919ca3e8dcc6cb63..3428ab41e2fa0c03bc2491e6e3dee935c8c56108 100644
 --- a/dist/cjs/client.d.cts
 +++ b/dist/cjs/client.d.cts
 @@ -115,10 +115,10 @@ export declare class DbClient {
@@ -15,8 +15,59 @@ index aaac712..3428ab4 100644
      /** @internal */
      _materializeCollectionForRender<T extends object, TKey extends string | number, TSchema extends StandardSchemaV1, TUtils extends UtilsRecord>(options: CollectionOptions<T, TKey, TSchema, TUtils>): Collection<T, TKey, TUtils, TSchema, [
          TSchema
+diff --git a/dist/cjs/query/compiler/func-evaluators.cjs b/dist/cjs/query/compiler/func-evaluators.cjs
+index 64241d290e2ae06b22142f45eb52aa90bb2922db..443124699786df504a8af7dfb7c6826eef7012b8 100644
+--- a/dist/cjs/query/compiler/func-evaluators.cjs
++++ b/dist/cjs/query/compiler/func-evaluators.cjs
+@@ -92,21 +92,34 @@ function compileIn(compiledArgs, func) {
+ 		return array.some((item) => valuesEqual(normalizeEqualityOperand(item), value));
+ 	};
+ }
++function likeTokens(pattern) {
++	const tokens = [];
++	for (let i = 0; i < pattern.length; i++) {
++		const char = pattern[i];
++		if (char === `\\` && i + 1 < pattern.length) tokens.push(pattern[++i]);
++		else if (char === `%`) tokens.push(LIKE_ANY);
++		else if (char === `_`) tokens.push(LIKE_ONE);
++		else tokens.push(char);
++	}
++	return tokens;
++}
++const LIKE_ANY = Symbol(`%`);
++const LIKE_ONE = Symbol(`_`);
+ function evaluateLike(value, pattern, caseInsensitive) {
+ 	if (typeof value !== `string` || typeof pattern !== `string`) return false;
+ 	const searchValue = caseInsensitive ? value.toLowerCase() : value;
+-	const searchPattern = caseInsensitive ? pattern.toLowerCase() : pattern;
++	const searchPattern = likeTokens(caseInsensitive ? pattern.toLowerCase() : pattern);
+ 	let valueIndex = 0;
+ 	let patternIndex = 0;
+ 	let starPatternIndex = -1;
+ 	let starValueIndex = 0;
+ 	while (valueIndex < searchValue.length) {
+ 		const patternChar = patternIndex < searchPattern.length ? searchPattern[patternIndex] : void 0;
+-		if (patternChar === `%`) {
++		if (patternChar === LIKE_ANY) {
+ 			starPatternIndex = patternIndex;
+ 			starValueIndex = valueIndex;
+ 			patternIndex++;
+-		} else if (patternChar === `_` || patternChar === searchValue[valueIndex]) {
++		} else if (patternChar === LIKE_ONE || patternChar === searchValue[valueIndex]) {
+ 			valueIndex++;
+ 			patternIndex++;
+ 		} else if (starPatternIndex !== -1) {
+@@ -115,7 +128,7 @@ function evaluateLike(value, pattern, caseInsensitive) {
+ 			patternIndex = starPatternIndex + 1;
+ 		} else return false;
+ 	}
+-	while (searchPattern[patternIndex] === `%`) patternIndex++;
++	while (searchPattern[patternIndex] === LIKE_ANY) patternIndex++;
+ 	return patternIndex === searchPattern.length;
+ }
+ function compileLikePattern(caseInsensitive) {
 diff --git a/dist/cjs/query/compiler/order-by.cjs b/dist/cjs/query/compiler/order-by.cjs
-index dfaf41b..546d783 100644
+index dfaf41be7e8994930f89208411923525781ea205..546d783b33ec5467d26d6ff7847c0d6667cd2cfa 100644
 --- a/dist/cjs/query/compiler/order-by.cjs
 +++ b/dist/cjs/query/compiler/order-by.cjs
 @@ -93,9 +93,33 @@ function processOrderBy(rawQuery, pipeline, orderByClause, selectClause, groupin
@@ -79,7 +130,7 @@ index dfaf41b..546d783 100644
 -//# sourceMappingURL=order-by.cjs.map
 \ No newline at end of file
 diff --git a/dist/cjs/query/compiler/order-by.d.cts b/dist/cjs/query/compiler/order-by.d.cts
-index 8c78809..fe8348e 100644
+index 8c78809b6bc0c197b451ccf36a1ee6cba300a587..fe8348efbd725abc5df814edc004cd5b84dc6d2a 100644
 --- a/dist/cjs/query/compiler/order-by.d.cts
 +++ b/dist/cjs/query/compiler/order-by.d.cts
 @@ -31,6 +31,8 @@ export type OrderByOptimizationInfo = {
@@ -92,7 +143,7 @@ index 8c78809..fe8348e 100644
      joinedFilterSourceIds?: ReadonlyArray<string>;
  };
 diff --git a/dist/cjs/query/live/ordered-source-loader.cjs b/dist/cjs/query/live/ordered-source-loader.cjs
-index 1d60942..6c3286b 100644
+index 1d60942a6513276a1632acfaa88784ea4b13eaea..6c3286b148991baf4f24b29e648a394ed0a5df47 100644
 --- a/dist/cjs/query/live/ordered-source-loader.cjs
 +++ b/dist/cjs/query/live/ordered-source-loader.cjs
 @@ -39,7 +39,7 @@ var OrderedSourceLoader = class {
@@ -154,7 +205,7 @@ index 1d60942..6c3286b 100644
 -//# sourceMappingURL=ordered-source-loader.cjs.map
 \ No newline at end of file
 diff --git a/dist/cjs/types.d.cts b/dist/cjs/types.d.cts
-index bf2ab45..35122c5 100644
+index bf2ab454cd2f4d76a5ccee954a3c9b617c7cd9de..35122c5f12c301db084bccf547bed2d2be0ca177 100644
 --- a/dist/cjs/types.d.cts
 +++ b/dist/cjs/types.d.cts
 @@ -354,6 +354,8 @@ export type SyncConfigRes = {
@@ -167,7 +218,7 @@ index bf2ab45..35122c5 100644
          collection: Collection<T, TKey, any, any, any>;
          /**
 diff --git a/dist/esm/client.d.ts b/dist/esm/client.d.ts
-index 2b36269..cd8a11f 100644
+index 2b3626998d267d3252a4465736fd956605ffe562..cd8a11ff902de49d5e732ea71df48cb0e4202918 100644
 --- a/dist/esm/client.d.ts
 +++ b/dist/esm/client.d.ts
 @@ -115,10 +115,10 @@ export declare class DbClient {
@@ -183,8 +234,59 @@ index 2b36269..cd8a11f 100644
      /** @internal */
      _materializeCollectionForRender<T extends object, TKey extends string | number, TSchema extends StandardSchemaV1, TUtils extends UtilsRecord>(options: CollectionOptions<T, TKey, TSchema, TUtils>): Collection<T, TKey, TUtils, TSchema, [
          TSchema
+diff --git a/dist/esm/query/compiler/func-evaluators.js b/dist/esm/query/compiler/func-evaluators.js
+index 28a9120df0b5fd7258c048b6d33ce65289a270c2..76fd7ab372a70e0e752e3d83fce886059f6c7d03 100644
+--- a/dist/esm/query/compiler/func-evaluators.js
++++ b/dist/esm/query/compiler/func-evaluators.js
+@@ -92,21 +92,34 @@ function compileIn(compiledArgs, func) {
+ 		return array.some((item) => valuesEqual(normalizeEqualityOperand(item), value));
+ 	};
+ }
++function likeTokens(pattern) {
++	const tokens = [];
++	for (let i = 0; i < pattern.length; i++) {
++		const char = pattern[i];
++		if (char === `\\` && i + 1 < pattern.length) tokens.push(pattern[++i]);
++		else if (char === `%`) tokens.push(LIKE_ANY);
++		else if (char === `_`) tokens.push(LIKE_ONE);
++		else tokens.push(char);
++	}
++	return tokens;
++}
++const LIKE_ANY = Symbol(`%`);
++const LIKE_ONE = Symbol(`_`);
+ function evaluateLike(value, pattern, caseInsensitive) {
+ 	if (typeof value !== `string` || typeof pattern !== `string`) return false;
+ 	const searchValue = caseInsensitive ? value.toLowerCase() : value;
+-	const searchPattern = caseInsensitive ? pattern.toLowerCase() : pattern;
++	const searchPattern = likeTokens(caseInsensitive ? pattern.toLowerCase() : pattern);
+ 	let valueIndex = 0;
+ 	let patternIndex = 0;
+ 	let starPatternIndex = -1;
+ 	let starValueIndex = 0;
+ 	while (valueIndex < searchValue.length) {
+ 		const patternChar = patternIndex < searchPattern.length ? searchPattern[patternIndex] : void 0;
+-		if (patternChar === `%`) {
++		if (patternChar === LIKE_ANY) {
+ 			starPatternIndex = patternIndex;
+ 			starValueIndex = valueIndex;
+ 			patternIndex++;
+-		} else if (patternChar === `_` || patternChar === searchValue[valueIndex]) {
++		} else if (patternChar === LIKE_ONE || patternChar === searchValue[valueIndex]) {
+ 			valueIndex++;
+ 			patternIndex++;
+ 		} else if (starPatternIndex !== -1) {
+@@ -115,7 +128,7 @@ function evaluateLike(value, pattern, caseInsensitive) {
+ 			patternIndex = starPatternIndex + 1;
+ 		} else return false;
+ 	}
+-	while (searchPattern[patternIndex] === `%`) patternIndex++;
++	while (searchPattern[patternIndex] === LIKE_ANY) patternIndex++;
+ 	return patternIndex === searchPattern.length;
+ }
+ function compileLikePattern(caseInsensitive) {
 diff --git a/dist/esm/query/compiler/order-by.d.ts b/dist/esm/query/compiler/order-by.d.ts
-index fb7a5e4..0aa8bc8 100644
+index fb7a5e4545ea311bbf878de262cb09b9c40f3826..0aa8bc8ae695ee072201864f374281f4ef4494d4 100644
 --- a/dist/esm/query/compiler/order-by.d.ts
 +++ b/dist/esm/query/compiler/order-by.d.ts
 @@ -31,6 +31,8 @@ export type OrderByOptimizationInfo = {
@@ -197,7 +299,7 @@ index fb7a5e4..0aa8bc8 100644
      joinedFilterSourceIds?: ReadonlyArray<string>;
  };
 diff --git a/dist/esm/query/compiler/order-by.js b/dist/esm/query/compiler/order-by.js
-index 06f4b6e..b41de2e 100644
+index 06f4b6ee1fa996b6567fbce6b8e454bfe7f5e09a..b41de2e75bead2c629b174e5e88a1eed75409fb1 100644
 --- a/dist/esm/query/compiler/order-by.js
 +++ b/dist/esm/query/compiler/order-by.js
 @@ -1,12 +1,12 @@
@@ -276,7 +378,7 @@ index 06f4b6e..b41de2e 100644
 -//# sourceMappingURL=order-by.js.map
 \ No newline at end of file
 diff --git a/dist/esm/query/live/ordered-source-loader.js b/dist/esm/query/live/ordered-source-loader.js
-index 1697e0b..66ae4d8 100644
+index 1697e0bbf4689bf7baba23f5d3536b03177b75e8..66ae4d848c1bb60134f42720d6b9da7b5f7147e1 100644
 --- a/dist/esm/query/live/ordered-source-loader.js
 +++ b/dist/esm/query/live/ordered-source-loader.js
 @@ -39,7 +39,7 @@ var OrderedSourceLoader = class {
@@ -338,7 +440,7 @@ index 1697e0b..66ae4d8 100644
 -//# sourceMappingURL=ordered-source-loader.js.map
 \ No newline at end of file
 diff --git a/dist/esm/types.d.ts b/dist/esm/types.d.ts
-index d5d9953..426c6c5 100644
+index d5d995328e15ffd21b0b76ba2dcbc2ac1fbb78f5..426c6c5f8f7c65829988274a7bc110c0d81efe43 100644
 --- a/dist/esm/types.d.ts
 +++ b/dist/esm/types.d.ts
 @@ -351,6 +351,8 @@ export type SyncConfigRes = {
@@ -351,7 +453,7 @@ index d5d9953..426c6c5 100644
          collection: Collection<T, TKey, any, any, any>;
          /**
 diff --git a/src/client.ts b/src/client.ts
-index 4d0cc83..6bb13b4 100644
+index 4d0cc833c3841fb63f688086f33e65d5d4c7ff58..6bb13b4be0eb6637b527a11f1a392b7199701c3b 100644
 --- a/src/client.ts
 +++ b/src/client.ts
 @@ -562,6 +562,24 @@ export class DbClient {
@@ -402,8 +504,74 @@ index 4d0cc83..6bb13b4 100644
    collection(
      options: AnyCollectionOptions,
      materializeOptions?: CollectionMaterializeOptions<any>,
+diff --git a/src/query/compiler/func-evaluators.ts b/src/query/compiler/func-evaluators.ts
+index 226080e26825796f5484598c1d0f4e4f4a7fd5e5..a62961ea42f7bc4e46653858f9f7f250b45a5989 100644
+--- a/src/query/compiler/func-evaluators.ts
++++ b/src/query/compiler/func-evaluators.ts
+@@ -185,6 +185,24 @@ export function compileIn(
+  * makes near-miss inputs take exponential time (CWE-1333). The walk is
+  * O(value.length * pattern.length) in the worst case.
+  */
++// A backslash makes the next pattern character literal (`\\%`, `\\_`, `\\\\`), as Postgres's
++// default LIKE escape does. A trailing backslash is a literal backslash.
++const LIKE_ANY: unique symbol = Symbol(`%`)
++const LIKE_ONE: unique symbol = Symbol(`_`)
++type LikeToken = string | typeof LIKE_ANY | typeof LIKE_ONE
++
++function likeTokens(pattern: string): Array<LikeToken> {
++  const tokens: Array<LikeToken> = []
++  for (let i = 0; i < pattern.length; i++) {
++    const char = pattern[i]!
++    if (char === `\\` && i + 1 < pattern.length) tokens.push(pattern[++i]!)
++    else if (char === `%`) tokens.push(LIKE_ANY)
++    else if (char === `_`) tokens.push(LIKE_ONE)
++    else tokens.push(char)
++  }
++  return tokens
++}
++
+ function evaluateLike(
+   value: any,
+   pattern: any,
+@@ -195,7 +213,9 @@ function evaluateLike(
+   }
+ 
+   const searchValue = caseInsensitive ? value.toLowerCase() : value
+-  const searchPattern = caseInsensitive ? pattern.toLowerCase() : pattern
++  const searchPattern = likeTokens(
++    caseInsensitive ? pattern.toLowerCase() : pattern,
++  )
+ 
+   let valueIndex = 0
+   let patternIndex = 0
+@@ -208,11 +228,14 @@ function evaluateLike(
+       patternIndex < searchPattern.length
+         ? searchPattern[patternIndex]
+         : undefined
+-    if (patternChar === `%`) {
++    if (patternChar === LIKE_ANY) {
+       starPatternIndex = patternIndex
+       starValueIndex = valueIndex
+       patternIndex++
+-    } else if (patternChar === `_` || patternChar === searchValue[valueIndex]) {
++    } else if (
++      patternChar === LIKE_ONE ||
++      patternChar === searchValue[valueIndex]
++    ) {
+       valueIndex++
+       patternIndex++
+     } else if (starPatternIndex !== -1) {
+@@ -226,7 +249,7 @@ function evaluateLike(
+   }
+ 
+   // The value is consumed; only trailing `%` wildcards may remain
+-  while (searchPattern[patternIndex] === `%`) {
++  while (searchPattern[patternIndex] === LIKE_ANY) {
+     patternIndex++
+   }
+   return patternIndex === searchPattern.length
 diff --git a/src/query/compiler/order-by.ts b/src/query/compiler/order-by.ts
-index 33e6f1c..4c99162 100644
+index 33e6f1c11ee38ef87b5ce577cf2d198ee1a54bde..4c991629a55bc43c33428b7b3185bce2fbaab54e 100644
 --- a/src/query/compiler/order-by.ts
 +++ b/src/query/compiler/order-by.ts
 @@ -1,9 +1,11 @@
@@ -539,7 +707,7 @@ index 33e6f1c..4c99162 100644
                      boundary,
                    ) <= 0),
 diff --git a/src/query/live/ordered-source-loader.ts b/src/query/live/ordered-source-loader.ts
-index baff6f4..56e316f 100644
+index baff6f4b91e48e71f3894df116d430ea0c227397..56e316fcff430b57dd8b2773580b8f02d7702962 100644
 --- a/src/query/live/ordered-source-loader.ts
 +++ b/src/query/live/ordered-source-loader.ts
 @@ -164,10 +164,11 @@ export class OrderedSourceLoader {
@@ -617,7 +785,7 @@ index baff6f4..56e316f 100644
      if (biggest === undefined) {
        return continuesOrderedPrefixRepair
 diff --git a/src/types.ts b/src/types.ts
-index 6d58da9..bedca66 100644
+index 6d58da957478156036dfa4951e4992a77cdb1c50..bedca6665e9922ca937cf496b4e3aa466559dc06 100644
 --- a/src/types.ts
 +++ b/src/types.ts
 @@ -332,8 +332,9 @@ export type CursorExpressions = {

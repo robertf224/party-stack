@@ -1,6 +1,6 @@
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Exit, Layer, Schema, Stream } from "effect";
-import { Table, eq, ne, field, lte, and, type Cursor } from "../model.js";
+import { Table, eq, ne, field, lte, and, inArray, type Cursor } from "../model.js";
 import { cursorOf } from "../query/evaluate.js";
 import { Tables, type TablesService, type ReadTransaction, type Transaction } from "../tables.js";
 import { tableUsage } from "../usage.js";
@@ -25,6 +25,10 @@ export { collectAttachments, collectActionAttachments, collectObjectAttachments 
 export type { AttachmentReference } from "./attachments.js";
 type Failure = BlobStorageError | OntologyStorageError;
 export interface BlobRetentionTransaction {
+    /** Requested owners with at least one root in the current transaction, including metadata-only roots. */
+    readonly ownersWithRoots?: (
+        owners: readonly string[]
+    ) => Effect.Effect<ReadonlySet<string>, OntologyStorageError>;
     /** Replace this owner's durable roots in the same transaction as its outbox entry. */
     readonly retain: (
         owner: string,
@@ -225,6 +229,15 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         bytesRetained: false,
     });
     const retention = (tx: Transaction): BlobRetentionTransaction => ({
+        ownersWithRoots: Effect.fnUntraced(function* (owners: readonly string[]) {
+            const keys = [...new Set(owners)];
+            const found = new Set<string>();
+            for (let offset = 0; offset < keys.length; offset += 128) {
+                const where = inArray(field("owner"), keys.slice(offset, offset + 128));
+                for (const row of yield* tx.query(roots, { where })) found.add(row.value.owner);
+            }
+            return found;
+        }),
         requireBytes: Effect.fnUntraced(function* (ids: readonly string[]) {
             for (const id of new Set(ids))
                 if (!(yield* find(tx, id))?.byteKey)

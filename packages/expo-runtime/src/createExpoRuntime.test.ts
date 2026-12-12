@@ -122,6 +122,42 @@ describe("createExpoRuntime", () => {
         expect(state.open).not.toHaveBeenCalled();
     });
 
+    it("uses the native async driver for a page without switching the rest of the transaction", async () => {
+        const calls: string[] = [];
+        state.open.mockReturnValue({
+            close: state.close,
+            executeSync: (sql: string) => {
+                calls.push("sync " + sql);
+                return { rows: [] };
+            },
+            execute: async (sql: string) => {
+                calls.push("async " + sql);
+                return { rows: [] };
+            },
+        });
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const { tables } = yield* createExpoRuntime("owner", "async-pages");
+                    const page = tables.withAsyncPageRead;
+                    if (!page) return yield* Effect.die("Missing async SQLite page reads");
+                    const table = Table.make<{ title: string }>({ name: "items" });
+                    calls.length = 0;
+                    yield* tables.transaction((tx) =>
+                        Effect.gen(function* () {
+                            yield* page(tx.query(table, { limit: 10 }));
+                            yield* tx.get(table, "one");
+                        })
+                    );
+                })
+            )
+        );
+        expect(calls[0]).toMatch(/^sync BEGIN/i);
+        expect(calls.at(-3)).toMatch(/^async SELECT .* LIMIT/i);
+        expect(calls.at(-2)).toMatch(/^sync SELECT/i);
+        expect(calls.at(-1)).toMatch(/^sync COMMIT/i);
+    });
+
     it("reports live device storage capacity without inventing available memory", async () => {
         const runtime = await acquireRuntime(createExpoRuntime("owner", "capacity"));
         try {
@@ -261,6 +297,7 @@ it("public memory runtime retains native capabilities without acquiring persiste
                 // Device location is a native capability too, shared by every partition.
                 expect(runtimes.geolocation).toBeDefined();
                 expect(first.geolocation).toBeDefined();
+                expect(first.tables.withAsyncPageRead).toBeUndefined();
                 expect(first.encryptionKeyring).toBeDefined();
                 const active = yield* first.encryptionKeyring!.active;
                 expect((yield* first.encryptionKeyring!.active).id).toBe(active.id);

@@ -4,6 +4,7 @@
  * an edit form for one of them.
  *
  *   node packages/ontology/bench/workspaceOpen.ts [--rows 3000] [--properties 110] [--storage sqlite|memory]
+ *     [--search car]
  *
  * The setup mirrors the app's:
  *
@@ -30,7 +31,7 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { count, createLiveQueryCollection } from "@tanstack/db";
+import { count, createLiveQueryCollection, like, or } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
@@ -69,6 +70,9 @@ const { values: args } = parseArgs({
         trace: { type: "string" },
         "sql-stats": { type: "boolean", default: false },
         parents: { type: "string" },
+        // After opening, search titles that start with this text, either case of its first
+        // letter, as a search screen does: an OR of two LIKE prefixes, 101 rows by title.
+        search: { type: "string" },
     },
 });
 const rowCount = Number(args.rows);
@@ -427,6 +431,29 @@ const results = await phase("open workspace", async () => {
 });
 console.log(`\n  workspace: ${JSON.stringify(results)}`);
 Object.assign(report["open workspace"] as object, { results });
+
+// Optionally, a search: the rows whose titles start with the text, either case of its first letter.
+if (args.search) {
+    const [first = "", ...rest] = args.search;
+    const patterns = [first.toUpperCase(), first.toLowerCase()].map((letter) => `${letter}${rest.join("")}%`);
+    const found = await phase(`search "${args.search}"`, async () => {
+        const page = createLiveQueryCollection((q) =>
+            q
+                .from({ task: tasks })
+                .where(({ task }) => {
+                    const title = task.title as unknown as Parameters<typeof like>[0];
+                    return or(like(title, patterns[0]!), like(title, patterns[1]!));
+                })
+                .orderBy(({ task }) => task.title, { direction: "asc", nulls: "last", stringSort: "lexical" })
+                .orderBy(({ task }) => task.id, "asc")
+                .limit(101)
+        );
+        page.subscribeChanges(() => undefined);
+        await page.preload();
+        return page.toArray.length;
+    });
+    console.log(`\n  search found ${found}`);
+}
 
 // Phase 4: open the edit form for one of the listed objects: resolve its parameter defaults.
 const target = results.first ?? rows[0]!.key;

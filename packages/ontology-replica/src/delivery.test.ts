@@ -441,6 +441,94 @@ test("owned selection delivery propagates inserts, updates and deletes without r
     );
 });
 
+test("status says a selected-delivery child waits for a delivery, and which view it sent and last installed", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                const replica = yield* makeReplica({
+                    namespace: "status-child",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    backend: owned,
+                });
+                yield* until(
+                    replica.status.pipe(Effect.map((status) => status.delivery?.lastFrame !== undefined))
+                );
+                const empty = yield* replica.status;
+                expect(empty).toMatchObject({
+                    mode: "adapter",
+                    sync: "selected-delivery",
+                    delivery: {
+                        subscriptions: 1,
+                        lastFrame: { sequence: 1, kind: "snapshot", coverage: [] },
+                    },
+                });
+                expect(empty.delivery!.subscribedGeneration).toBe(empty.delivery!.requestedGeneration);
+                const held = yield* Deferred.make<void>();
+                const demand = yield* Effect.forkScoped(
+                    Effect.scoped(
+                        replica.demand({ objectType: "Counter" }).pipe(Effect.andThen(Deferred.await(held)))
+                    )
+                );
+                yield* until(
+                    replica.status.pipe(
+                        Effect.map(
+                            (status) =>
+                                status.delivery!.requestedGeneration > empty.delivery!.requestedGeneration
+                        )
+                    )
+                );
+                yield* until(
+                    replica.status.pipe(
+                        Effect.map(
+                            (status) => status.delivery?.lastFrame?.coverage.includes("Counter") === true
+                        )
+                    )
+                );
+                const covered = yield* replica.status;
+                expect(covered.delivery!.subscribedGeneration).toBe(covered.delivery!.requestedGeneration);
+                expect(covered.delivery!.subscriptions).toBeGreaterThan(1);
+                expect(covered.demands).toMatchObject([{ objectType: "Counter", waitingFor: undefined }]);
+                yield* Deferred.succeed(held, undefined);
+                yield* Fiber.join(demand);
+            })
+        )
+    );
+});
+
+test("status names the path and what an unfinished demand waits for", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                const replica = yield* makeReplica({
+                    namespace: "status-loads",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    backend: {
+                        ...owned,
+                        subscribeSelection: undefined,
+                        acknowledgeDelivery: undefined,
+                        changes: undefined,
+                    },
+                    startSync: false,
+                });
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        yield* replica.demand({ objectType: "Counter" });
+                        const status = yield* replica.status;
+                        expect(status).toMatchObject({ sync: "loads", delivery: undefined });
+                        expect(status.demands).toMatchObject([{ objectType: "Counter", waitingFor: "load" }]);
+                    })
+                );
+            })
+        )
+    );
+});
+
 test("speculative acceptance and confirmation use the stream without applying a second optimistic increment", async () => {
     await Effect.runPromise(
         Effect.scoped(

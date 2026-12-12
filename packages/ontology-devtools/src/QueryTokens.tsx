@@ -53,7 +53,7 @@ export function OperandToken({
             {pattern && typeof value === "string" ? (
                 <>
                     &quot;
-                    {value.split(/([%_])/u).map((part, index) =>
+                    {value.split(/(\\[\s\S]|[%_])/u).map((part, index) =>
                         part === "%" || part === "_" ? (
                             <span
                                 className="ps-query-wildcard"

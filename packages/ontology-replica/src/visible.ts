@@ -53,7 +53,7 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
     let bytes = 0;
     const remember = (objectType: string, key: Key, value: Value | undefined) => {
         const id = JSON.stringify([objectType, key]);
-        if (before.has(id)) return;
+        if (reset || before.has(id)) return;
         const encoded = value === undefined ? undefined : codec.encode(value);
         bytes += new TextEncoder().encode(encoded ?? "").length;
         if (before.size >= 4096 || bytes > 1024 * 1024) {
@@ -65,6 +65,17 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType || before.has(JSON.stringify([objectType, key]))) return;
         remember(objectType, key, yield* getVisible(tx, views.get(objectType)!, key));
+    });
+    const touchMany = Effect.fnUntraced(function* (table: Table<unknown>, candidates: readonly Key[]) {
+        const objectType = tableTypes.get(table.name);
+        if (reset || !objectType) return;
+        const keys = candidates.filter((key) => !before.has(JSON.stringify([objectType, key])));
+        if (!keys.length) return;
+        const values = yield* getVisibleMany(tx, views.get(objectType)!, keys);
+        for (const key of keys) {
+            if (reset) break;
+            remember(objectType, key, values.get(key));
+        }
     });
     const wrapped: Transaction & { readonly resetVisible: () => void } = {
         ...tx,
@@ -79,20 +90,14 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
         put: (table, key, value) =>
             touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.put(table, key, value))),
         putMany: (table, rows) =>
-            Effect.gen(function* () {
-                const objectType = tableTypes.get(table.name);
-                if (!reset && objectType) {
-                    const keys = rows
-                        .map((row) => row.key)
-                        .filter((key) => !before.has(JSON.stringify([objectType, key])));
-                    const values = yield* getVisibleMany(tx, views.get(objectType)!, keys);
-                    for (const key of keys) {
-                        if (reset) break;
-                        remember(objectType, key, values.get(key));
-                    }
-                }
-                yield* tx.putMany(table, rows);
-            }),
+            touchMany(
+                table as Table<unknown>,
+                rows.map((row) => row.key)
+            ).pipe(Effect.andThen(tx.putMany(table, rows))),
+        ...(tx.deleteMany && {
+            deleteMany: <A>(table: Table<A>, keys: readonly Key[]) =>
+                touchMany(table as Table<unknown>, keys).pipe(Effect.andThen(tx.deleteMany!(table, keys))),
+        }),
         delete: (table, key) =>
             touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.delete(table, key))),
         clear: (table) =>
@@ -110,6 +115,8 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
     };
     return {
         tx: wrapped,
+        // A caller that already composed the preimage can avoid a second read.
+        remember,
         finish: Effect.gen(function* () {
             const changes: VisibleCommit["changes"][number][] = [];
             const keys = new Map<string, Key[]>();

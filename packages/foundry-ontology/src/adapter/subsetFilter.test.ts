@@ -3,6 +3,7 @@ import {
     and,
     contains,
     eq,
+    evaluateQuery,
     field,
     gt,
     gte,
@@ -105,20 +106,28 @@ test("a string range bound holding a character at U+D800 or later stays local", 
 });
 
 test("LIKE sends the leading word as a token prefix, since Foundry wildcards match single tokens", () => {
+    // A case-sensitive literal start is sent as a string range instead; see the next test.
     const title = { type: "property", apiName: "title" };
-    expect(subsetFilter(ilike(field("title"), "Urgent fix%"))).toEqual({
-        type: "wildcard",
-        propertyIdentifier: title,
-        value: "urgent*",
-    });
+    const word = (value: string) => ({ type: "wildcard", propertyIdentifier: title, value });
+    expect(subsetFilter(ilike(field("title"), "Urgent fix%"))).toEqual(word("urgent*"));
+    expect(subsetFilter(ilike(field("title"), "a*b?\\%x"))).toEqual(word("a*"));
+    expect(subsetFilter(ilike(field("title"), "Exact"))).toEqual(word("exact*"));
+    // A case-sensitive pattern that continues after its literal start is narrowed by its range.
     expect(subsetFilter(like(field("title"), "A_B%C%"))).toEqual({
-        type: "wildcard",
-        propertyIdentifier: title,
-        value: "a*",
+        type: "and",
+        value: [
+            {
+                type: "and",
+                value: [
+                    { type: "gte", field: "title", value: "A" },
+                    { type: "lt", field: "title", value: "B" },
+                ],
+            },
+            word("a*"),
+        ],
     });
-    expect(subsetFilter(ilike(field("title"), "a*b?\\%"))).toMatchObject({ value: "a*" });
     // A leading wildcard is refused by Foundry, and a substring can start inside a token.
-    for (const pattern of ["%foo%", "_oo", "[smoke]%", "!x"])
+    for (const pattern of ["%foo%", "_oo", "!x"])
         expect(subsetFilter(ilike(field("title"), pattern))).toBeUndefined();
     // Without wildcards, LIKE is case-sensitive equality.
     expect(subsetFilter(like(field("title"), "Exact Title"))).toEqual({
@@ -126,12 +135,119 @@ test("LIKE sends the leading word as a token prefix, since Foundry wildcards mat
         field: "title",
         value: "Exact Title",
     });
-    expect(subsetFilter(ilike(field("title"), "Exact"))).toMatchObject({ value: "exact*" });
     // A token prefix is a superset, so its negation stays local.
     expect(subsetFilter(not(ilike(field("title"), "foo%")))).toBeUndefined();
     expect(analyzeSubsetFilter(ilike(field("title"), "foo%")).predicates).toEqual([
         { path: [], execution: "candidate" },
     ]);
+});
+
+test("a case-sensitive LIKE prefix is sent exactly as a string range, so an OR of them is exact", () => {
+    const range = (start: string, end: string) => ({
+        type: "and",
+        value: [
+            { type: "gte", field: "title", value: start },
+            { type: "lt", field: "title", value: end },
+        ],
+    });
+    expect(subsetFilter(like(field("title"), "Mar%"))).toEqual(range("Mar", "Mas"));
+    // An escaped wildcard is a literal character of the start: "50%" and then anything.
+    expect(subsetFilter(like(field("title"), "50\\%%"))).toEqual(range("50%", "50&"));
+    expect(subsetFilter(like(field("title"), "a*b?\\%"))).toEqual({
+        type: "eq",
+        field: "title",
+        value: "a*b?%",
+    });
+    // A search that ignores the case of its first letter.
+    const search = or(like(field("title"), "Gol%"), like(field("title"), "gol%"));
+    expect(subsetFilter(search)).toEqual({ type: "or", value: [range("Gol", "Gom"), range("gol", "gom")] });
+    expect(analyzeSubsetFilter(search).predicates.every(({ execution }) => execution === "source")).toBe(
+        true
+    );
+    expect(subsetFilter(not(like(field("title"), "Mar%")))).toMatchObject({ type: "not" });
+    // A bound Foundry compares differently is not sent.
+    expect(subsetFilter(like(field("title"), "\uFF21%"))).toBeUndefined();
+});
+
+test("LIKE prefix ranges select every string the pattern matches, and only those when exact", () => {
+    // Characters whose case mapping is unusual: the Kelvin sign, dotted and dotless i, long s,
+    // sharp s, a combining dot, an accented letter, a character below U+D800 and one above.
+    const alphabet = [
+        "a",
+        "A",
+        "k",
+        "K",
+        "\u212A",
+        "i",
+        "I",
+        "\u0130",
+        "\u0131",
+        "s",
+        "S",
+        "\u017F",
+        "\u00DF",
+        "\u0307",
+        "\u00E9",
+        "\u00C9",
+        " ",
+        "\uD7FF",
+        "\uFF21",
+    ];
+    const values: string[] = [""];
+    for (const a of alphabet) {
+        values.push(a);
+        for (const b of alphabet) {
+            values.push(a + b);
+            for (const c of ["a", "K", "\u0130", "s"]) values.push(a + b + c);
+        }
+    }
+    const codePoints = (value: string) => [...value].map((char) => char.codePointAt(0)!);
+    const compare = (a: string, b: string) => {
+        const [x, y] = [codePoints(a), codePoints(b)];
+        for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+        return x.length - y.length;
+    };
+    // Foundry's semantics for the queries a prefix becomes: string ranges by code point.
+    const holds = (query: { type: string; value: unknown }, value: string): boolean => {
+        switch (query.type) {
+            case "and":
+                return (query.value as (typeof query)[]).every((child) => holds(child, value));
+            case "or":
+                return (query.value as (typeof query)[]).some((child) => holds(child, value));
+            case "gte":
+                return compare(value, query.value as string) >= 0;
+            case "lt":
+                return compare(value, query.value as string) < 0;
+            // A word prefix only narrows a superset further; ignoring it keeps one.
+            case "wildcard":
+                return true;
+            default:
+                throw new Error(`Unexpected ${query.type}`);
+        }
+    };
+    for (const prefix of ["k", "K", "ka", "i", "I", "is", "s", "S", "\u00E9", "a s", "\u0130"])
+        for (const insensitive of [false, true]) {
+            const pattern = `${prefix}%`;
+            const filter = (insensitive ? ilike : like)(field("title"), pattern);
+            const query = subsetFilter(filter);
+            if (!query) continue;
+            const exact = analyzeSubsetFilter(filter).predicates.every(
+                ({ execution }) => execution === "source"
+            );
+            for (const value of values) {
+                const matched =
+                    evaluateQuery([{ key: "row", value: { title: value } }], { where: filter }).length === 1;
+                const sent = holds(query as never, value);
+                // Every match is sent; an exact filter sends nothing else.
+                expect([pattern, insensitive, value, matched && !sent, exact && sent !== matched]).toEqual([
+                    pattern,
+                    insensitive,
+                    value,
+                    false,
+                    false,
+                ]);
+            }
+        }
 });
 
 test("missing-value checks use Foundry's isNull, which is also true for an empty array", () => {
@@ -208,7 +324,7 @@ test("negations of exact filters are sent as Foundry's not, which is a plain com
 
     // Negating a superset would drop rows, so partial filters stay local.
     for (const approximate of [
-        ilike(field("title"), "foo%"),
+        ilike(field("title"), "foo%_"),
         and(eq(field("rank"), 1), eq(field("title"), field("other"))),
         ne(field("left"), field("right")),
         ne(field("parent", "child", "id"), "a"),

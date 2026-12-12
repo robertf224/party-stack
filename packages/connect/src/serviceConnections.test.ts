@@ -213,7 +213,7 @@ test("forgetting an external account removes it even when the service cannot rev
     );
 });
 
-test("session acquisition shares only scoped resources and reads current credentials on each request", async () => {
+test("session acquisition shares only scoped resources and reads current credentials on each request, decrypting each once", async () => {
     const closed = vi.fn();
     const acquired = vi.fn();
     const sent: string[] = [];
@@ -245,11 +245,15 @@ test("session acquisition shares only scoped resources and reads current credent
                 const key = yield* Effect.promise(() =>
                     crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
                 );
-                // Use the backend's ordinary encrypted property path with a deterministic test decryptor.
-                let token = "first";
+                // Use the backend's ordinary encrypted property path with a test decryptor that
+                // returns each saved credential's plaintext, and counts decryptions.
+                const plaintext = new Map<string, string>();
+                const decrypt = vi.fn((value: { ciphertext: string }) =>
+                    Effect.succeed({ value: plaintext.get(value.ciphertext) })
+                );
                 const manager = yield* makeServiceConnections({
                     store,
-                    backend: { ...backend, encrypted: { decrypt: () => Effect.succeed({ value: token }) } },
+                    backend: { ...backend, encrypted: { decrypt } },
                     services: [service],
                     handlers: {
                         fetch: (request) => {
@@ -263,13 +267,18 @@ test("session acquisition shares only scoped resources and reads current credent
                     active: Effect.succeed({ id: "key", key }),
                     get: () => Effect.succeed(key),
                 });
+                const encrypt = Effect.fnUntraced(function* (token: string) {
+                    const value = yield* values.encrypt(Schema.String, token);
+                    plaintext.set(value.ciphertext, token);
+                    return value;
+                });
                 yield* store.put("ApiKeyConnection", {
                     id: "alice",
                     title: "Alice",
                     serviceInstance: "test",
                     userId: "alice",
                     status: "active",
-                    apiKey: yield* values.encrypt(Schema.String, "handle"),
+                    apiKey: yield* encrypt("first"),
                 });
                 yield* Effect.scoped(
                     Effect.gen(function* () {
@@ -277,8 +286,13 @@ test("session acquisition shares only scoped resources and reads current credent
                         const two = yield* manager.acquire({ objectType: "ApiKeyConnection", id: "alice" });
                         expect(one).toBe(two);
                         yield* one.egress.fetch("https://test.example");
-                        token = "second";
                         yield* two.egress.fetch("https://test.example");
+                        expect(decrypt).toHaveBeenCalledTimes(1);
+                        // A rotated key is a new ciphertext: the next request decrypts it.
+                        const saved = (yield* store.get("ApiKeyConnection", "alice"))!;
+                        yield* store.put("ApiKeyConnection", { ...saved, apiKey: yield* encrypt("second") });
+                        yield* one.egress.fetch("https://test.example");
+                        expect(decrypt).toHaveBeenCalledTimes(2);
                         const current = (yield* store.get("ApiKeyConnection", "alice"))!;
                         yield* store.put("ApiKeyConnection", {
                             ...current,
@@ -300,7 +314,7 @@ test("session acquisition shares only scoped resources and reads current credent
             })
         )
     );
-    expect(sent).toEqual(["Bearer first", "Bearer second"]);
+    expect(sent).toEqual(["Bearer first", "Bearer first", "Bearer second"]);
 });
 
 test("a late authentication failure cannot pause a newly saved credential", async () => {

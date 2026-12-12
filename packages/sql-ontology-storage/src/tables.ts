@@ -339,6 +339,13 @@ export const make = Effect.fnUntraced(function* (
                                         ).pipe(
                                             Effect.map((result) => ({
                                                 complete: compiled.complete,
+                                                ...(compiled.batch === undefined
+                                                    ? {}
+                                                    : {
+                                                          orderedBatch: {
+                                                              exhausted: result.length < compiled.batch,
+                                                          },
+                                                      }),
                                                 rows: result.map((row): StoredRow => ({
                                                     table: table.name,
                                                     key: row.row_key,
