@@ -3,13 +3,12 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Table } from "@party-stack/ontology-storage/tables";
+import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica } from "./testing.js";
-import type { DeliveryCaptureScheduler } from "./policies.js";
 import type { OntologyBackendService, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -38,20 +37,19 @@ const until = <E, R>(predicate: Effect.Effect<boolean, E, R>) =>
 const fixture = Effect.fnUntraced(function* (
     watchSubset: NonNullable<OntologyBackendService["watchSubset"]>,
     settings?: {
-        deliveryCaptureScheduler?: DeliveryCaptureScheduler;
+        withAsyncPageRead?: TablesService["withAsyncPageRead"];
         beforeResponse?: Effect.Effect<void>;
         onCoverageScan?: (query: Query) => void;
         startSync?: boolean;
         applyAction?: OntologyBackendService["applyAction"];
     }
 ) {
-    const tables = yield* Memory.make();
+    const tables = { ...(yield* Memory.make()), withAsyncPageRead: settings?.withAsyncPageRead };
     const network = yield* makeNetworkConnectivity(true);
     let values = ["a", "b"].map((id) => ({ key: id, value: { id, value: 0 } }));
     let loads = 0;
     const replica = yield* makeReplica({
         namespace: "watch-acquisition",
-        deliveryCaptureScheduler: settings?.deliveryCaptureScheduler,
         ir,
         tables: settings?.onCoverageScan
             ? {
@@ -482,7 +480,7 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                             return Stream.never;
                         }),
                     {
-                        deliveryCaptureScheduler: { read: (read) => read, sliceMs: 16 },
+                        withAsyncPageRead: (read) => read,
                         onCoverageScan: () => {
                             events.push("scan");
                         },
@@ -555,12 +553,9 @@ test("opening a quiet watch wakes readers without recapturing unchanged client r
                 const watch = yield* Deferred.make<void>();
                 const response = yield* Deferred.make<void>();
                 const f = yield* fixture(() => Deferred.await(watch).pipe(Effect.as(Stream.never)), {
-                    deliveryCaptureScheduler: {
-                        read: (query) => {
-                            scans++;
-                            return query;
-                        },
-                        sliceMs: 16,
+                    withAsyncPageRead: (query) => {
+                        scans++;
+                        return query;
                     },
                     beforeResponse: Deferred.await(response),
                 });

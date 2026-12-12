@@ -124,13 +124,10 @@ const failure = (message: string, kind: BackendError["kind"] = "Unavailable") =>
         message,
         retryable: kind === "Unavailable" || kind === "RateLimited",
     });
-// A worker-local change signal can arrive before the UI has constructed
-// the replacement view. As with a known replacement, wait outside storage.
-type CaptureRetry = Effect.Effect<void> | { readonly pendingView: Effect.Effect<void> };
 class SupersededCapture extends BackendError {
     constructor(
         readonly generation: number,
-        readonly wait: CaptureRetry
+        readonly wait: Effect.Effect<void>
     ) {
         super({
             operation: "delivery.capture",
@@ -320,7 +317,7 @@ export interface DeliveryOpenOptions {
     ) => Effect.Effect<DeliveryMetadata, BackendError>;
     /** A newer selection arrived during capture. Return its readiness signal to
      * retry after releasing storage. Published frames always replay unchanged. */
-    readonly retrySuperseded?: (generation: number) => CaptureRetry | undefined;
+    readonly retrySuperseded?: (generation: number) => Effect.Effect<void> | undefined;
     /** Renew an associated scoped client lease without capturing or advancing
      * delivered state. Runs with the producer fence in the same transaction. */
     readonly renew?: (tx: Transaction) => Effect.Effect<void, BackendError>;
@@ -945,12 +942,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                     const next = yield* prepare;
                     if (next instanceof SupersededCapture) {
                         // A slow lease must not block delivery of other rows indefinitely.
-                        const retry = next.wait;
-                        if ("pendingView" in retry)
-                            yield* retry.pendingView.pipe(
-                                Effect.timeoutOption(Math.min(750, limits.heartbeatMs))
-                            );
-                        else yield* retry.pipe(Effect.timeoutOption(Math.min(250, limits.heartbeatMs)));
+                        yield* next.wait.pipe(Effect.timeoutOption(Math.min(250, limits.heartbeatMs)));
                         // The retry captures all changes already announced, including the new view.
                         yield* Queue.clear(dirty);
                         return Stream.suspend(loop);

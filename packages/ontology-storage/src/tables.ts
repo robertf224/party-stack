@@ -151,6 +151,9 @@ export interface Transaction extends ReadTransaction {
 }
 export interface TablesService extends Transaction {
     readonly [TransactionIdentity]?: symbol;
+    /** Drivers with a blocking default can run a page read asynchronously on the
+     * same connection. Await the native operation before closing its transaction. */
+    readonly withAsyncPageRead?: <A, E, R>(query: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /** Effect-style transaction combinators. Service operations reuse the contextual transaction. */
     readonly withTransaction: <A, E, R>(
         effect: Effect.Effect<A, E, R>

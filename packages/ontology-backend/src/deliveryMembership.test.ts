@@ -352,7 +352,7 @@ it.effect(
         })
 );
 
-const stalledReplacement = (hint: boolean) =>
+it.effect("a stalled replacement cannot starve a shared row", () =>
     Effect.gen(function* () {
         const tables = yield* Memory.make();
         const manager = yield* makeDeliveryManager({ tables, namespace: "stalled-view" });
@@ -362,10 +362,7 @@ const stalledReplacement = (hint: boolean) =>
             identity: "stable",
             binding: "caller",
             changes: Effect.succeed(Stream.never),
-            retrySuperseded: () => {
-                const wait = Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never);
-                return hint ? { pendingView: wait } : wait;
-            },
+            retrySuperseded: () => Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never),
             capture: (_tx, emit) =>
                 Effect.gen(function* () {
                     attempts++;
@@ -381,20 +378,13 @@ const stalledReplacement = (hint: boolean) =>
         });
         const read = yield* Effect.forkChild(collect(delivery));
         yield* Deferred.await(waiting);
-        if (hint) {
-            yield* TestClock.adjust(500);
-            expect(read.pollUnsafe()).toBeUndefined();
-        }
         yield* TestClock.adjust(300);
         const completed = read.pollUnsafe();
         expect(completed).toBeDefined();
         const result = yield* Fiber.join(read);
         expect(attempts).toBe(2);
         expect(result[0]?.changes).toEqual([{ kind: "put", record: row("stable") }]);
-    });
-it.effect("a stalled replacement cannot starve a shared row", () => stalledReplacement(false));
-it.effect("a selection hint without a replacement cannot starve a shared row", () =>
-    stalledReplacement(true)
+    })
 );
 
 it.effect("pending actions publish immediately even when the row selection changes during capture", () =>

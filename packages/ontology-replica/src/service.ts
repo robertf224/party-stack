@@ -17,7 +17,7 @@ import { replicaStatusRecord } from "./systemOntology.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
-import type { DeliveryCaptureScheduler, ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
+import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
 import type { ReplicaPins } from "./systemControl.js";
 import type { ReplicaRowsBatch } from "./visible.js";
@@ -91,8 +91,6 @@ export interface ReplicaConfiguration {
     /** False acquires one-shot demand without background workers or new application outbox submissions. */
     readonly live?: boolean;
     readonly demand?: DemandPolicy;
-    /** Opt into cooperative page reads for this replica's speculative clients. */
-    readonly deliveryCaptureScheduler?: DeliveryCaptureScheduler;
     readonly outbox?: {
         readonly retryPolicy?: { readonly maxRetries?: number; readonly retryDelayMs?: number };
         /** How long one attempt to send an action may take, attachment uploads included, in

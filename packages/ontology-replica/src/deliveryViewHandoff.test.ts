@@ -291,8 +291,6 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
             const inspectActions = outboxMode !== "unobserved";
             const entered = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
-            const tables = yield* Memory.make();
-            let armed = false;
             const upstream = yield* makeOwnedBackend({
                 ir: definition,
                 namespace: "capture-upstream",
@@ -305,46 +303,21 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
             let pages = 0;
             const parent = yield* makeReplica({
                 ir: definition,
-                deliveryCaptureScheduler: {
-                    sliceMs: 16,
-                    read: (read) =>
-                        Effect.suspend(() => {
-                            pages++;
-                            return read;
-                        }),
-                },
                 namespace: "capture-owner",
                 backend: upstream,
                 execute: () => Effect.void,
                 startSync: false,
                 tables: {
-                    ...tables,
-                    transaction: (body) =>
-                        tables.transaction((tx) =>
-                            body({
-                                ...tx,
-                                query: new Proxy(tx.query, {
-                                    apply(target, receiver, args) {
-                                        const [table] = args as Parameters<typeof tx.query>;
-                                        const read = Reflect.apply(target, receiver, args);
-                                        if (!armed || !("name" in table) || !table.name.includes("base:Item"))
-                                            return read;
-                                        return Effect.gen(function* () {
-                                            const span = yield* Effect.option(Effect.currentSpan);
-                                            if (
-                                                span._tag === "Some" &&
-                                                span.value.name === "Delivery.capture"
-                                            ) {
-                                                armed = false;
-                                                yield* Deferred.succeed(entered, undefined);
-                                                yield* Deferred.await(release);
-                                            }
-                                            return yield* read;
-                                        });
-                                    },
-                                }),
-                            })
-                        ),
+                    ...(yield* Memory.make()),
+                    withAsyncPageRead: (read) =>
+                        Effect.gen(function* () {
+                            pages++;
+                            if (pages === 1) {
+                                yield* Deferred.succeed(entered, undefined);
+                                yield* Deferred.await(release);
+                            }
+                            return yield* read;
+                        }),
                 },
             });
             yield* parent.demand({ objectType: "Item" });
@@ -356,7 +329,6 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
                 generation: 1,
                 selection: { inspectActions, actionIds: [], subsets: [groupA, groupB] },
             });
-            armed = true;
             const next = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
             const update = yield* Effect.forkScoped(
@@ -504,6 +476,84 @@ it.effect("a stalled view change cannot indefinitely hold an installed delivery'
     ackDuringUpdate(true)
 );
 
+it.effect("releasing an unfinished subset advances the child view while the parent reads its page", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const backend = yield* makeOwnedBackend({
+                ir,
+                namespace: "release-upstream",
+                tables: yield* Memory.make(),
+                mutators: {},
+            });
+            yield* backend.storage.transaction((tx) =>
+                Effect.forEach(rows, (row) => tx.put("Item", row), { discard: true })
+            );
+            const entered = yield* Deferred.make<void>();
+            const resume = yield* Deferred.make<void>();
+            const owner = yield* makeReplica({
+                namespace: "release-owner",
+                ir,
+                backend,
+                startSync: false,
+                execute: () => Effect.void,
+                tables: {
+                    ...(yield* Memory.make()),
+                    withAsyncPageRead: (read) =>
+                        Effect.gen(function* () {
+                            yield* Deferred.succeed(entered, undefined);
+                            yield* Deferred.await(resume);
+                            return yield* read;
+                        }),
+                },
+            });
+            yield* owner.demand({ objectType: "Item" });
+            yield* owner.syncOnce;
+            const direct = replicaStateSource(owner);
+            const published: number[] = [];
+            const source: OntologySource = {
+                ...direct,
+                subscribe: (session, view, policy, resumeFrom) =>
+                    Effect.map(direct.subscribe!(session, view, policy, resumeFrom), (delivery) => ({
+                        ...delivery,
+                        frames: delivery.frames.pipe(
+                            Stream.tap((frame) =>
+                                Effect.sync(() => {
+                                    if (frame.metadata) published.push(frame.metadata.generation);
+                                })
+                            )
+                        ),
+                    })),
+            };
+            const child = yield* makeReplica({
+                ir,
+                namespace: "release-child",
+                tables: yield* Memory.make(),
+                source,
+                startSync: false,
+                demand: { idleRetentionMs: 5000 },
+                execute: () => Effect.void,
+            });
+            const transient = yield* Scope.make();
+            yield* child.demand(groupA).pipe(Scope.provide(transient));
+            yield* child.demand(groupB);
+            yield* connectReplicaDelivery(child, source);
+            yield* Deferred.await(entered);
+            const initial = yield* child.parentDeliveryGeneration;
+            // The subscriber leaves before the first page arrives. No new read or
+            // explicit view update is needed to notify the owner.
+            yield* Scope.close(transient, Exit.void);
+            yield* TestClock.adjust(0);
+            yield* Deferred.succeed(resume, undefined);
+            yield* TestClock.adjust(500);
+            const latest = yield* child.parentDeliveryGeneration;
+            expect(latest).toBe(initial + 1);
+            expect(published[0]).toBe(latest);
+            expect(yield* child.get("Item", "a1")).toBeUndefined();
+            expect(yield* child.get("Item", "b1")).toMatchObject({ id: "b1" });
+        })
+    )
+);
+
 // The native SQLite driver has no per-query abort. Closing a consumer while
 // its page is being read must still await that call before ending the transaction.
 const interruptWorkerRead = () =>
@@ -520,9 +570,9 @@ const interruptWorkerRead = () =>
             const events: string[] = [];
             const parent = yield* makeReplica({
                 ir,
-                deliveryCaptureScheduler: {
-                    sliceMs: 16,
-                    read: (read) =>
+                tables: {
+                    ...(yield* Memory.make()),
+                    withAsyncPageRead: (read) =>
                         Effect.gen(function* () {
                             yield* Deferred.succeed(entered, undefined);
                             yield* Deferred.await(resume);
@@ -533,7 +583,6 @@ const interruptWorkerRead = () =>
                 },
                 namespace: "interrupt-parent",
                 backend,
-                tables: yield* Memory.make(),
                 startSync: false,
                 execute: () => Effect.void,
             });
@@ -568,19 +617,13 @@ it.effect(
     interruptWorkerRead
 );
 
-const replaceDuringCoverageLookup = (hint: boolean) =>
+it.effect("a replacement queued during coverage lookup wins before an obsolete view is published", () =>
     Effect.scoped(
         Effect.gen(function* () {
             const entered = yield* Deferred.make<void>();
             const finishLookup = yield* Deferred.make<void>();
             const tables = yield* Memory.make();
-            let selectionVersion = 0;
             const parent = yield* makeReplica({
-                deliveryCaptureScheduler: {
-                    read: (query) => query,
-                    sliceMs: 16,
-                    selectionVersion: () => selectionVersion,
-                },
                 namespace: "slow-coverage",
                 ir,
                 backend: makeOntologyBackend({
@@ -596,6 +639,7 @@ const replaceDuringCoverageLookup = (hint: boolean) =>
                 execute: () => Effect.void,
                 tables: {
                     ...tables,
+                    withAsyncPageRead: (read) => read,
                     transaction: (body) =>
                         tables.transaction((tx) =>
                             body({
@@ -633,11 +677,8 @@ const replaceDuringCoverageLookup = (hint: boolean) =>
             // A queued worker message cannot run until synchronous decoding
             // finishes and the worker gives the event loop another turn.
             yield* TestClock.adjust(200);
-            if (hint) selectionVersion++;
             yield* Deferred.succeed(finishLookup, undefined);
-            // A busy UI can signal a change synchronously, but send the
-            // actual subscription only after it has rendered the new list.
-            yield* TestClock.adjust(hint ? 500 : 0);
+            yield* TestClock.adjust(0);
             const update = yield* Effect.forkScoped(
                 parent.updateClientView(session, {
                     generation: 2,
@@ -655,11 +696,5 @@ const replaceDuringCoverageLookup = (hint: boolean) =>
             });
             yield* delivery.acknowledge(frame);
         })
-    );
-
-it.effect("a replacement queued during coverage lookup wins before an obsolete view is published", () =>
-    replaceDuringCoverageLookup(false)
-);
-it.effect("a selection hint cancels the old capture while the replacement is still rendering", () =>
-    replaceDuringCoverageLookup(true)
+    )
 );

@@ -210,7 +210,6 @@ export type {
 } from "./policies.js";
 import type {
     ActionWaitOptions,
-    DeliveryCaptureScheduler,
     ReplicaOutboxPolicy,
     ObjectCacheSweepOptions,
     ObjectCacheGcPolicy,
@@ -473,7 +472,6 @@ interface ReplicaCommonOptions {
     readonly resultRetentionMs?: number;
     readonly pollIntervalMs?: number;
     readonly demand?: DemandPolicy;
-    readonly deliveryCaptureScheduler?: DeliveryCaptureScheduler;
     readonly outbox?: ReplicaOutboxPolicy;
     /** Replica cache eviction only; owned storage is never collected by this policy. */
     readonly objectCacheGc?: false | ObjectCacheGcPolicy;
@@ -493,6 +491,7 @@ const fault = (kind: BackendError["kind"], message: string, cause?: unknown) =>
 const stateRetryDelayMs = 5_000;
 const confirmationRetryDelayMs = 5_000;
 const maintenanceIntervalMs = 60_000;
+const captureSliceMs = 16;
 const boundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.storage", cause)));
 const identity = (type: string, key: Key) => JSON.stringify([type, key]);
@@ -4442,7 +4441,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         speculative: boolean,
         checkpoint?: (generation: number) => Effect.Effect<void, BackendError>
     ) {
-        const scheduler = speculative ? options.deliveryCaptureScheduler : undefined;
+        const withAsyncPageRead = speculative ? tables.withAsyncPageRead : undefined;
         // Apply object-query translation without publishing extra revisions.
         const tx = primaryKeyQueries(storage, primaryKeys);
         // Watching the outbox doesn't imply an action is pending. An empty
@@ -4452,11 +4451,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             speculative &&
             (selected.selection.actionIds.length > 0 ||
                 (selected.selection.inspectActions &&
-                    (!scheduler ||
+                    (!withAsyncPageRead ||
                         (yield* tx.query(importedPending, { limit: 1 })).length > 0 ||
                         (yield* tx.query(outbox, { limit: 1 })).length > 0)));
-        const check = scheduler && !needsActions ? checkpoint?.(selected.generation) : undefined;
-        let sliceStarted = scheduler ? yield* Clock.currentTimeMillis : 0;
+        const check = withAsyncPageRead && !needsActions ? checkpoint?.(selected.generation) : undefined;
+        let sliceStarted = withAsyncPageRead ? yield* Clock.currentTimeMillis : 0;
         let visited = 0;
         // Several demanded subsets can select the same object. Each row has one
         // base/visible value within this transaction, independent of its query.
@@ -4490,8 +4489,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             const read = baseOnly ? tx.query(v.base, query) : loadVisible(tx, v, query);
                             // A native read can finish after its JS promise is abandoned. Await
                             // it before the surrounding transaction can roll back or close.
-                            const rows = yield* scheduler
-                                ? Effect.uninterruptible(scheduler.read(read))
+                            const rows = yield* withAsyncPageRead
+                                ? Effect.uninterruptible(withAsyncPageRead(read))
                                 : read;
                             if (check) yield* check;
                             // Count before deduplication across subsets, including earlier pages.
@@ -4517,11 +4516,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         // Encoding rows is synchronous on Hermes. Give incoming worker messages
                         // a turn during long pages, including overlap with a previous subset.
                         if (
-                            scheduler &&
+                            withAsyncPageRead &&
                             ++visited % 8 === 0 &&
-                            (yield* Clock.currentTimeMillis) - sliceStarted >= scheduler.sliceMs
+                            (yield* Clock.currentTimeMillis) - sliceStarted >= captureSliceMs
                         ) {
-                            yield* Effect.sleep(0);
+                            // A timer gives the worker a turn to receive the next view.
+                            yield* Effect.sleep(1);
                             if (check) yield* check;
                             sliceStarted = yield* Clock.currentTimeMillis;
                         }
@@ -4595,7 +4595,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             // A cache miss can synchronously decode a long history after the
             // last row checkpoint. Let queued view updates reach the worker
             // before committing this selection. Keep published frames intact.
-            if (check && scheduler && (yield* Clock.currentTimeMillis) - sliceStarted >= scheduler.sliceMs) {
+            if (check && (yield* Clock.currentTimeMillis) - sliceStarted >= captureSliceMs) {
                 yield* Effect.sleep(1);
                 yield* check;
                 sliceStarted = yield* Clock.currentTimeMillis;
@@ -5907,17 +5907,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     // The first new lease can wait behind a capture's storage transaction.
                     // Let that capture see the replacement before it publishes the old view.
                     let acquiring: ClientView | undefined;
-                    let pendingView: Deferred.Deferred<void> | undefined;
-                    let selectionChanged: (() => boolean) | undefined;
                     update = (view: ClientView) =>
                         updating.withPermits(1)(
                             Effect.gen(function* () {
                                 if (view.generation <= current.generation) return;
                                 acquiring = view;
-                                if (pendingView) {
-                                    yield* Deferred.succeed(pendingView, undefined);
-                                    pendingView = undefined;
-                                }
                                 const added = view.selection.subsets.filter(
                                     (subset) => !leases.has(subsetKey(subset))
                                 );
@@ -5937,7 +5931,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 // The existing watch barrier still protects fresh loads.
                                 // A zero-duration Effect sleep only yields within the scheduler.
                                 if (
-                                    options.deliveryCaptureScheduler &&
+                                    tables.withAsyncPageRead &&
                                     added.some((subset) => {
                                         const ready = demands.get(subsetKey(subset))?.watchReady;
                                         return ready && !Deferred.isDoneUnsafe(ready);
@@ -5980,30 +5974,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 Stream.fromPubSub(refusedLoads)
                             )
                         ),
-                        retrySuperseded: (generation) => {
-                            if (generation < (acquiring ?? current).generation)
-                                return updating.withPermits(1)(Effect.void);
-                            // A queued UI change can overtake an unpublished row capture.
-                            // Roll it back before waiting so the replacement can use storage.
-                            if (!selectionChanged?.()) return;
-                            pendingView ??= Deferred.makeUnsafe<void>();
-                            return {
-                                pendingView: Deferred.await(pendingView).pipe(
-                                    Effect.andThen(updating.withPermits(1)(Effect.void))
-                                ),
-                            };
-                        },
+                        retrySuperseded: (generation) =>
+                            generation < (acquiring ?? current).generation
+                                ? updating.withPermits(1)(Effect.void)
+                                : undefined,
                         renew: (tx) => boundary(clients.select(tx, session, current)).pipe(Effect.asVoid),
                         capture: (tx, emit, checkpoint) =>
                             boundary(
                                 Effect.gen(function* () {
                                     const view = current;
-                                    const version = options.deliveryCaptureScheduler?.selectionVersion;
-                                    const started = version?.();
-                                    selectionChanged =
-                                        version && view.selection.actionIds.length === 0
-                                            ? () => version() !== started
-                                            : undefined;
                                     yield* clients.select(tx, session, view);
                                     const meta = yield* captureSelection(tx, view, emit, true, checkpoint);
                                     return {

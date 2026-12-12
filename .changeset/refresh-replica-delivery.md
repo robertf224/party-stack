@@ -1,7 +1,8 @@
 ---
 "@party-stack/ontology-backend": patch
-"@party-stack/ontology-replica": minor
+"@party-stack/ontology-replica": patch
+"@party-stack/expo-runtime": patch
 "@party-stack/ontology-storage": patch
 ---
 
-Let replica workers yield between reads and replace unpublished selections when a newer view arrives. Avoid redundant coverage scans, row reads and attachment updates when installing a new view.
+Expo replicas now read SQLite delivery pages asynchronously and yield while preparing rows. A newer view can replace an unpublished capture without any application configuration. Avoid redundant coverage scans, row reads and attachment updates when installing a new view.
