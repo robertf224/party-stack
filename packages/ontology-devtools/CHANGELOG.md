@@ -1,5 +1,21 @@
 # @party-stack/ontology-devtools
 
+## 0.10.1
+
+### Patch Changes
+
+- 9a54842: A backslash in a LIKE or ILIKE pattern makes the character after it literal: `50\%%` matches values that start with "50%", and `a\_b` matches only "a_b". Before, `%` and `_` were always wildcards and a backslash was an ordinary character, so a search could not match those characters literally. `escapeLike(text)`, exported from `@party-stack/ontology-spec/query` and `@party-stack/ontology-storage`, turns typed text into a pattern that matches it as typed.
+
+    Every evaluator agrees: the reference evaluator, storage's matcher and index planner, the SQLite and PostgreSQL stores, the DuckDB compiler (`ESCAPE '\'`), and TanStack DB through the dependency patch. The Foundry adapter unescapes a pattern's literal start before sending it as an equality or a string range. Salesforce metadata search uses the shared matcher. Better Auth escapes the values in its `contains`, `starts_with`, `ends_with` and case-insensitive equality filters, so they no longer fall back to local filtering when a value holds `%` or `_`. Devtools no longer highlights escaped characters as wildcards.
+
+    A pattern that relied on a backslash being literal must now double it: `a\\b`.
+
+- @party-stack/ontology@0.29.1
+    - @party-stack/runtime@0.7.10
+    - @party-stack/design-system@0.1.1
+    - @party-stack/icons@0.2.2
+    - @party-stack/icons-lucide@0.2.3
+
 ## 0.10.0
 
 ### Minor Changes

@@ -1,5 +1,32 @@
 # @party-stack/ontology-replica
 
+## 0.11.0
+
+### Minor Changes
+
+- 9a54842: Replica status says how committed state arrives and what an unfinished demand waits for. `sync` names the path (`loads`, `journal`, `selected-delivery`, `parent-delivery` or `parent`); `mode` still names only the upstream API family, so a child fed by an owned backend's selected delivery reports `mode: "adapter"` with `sync: "selected-delivery"`. A delivery-fed replica's `delivery` field gives the view generation it wants, the one it last sent upstream and when, how many subscriptions it has opened, and the last delivery it installed (sequence, kind and the object types it proved complete). Each demand behind its revision carries `waitingFor`: `load`, `delivery` or `parent`.
+
+### Patch Changes
+
+- 9a54842: A delivery that changes a delivery-fed replica's view no longer reads every cached row. It repairs only the region the view adds: rows whose committed value matches an added subset's filter (an indexed query), and rows the inherited or override layer changes. A search that changes the view on every keystroke now pays for the rows it selects, not for the whole cache: in a benchmark with 9,000 cached rows, the repair fell from hundreds of milliseconds to about 2 ms per delivery. Snapshots still check every cached row.
+- d92dccf: Expo replicas now read SQLite delivery pages asynchronously and yield while preparing rows. A newer view can replace an unpublished capture without any application configuration. Avoid redundant coverage scans, row reads and attachment updates when installing a new view.
+- 9a54842: A child's new view starts loading the subsets it adds before the delivery captures the rows already cached for it. The load's first step, proving coverage in a small read, no longer waits behind that capture, so a search reaches its source sooner.
+
+    A load invalidated while it fetched still installs its rows before fetching again, but no longer writes coverage for them. That coverage was marked invalidated, yet a child reading its parent could still take it as cached rows confirmed earlier, and treat rows fetched before the change as its answer.
+
+- 9a54842: A healthy watch on a short window (complete, with fewer rows than its limit) now maintains the window's whole filter, which the window already recorded as covered. Opening a watch for a wider window of the same filter, as a live query does when its first window comes back short, no longer invalidates that record and fetches again: the wider window is answered locally. A change the watch reports still invalidates it.
+- 9a54842: Installing a delivery no longer reads back the rows it wrote for object types that cannot hold attachments, or when the replica has no blob storage. That read decoded every installed row a second time.
+- Updated dependencies [9a54842]
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/connect@0.5.3
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/runtime@0.7.10
+
 ## 0.10.0
 
 ### Minor Changes
