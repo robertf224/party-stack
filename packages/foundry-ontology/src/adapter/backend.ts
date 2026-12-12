@@ -26,7 +26,7 @@ import type {
     SubsetWatchChange,
     SubsetWatchEvent,
 } from "@party-stack/ontology-backend";
-import type { BackendSnapshot } from "@party-stack/ontology-backend";
+import type { AttachmentUpload, BackendSnapshot } from "@party-stack/ontology-backend";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
@@ -241,7 +241,8 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     >;
     executeFunction?: (
         name: string,
-        parameters: Record<string, unknown>
+        parameters: Record<string, unknown>,
+        attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
     attachments?: OntologyBackendService["attachments"];
     encrypted?: OntologyBackendService["encrypted"];
@@ -306,9 +307,15 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         name: "foundry",
         sourceId: `foundry:${options.client.baseUrl}:${options.client.ontologyRid}`,
         supportsIdempotency: false,
-        executeFunction: (name: string, parameters: Record<string, unknown>) =>
+        executeFunction: (
+            ...call: [
+                name: string,
+                parameters: Record<string, unknown>,
+                attachmentUploads?: readonly AttachmentUpload[],
+            ]
+        ) =>
             options.executeFunction
-                ? options.executeFunction(name, parameters)
+                ? options.executeFunction(...call)
                 : Effect.fail(
                       new BackendError({
                           operation: "executeFunction",

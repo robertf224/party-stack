@@ -53,7 +53,7 @@ export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(func
         functions: Object.fromEntries(
             Object.entries(options.functions ?? {}).map(([name, handler]) => [
                 name,
-                (tx, parameters) =>
+                (tx, parameters, attachments) =>
                     Effect.flatMap(CurrentExecutionContext, (context) =>
                         withTransactionCollections(options.ir, tx, (objects, ensureLoaded) =>
                             promise(async () =>
@@ -61,6 +61,9 @@ export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(func
                                     tx: createReadTx(objects, ensureLoaded),
                                     args: parameters,
                                     context: context ?? options.context ?? {},
+                                    attachments: {
+                                        blob: (value) => Effect.runPromise(attachments.blob(value)),
+                                    },
                                 })
                             )
                         )

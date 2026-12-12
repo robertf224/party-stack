@@ -333,9 +333,13 @@ export interface OntologyBackendService {
         options?: { readonly knownParameters?: readonly string[] }
     ) => Effect.Effect<import("./errors.js").ValidationReport, BackendError>;
     readonly applyAction: (invocation: ActionRequest) => Effect.Effect<ActionReceipt, BackendError>;
+    /** Run a function. `attachmentUploads` holds the bytes of attachments in its parameters that
+     * the caller staged locally, as `ActionRequest.attachmentUploads` does for actions; a call
+     * without any omits it. */
     readonly executeFunction: (
         name: string,
-        parameters: Record<string, unknown>
+        parameters: Record<string, unknown>,
+        attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
     readonly changes?: {
         readonly pull: (options: {

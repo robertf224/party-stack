@@ -16,7 +16,12 @@ import {
 } from "../tanstack/index.js";
 import type { OntologyApplyActionResult } from "../live/actions/types.js";
 import type { LiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
-import type { LiveOntology, LiveOntologyQueryOptions, LiveOntologyWrites } from "../live/LiveOntology.js";
+import type {
+    LiveOntology,
+    LiveOntologyCallOptions,
+    LiveOntologyQueryOptions,
+    LiveOntologyWrites,
+} from "../live/LiveOntology.js";
 import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from "../live/outbox/types.js";
 import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
@@ -358,7 +363,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         functions: Object.fromEntries(
             ir.functions.map((query) => [
                 query.name,
-                (parameters: Record<string, unknown>) => run(replica.executeFunction(query.name, parameters)),
+                (parameters: Record<string, unknown>, settings?: LiveOntologyCallOptions) =>
+                    run(replica.executeFunction(query.name, parameters), settings?.signal),
             ])
         ),
         traces: options.traces,

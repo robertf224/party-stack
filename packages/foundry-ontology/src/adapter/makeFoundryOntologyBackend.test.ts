@@ -18,6 +18,7 @@ const attachmentMocks = vi.hoisted(() => ({
     uploadWithRid: vi.fn(),
 }));
 const ontologyMocks = vi.hoisted(() => ({
+    executeQuery: vi.fn(),
     applyWithOverrides: vi.fn(),
     getActionType: vi.fn(),
     getMediaContent: vi.fn(),
@@ -44,6 +45,10 @@ vi.mock("@osdk/foundry.ontologies", async (importOriginal) => {
         Actions: {
             ...original.Actions,
             applyWithOverrides: ontologyMocks.applyWithOverrides,
+        },
+        Queries: {
+            ...original.Queries,
+            execute: ontologyMocks.executeQuery,
         },
         Attachments: {
             ...original.Attachments,
@@ -494,6 +499,62 @@ describe("Foundry attachments", () => {
             })
         ).rejects.toMatchObject({ actionOutcome: "not-committed" });
         expect(ontologyMocks.applyWithOverrides).not.toHaveBeenCalled();
+    });
+
+    it("uploads a function call's staged attachments and passes their ids", async () => {
+        const functionAdapter = makeFoundryOntologyBackend({
+            client: { ontologyRid: "ontology" } as OntologyClient,
+            watch: false,
+            ir: {
+                types: [],
+                objectTypes: [],
+                linkTypes: [],
+                actionTypes: [],
+                functions: [
+                    {
+                        name: "readPages",
+                        displayName: "Read pages",
+                        parameters: [
+                            {
+                                name: "pages",
+                                displayName: "Pages",
+                                type: o.list({ elementType: attachmentType }),
+                            },
+                            { name: "prompt", displayName: "Prompt", type: o.string({}) },
+                        ],
+                        returnType: o.string({}),
+                    },
+                ],
+            },
+        });
+        attachmentMocks.upload.mockResolvedValue({ rid: "ri.attachments.main.attachment.page" });
+        ontologyMocks.executeQuery.mockResolvedValue({ value: "read" });
+        const run = (
+            uploads?: readonly { attachment: { id: string }; blob: Blob; target: typeof target }[]
+        ) =>
+            Effect.runPromise(
+                Effect.scoped(
+                    Effect.flatMap(functionAdapter, (backend) =>
+                        backend.executeFunction(
+                            "readPages",
+                            { pages: [{ id: "local" }], prompt: "Fill it." },
+                            uploads
+                        )
+                    )
+                )
+            );
+        expect(await run([{ attachment: { id: "local" }, blob, target }])).toBe("read");
+        expect(attachmentMocks.upload).toHaveBeenCalledOnce();
+        expect(ontologyMocks.executeQuery.mock.calls[0]?.[3]).toEqual({
+            parameters: { pages: ["ri.attachments.main.attachment.page"], prompt: "Fill it." },
+        });
+
+        // A call without staged attachments uploads nothing.
+        attachmentMocks.upload.mockClear();
+        ontologyMocks.executeQuery.mockClear();
+        await run();
+        expect(attachmentMocks.upload).not.toHaveBeenCalled();
+        expect(ontologyMocks.executeQuery.mock.calls[0]?.[3].parameters.pages).toEqual(["local"]);
     });
 
     it("lets Foundry assign a canonical RID for an opaque local ID", async () => {

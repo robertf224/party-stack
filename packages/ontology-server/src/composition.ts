@@ -178,6 +178,13 @@ export const replicaServerBackend = (
                     }))
                 ),
         },
+        // Through the replica, so attachments a caller staged here reach the provider with the call.
+        executeFunction: (name, parameters, attachmentUploads) =>
+            Effect.gen(function* () {
+                for (const upload of attachmentUploads ?? [])
+                    yield* replica.attachments.create(upload.blob, { id: upload.attachment.id });
+                return yield* replica.executeFunction(name, parameters);
+            }),
         applyAction: (invocation) =>
             Effect.gen(function* () {
                 for (const upload of invocation.attachmentUploads ?? [])

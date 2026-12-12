@@ -30,6 +30,11 @@ export const Target = Schema.Union([
         actionType: Schema.String,
         parameter: Schema.String,
     }),
+    Schema.Struct({
+        kind: Schema.Literal("functionParameter"),
+        function: Schema.String,
+        parameter: Schema.String,
+    }),
 ]);
 export const AttachmentUploadSchema = Schema.Struct({
     size: Schema.optional(Counter),

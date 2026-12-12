@@ -49,10 +49,14 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
+export interface LiveOntologyCallOptions {
+    /** Aborting stops waiting and cancels the call at its source, where the source can. */
+    readonly signal?: AbortSignal;
+}
 export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
-> = (parameters: Parameters) => Promise<Return>;
+> = (parameters: Parameters, options?: LiveOntologyCallOptions) => Promise<Return>;
 
 export type LiveOntologyObjects<
     ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
