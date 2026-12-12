@@ -137,6 +137,12 @@ export interface Transaction extends ReadTransaction {
         rows: readonly Row<NoInfer<A>>[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly delete: <A>(table: Table<A>, key: Key) => Effect.Effect<void, OntologyStorageError>;
+    /** Available inside transactions with a batch-capable driver. Validates every key
+     * before deleting any rows. Otherwise callers can use individual deletes. */
+    readonly deleteMany?: <A>(
+        table: Table<A>,
+        keys: readonly Key[]
+    ) => Effect.Effect<void, OntologyStorageError>;
     readonly clear: <A>(table: Table<A>) => Effect.Effect<void, OntologyStorageError>;
     readonly ensureIndex: <A>(table: Table<A>, index: Index) => Effect.Effect<void, OntologyStorageError>;
     /** Remove an index with its entries in this transaction; a missing name is a no-op.
@@ -466,6 +472,13 @@ function transaction(
             }
         yield* raw.delete(table.name, code);
     });
+    const deleteMany = Effect.fnUntraced(function* <A>(table: Table<A>, keys: readonly Key[]) {
+        yield* assertWrite();
+        if (!keys.length) return;
+        const codes = yield* attempt("key", () => keys.map(keyCode));
+        yield* definitions(table);
+        yield* raw.deleteMany!(table.name, codes);
+    });
     const entryCodes = (index: StoredIndex, value: unknown) =>
         Effect.try({
             try: () => indexCodes(index, value),
@@ -763,7 +776,10 @@ function transaction(
             bulkSpan(
                 diagnostic,
                 "Tables.putMany.proof.previous",
-                Effect.forEach(plans, (plan) => raw.get(table.name, plan.code), { concurrency: 128 })
+                readMany(
+                    table.name,
+                    plans.map((plan) => plan.code)
+                )
             )
         );
         if (Exit.isFailure(prefetched)) {
@@ -1121,6 +1137,9 @@ function transaction(
         putMany: (table, rows) => guarded(api.putMany(table, rows)),
         insert: (table, key, value) => guarded(api.insert(table, key, value)),
         delete: (table, key) => guarded(api.delete(table, key)),
+        ...(raw.deleteMany
+            ? { deleteMany: <A>(table: Table<A>, keys: readonly Key[]) => guarded(deleteMany(table, keys)) }
+            : {}),
         clear: (table) => guarded(api.clear(table)),
         ensureIndex: (table, index) => guarded(api.ensureIndex(table, index)),
         dropIndex: (table, name) => guarded(api.dropIndex(table, name)),

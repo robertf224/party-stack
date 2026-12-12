@@ -41,6 +41,7 @@ export { ReplicaUpstream } from "./upstream.js";
 export type { ReplicaUpstreamService } from "./upstream.js";
 export type {
     ActionWaitOptions,
+    DeliveryCaptureScheduler,
     ObjectCacheSweepOptions,
     ObjectCacheGcPolicy,
     ObjectCachePolicy,

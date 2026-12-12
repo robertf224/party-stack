@@ -1,4 +1,15 @@
 import type { Effect } from "effect";
+/** Worker-local scheduling for one replica's speculative delivery. */
+export interface DeliveryCaptureScheduler {
+    /** Wrap a page read in the platform's asynchronous driver. Transaction commands
+     * remain synchronous and the page completes before its transaction closes. */
+    readonly read: <A, E, R>(query: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    /** Yield to queued worker messages after this many milliseconds of synchronous work. */
+    readonly sliceMs: number;
+    /** Advance this version when a replacement selection is imminent. This is an
+     * advisory signal. Only a real view update can replace the current selection. */
+    readonly selectionVersion?: () => number;
+}
 export interface ActionWaitOptions {
     /** Accepted by the immediate parent, or committed upstream and reconciled locally. */
     readonly until?: "accepted" | "confirmed";

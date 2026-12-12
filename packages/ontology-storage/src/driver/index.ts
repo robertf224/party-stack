@@ -122,6 +122,12 @@ export interface DriverTransaction {
         put: readonly Entry[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly delete: (table: string, key: string) => Effect.Effect<void, OntologyStorageError>;
+    /** Remove rows and all their index entries, including folded companions, in this
+     * transaction. Missing keys and duplicates have the same effect as repeated deletes. */
+    readonly deleteMany?: (
+        table: string,
+        keys: readonly string[]
+    ) => Effect.Effect<void, OntologyStorageError>;
     readonly indexes: (table: string) => Effect.Effect<readonly unknown[], OntologyStorageError>;
     /** Publish only after backfill. Native drivers validate uniqueness before DDL so
      * expected conflicts can be caught without aborting the native transaction. */

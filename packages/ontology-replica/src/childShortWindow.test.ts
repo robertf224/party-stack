@@ -91,10 +91,34 @@ const fixture = (initial: readonly Item[]) =>
             subscribe: (session, view, policy, resume) =>
                 held ? Deferred.await(stalled) : parent.subscribe!(session, view, policy, resume),
         };
+        const local = yield* Memory.make();
+        const recounts: number[] = [];
         const child = yield* makeReplica({
             namespace: "child-window-child",
             ir,
-            tables: yield* Memory.make(),
+            tables: {
+                ...local,
+                transaction: (body) =>
+                    local.transaction((tx) =>
+                        body({
+                            ...tx,
+                            query: new Proxy(tx.query, {
+                                apply(target, receiver, args) {
+                                    const [table, query] = args as Parameters<typeof tx.query>;
+                                    if (
+                                        "name" in table &&
+                                        table.name.includes("parent-base:Item") &&
+                                        query?.where &&
+                                        query.limit &&
+                                        !query.orderBy
+                                    )
+                                        recounts.push(query.limit);
+                                    return Reflect.apply(target, receiver, args);
+                                },
+                            }),
+                        })
+                    ),
+            },
             source,
             execute: () => Effect.void,
         });
@@ -109,11 +133,28 @@ const fixture = (initial: readonly Item[]) =>
             child,
             read,
             expected,
+            recounts,
             hold: Effect.sync(() => {
                 held = true;
             }),
         };
     });
+
+it.live("a child skips recounting filled prefixes, including overlapping selections", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const { read, expected, recounts } = yield* fixture(items("a".repeat(150) + "bb"));
+            for (const subset of [window("a", 130), window("a", 3), window("b", 4)]) {
+                expect(yield* read(subset)).toEqual(expected(subset.query!));
+            }
+            // The parent counts the whole prefix across capture pages before deduplicating
+            // shared rows. A genuinely short window still needs a local proof.
+            expect(recounts).toContain(4);
+            expect(recounts).not.toContain(3);
+            expect(recounts).not.toContain(130);
+        })
+    )
+);
 
 it.live("a child answers the follow-up reads of a short delivered window itself", () =>
     Effect.scoped(

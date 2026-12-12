@@ -3,9 +3,8 @@ import { digestBytes } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Deferred, Effect, Option, Queue, Schema, Semaphore, Stream } from "effect";
 import { ClientLeaseSchema } from "./clients.js";
-import { BackendErrorKindSchema } from "./errors.js";
+import { BackendError, BackendErrorKindSchema, classifyBackendFailure } from "./errors.js";
 import { CompiledSubsetSchema, PendingActionSchema, protocolValueCodec } from "./protocol.js";
-import { BackendError, classifyBackendFailure } from "./index.js";
 import type { Row } from "@party-stack/ontology-storage";
 import type { TablesService, Transaction, ReadTransaction } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
@@ -52,6 +51,9 @@ export const DeliveryMetadataSchema = Schema.Struct({
             complete: Schema.Boolean,
             /** Previously confirmed resident coverage, independently of current freshness. */
             cached: Schema.optional(Schema.Boolean),
+            /** The base selection reached its limit. Only rules out a short-window
+             * proof, never establishes completeness or freshness. */
+            filledWindow: Schema.optional(Schema.Boolean),
             /** The parent's own load of this subset failed and will not succeed by retrying,
              * such as a source refusing the caller access. Readers of the subset fail with it
              * instead of waiting for rows that will not come. */
@@ -122,6 +124,29 @@ const failure = (message: string, kind: BackendError["kind"] = "Unavailable") =>
         message,
         retryable: kind === "Unavailable" || kind === "RateLimited",
     });
+// A worker-local change signal can arrive before the UI has constructed
+// the replacement view. As with a known replacement, wait outside storage.
+type CaptureRetry = Effect.Effect<void> | { readonly pendingView: Effect.Effect<void> };
+class SupersededCapture extends BackendError {
+    constructor(
+        readonly generation: number,
+        readonly wait: CaptureRetry
+    ) {
+        super({
+            operation: "delivery.capture",
+            kind: "ViewReplaced",
+            message: "A newer view superseded the unpublished capture.",
+            retryable: true,
+        });
+    }
+}
+const captureBoundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+    work.pipe(
+        Effect.catch((cause) => {
+            if (cause instanceof SupersededCapture) return Effect.succeed(cause);
+            return Effect.fail(classifyBackendFailure("delivery.storage", cause));
+        })
+    );
 const boundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     work.pipe(Effect.mapError((cause) => classifyBackendFailure("delivery.storage", cause)));
 
@@ -289,8 +314,13 @@ export interface DeliveryOpenOptions {
     readonly changes: Effect.Effect<Stream.Stream<void, BackendError>, BackendError, Scope.Scope>;
     readonly capture: (
         tx: Transaction,
-        emit: (record: DeliveryRecord) => Effect.Effect<void, BackendError>
+        emit: (record: DeliveryRecord) => Effect.Effect<void, BackendError>,
+        /** For row-only views. Omitted on the final attempt to guarantee progress. */
+        checkpoint?: (generation: number) => Effect.Effect<void, BackendError>
     ) => Effect.Effect<DeliveryMetadata, BackendError>;
+    /** A newer selection arrived during capture. Return its readiness signal to
+     * retry after releasing storage. Published frames always replay unchanged. */
+    readonly retrySuperseded?: (generation: number) => CaptureRetry | undefined;
     /** Renew an associated scoped client lease without capturing or advancing
      * delivered state. Runs with the producer fence in the same transaction. */
     readonly renew?: (tx: Transaction) => Effect.Effect<void, BackendError>;
@@ -689,6 +719,10 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                 yield* renew;
             }
         });
+        // Skip at most two unpublished views per delivery. Require progress between
+        // retries so a stalled replacement cannot make the same generation wait twice.
+        let retries = 0;
+        let supersededGeneration: number | undefined;
         const prepare = memory.gate
             .withPermits(1)(
                 Effect.uninterruptibleMask((restore) =>
@@ -701,10 +735,11 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                               }
                             | undefined;
                         const result = yield* restore(
-                            boundary(
+                            captureBoundary(
                                 tables.transaction((tx) =>
                                     Effect.gen(function* () {
                                         const session = yield* current(tx);
+                                        prepared = undefined;
                                         const installed = session.installed;
                                         const signature = session.signature;
                                         yield* Effect.annotateCurrentSpan({
@@ -756,7 +791,10 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                                 patches.set(ref, { kind: "put", record });
                                             }
                                         });
+                                        let hasActions = false;
                                         const emit = Effect.fnUntraced(function* (record: DeliveryRecord) {
+                                            if (record.kind === "pending" || record.kind === "completed")
+                                                hasActions = true;
                                             const ref = deliveryKey(deliveryRef(record));
                                             const encoded = yield* Effect.try({
                                                 try: () => recordCodec.encode(record),
@@ -788,13 +826,37 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                                         "InvalidResponse"
                                                     ),
                                             });
-                                            buffered.set(ref, { record: canonical, encoded: encodedBytes });
+                                            buffered.set(ref, {
+                                                record: canonical,
+                                                encoded: encodedBytes,
+                                            });
                                             if (buffered.size === 128) yield* flush;
                                         });
+                                        const checkpoint =
+                                            retries < 2 && options.retrySuperseded
+                                                ? (generation: number) =>
+                                                      Effect.suspend(() => {
+                                                          if (
+                                                              hasActions ||
+                                                              (supersededGeneration !== undefined &&
+                                                                  generation <= supersededGeneration)
+                                                          )
+                                                              return Effect.void;
+                                                          const wait = options.retrySuperseded?.(generation);
+                                                          return wait
+                                                              ? Effect.fail(
+                                                                    new SupersededCapture(generation, wait)
+                                                                )
+                                                              : Effect.void;
+                                                      })
+                                                : undefined;
                                         const captured = yield* options
-                                            .capture(tx, (record) => boundary(emit(record)))
+                                            .capture(tx, (record) => boundary(emit(record)), checkpoint)
                                             .pipe(Effect.withSpan("Delivery.capture"));
                                         yield* flush;
+                                        // Roll back the capture's client watermark along with its rows.
+                                        // The next diff still starts at the last acknowledged membership.
+                                        if (checkpoint) yield* checkpoint(captured.generation);
                                         const encodedMetadata = valueCodec.encode(captured);
                                         if (
                                             new TextEncoder().encode(encodedMetadata).length >
@@ -856,6 +918,13 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                 )
                             )
                         );
+                        if (result instanceof SupersededCapture) {
+                            retries++;
+                            supersededGeneration = result.generation;
+                            return result;
+                        }
+                        retries = 0;
+                        supersededGeneration = undefined;
                         // Publish only after capture and the small header commit. Failed or
                         // interrupted capture cannot replace the last installed target.
                         if (prepared) {
@@ -874,6 +943,18 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
             Stream.unwrap(
                 Effect.gen(function* () {
                     const next = yield* prepare;
+                    if (next instanceof SupersededCapture) {
+                        // A slow lease must not block delivery of other rows indefinitely.
+                        const retry = next.wait;
+                        if ("pendingView" in retry)
+                            yield* retry.pendingView.pipe(
+                                Effect.timeoutOption(Math.min(750, limits.heartbeatMs))
+                            );
+                        else yield* retry.pipe(Effect.timeoutOption(Math.min(250, limits.heartbeatMs)));
+                        // The retry captures all changes already announced, including the new view.
+                        yield* Queue.clear(dirty);
+                        return Stream.suspend(loop);
+                    }
                     if (!next) {
                         yield* waitForChange;
                         return Stream.suspend(loop);

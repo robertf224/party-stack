@@ -1,13 +1,15 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
-import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
+import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica } from "./testing.js";
+import type { DeliveryCaptureScheduler } from "./policies.js";
 import type { OntologyBackendService, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -35,7 +37,13 @@ const until = <E, R>(predicate: Effect.Effect<boolean, E, R>) =>
     Effect.repeat(Effect.yieldNow, { until: () => predicate }).pipe(Effect.asVoid);
 const fixture = Effect.fnUntraced(function* (
     watchSubset: NonNullable<OntologyBackendService["watchSubset"]>,
-    settings?: { startSync?: boolean; applyAction?: OntologyBackendService["applyAction"] }
+    settings?: {
+        deliveryCaptureScheduler?: DeliveryCaptureScheduler;
+        beforeResponse?: Effect.Effect<void>;
+        onCoverageScan?: (query: Query) => void;
+        startSync?: boolean;
+        applyAction?: OntologyBackendService["applyAction"];
+    }
 ) {
     const tables = yield* Memory.make();
     const network = yield* makeNetworkConnectivity(true);
@@ -43,8 +51,31 @@ const fixture = Effect.fnUntraced(function* (
     let loads = 0;
     const replica = yield* makeReplica({
         namespace: "watch-acquisition",
+        deliveryCaptureScheduler: settings?.deliveryCaptureScheduler,
         ir,
-        tables,
+        tables: settings?.onCoverageScan
+            ? {
+                  ...tables,
+                  read: (body) =>
+                      tables.read((tx) =>
+                          body({
+                              ...tx,
+                              query: new Proxy(tx.query, {
+                                  apply(target, receiver, args) {
+                                      const [table, query] = args as Parameters<typeof tx.query>;
+                                      if (
+                                          "name" in table &&
+                                          table.name ===
+                                              JSON.stringify(["replica", "watch-acquisition", "coverage"])
+                                      )
+                                          settings.onCoverageScan?.(query ?? {});
+                                      return Reflect.apply(target, receiver, args);
+                                  },
+                              }),
+                          })
+                      ),
+              }
+            : tables,
         connectivity: network,
         startSync: settings?.startSync ?? false,
         demand: { idleRetentionMs: 0 },
@@ -62,6 +93,7 @@ const fixture = Effect.fnUntraced(function* (
                 Effect.gen(function* () {
                     const compiled = yield* compileObjectSubset(ir, request);
                     loads++;
+                    if (settings?.beforeResponse) yield* settings.beforeResponse;
                     return {
                         rows: evaluateQuery(values, compiled.query),
                         complete: true,
@@ -396,5 +428,173 @@ test("watch row changes wait while our own action is in flight, then reload", as
                 expect(yield* valueOf(f.replica, "b")).toBe(3);
             })
         ).pipe(Effect.timeout("2 seconds"))
+    );
+});
+
+test("admitting a freshly proven single query avoids scanning same-type coverage", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let scans = 0;
+                const f = yield* fixture(() => Effect.succeed(Stream.never), {
+                    onCoverageScan: () => {
+                        scans++;
+                    },
+                });
+                const query = point("a");
+                yield* f.replica.demand(query);
+                yield* f.replica.syncSubset(query);
+                expect(scans).toBeGreaterThan(0);
+                scans = 0;
+                yield* f.replica.syncSubset(query);
+                const page = { objectType: "Item", query: { where: eq(field("id"), "a"), limit: 8 } };
+                yield* f.replica.demand(page);
+                yield* f.replica.syncSubset(page);
+                yield* f.replica.syncSubset(page, { resultType: "cached" });
+                expect(scans).toBe(0);
+                expect(f.loads).toBe(1);
+                expect(yield* f.replica.get("Item", "a")).toEqual({ id: "a", value: 0 });
+            })
+        ).pipe(Effect.timeout("2 seconds"))
+    );
+});
+
+test("a worker lets a queued watch send run before coverage scans without waiting for the response", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const events: string[] = [];
+                const response = yield* Deferred.make<void>();
+                const f = yield* fixture(
+                    () =>
+                        Effect.gen(function* () {
+                            yield* Effect.forkScoped(
+                                Effect.sleep(0).pipe(
+                                    Effect.andThen(
+                                        Effect.sync(() => {
+                                            events.push("send");
+                                        })
+                                    )
+                                ),
+                                { startImmediately: true }
+                            );
+                            yield* Deferred.await(response);
+                            return Stream.never;
+                        }),
+                    {
+                        deliveryCaptureScheduler: { read: (read) => read, sliceMs: 16 },
+                        onCoverageScan: () => {
+                            events.push("scan");
+                        },
+                    }
+                );
+                const session = yield* f.replica.openClient();
+                const selection = { inspectActions: false, actionIds: [], subsets: [] };
+                yield* f.replica.subscribeClient(session, { generation: 1, selection });
+                events.length = 0;
+                yield* f.replica.updateClientView(session, {
+                    generation: 2,
+                    selection: { ...selection, subsets: [point("b")] },
+                });
+                yield* until(Effect.sync(() => events.includes("scan") && events.includes("send")));
+                expect(events[0]).toBe("send");
+                expect(f.loads).toBe(0);
+                yield* Deferred.succeed(response, undefined);
+                yield* f.replica.syncSubset(point("b"));
+                expect(f.loads).toBe(1);
+            })
+        ).pipe(Effect.timeout("2 seconds"))
+    );
+});
+
+test("fresh coverage reads exclude invalidated history in storage and accept absent and false flags", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const scans: Query[] = [];
+                const f = yield* fixture(() => Effect.succeed(Stream.never), {
+                    onCoverageScan: (query) => scans.push(query),
+                });
+                const coverage = Table.make<{ subset: { objectType: string }; invalidated?: boolean }>({
+                    name: JSON.stringify(["replica", "watch-acquisition", "coverage"]),
+                });
+                const rows = [
+                    { key: "removed", value: { subset, invalidated: true } },
+                    { key: "confirmed", value: { subset, invalidated: false } },
+                    { key: "implicit", value: { subset } },
+                    { key: "elsewhere", value: { subset: { objectType: "Another" } } },
+                ];
+                yield* f.replica.demand(point("a"));
+                yield* f.replica.syncSubset(point("a"));
+                expect(f.loads).toBe(1);
+                expect(scans.length).toBeGreaterThan(0);
+                for (const query of scans) {
+                    const keys = evaluateQuery<{ subset: typeof subset; invalidated?: boolean }>(
+                        rows,
+                        query
+                    ).map((row) => String(row.key));
+                    expect(keys.sort((a, b) => a.localeCompare(b))).toEqual(["confirmed", "implicit"]);
+                }
+                // SQL can filter before returning row data only for projected fields.
+                expect(yield* f.tables.indexes(coverage)).toEqual(
+                    expect.arrayContaining([
+                        expect.objectContaining({ field: field("invalidated") }),
+                        expect.objectContaining({ field: field("subset", "objectType") }),
+                    ])
+                );
+            })
+        ).pipe(Effect.timeout("2 seconds"))
+    );
+});
+
+test("opening a quiet watch wakes readers without recapturing unchanged client rows", async () => {
+    let scans = 0;
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const watch = yield* Deferred.make<void>();
+                const response = yield* Deferred.make<void>();
+                const f = yield* fixture(() => Deferred.await(watch).pipe(Effect.as(Stream.never)), {
+                    deliveryCaptureScheduler: {
+                        read: (query) => {
+                            scans++;
+                            return query;
+                        },
+                        sliceMs: 16,
+                    },
+                    beforeResponse: Deferred.await(response),
+                });
+                // Drain the initial connectivity notification before subscribing.
+                yield* TestClock.adjust(1);
+                const client = yield* f.replica.openClient();
+                const delivery = yield* f.replica.subscribeClient(client, {
+                    generation: 1,
+                    selection: { inspectActions: false, actionIds: [], subsets: [point("a")] },
+                });
+                const received: boolean[] = [];
+                yield* Stream.runForEach(delivery.frames, (frame) =>
+                    Effect.gen(function* () {
+                        if (!frame.end) return;
+                        received.push(frame.metadata?.coverage[0]?.complete === true);
+                        yield* delivery.acknowledge(frame);
+                    })
+                ).pipe(Effect.forkScoped);
+                yield* until(Effect.sync(() => received.length > 0));
+                expect(received).toEqual([false]);
+                yield* TestClock.adjust(100);
+                expect(scans).toBe(1);
+                const updates = yield* f.replica.subscribeChanges;
+                yield* Deferred.succeed(watch, undefined);
+                yield* Stream.runHead(updates);
+                yield* until(Effect.sync(() => f.loads === 1));
+                // While the response is outstanding, let any pending delivery wake run.
+                yield* TestClock.adjust(100);
+                expect(scans).toBe(1);
+                yield* Deferred.succeed(response, undefined);
+                yield* until(Effect.sync(() => received.includes(true)));
+                expect(received).toEqual([false, true]);
+                expect(f.loads).toBe(1);
+            })
+        ).pipe(Effect.provide(TestClock.layer()), Effect.timeout("3 seconds"))
     );
 });

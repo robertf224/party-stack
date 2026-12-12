@@ -116,6 +116,7 @@ test.each(["committed", "speculative"] as const)(
                     const inheritedName = JSON.stringify(["replica", namespace, "parent-overlay:Item"]);
                     let record = false,
                         valuePages = 0;
+                    const outsideReads: string[] = [];
                     const keyPages: { table: string; limit: number | undefined; count: number }[] = [];
                     const tables: TablesService = {
                         ...storage,
@@ -159,7 +160,17 @@ test.each(["committed", "speculative"] as const)(
                                             })
                                         )
                                     );
-                                return body({ ...tx, query, keys });
+                                const get: Transaction["get"] = (table, key, options) => {
+                                    if (record && key === "outside" && table.name.endsWith(':Item"]'))
+                                        outsideReads.push(table.name);
+                                    return tx.get(table, key, options);
+                                };
+                                const getMany: Transaction["getMany"] = (table, ids) => {
+                                    if (record && ids.includes("outside") && table.name.endsWith(':Item"]'))
+                                        outsideReads.push(table.name);
+                                    return tx.getMany(table, ids);
+                                };
+                                return body({ ...tx, query, keys, get, getMany });
                             }),
                     };
                     const child = yield* makeReplica({
@@ -229,11 +240,17 @@ test.each(["committed", "speculative"] as const)(
                     expect(yield* child.confirmed.get("Item", "below-window")).toBeUndefined();
                     expect(yield* child.confirmed.get("Item", "remote-deleted")).toBeUndefined();
                     expect((yield* child.confirmed.get("Item", "outside"))?.scope).toBe("b");
+                    // The outbox retains the original row beneath the pending edit.
+                    expect((yield* child.confirmed.get("Item", "own-matches"))?.scope).toBe("b");
                     expect(
                         yield* child.loadSubset("Item", { where: eq(field("id"), "own-matches") })
                     ).toEqual([{ key: "own-matches", value: optimistic }]);
                     expect((yield* child.actionStatus("pending-write")).pending).toBeDefined();
                     expect(valuePages).toBe(0);
+                    // This row leaves the view with no inherited value or prediction.
+                    // Looking through its sparse layers must decode the base only once.
+                    expect(outsideReads.filter((name) => name === baseName)).toHaveLength(1);
+                    expect(new Set(outsideReads).size).toBe(outsideReads.length);
                     // The repair reads the region the new view selects through its filter, not
                     // every cached key: a search's small view must not cost the whole cache.
                     expect(keyPages.filter((page) => page.table === baseName)).toEqual([]);
