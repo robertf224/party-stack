@@ -136,6 +136,9 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
                     return {
                         kind: "replica" as const,
                         definition: { kind: "static" as const, ir: ontology },
+                        // A cache written under an older definition clears only the object types
+                        // whose definition changed, and reloads them, instead of refusing to open.
+                        onDefinitionChange: "reset" as const,
                         context,
                         backend,
                         // Preserve the existing persistent cache addresses during this API migration.
