@@ -1,5 +1,19 @@
 # @party-stack/connections
 
+## 0.5.3
+
+### Patch Changes
+
+- 9a54842: An acquired connection decrypts its saved credential once and reuses it until the credential changes, instead of decrypting it again for every request. Each request still reads the saved connection, so a disconnect, renewal or rotation takes effect on the next request. Decryption took 0.6–2.2 s per request on a mobile JS engine.
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/runtime@0.7.10
+
 ## 0.5.2
 
 ### Patch Changes

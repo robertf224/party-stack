@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology-sql",
-    "version": "0.1.4",
+    "version": "0.1.5",
     "description": "Compiles party-stack storage queries and aggregates to parameterized SQL.",
     "repository": {
         "type": "git",

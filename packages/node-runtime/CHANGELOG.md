@@ -1,5 +1,18 @@
 # @party-stack/node-runtime
 
+## 0.4.16
+
+### Patch Changes
+
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/sql-ontology-storage@0.4.5
+    - @party-stack/runtime@0.7.10
+    - @party-stack/effect-node-keyring@0.1.2
+
 ## 0.4.15
 
 ### Patch Changes
