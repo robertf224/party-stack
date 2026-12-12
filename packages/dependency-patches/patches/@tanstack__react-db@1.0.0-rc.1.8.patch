@@ -1,5 +1,5 @@
 diff --git a/dist/cjs/useLiveQuery.cjs b/dist/cjs/useLiveQuery.cjs
-index 3f64de5..215fee1 100644
+index 3f64de5eca517c7e0df2a269c305df818934a132..215fee188198f70fe96a02d0d1681d7f62d2f7ef 100644
 --- a/dist/cjs/useLiveQuery.cjs
 +++ b/dist/cjs/useLiveQuery.cjs
 @@ -135,7 +135,7 @@ function useLiveQueryImpl(configOrQueryOrCollection, suspense) {
@@ -27,25 +27,84 @@ index 3f64de5..215fee1 100644
 -//# sourceMappingURL=useLiveQuery.cjs.map
 \ No newline at end of file
 diff --git a/dist/cjs/useLiveSuspenseQuery.cjs b/dist/cjs/useLiveSuspenseQuery.cjs
-index 537a446..ba91ab6 100644
+index 537a446e41ecfac4ce7abe249b544e58ba2b4aeb..f30cbc3093b5a6cbf43adce0360c6c1ec9a95af2 100644
 --- a/dist/cjs/useLiveSuspenseQuery.cjs
 +++ b/dist/cjs/useLiveSuspenseQuery.cjs
-@@ -59,7 +59,6 @@ var SuspenseBinding = class {
+@@ -36,10 +36,22 @@ var SuspenseBinding = class {
+ 			cache = /* @__PURE__ */ new Map();
+ 			suspenseCollectionsByClient.set(scope, cache);
+ 		}
++		const previous = this.entry;
+ 		const owned = this.entry?.owner === this;
+ 		const key = owned ? void 0 : getSourceQualifiedSuspenseKey(input, hash, client);
++		const committed = this.committed;
++		if (key !== void 0 && committed?.key === key && committed.collection.status !== `cleaned-up`) {
++			this.entry = committed;
++			this.leave(previous);
++			return committed.collection;
++		}
+ 		const cached = key === void 0 ? void 0 : cache.get(key);
+-		if (cached) return (this.entry = cached).collection;
++		if (cached) {
++			(cached.users ??= /* @__PURE__ */ new Set()).add(this);
++			this.entry = cached;
++			this.leave(previous);
++			return cached.collection;
++		}
+ 		const windowOwner = owned ? this.entry.windowOwner : {};
+ 		const collection = compile(owned, windowOwner);
+ 		if (owned && collection === this.entry.collection) return collection;
+@@ -53,17 +65,26 @@ var SuspenseBinding = class {
+ 			const entry = {
+ 				collection,
+ 				windowOwner,
+-				release
++				release,
++				users: /* @__PURE__ */ new Set([this]),
++				key: entryKey
+ 			};
+ 			this.entry = entry;
  			cache.set(entryKey, entry);
++			this.leave(previous);
  			const removeStatusListener = collection.on(`status:change`, ({ status }) => {
  				if (status === `cleaned-up`) release();
 -				else if (status === `error` || status === `crashed`) setTimeout(release, 0);
  			});
  		}
  		return collection;
-@@ -184,4 +183,3 @@ function useLiveSuspenseQuery(configOrQueryOrCollection) {
+ 	}
++	leave(previous) {
++		if (!previous || previous === this.entry || previous === this.committed) return;
++		previous.users?.delete(this);
++		if (previous.owner || previous.users?.size) return;
++		previous.release();
++		previous.collection.cleanup().catch(() => {});
++	}
+ 	forkReady(observer, compile) {
+ 		if (!this.entry || this.entry.owner === this) return;
+ 		const resource = this.entry.observer ??= observer;
+@@ -100,7 +121,12 @@ var SuspenseBinding = class {
+ 		return this.seed ?? snapshot;
+ 	}
+ 	claim() {
+-		return this.entry?.release;
++		const entry = this.entry;
++		if (!entry) return;
++		return () => {
++			this.committed = entry;
++			entry.release();
++		};
+ 	}
+ };
+ var initialRenderErrors = /* @__PURE__ */ new WeakMap();
+@@ -184,4 +210,3 @@ function useLiveSuspenseQuery(configOrQueryOrCollection) {
  exports.SuspenseBinding = SuspenseBinding;
  exports.useLiveSuspenseQuery = useLiveSuspenseQuery;
  
 -//# sourceMappingURL=useLiveSuspenseQuery.cjs.map
 \ No newline at end of file
 diff --git a/dist/esm/useLiveQuery.js b/dist/esm/useLiveQuery.js
-index 89dce4c..7de7e6d 100644
+index 89dce4cec7d4bed43dc39966dea88a743fd37f97..7de7e6d5c9fdb9c3a208d1f250d282aec8c6d0b2 100644
 --- a/dist/esm/useLiveQuery.js
 +++ b/dist/esm/useLiveQuery.js
 @@ -135,7 +135,7 @@ function useLiveQueryImpl(configOrQueryOrCollection, suspense) {
@@ -73,25 +132,84 @@ index 89dce4c..7de7e6d 100644
 -//# sourceMappingURL=useLiveQuery.js.map
 \ No newline at end of file
 diff --git a/dist/esm/useLiveSuspenseQuery.js b/dist/esm/useLiveSuspenseQuery.js
-index e03685b..2e54144 100644
+index e03685be3b2a9e15a171e096991552fef2e087cc..724459a69736e091a14354a4d612d924b49ff7d5 100644
 --- a/dist/esm/useLiveSuspenseQuery.js
 +++ b/dist/esm/useLiveSuspenseQuery.js
-@@ -59,7 +59,6 @@ var SuspenseBinding = class {
+@@ -36,10 +36,22 @@ var SuspenseBinding = class {
+ 			cache = /* @__PURE__ */ new Map();
+ 			suspenseCollectionsByClient.set(scope, cache);
+ 		}
++		const previous = this.entry;
+ 		const owned = this.entry?.owner === this;
+ 		const key = owned ? void 0 : getSourceQualifiedSuspenseKey(input, hash, client);
++		const committed = this.committed;
++		if (key !== void 0 && committed?.key === key && committed.collection.status !== `cleaned-up`) {
++			this.entry = committed;
++			this.leave(previous);
++			return committed.collection;
++		}
+ 		const cached = key === void 0 ? void 0 : cache.get(key);
+-		if (cached) return (this.entry = cached).collection;
++		if (cached) {
++			(cached.users ??= /* @__PURE__ */ new Set()).add(this);
++			this.entry = cached;
++			this.leave(previous);
++			return cached.collection;
++		}
+ 		const windowOwner = owned ? this.entry.windowOwner : {};
+ 		const collection = compile(owned, windowOwner);
+ 		if (owned && collection === this.entry.collection) return collection;
+@@ -53,17 +65,26 @@ var SuspenseBinding = class {
+ 			const entry = {
+ 				collection,
+ 				windowOwner,
+-				release
++				release,
++				users: /* @__PURE__ */ new Set([this]),
++				key: entryKey
+ 			};
+ 			this.entry = entry;
  			cache.set(entryKey, entry);
++			this.leave(previous);
  			const removeStatusListener = collection.on(`status:change`, ({ status }) => {
  				if (status === `cleaned-up`) release();
 -				else if (status === `error` || status === `crashed`) setTimeout(release, 0);
  			});
  		}
  		return collection;
-@@ -183,4 +182,3 @@ function useLiveSuspenseQuery(configOrQueryOrCollection) {
+ 	}
++	leave(previous) {
++		if (!previous || previous === this.entry || previous === this.committed) return;
++		previous.users?.delete(this);
++		if (previous.owner || previous.users?.size) return;
++		previous.release();
++		previous.collection.cleanup().catch(() => {});
++	}
+ 	forkReady(observer, compile) {
+ 		if (!this.entry || this.entry.owner === this) return;
+ 		const resource = this.entry.observer ??= observer;
+@@ -100,7 +121,12 @@ var SuspenseBinding = class {
+ 		return this.seed ?? snapshot;
+ 	}
+ 	claim() {
+-		return this.entry?.release;
++		const entry = this.entry;
++		if (!entry) return;
++		return () => {
++			this.committed = entry;
++			entry.release();
++		};
+ 	}
+ };
+ var initialRenderErrors = /* @__PURE__ */ new WeakMap();
+@@ -183,4 +209,3 @@ function useLiveSuspenseQuery(configOrQueryOrCollection) {
  }
  export { SuspenseBinding, useLiveSuspenseQuery };
  
 -//# sourceMappingURL=useLiveSuspenseQuery.js.map
 \ No newline at end of file
 diff --git a/src/useLiveQuery.ts b/src/useLiveQuery.ts
-index 22a01f4..d3e3a50 100644
+index 22a01f4eb5ebfb3f3ca3803e34a90f5d94748621..d3e3a5046e831551500e5a8069aa5de46aa0e335 100644
 --- a/src/useLiveQuery.ts
 +++ b/src/useLiveQuery.ts
 @@ -691,8 +691,8 @@ export function useLiveQueryImpl(
@@ -119,10 +237,77 @@ index 22a01f4..d3e3a50 100644
          instance.collection?.status === `cleaned-up`)
      ) {
 diff --git a/src/useLiveSuspenseQuery.ts b/src/useLiveSuspenseQuery.ts
-index 8aaef24..dee2e86 100644
+index 8aaef24f0b19a64bd233c8ff5cdc4188c14d95af..a5edac45cef1669bc2e48506440222b1725b2105 100644
 --- a/src/useLiveSuspenseQuery.ts
 +++ b/src/useLiveSuspenseQuery.ts
-@@ -123,9 +123,8 @@ export class SuspenseBinding {
+@@ -33,6 +33,11 @@ type SuspenseCollectionEntry = {
+   owner?: SuspenseBinding
+   observer?: LiveQueryObserver<object, string | number>
+   release: () => void
++  /** Hooks rendering this entry. One left by all of them before it was ready is
++   * superseded: nothing will show it, so its load is stopped. */
++  users?: Set<SuspenseBinding>
++  /** The cache key, so the hook can find the entry it committed after the cache dropped it. */
++  key?: string
+ }
+ 
+ // Retry resources and first-load errors use the same scope without a DbClient.
+@@ -76,6 +81,9 @@ function getSourceQualifiedSuspenseKey(
+ /** Uncommitted retries may adopt work; successful outputs have one owner. */
+ export class SuspenseBinding {
+   private entry?: SuspenseCollectionEntry
++  /** The entry this hook's last commit showed. A deferred render of a newer query moves
++   * `entry` away from it, and the committed query renders again meanwhile. */
++  private committed?: SuspenseCollectionEntry
+   private seed?: LiveQuerySnapshot<object, string | number>
+   collection?: Collection<any, any, any>
+   promise?: Promise<void>
+@@ -97,12 +105,28 @@ export class SuspenseBinding {
+       cache = new Map()
+       suspenseCollectionsByClient.set(scope, cache)
+     }
++    const previous = this.entry
+     const owned = this.entry?.owner === this
+     const key = owned
+       ? undefined
+       : getSourceQualifiedSuspenseKey(input, hash, client)
++    const committed = this.committed
++    if (
++      key !== undefined &&
++      committed?.key === key &&
++      committed.collection.status !== `cleaned-up`
++    ) {
++      this.entry = committed
++      this.leave(previous)
++      return committed.collection
++    }
+     const cached = key === undefined ? undefined : cache.get(key)
+-    if (cached) return (this.entry = cached).collection
++    if (cached) {
++      ;(cached.users ??= new Set()).add(this)
++      this.entry = cached
++      this.leave(previous)
++      return cached.collection
++    }
+ 
+     // A new attempt gets a fresh resolver token. Adoption retains that token;
+     // another attempt must not overwrite the adopted Collection's plan.
+@@ -116,22 +140,39 @@ export class SuspenseBinding {
+         if (cache.get(entryKey) === entry) cache.delete(entryKey)
+         removeStatusListener()
+       }
+-      const entry = { collection, windowOwner, release }
++      const entry: SuspenseCollectionEntry = {
++        collection,
++        windowOwner,
++        release,
++        users: new Set([this]),
++        key: entryKey,
++      }
+       this.entry = entry
+       cache.set(entryKey, entry)
++      this.leave(previous)
+       const removeStatusListener = collection.on(
          `status:change`,
          ({ status }) => {
            if (status === `cleaned-up`) release()
@@ -134,3 +319,34 @@ index 8aaef24..dee2e86 100644
          },
        )
      }
+     return collection
+   }
+ 
++  // A query this hook moved on from before it was ever ready (a search the next
++  // keystroke replaced) is released at once, cancelling its load, unless another
++  // hook still renders it. One that became ready keeps the native retention.
++  private leave(previous: SuspenseCollectionEntry | undefined) {
++    if (!previous || previous === this.entry || previous === this.committed) return
++    previous.users?.delete(this)
++    if (previous.owner || previous.users?.size) return
++    previous.release()
++    void previous.collection.cleanup().catch(() => {})
++  }
++
+   // The first successful candidate may keep the preload. Other candidates get
+   // private outputs seeded from its completed snapshot. Keep the retry entry
+   // available until commit, since React can discard a successful candidate.
+@@ -184,7 +225,12 @@ export class SuspenseBinding {
+   claim(): (() => void) | undefined {
+     // Capture this render's entry: React can replay an older commit's effect
+     // after a replacement suspends. That effect must release only its entry.
+-    return this.entry?.release
++    const entry = this.entry
++    if (!entry) return
++    return () => {
++      this.committed = entry
++      entry.release()
++    }
+   }
+ }
+ 

@@ -1,125 +1,220 @@
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Clock, Context, Effect, Layer, Semaphore } from "effect";
+import { Cause, Clock, Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
 import { makeProcessAlarm, type AlarmGuarantee } from "./Alarm.js";
 import { Runtime, RuntimeError } from "./Runtime.js";
-import type { Scope } from "effect";
+import type { RuntimeService } from "./Runtime.js";
 
 export interface ScheduledJob {
-    /** When the job should next run, as of `now` (epoch milliseconds); `null` for not scheduled. */
+    /**
+     * Pure calculation at registration, then after each attempt, in epoch milliseconds.
+     * `null` pauses the job. After an attempt, return a time strictly after `now` or null.
+     * A persisted deadline takes precedence on registration, including persisted null.
+     */
     readonly next: (now: number) => number | null;
-    /** One bounded pass. It may run more than once for the same deadline, so it must tolerate that. */
+    /** A bounded, repeat-safe pass. Failures are logged and the next deadline is computed. */
     readonly run: Effect.Effect<void, unknown>;
 }
 
 export interface SchedulerService {
-    /** What the host promises about running a deadline while it is not running. */
     readonly guarantee: AlarmGuarantee;
     /**
-     * Registers a job for as long as the Scope lasts. Its deadline is kept in the runtime's
-     * tables, so a deadline missed while the host was down runs when the job is registered again.
+     * Exclusive stable name within this runtime's tables. Closing the Scope removes the live
+     * registration, retaining its deadline for restart. In-flight work may finish, but cannot
+     * update a removed or replaced registration. Failed acquisition leaves no live registration.
      */
     readonly register: (name: string, job: ScheduledJob) => Effect.Effect<void, RuntimeError, Scope.Scope>;
-    /** Runs every due job once, then sets the alarm for the earliest deadline. Hosts call it on wake. */
-    readonly runDue: Effect.Effect<void>;
-    /** The earliest deadline among registered jobs. */
+    /**
+     * One serialized pass over jobs due when the pass starts, then rearm. Infrastructure
+     * failures propagate to the host for retry; interruption never advances the interrupted job.
+     */
+    readonly runDue: Effect.Effect<void, RuntimeError>;
+    /** Earliest deadline among live registrations; this is not the platform alarm's get. */
     readonly nextDue: Effect.Effect<number | null>;
 }
 
 const deadlines = Table.make<{ readonly due: number | null }>({ name: "party-stack:scheduler" });
+const owners = new WeakSet<RuntimeService>();
+const failure = (operation: string) => (cause: unknown) => new RuntimeError({ operation, cause });
+const validateDeadline = (at: number | null) => {
+    if (at !== null && (!Number.isSafeInteger(at) || at < 0))
+        throw new Error("A scheduled deadline must be a non-negative safe integer or null.");
+    return at;
+};
 
 /**
- * One scheduler per host. It keeps durable deadlines in the runtime's tables and multiplexes them
- * onto the runtime's single alarm, or onto a timer in this process when the runtime has none.
- * It is not a job queue: jobs are code registered at startup, and only their deadlines persist.
+ * One scheduler per Runtime/storage partition. Code registers jobs at startup; tables persist
+ * only deadlines. Missed deadlines catch up once, not once per missed interval. Jobs must
+ * tolerate repeated execution because work and deadline persistence are not one transaction.
  */
 export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
     "@party-stack/runtime/Scheduler"
 ) {
     static readonly make = Effect.fnUntraced(function* () {
-        const runtime = yield* Runtime;
-        const alarm = runtime.alarm ?? (yield* makeProcessAlarm());
-        const failure = (operation: string) => (cause: unknown) => new RuntimeError({ operation, cause });
-        const jobs = new Map<string, ScheduledJob>();
-        const due = new Map<string, number | null>();
-        const running = yield* Semaphore.make(1);
-
-        const earliest = () => {
-            let next: number | null = null;
-            for (const name of jobs.keys()) {
-                const at = due.get(name) ?? null;
-                if (at !== null && (next === null || at < next)) next = at;
-            }
-            return next;
-        };
-        const arm = Effect.suspend(() => alarm.set(earliest()));
-        const save = (name: string, at: number | null) =>
-            runtime.tables
-                .transaction((tx) => tx.put(deadlines, name, { due: at }))
-                .pipe(
-                    Effect.tap(() => Effect.sync(() => due.set(name, at))),
-                    Effect.mapError(failure("scheduler.save"))
-                );
-
-        const runDue = running.withPermits(1)(
-            Effect.gen(function* () {
-                const now = yield* Clock.currentTimeMillis;
-                for (const [name, job] of jobs) {
-                    const at = due.get(name) ?? null;
-                    if (at === null || at > now) continue;
-                    yield* job.run.pipe(
-                        Effect.catchCause((cause) =>
-                            Effect.logWarning("Scheduled job failed", { job: name, cause })
-                        )
-                    );
-                    // The job may have been unregistered while it ran.
-                    if (!jobs.has(name)) continue;
-                    yield* save(name, job.next(yield* Clock.currentTimeMillis));
-                }
-                yield* arm;
-            }).pipe(
-                Effect.catchCause((cause) => Effect.logWarning("Scheduler could not run due jobs", { cause }))
-            )
-        );
-        yield* alarm.onWake(runDue);
-
-        const register = Effect.fnUntraced(function* (name: string, job: ScheduledJob) {
-            if (jobs.has(name))
-                return yield* new RuntimeError({
-                    operation: "scheduler.register",
-                    cause: new Error(`A job named ${name} is already registered.`),
-                });
-            const stored = yield* runtime.tables
-                .read((tx) => tx.get(deadlines, name))
-                .pipe(Effect.mapError(failure("scheduler.register")));
-            jobs.set(name, job);
-            yield* Effect.addFinalizer(() =>
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
+        return yield* Effect.gen(function* () {
+            const runtime = yield* Runtime;
+            yield* Effect.acquireRelease(
                 Effect.suspend(() => {
-                    if (jobs.get(name) !== job) return Effect.void;
-                    jobs.delete(name);
-                    due.delete(name);
-                    return arm.pipe(Effect.ignore);
+                    if (owners.has(runtime))
+                        return Effect.fail(
+                            failure("scheduler.make")(new Error("This Runtime already has a scheduler."))
+                        );
+                    owners.add(runtime);
+                    return Effect.void;
+                }),
+                () => Effect.sync(() => owners.delete(runtime))
+            );
+            const alarm = runtime.alarm ?? (yield* makeProcessAlarm());
+            type Registration = { readonly job: ScheduledJob; due: number | null };
+            const jobs = new Map<string, Registration>();
+            // State operations are serialized, but user work never holds this lock.
+            const state = yield* Semaphore.make(1);
+            const running = yield* Semaphore.make(1);
+            let closed = false;
+            const earliest = () => {
+                let next: number | null = null;
+                for (const entry of jobs.values()) {
+                    if (entry.due !== null && (next === null || entry.due < next)) next = entry.due;
+                }
+                return next;
+            };
+            const arm = Effect.suspend(() => alarm.set(earliest()));
+            const ensureOpen = Effect.suspend(() =>
+                closed
+                    ? Effect.fail(failure("scheduler.closed")(new Error("The scheduler's Scope is closed.")))
+                    : Effect.void
+            );
+            const save = (name: string, at: number | null) =>
+                runtime.tables
+                    .transaction((tx) => tx.put(deadlines, name, { due: at }))
+                    .pipe(Effect.mapError(failure("scheduler.save")));
+            const nextDeadline = (job: ScheduledJob, afterRun: boolean) =>
+                Effect.gen(function* () {
+                    const now = yield* Clock.currentTimeMillis;
+                    return yield* Effect.try({
+                        try: () => {
+                            const at = validateDeadline(job.next(now));
+                            if (afterRun && at !== null && at <= now)
+                                throw new Error(
+                                    "A job's next deadline must advance past its completion time."
+                                );
+                            return at;
+                        },
+                        catch: failure("scheduler.next"),
+                    });
+                });
+
+            const runDue = running.withPermits(1)(
+                Effect.gen(function* () {
+                    const ready = yield* state.withPermits(1)(
+                        Effect.gen(function* () {
+                            yield* ensureOpen;
+                            const now = yield* Clock.currentTimeMillis;
+                            return [...jobs].filter(([, entry]) => entry.due !== null && entry.due <= now);
+                        })
+                    );
+                    for (const [name, entry] of ready) {
+                        if (closed || jobs.get(name) !== entry) continue;
+                        yield* entry.job.run.pipe(
+                            Effect.catchCause((cause) =>
+                                Cause.hasInterrupts(cause)
+                                    ? Effect.interrupt
+                                    : Effect.logWarning("Scheduled job failed", { job: name, cause })
+                            )
+                        );
+                        yield* state.withPermits(1)(
+                            Effect.gen(function* () {
+                                if (closed || jobs.get(name) !== entry) return;
+                                const at = yield* nextDeadline(entry.job, true);
+                                yield* save(name, at);
+                                entry.due = at;
+                            }).pipe(Effect.uninterruptible)
+                        );
+                    }
+                    yield* state.withPermits(1)(
+                        Effect.gen(function* () {
+                            yield* ensureOpen;
+                            yield* arm;
+                        })
+                    );
                 })
             );
-            // A stored deadline survives restarts; a past one runs on the next wake.
-            if (stored) due.set(name, stored.due);
-            else yield* save(name, job.next(yield* Clock.currentTimeMillis));
-            yield* arm;
-        });
+            yield* alarm.onWake(runDue);
+            yield* Effect.addFinalizer(() =>
+                state.withPermits(1)(
+                    Effect.gen(function* () {
+                        closed = true;
+                        jobs.clear();
+                        yield* alarm.set(null).pipe(Effect.orDie);
+                    })
+                )
+            );
 
-        return Scheduler.of({
-            guarantee: alarm.guarantee,
-            register,
-            runDue,
-            nextDue: Effect.sync(earliest),
-        });
+            const register = (name: string, job: ScheduledJob) =>
+                Effect.acquireRelease(
+                    state.withPermits(1)(
+                        Effect.gen(function* () {
+                            yield* ensureOpen;
+                            if (jobs.has(name))
+                                return yield* failure("scheduler.register")(
+                                    new Error(`A job named ${name} is already registered.`)
+                                );
+                            const stored = yield* runtime.tables
+                                .read((tx) => tx.get(deadlines, name))
+                                .pipe(Effect.mapError(failure("scheduler.register")));
+                            const initial = yield* nextDeadline(job, false);
+                            const at = stored
+                                ? yield* Effect.try({
+                                      try: () => validateDeadline(stored.due),
+                                      catch: failure("scheduler.register"),
+                                  })
+                                : initial;
+                            if (!stored) yield* save(name, at);
+                            const entry: Registration = { job, due: at };
+                            jobs.set(name, entry);
+                            yield* arm.pipe(
+                                Effect.onError(() =>
+                                    Effect.sync(() => {
+                                        if (jobs.get(name) === entry) jobs.delete(name);
+                                    })
+                                )
+                            );
+                            return entry;
+                        })
+                    ),
+                    (entry) =>
+                        state.withPermits(1)(
+                            Effect.suspend(() => {
+                                if (jobs.get(name) !== entry) return Effect.void;
+                                jobs.delete(name);
+                                return arm.pipe(Effect.orDie);
+                            })
+                        )
+                ).pipe(Effect.asVoid);
+
+            return Scheduler.of({
+                guarantee: alarm.guarantee,
+                register,
+                runDue,
+                nextDue: Effect.sync(earliest),
+            });
+        }).pipe(
+            Scope.provide(scope),
+            Effect.onError(() => Scope.close(scope, Exit.void))
+        );
     });
 
-    /** Requires Runtime; the scheduler's timer and wake handler live in the Layer's scope. */
+    /** Requires Runtime; owns its wake handler and fallback timer in the Layer's Scope. */
     static readonly layer = Layer.effect(Scheduler, Scheduler.make());
 }
 
-/** A job that runs every `intervalMs`, measured from the end of its previous run. */
+/** Fixed delay after each attempt (including failure). Invalid intervals fail registration. */
 export const every = (intervalMs: number, run: Effect.Effect<void, unknown>): ScheduledJob => ({
-    next: (now) => now + intervalMs,
+    next: (now) => {
+        if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0)
+            throw new Error("A periodic interval must be a positive safe integer.");
+        return now + intervalMs;
+    },
     run,
 });

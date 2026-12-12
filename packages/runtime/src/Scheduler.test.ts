@@ -1,9 +1,10 @@
+import { OntologyStorageError, StorageError } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vite-plus/test";
 import { MemoryBlobBytesStore } from "./memory/MemoryBlobBytesStore.js";
-import { Runtime } from "./Runtime.js";
+import { Runtime, RuntimeError } from "./Runtime.js";
 import { RuntimePartition } from "./RuntimePartition.js";
 import { every, Scheduler } from "./Scheduler.js";
 import type { Alarm } from "./Alarm.js";
@@ -83,7 +84,7 @@ test("uses the runtime's alarm when it has one, and the host runs due work on wa
         Effect.gen(function* () {
             const tables = yield* Memory.make();
             const set: (number | null)[] = [];
-            let wake: Effect.Effect<void> | undefined;
+            let wake: Effect.Effect<void, RuntimeError> | undefined;
             const alarm: Alarm = {
                 guarantee: "wakes-host",
                 set: (at) => Effect.sync(() => void set.push(at)),
@@ -207,5 +208,397 @@ test("a steady job keeps its schedule while other jobs churn and fail", () =>
                 expect(runs.length).toBe(Math.floor((tick * 100) / 1_000));
             }
             expect(runs.slice(0, 3)).toEqual([1_000, 2_000, 3_000]);
+        })
+    ));
+
+const passiveAlarm = (): Alarm => ({
+    guarantee: "wakes-host",
+    set: () => Effect.void,
+    get: Effect.succeed(null),
+    onWake: () => Effect.void,
+});
+
+test("concurrent duplicate registrations have one owner", () =>
+    run(
+        Effect.gen(function* () {
+            const memory = yield* Memory.make();
+            const reading = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const tables: TablesService = {
+                ...memory,
+                read: (f) =>
+                    Deferred.succeed(reading, undefined).pipe(
+                        Effect.andThen(Deferred.await(release)),
+                        Effect.andThen(memory.read(f))
+                    ),
+            };
+            const scheduler = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm()))
+            );
+            const first = yield* Effect.forkChild(
+                Effect.result(scheduler.register("same", every(1000, Effect.void)))
+            );
+            yield* Deferred.await(reading);
+            const second = yield* Effect.forkChild(
+                Effect.result(scheduler.register("same", every(2000, Effect.void)))
+            );
+            yield* settle;
+            yield* Deferred.succeed(release, undefined);
+            const results = [yield* Fiber.join(first), yield* Fiber.join(second)];
+            expect(results.filter((result) => result._tag === "Failure")).toHaveLength(1);
+        })
+    ));
+
+test("deadline write failure reaches the host and its retry makes progress", () =>
+    run(
+        Effect.gen(function* () {
+            const memory = yield* Memory.make();
+            let failWrites = false;
+            const tables: TablesService = {
+                ...memory,
+                transaction: (f) =>
+                    Effect.suspend(() =>
+                        failWrites
+                            ? Effect.fail(
+                                  new OntologyStorageError({
+                                      operation: "test",
+                                      reason: new StorageError({
+                                          backend: "sql",
+                                          message: "storage offline",
+                                          retryable: true,
+                                      }),
+                                  })
+                              )
+                            : memory.transaction(f)
+                    ),
+            };
+            let armed: number | null = null;
+            const alarm = {
+                ...passiveAlarm(),
+                set: (at: number | null) =>
+                    Effect.sync(() => {
+                        armed = at;
+                    }),
+            };
+            const scheduler = yield* Scheduler.make().pipe(Effect.provide(runtimeLayer(tables, alarm)));
+            let attempts = 0;
+            yield* scheduler.register(
+                "sweep",
+                every(
+                    1000,
+                    Effect.sync(() => {
+                        attempts++;
+                    })
+                )
+            );
+            yield* advance(1000);
+            armed = null;
+            failWrites = true;
+            expect(yield* Effect.result(scheduler.runDue)).toMatchObject({
+                _tag: "Failure",
+                failure: { operation: "scheduler.save" },
+            });
+            expect(yield* scheduler.nextDue).toBe(1000);
+            failWrites = false;
+            yield* scheduler.runDue;
+            expect(attempts).toBe(2);
+            expect(armed).toBe(2000);
+        })
+    ));
+
+test("the process alarm retries failed persistence without another request", () =>
+    run(
+        Effect.gen(function* () {
+            const memory = yield* Memory.make();
+            let failWrites = false;
+            const tables: TablesService = {
+                ...memory,
+                transaction: (f) =>
+                    Effect.suspend(() =>
+                        failWrites
+                            ? Effect.fail(
+                                  new OntologyStorageError({
+                                      operation: "test",
+                                      reason: new StorageError({
+                                          backend: "sql",
+                                          message: "storage offline",
+                                          retryable: true,
+                                      }),
+                                  })
+                              )
+                            : memory.transaction(f)
+                    ),
+            };
+            const scheduler = yield* Scheduler.make().pipe(Effect.provide(runtimeLayer(tables)));
+            let attempts = 0;
+            yield* scheduler.register(
+                "sweep",
+                every(
+                    1000,
+                    Effect.sync(() => {
+                        attempts++;
+                    })
+                )
+            );
+            failWrites = true;
+            yield* advance(1000);
+            expect(attempts).toBe(1);
+            failWrites = false;
+            yield* advance(1000);
+            expect(attempts).toBe(2);
+            yield* advance(1000);
+            expect(attempts).toBe(3);
+        })
+    ));
+
+test("finishing old work does not overwrite a replacement, even using the same job object", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const scheduler = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm()))
+            );
+            const oldScope = yield* Scope.make();
+            const started = yield* Deferred.make<void>();
+            const finish = yield* Deferred.make<void>();
+            const job = every(
+                1000,
+                Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(finish)))
+            );
+            yield* scheduler.register("same", job).pipe(Scope.provide(oldScope));
+            yield* advance(1000);
+            const pass = yield* Effect.forkChild(scheduler.runDue);
+            yield* Deferred.await(started);
+            yield* Scope.close(oldScope, Exit.void);
+            const replacementScope = yield* Scope.make();
+            yield* scheduler.register("same", job).pipe(Scope.provide(replacementScope));
+            yield* Deferred.succeed(finish, undefined);
+            yield* Fiber.join(pass);
+            expect(yield* scheduler.nextDue).toBe(1000);
+            // Reload the registration too: an old completion must not corrupt the durable deadline.
+            yield* Scope.close(replacementScope, Exit.void);
+            yield* scheduler.register("same", job);
+            expect(yield* scheduler.nextDue).toBe(1000);
+            yield* scheduler.runDue;
+            expect(yield* scheduler.nextDue).toBe(2000);
+        })
+    ));
+
+test("failed alarm acquisition rolls back the job and allows registration to retry", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            let failAlarm = true;
+            const alarm = {
+                ...passiveAlarm(),
+                set: () =>
+                    Effect.suspend(() =>
+                        failAlarm
+                            ? Effect.fail(new RuntimeError({ operation: "alarm.set", cause: "unavailable" }))
+                            : Effect.void
+                    ),
+            };
+            const scheduler = yield* Scheduler.make().pipe(Effect.provide(runtimeLayer(tables, alarm)));
+            expect(yield* Effect.result(scheduler.register("sweep", every(1000, Effect.void)))).toMatchObject(
+                { _tag: "Failure" }
+            );
+            expect(yield* scheduler.nextDue).toBeNull();
+            failAlarm = false;
+            yield* scheduler.register("sweep", every(1000, Effect.void));
+            expect(yield* scheduler.nextDue).toBe(1000);
+        })
+    ));
+
+test("an alarm rearm failure reaches the host without repeating completed jobs", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            let failAlarm = false;
+            let armed: number | null = null;
+            const alarm = {
+                ...passiveAlarm(),
+                set: (at: number | null) =>
+                    Effect.suspend(() =>
+                        failAlarm
+                            ? Effect.fail(new RuntimeError({ operation: "alarm.set", cause: "unavailable" }))
+                            : Effect.sync(() => {
+                                  armed = at;
+                              })
+                    ),
+            };
+            const scheduler = yield* Scheduler.make().pipe(Effect.provide(runtimeLayer(tables, alarm)));
+            let attempts = 0;
+            yield* scheduler.register(
+                "sweep",
+                every(
+                    1000,
+                    Effect.sync(() => {
+                        attempts++;
+                    })
+                )
+            );
+            yield* advance(1000);
+            failAlarm = true;
+            expect(yield* Effect.result(scheduler.runDue)).toMatchObject({ _tag: "Failure" });
+            failAlarm = false;
+            yield* scheduler.runDue;
+            expect(attempts).toBe(1);
+            expect(armed).toBe(2000);
+        })
+    ));
+
+test("interrupting a pass retains its deadline for the next wake", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const scheduler = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm()))
+            );
+            const started = yield* Deferred.make<void>();
+            let hold = true;
+            let attempts = 0;
+            yield* scheduler.register(
+                "sweep",
+                every(
+                    1000,
+                    Effect.suspend(() => {
+                        attempts++;
+                        return hold
+                            ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+                            : Effect.void;
+                    })
+                )
+            );
+            yield* advance(1000);
+            const pass = yield* Effect.forkChild(scheduler.runDue);
+            yield* Deferred.await(started);
+            yield* Fiber.interrupt(pass);
+            expect(yield* scheduler.nextDue).toBe(1000);
+            hold = false;
+            yield* scheduler.runDue;
+            expect(attempts).toBe(2);
+            expect(yield* scheduler.nextDue).toBe(2000);
+        })
+    ));
+
+test("refuses invalid intervals and deadlines without registering a job", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const scheduler = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm()))
+            );
+            for (const interval of [0, -1, 0.5, NaN, Infinity]) {
+                expect(
+                    yield* Effect.result(scheduler.register("invalid", every(interval, Effect.void)))
+                ).toMatchObject({ _tag: "Failure" });
+            }
+            expect(
+                yield* Effect.result(scheduler.register("invalid", { next: () => NaN, run: Effect.void }))
+            ).toMatchObject({ _tag: "Failure" });
+            expect(yield* scheduler.nextDue).toBeNull();
+        })
+    ));
+
+test("a one-shot job stays dormant across restart and can catch up once", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            let attempts = 0;
+            const job = {
+                next: (now: number) => (now < 1000 ? 1000 : null),
+                run: Effect.sync(() => {
+                    attempts++;
+                }),
+            };
+            const first = yield* Scope.make();
+            const scheduler = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm())),
+                Scope.provide(first)
+            );
+            yield* scheduler.register("once", job).pipe(Scope.provide(first));
+            yield* advance(2000);
+            yield* scheduler.runDue;
+            expect(attempts).toBe(1);
+            yield* Scope.close(first, Exit.void);
+            const restarted = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm()))
+            );
+            yield* restarted.register("once", job);
+            yield* restarted.runDue;
+            expect(yield* restarted.nextDue).toBeNull();
+            expect(attempts).toBe(1);
+        })
+    ));
+
+test("one scheduler owns a Runtime and failed construction releases ownership", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            let refuse = true;
+            const alarm = {
+                ...passiveAlarm(),
+                onWake: () =>
+                    Effect.suspend(() =>
+                        refuse
+                            ? Effect.fail(new RuntimeError({ operation: "alarm.onWake", cause: "busy" }))
+                            : Effect.void
+                    ),
+            };
+            const runtime = yield* Runtime.make({
+                tables,
+                blobBytes: new MemoryBlobBytesStore(),
+                alarm,
+            }).pipe(Effect.provideService(RuntimePartition, { owner: "test", namespace: "scheduler" }));
+            const make = Scheduler.make().pipe(Effect.provideService(Runtime, runtime));
+            expect(yield* Effect.result(make)).toMatchObject({ _tag: "Failure" });
+            refuse = false;
+            const first = yield* Scope.make();
+            const before = yield* make.pipe(Scope.provide(first));
+            expect(yield* Effect.result(make)).toMatchObject({
+                _tag: "Failure",
+                failure: { operation: "scheduler.make" },
+            });
+            yield* Scope.close(first, Exit.void);
+            expect(yield* Effect.result(before.register("late", every(1000, Effect.void)))).toMatchObject({
+                _tag: "Failure",
+                failure: { operation: "scheduler.closed" },
+            });
+            yield* make;
+        })
+    ));
+
+test("concurrent wakes serialize a pass and do not repeat its completed work", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const scheduler = yield* Scheduler.make().pipe(
+                Effect.provide(runtimeLayer(tables, passiveAlarm()))
+            );
+            const started = yield* Deferred.make<void>();
+            const finish = yield* Deferred.make<void>();
+            let attempts = 0;
+            yield* scheduler.register(
+                "sweep",
+                every(
+                    1000,
+                    Effect.gen(function* () {
+                        attempts++;
+                        yield* Deferred.succeed(started, undefined);
+                        yield* Deferred.await(finish);
+                    })
+                )
+            );
+            yield* advance(1000);
+            const first = yield* Effect.forkChild(scheduler.runDue);
+            yield* Deferred.await(started);
+            const second = yield* Effect.forkChild(scheduler.runDue);
+            yield* settle;
+            expect(attempts).toBe(1);
+            yield* Deferred.succeed(finish, undefined);
+            yield* Fiber.join(first);
+            yield* Fiber.join(second);
+            expect(attempts).toBe(1);
+            expect(yield* scheduler.nextDue).toBe(2000);
         })
     ));

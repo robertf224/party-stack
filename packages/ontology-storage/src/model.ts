@@ -29,7 +29,7 @@ export interface Index {
     /** Index each row once by its list's element count. A missing list keys as undefined
      * (and null as null), so one index answers missing-value checks and every `length`
      * comparison on a list, which a multi-entry index cannot: it records no element for
-     * a missing or empty list. */
+     * a missing or empty list. For geopoint presence checks, every present point keys as 0. */
     readonly size?: boolean;
 }
 /** The local binding through which storage filters read the current row. */

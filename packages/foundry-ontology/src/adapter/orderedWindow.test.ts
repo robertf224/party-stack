@@ -1,10 +1,25 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
-import { eq, evaluateQuery, field, gte, like } from "@party-stack/ontology-storage";
+import {
+    and,
+    eq,
+    evaluateQuery,
+    field,
+    gte,
+    ilike,
+    inArray,
+    isNull,
+    isUndefined,
+    like,
+    lt,
+    not,
+    or,
+} from "@party-stack/ontology-storage";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
 import { makeFoundryBackend } from "./backend.js";
+import { requiresPresent } from "./orderedWindow.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -271,6 +286,49 @@ test("a window made only of rows missing the leading field asks for those rows a
     expect(f.fullRows()).toBe(50);
 });
 
+test("a short window whose filter needs the leading field skips the missing-values request", async () => {
+    // A title search that matches a few rows, ordered by title with missing titles last: no row
+    // missing a title can match a LIKE on it, so one request answers the window.
+    const f = foundry(
+        tasks(300, (index) => (index % 3 === 0 ? { title: undefined } : { title: `t${index}` }))
+    );
+    const query: Query = {
+        where: or(like(field("title"), "t1%"), like(field("title"), "T1%")),
+        orderBy: [{ field: field("title"), nulls: "last" }],
+        limit: 200,
+    };
+    const loaded = await f.load(query);
+    expect(loaded.keys).toEqual(f.expected(query));
+    expect(loaded.keys.length).toBeLessThan(200);
+    expect(f.requests).toHaveLength(1);
+});
+
+test("requiresPresent: only filters no missing value can satisfy", () => {
+    const title = field("title");
+    for (const filter of [
+        like(title, "a%"),
+        ilike(title, "%a"),
+        eq(title, "a"),
+        gte(title, "a"),
+        or(like(title, "a%"), like(title, "A%")),
+        and(eq(field("rank"), 1), like(title, "a%")),
+        not(isUndefined(title)),
+        not(isNull(title)),
+    ])
+        expect(requiresPresent(filter, "title"), JSON.stringify(filter)).toBe(true);
+    for (const filter of [
+        undefined,
+        eq(title, undefined),
+        isNull(title),
+        lt(title, "m"),
+        inArray(title, ["a"]),
+        or(like(title, "a%"), eq(field("rank"), 1)),
+        like(field("other"), "a%"),
+        not(like(title, "a%")),
+    ])
+        expect(requiresPresent(filter, "title"), JSON.stringify(filter)).toBe(false);
+});
+
 test("strings order by character code, capitals first, as storage's lexical order does", async () => {
     const f = foundry(tasks(200, (index) => ({ title: `${index % 2 ? "a" : "B"}${index}` })));
     const query: Query = { orderBy: [{ field: field("title") }], limit: 20 };
@@ -362,18 +420,32 @@ test.each([
 });
 
 test("a filter Foundry answers with a superset reads pages, checked here, until the window is full", async () => {
-    // `like "Title 00%"` is sent as a prefix of any word, which every title matches; only the
-    // titles that start with "Title 00" (one in ten) belong.
+    // `like "Title 00%done"` is sent as the range of titles starting with "Title 00" (one in
+    // ten), and only one in ten of those ends with "done".
     const f = foundry(
-        tasks(3_000, (index) => ({ title: `${index % 10 ? "Title 9" : "Title 00"} ${index}` }))
+        tasks(3_000, (index) => ({
+            title: `${index % 10 ? "Title 9" : "Title 00"} ${index} ${Math.floor(index / 10) % 10 ? "open" : "done"}`,
+        }))
     );
-    const query: Query = { where: like(field("title"), "Title 00%"), orderBy: recent, limit: 20 };
+    const query: Query = { where: like(field("title"), "Title 00%done"), orderBy: recent, limit: 20 };
     const loaded = await f.load(query);
     expect(loaded.keys).toEqual(f.expected(query));
     expect(loaded.raw.pushdown).toMatchObject({ pagination: "source" });
     // Pages of 20, 40, 80 and 160 rows: four requests and 300 rows, not 3,000.
     expect(f.requests.map((request) => request.pageSize)).toEqual([20, 40, 80, 160]);
     expect(f.fullRows()).toBe(300);
+});
+
+test("a LIKE prefix window is read in one page; an ILIKE prefix is read as a word-prefix superset", async () => {
+    const f = foundry(
+        tasks(3_000, (index) => ({ title: `${index % 10 ? "Title 9" : "Title 00"} ${index}` }))
+    );
+    const exact: Query = { where: like(field("title"), "Title 00%"), orderBy: recent, limit: 20 };
+    expect((await f.load(exact)).keys).toEqual(f.expected(exact));
+    expect(f.requests).toHaveLength(1);
+    f.requests.length = 0;
+    const narrowed: Query = { where: ilike(field("title"), "title 00%"), orderBy: recent, limit: 20 };
+    expect((await f.load(narrowed)).keys).toEqual(f.expected(narrowed));
 });
 
 // Under Foundry's rules, the rows a load returns are the rows the query selects from the

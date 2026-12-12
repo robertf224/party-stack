@@ -269,7 +269,7 @@ export function makeOntologyStorage(
             ensureIndex: Effect.fnUntraced(function* <A>(object: ObjectStore<A>, index: Index) {
                 const definition = yield* store(object);
                 yield* checkQuery(() =>
-                    validateField(compiled.ir, object, index.field, index.size ? "list" : index.multiEntry)
+                    validateField(compiled.ir, object, index.field, index.size ? "size" : index.multiEntry)
                 );
                 yield* guard;
                 yield* tx.ensureIndex(definition.table, index);

@@ -1,66 +1,103 @@
-import { Clock, Duration, Effect, FiberHandle, FiberSet, Ref } from "effect";
-import type { RuntimeError } from "./Runtime.js";
+import { Clock, Duration, Effect, FiberHandle, FiberSet, Schedule, Semaphore } from "effect";
+import { RuntimeError } from "./Runtime.js";
 import type { Scope } from "effect";
 
-/**
- * What a host promises about waking when it isn't running:
- * - `wakes-host`: the platform starts the host to run it (a Durable Object alarm).
- * - `best-effort`: the platform may run it in the background, late or not at all (mobile).
- * - `while-running`: it runs only while this process is alive; a host sweeps on start.
- */
+/** Host wake capability, not a promise of punctual or exactly-once execution. */
 export type AlarmGuarantee = "wakes-host" | "best-effort" | "while-running";
 
 /**
- * One wake-up slot for a host: "wake no later than this time". Storage only remembers
- * deadlines; the alarm is how the platform comes back for them. A scheduler multiplexes
- * many deadlines onto it.
+ * One wake-up slot. Delivery may be late or repeated. Only its scheduler should set it.
+ * `wakes-host` starts an inactive host; `best-effort` may not deliver in the background;
+ * `while-running` delivers only while this process and the alarm's Scope remain alive.
  */
 export interface Alarm {
     readonly guarantee: AlarmGuarantee;
-    /** Wake no later than `at` (epoch milliseconds). A later call replaces it; `null` clears it. */
+    /** Request a wake at epoch milliseconds. Replaces the slot; `null` clears it. */
     readonly set: (at: number | null) => Effect.Effect<void, RuntimeError>;
+    /** The pending platform slot, which may be null while its handler is running. */
     readonly get: Effect.Effect<number | null, RuntimeError>;
     /**
-     * Runs `wake` each time the alarm fires, for as long as the Scope lasts. One handler at a
-     * time: the host's scheduler installs it. A handler may call `set`.
+     * Acquire the exclusive wake handler for this Scope. A second owner must fail.
+     * Await its result and preserve failures so the host can retry. The handler may call set.
+     * Releasing stops future calls; an already-running call may finish.
      */
-    readonly onWake: (wake: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>;
+    readonly onWake: (
+        wake: Effect.Effect<void, RuntimeError>
+    ) => Effect.Effect<void, RuntimeError, Scope.Scope>;
 }
 
 /**
- * An alarm kept by a timer in this process (`while-running`). The timer lives in the Scope;
- * a deadline set while nothing is running is not remembered across restarts, so its owner
- * keeps deadlines durably and sets the alarm again on start.
+ * A scoped in-process alarm. It forgets its slot on shutdown; Scheduler restores deadlines.
+ * Failed wake handlers retry every second while registered, so transient storage failures
+ * do not strand a timer. Native alarm adapters instead use their host's retry mechanism.
  */
 export const makeProcessAlarm = Effect.fnUntraced(function* () {
     const timer = yield* FiberHandle.make<void, never>();
-    // Wake handlers run outside the timer fiber, so a handler that sets the alarm again
-    // doesn't interrupt itself.
-    const wakes = yield* FiberSet.make<void, never>();
-    const handler = yield* Ref.make<Effect.Effect<void> | undefined>(undefined);
-    const deadline = yield* Ref.make<number | null>(null);
-    const fire = Effect.gen(function* () {
-        yield* Ref.set(deadline, null);
-        const wake = yield* Ref.get(handler);
-        if (wake) yield* FiberSet.run(wakes, wake);
-    });
+    // A handler may replace the timer without interrupting itself.
+    const wakes = yield* FiberSet.make<void, RuntimeError>();
+    const setting = yield* Semaphore.make(1);
+    let handler: { readonly wake: Effect.Effect<void, RuntimeError> } | undefined;
+    let deadline: number | null = null;
+    let generation = 0;
+    const fire = (version: number) =>
+        Effect.suspend(() => {
+            if (generation !== version) return Effect.void;
+            deadline = null;
+            const lease = handler;
+            if (!lease) return Effect.void;
+            return FiberSet.run(
+                wakes,
+                Effect.suspend(() => (handler === lease ? lease.wake : Effect.void)).pipe(
+                    Effect.tapError((error) => Effect.logWarning("Alarm wake failed; retrying", { error })),
+                    Effect.retry({ schedule: Schedule.spaced(1_000) })
+                )
+            ).pipe(Effect.asVoid);
+        });
     const alarm: Alarm = {
         guarantee: "while-running",
         set: (at) =>
-            Effect.gen(function* () {
-                yield* Ref.set(deadline, at);
-                if (at === null) return yield* FiberHandle.clear(timer);
-                const now = yield* Clock.currentTimeMillis;
-                yield* FiberHandle.run(
-                    timer,
-                    Effect.sleep(Duration.millis(Math.max(0, at - now))).pipe(Effect.andThen(fire))
-                );
-            }),
-        get: Ref.get(deadline),
-        onWake: (wake) =>
-            Effect.acquireRelease(Ref.set(handler, wake), () => Ref.set(handler, undefined)).pipe(
-                Effect.asVoid
+            setting.withPermits(1)(
+                Effect.gen(function* () {
+                    if (at !== null && (!Number.isSafeInteger(at) || at < 0))
+                        return yield* new RuntimeError({
+                            operation: "alarm.set",
+                            cause: new Error(
+                                "An alarm deadline must be a non-negative safe integer or null."
+                            ),
+                        });
+                    const version = ++generation;
+                    deadline = at;
+                    if (at === null) return yield* FiberHandle.clear(timer);
+                    const now = yield* Clock.currentTimeMillis;
+                    yield* FiberHandle.run(
+                        timer,
+                        Effect.sleep(Duration.millis(Math.max(0, at - now))).pipe(
+                            Effect.andThen(fire(version)),
+                            Effect.interruptible
+                        )
+                    );
+                }).pipe(Effect.uninterruptible)
             ),
+        get: Effect.sync(() => deadline),
+        onWake: (wake) =>
+            Effect.acquireRelease(
+                Effect.suspend(() => {
+                    if (handler)
+                        return Effect.fail(
+                            new RuntimeError({
+                                operation: "alarm.onWake",
+                                cause: new Error("This alarm already has a wake handler."),
+                            })
+                        );
+                    const lease = { wake };
+                    handler = lease;
+                    return Effect.succeed(lease);
+                }),
+                (lease) =>
+                    Effect.sync(() => {
+                        if (handler === lease) handler = undefined;
+                    })
+            ).pipe(Effect.asVoid),
     };
     return alarm;
 });

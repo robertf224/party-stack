@@ -50,6 +50,12 @@ const e = (property: string) => q.field("e", property);
 const g = (name: string) => q.selectField(name, q.field("g", name));
 /** Each query exercises keys, buckets, filters or measures DuckDB must answer like the reference. */
 const documents: QueryDocument[] = [
+    // A backslash makes `_` literal: only "s_1", neither "s1" nor "s\\1".
+    grouped("escapedLike", {
+        where: q.like(e("service"), q.literal("s\\_%")),
+        groupBy: { binding: "g", keys: [key("service", e("service"))] },
+        select: [g("service"), q.selectField("count", q.count())],
+    }),
     grouped("byKind", {
         groupBy: { binding: "g", keys: [key("kind", e("kind"))] },
         select: [
@@ -137,7 +143,7 @@ const documents: QueryDocument[] = [
 const start = Date.parse("2026-03-06T00:00:00Z");
 const Row = Schema.Struct({
     kind: Schema.optional(Schema.Literals(["a", "b", "c"])),
-    service: Schema.Literals(["s1", "s2", "t1"]),
+    service: Schema.Literals(["s1", "s2", "t1", "s_1", "s\\1"]),
     duration: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: -50, maximum: 1000 }))),
     minutes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 60 * 24 * 40 })),
 });

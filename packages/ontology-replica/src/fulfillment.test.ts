@@ -237,25 +237,29 @@ for (const event of ["reset", undefined] as const)
                             read: (body) =>
                                 Effect.gen(function* () {
                                     let pause = false;
+                                    // Admission may now find the covering proof by key before
+                                    // falling back to a scan. Fence the same read transaction.
+                                    const observe = (name: string) => {
+                                        if (
+                                            armed &&
+                                            name ===
+                                                JSON.stringify(["replica", "watch-check-race", "coverage"])
+                                        ) {
+                                            armed = false;
+                                            pause = true;
+                                        }
+                                    };
                                     const result = yield* storage.read((tx) =>
                                         body({
                                             ...tx,
+                                            getMany: (table, keys) => {
+                                                observe(table.name);
+                                                return tx.getMany(table, keys);
+                                            },
                                             query: new Proxy(tx.query, {
                                                 apply(target, thisArg, args) {
                                                     const [table] = args as Parameters<typeof tx.query>;
-                                                    if (
-                                                        armed &&
-                                                        "name" in table &&
-                                                        table.name ===
-                                                            JSON.stringify([
-                                                                "replica",
-                                                                "watch-check-race",
-                                                                "coverage",
-                                                            ])
-                                                    ) {
-                                                        armed = false;
-                                                        pause = true;
-                                                    }
+                                                    if ("name" in table) observe(table.name);
                                                     return Reflect.apply(target, thisArg, args);
                                                 },
                                             }),

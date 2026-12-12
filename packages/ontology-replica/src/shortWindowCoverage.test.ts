@@ -4,7 +4,7 @@ import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { and, eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Fiber, PubSub, Schema, Stream } from "effect";
 import { expect } from "vitest";
 import { makeReplica } from "./testing.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
@@ -36,10 +36,15 @@ const ir: OntologyIR = {
 type Item = { id: string; group: string; rank: number };
 const byRank = [{ field: field("rank"), direction: "asc" as const }];
 
-const fixture = (initial: readonly Item[], options?: { readonly delay?: Effect.Effect<void> }) =>
+const fixture = (
+    initial: readonly Item[],
+    options?: { readonly delay?: Effect.Effect<void>; readonly watch?: boolean }
+) =>
     Effect.gen(function* () {
         const truth = new Map(initial.map((item) => [item.id, item]));
         const fetches: Query[] = [];
+        // What the watch reports: a hint that something it covers changed.
+        const hints = yield* PubSub.unbounded<void>();
         const backend = makeOntologyBackend({
             ir,
             name: "short-window",
@@ -47,6 +52,12 @@ const fixture = (initial: readonly Item[], options?: { readonly delay?: Effect.E
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
+            // A healthy watch that reports nothing: the data does not change.
+            ...(options?.watch
+                ? {
+                      watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                  }
+                : {}),
             loadSubset: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
@@ -80,7 +91,7 @@ const fixture = (initial: readonly Item[], options?: { readonly delay?: Effect.E
                 [...truth.values()].map((value) => ({ key: value.id, value })),
                 query
             ).map((row) => row.value);
-        return { truth, fetches, replica, read, expected };
+        return { truth, fetches, hints, replica, read, expected };
     });
 
 const items = (groups: string): Item[] =>
@@ -116,6 +127,49 @@ it.effect("a short window answers its boundary and continuation reads without fe
                 expected(after("a", first[0] as Item, 10).query!)
             );
             expect(fetches).toHaveLength(1);
+        })
+    )
+);
+
+it.effect("a wider window over a watched short window is answered without fetching", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            // A live query widens its window when the first comes back short. The short window's
+            // watch maintains its whole filter, so the wider one's own watch opening must not
+            // invalidate that proof and fetch again.
+            const { fetches, read, expected } = yield* fixture(items("aabab"), { watch: true });
+            expect(yield* read(window("a", 5))).toEqual(expected(window("a", 5).query!));
+            expect(fetches).toHaveLength(1);
+            expect(yield* read(window("a", 10))).toEqual(expected(window("a", 10).query!));
+            expect(fetches).toHaveLength(1);
+        })
+    )
+);
+
+it.effect("a match the short window's watch reports reaches the wider window", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const { truth, fetches, hints, read, expected } = yield* fixture(items("aabab"), { watch: true });
+            yield* read(window("a", 5));
+            yield* read(window("a", 10));
+            expect(fetches).toHaveLength(1);
+            // A new row joins the filter: it enters the short window, whose watch reports it.
+            truth.set("new", { id: "new", group: "a", rank: 0 });
+            yield* PubSub.publish(hints, undefined);
+            const wider = yield* read(window("a", 10));
+            expect(wider).toEqual(expected(window("a", 10).query!));
+            expect(wider).toContainEqual({ id: "new", group: "a", rank: 0 });
+        })
+    )
+);
+
+it.effect("a wider window over a watched full window fetches", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const { fetches, read, expected } = yield* fixture(items("aaaaa"), { watch: true });
+            yield* read(window("a", 3));
+            expect(yield* read(window("a", 10))).toEqual(expected(window("a", 10).query!));
+            expect(fetches).toHaveLength(2);
         })
     )
 );

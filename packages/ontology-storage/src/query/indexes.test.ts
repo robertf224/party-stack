@@ -38,6 +38,7 @@ const object: ObjectTypeDef = {
     primaryKey: "id",
     properties: [
         { name: "id", displayName: "id", type: o.string({}) },
+        property("point", o.ref({ name: "Position" })),
         property("rank", o.integer({})),
         property("title", o.string({})),
         property("tags", o.list({ elementType: o.string({}) })),
@@ -45,25 +46,26 @@ const object: ObjectTypeDef = {
     ],
 };
 const ir: OntologyIR = {
-    types: [],
+    types: [{ name: "Position", type: o.geopoint({}) }],
     linkTypes: [],
     actionTypes: [],
     functions: [],
     objectTypes: [object],
 };
 interface Value {
+    readonly point?: { lat: number; lon: number } | null;
     readonly rank?: number;
     readonly tags?: readonly string[];
 }
 const rows: { key: string; value: Value }[] = [
     { key: "missing", value: { rank: 1 } },
-    { key: "empty", value: { rank: 2, tags: [] } },
-    { key: "tagged", value: { tags: ["a"] } },
+    { key: "empty", value: { rank: 2, tags: [], point: null } },
+    { key: "tagged", value: { tags: ["a"], point: { lat: 0, lon: 0 } } },
     { key: "two", value: { rank: 3, tags: ["a", "a"] } },
 ];
 const names = (where: Filter) => indexesForQuery({ where }, ir, object).map((index) => index.name);
 const run = <A>(effect: Effect.Effect<A, unknown>) => Effect.runPromise(effect as Effect.Effect<A>);
-/** Ensure every lazy index for the filter over list rows, then query through the planner. */
+/** Ensure every lazy index for the filter over existing rows, then query through the planner. */
 const query = (where: Filter) =>
     run(
         Effect.gen(function* () {
@@ -95,6 +97,31 @@ test("lazy indexes fit the property type: no scalar index for a list or struct",
     expect(names(eq(length(field("title")), 0))).toEqual([]);
     expect(names(isUndefined(field("meta")))).toEqual([]);
     expect(indexesForQuery({ orderBy: [{ field: field("tags") }] }, ir, object)).toEqual([]);
+});
+
+test("geopoint presence uses one index and distinguishes absent, null and present points", async () => {
+    const point = field("point");
+    const present = and(ne(point, undefined), ne(null, point));
+    expect(indexesForQuery({ where: present }, ir, object)).toEqual([
+        { name: 'query:presence:["point"]', field: point, size: true },
+    ]);
+    for (const where of [
+        present,
+        eq(undefined, point),
+        isNull(point),
+        ne(point, undefined),
+        not(isNull(point)),
+    ]) {
+        expect(names(where)).toEqual(['query:presence:["point"]']);
+        expect(await query(where)).toEqual(
+            applyQuery(rows, { where })
+                .map((row) => row.key)
+                .sort()
+        );
+    }
+    expect(names(eq(length(point), 0))).toEqual([]);
+    expect(names(isUndefined(field("point", "lat")))).toEqual([]);
+    expect(indexesForQuery({ orderBy: [{ field: point }] }, ir, object)).toEqual([]);
 });
 
 test("missing-value checks on a list build their lazy indexes over list rows and answer exactly", async () => {

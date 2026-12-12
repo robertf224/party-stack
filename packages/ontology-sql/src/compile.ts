@@ -112,7 +112,8 @@ class Compiler {
                 return `COALESCE(${this.dialect.listContains(this.scalar(e.value.left), this.scalar(e.value.right))}, FALSE)`;
             case "like":
             case "ilike":
-                return `COALESCE(${this.scalar(e.value.left)} ${e.kind === "like" ? "LIKE" : "ILIKE"} ${this.scalar(e.value.right)}, FALSE)`;
+                // A backslash makes the next pattern character literal, as in party-stack's LIKE.
+                return `COALESCE(${this.scalar(e.value.left)} ${e.kind === "like" ? "LIKE" : "ILIKE"} ${this.scalar(e.value.right)} ESCAPE '\\', FALSE)`;
             default:
                 throw new UnsupportedSql(`Unsupported filter operator ${e.kind}.`);
         }
