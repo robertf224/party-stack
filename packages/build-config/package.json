@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/build-config",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

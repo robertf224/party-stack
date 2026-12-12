@@ -1,5 +1,21 @@
 # @party-stack/expo-runtime
 
+## 1.0.10
+
+### Patch Changes
+
+- d92dccf: Expo replicas now read SQLite delivery pages asynchronously and yield while preparing rows. A newer view can replace an unpublished capture without any application configuration. Avoid redundant coverage scans, row reads and attachment updates when installing a new view.
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/sql-ontology-storage@0.4.5
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/ontology-server@0.16.7
+    - @party-stack/runtime@0.7.10
+    - @party-stack/expo-worker@0.1.2
+
 ## 1.0.9
 
 ### Patch Changes

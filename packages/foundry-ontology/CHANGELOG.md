@@ -1,5 +1,31 @@
 # @party-stack/foundry-ontology
 
+## 0.23.2
+
+### Patch Changes
+
+- 9a54842: A case-sensitive LIKE prefix (`like "Gol%"`) is sent to Foundry exactly, as a string range, instead of as a looser word prefix that the replica pages through and rechecks. A pattern that continues after its literal start is narrowed by that range. A search that ignores the case of its first letter can send `like "Gol%" or like "gol%"`: two exact ranges in one request. ILIKE is sent as a word prefix, as before.
+- 9a54842: A window ordered with missing values last, such as a title search with empty titles last, no longer asks Foundry separately for the rows missing that field when its filter cannot match them: a `like`, equality, `>` or `>=` on the field, or a `not` null check. A search with fewer results than its limit now takes one request instead of two.
+- 9a54842: A backslash in a LIKE or ILIKE pattern makes the character after it literal: `50\%%` matches values that start with "50%", and `a\_b` matches only "a_b". Before, `%` and `_` were always wildcards and a backslash was an ordinary character, so a search could not match those characters literally. `escapeLike(text)`, exported from `@party-stack/ontology-spec/query` and `@party-stack/ontology-storage`, turns typed text into a pattern that matches it as typed.
+
+    Every evaluator agrees: the reference evaluator, storage's matcher and index planner, the SQLite and PostgreSQL stores, the DuckDB compiler (`ESCAPE '\'`), and TanStack DB through the dependency patch. The Foundry adapter unescapes a pattern's literal start before sending it as an equality or a string range. Salesforce metadata search uses the shared matcher. Better Auth escapes the values in its `contains`, `starts_with`, `ends_with` and case-insensitive equality filters, so they no longer fall back to local filtering when a value holds `%` or `_`. Devtools no longer highlights escaped characters as wildcards.
+
+    A pattern that relied on a backslash being literal must now double it: `a\\b`.
+
+- Updated dependencies [9a54842]
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/connect@0.5.3
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/ontology@0.29.1
+    - @party-stack/runtime@0.7.10
+    - @party-stack/foundry-client@0.4.1
+    - @party-stack/icons-blueprint@0.2.2
+
 ## 0.23.1
 
 ### Patch Changes
