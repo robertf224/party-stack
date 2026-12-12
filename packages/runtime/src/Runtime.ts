@@ -1,6 +1,7 @@
 import { Context, Effect, Schema } from "effect";
 import { noNetworkLinks } from "./NetworkConnectivity.js";
 import { RuntimePartition } from "./RuntimePartition.js";
+import type { Alarm } from "./Alarm.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
 import type { RuntimeOptions, BrowserAuthentication, NetworkLinks } from "./types.js";
@@ -27,6 +28,9 @@ export interface RuntimeService {
     /** The device's links (Wi-Fi, cellular, ...) and the networks they reach. */
     readonly links: NetworkLinks;
     readonly bytes: BlobBytesService;
+    /** The host's wake-up slot, where the platform can wake it (a Durable Object). Absent elsewhere:
+     * a scheduler then keeps a timer in this process. */
+    readonly alarm?: Alarm;
 }
 export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-stack/runtime/Runtime") {
     /** Construct the runtime in the caller's Scope; platform Layers own their resources. */
@@ -43,6 +47,7 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             encryptionKeyring: adapter.encryptionKeyring,
             links: adapter.links ?? noNetworkLinks,
             bytes: adapter.blobBytes,
+            alarm: adapter.alarm,
         });
         return service;
     });
