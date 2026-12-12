@@ -1,7 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { resolveType } from "@party-stack/ontology-spec/utils";
-import { Schema } from "effect";
-import { classifyFoundryFailure } from "./foundryErrors.js";
+import { Redacted, Schema } from "effect";
+import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 const Failure = Schema.Struct({
@@ -20,6 +20,18 @@ export function foundryActionError(
     values: Record<string, unknown>
 ): BackendError {
     if (cause instanceof BackendError) return cause;
+    // An earlier request with this idempotency key is still running. Retrying with the same key
+    // later says whether it succeeded, and can't apply the action twice.
+    if (foundryErrorName(cause) === "ApplyActionAlreadyStarted")
+        return new BackendError({
+            operation,
+            kind: "Unavailable",
+            retryable: true,
+            retryAfterMs: 2_000,
+            actionOutcome: "unknown",
+            message: "Foundry is still applying an earlier attempt of this action.",
+            cause: Redacted.make(cause),
+        });
     const normalized = classifyFoundryFailure(operation, cause);
     const action = ir.actionTypes.find((action) => action.name === actionName);
     if (!action) return normalized;

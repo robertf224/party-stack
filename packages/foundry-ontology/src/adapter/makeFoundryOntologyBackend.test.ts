@@ -240,6 +240,66 @@ describe("Foundry action API names", () => {
     });
 });
 
+describe("Foundry action idempotency", () => {
+    const adapter = makeFoundryOntologyBackend({
+        client: { ontologyRid: "ri.ontology.main.1" } as OntologyClient,
+        ir: {
+            types: [],
+            objectTypes: [],
+            linkTypes: [],
+            actionTypes: [{ name: "completeTask", displayName: "Complete task", parameters: [], logic: [] }],
+            functions: [],
+        },
+        watch: false,
+    });
+    const id = "0b6f2f4e-9c1d-4f5a-8e2b-3d7c6a1f0e9d";
+    const conflict = (errorName: string) =>
+        Object.assign(new Error(errorName), {
+            statusCode: 409,
+            errorCode: "CONFLICT",
+            errorName,
+            errorInstanceId: "instance",
+            parameters: { idempotencyKey: id, actionRid: "ri.actions.main.action.1" },
+        });
+
+    it("sends the request ID as Foundry's idempotency key", async () => {
+        ontologyMocks.applyWithOverrides.mockResolvedValue({
+            operationId: "operation-1",
+            validation: { result: "VALID" },
+            edits: { type: "edits", edits: [] },
+        });
+        await applyNative(adapter, "completeTask", {}, { idempotencyKey: id });
+        expect(ontologyMocks.applyWithOverrides.mock.calls[0]?.[4]).toEqual({
+            preview: true,
+            idempotencyKey: id,
+        });
+    });
+
+    it("commits a request an earlier attempt already applied, reading every type back", async () => {
+        ontologyMocks.applyWithOverrides.mockRejectedValue(conflict("ApplyActionAlreadyCompleted"));
+        const { receipt } = await applyNative(adapter, "completeTask", {}, { idempotencyKey: id });
+        expect(receipt).toEqual({
+            operationId: id,
+            outcome: "committed",
+            providerOperationId: "ri.actions.main.action.1",
+        });
+    });
+
+    it("retries a request an earlier attempt is still applying", async () => {
+        ontologyMocks.applyWithOverrides.mockRejectedValue(conflict("ApplyActionAlreadyStarted"));
+        await expect(applyNative(adapter, "completeTask", {}, { idempotencyKey: id })).rejects.toMatchObject({
+            kind: "Unavailable",
+            retryable: true,
+            actionOutcome: "unknown",
+        });
+    });
+
+    it("declares keyed idempotency", async () => {
+        const backend = await Effect.runPromise(Effect.scoped(adapter));
+        expect(backend.supportsIdempotency).toBe(true);
+    });
+});
+
 describe("Foundry live behavior", () => {
     const ir = {
         types: [],

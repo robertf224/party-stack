@@ -30,9 +30,9 @@
         "@bobbyfidz/panic": "^0.1.0",
         "@osdk/api": "^2.5.2",
         "@osdk/client": "^2.5.2",
-        "@osdk/foundry.admin": "^2.77.0",
+        "@osdk/foundry.admin": "^2.92.0",
         "@osdk/foundry.aipagents": "^2.47.0",
-        "@osdk/foundry.ontologies": "^2.77.0",
+        "@osdk/foundry.ontologies": "^2.92.0",
         "@yornaath/batshit": "^0.10.1"
     },
     "devDependencies": {
