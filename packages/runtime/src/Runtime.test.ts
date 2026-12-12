@@ -10,16 +10,20 @@ test("Runtime assembles acquired services without wrapping bytes or their failur
     const driver = new MemoryBlobBytesStore();
     const bytes = { read: () => Effect.fail(failure), write: driver.write, delete: driver.delete };
     const tables = await Effect.runPromise(Memory.make());
-    const runtime = await Effect.runPromise(
-        Runtime.make({ tables, blobBytes: bytes }).pipe(
-            Effect.provideService(RuntimePartition, { owner: "alice", namespace: "notes" })
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const runtime = yield* Runtime.make({ tables, blobBytes: bytes }).pipe(
+                    Effect.provideService(RuntimePartition, { owner: "alice", namespace: "notes" })
+                );
+                expect(runtime.tables).toBe(tables);
+                expect(runtime.bytes).toBe(bytes);
+                expect(runtime.owner).toBe("alice");
+                expect(yield* Effect.result(runtime.bytes.read("one"))).toMatchObject({
+                    _tag: "Failure",
+                    failure,
+                });
+            })
         )
     );
-    expect(runtime.tables).toBe(tables);
-    expect(runtime.bytes).toBe(bytes);
-    expect(runtime.owner).toBe("alice");
-    expect(await Effect.runPromise(Effect.result(runtime.bytes.read("one")))).toMatchObject({
-        _tag: "Failure",
-        failure,
-    });
 });

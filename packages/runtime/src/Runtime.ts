@@ -1,18 +1,17 @@
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect } from "effect";
 import { noNetworkLinks } from "./NetworkConnectivity.js";
+import { RuntimeError } from "./RuntimeError.js";
 import { RuntimePartition } from "./RuntimePartition.js";
-import type { Alarm } from "./Alarm.js";
+import { makeScheduler } from "./scheduling.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
+import type { SchedulerService } from "./scheduling.js";
 import type { RuntimeOptions, BrowserAuthentication, NetworkLinks } from "./types.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
-export class RuntimeError extends Schema.TaggedError<RuntimeError>()("RuntimeError", {
-    operation: Schema.String,
-    cause: Schema.Defect(),
-}) {}
+export { RuntimeError };
 /** Acquired platform capabilities and application-boundary bridges, owned by an Effect Scope. */
 export interface RuntimeService {
     readonly capacity?: ResourceCapacity;
@@ -28,9 +27,8 @@ export interface RuntimeService {
     /** The device's links (Wi-Fi, cellular, ...) and the networks they reach. */
     readonly links: NetworkLinks;
     readonly bytes: BlobBytesService;
-    /** The host's wake-up slot, where the platform can wake it (a Durable Object). Absent elsewhere:
-     * a scheduler then keeps a timer in this process. */
-    readonly alarm?: Alarm;
+    /** One shared scheduler for this partition. The host starts it after installing handlers. */
+    readonly scheduler: SchedulerService;
 }
 export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-stack/runtime/Runtime") {
     /** Construct the runtime in the caller's Scope; platform Layers own their resources. */
@@ -47,7 +45,10 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             encryptionKeyring: adapter.encryptionKeyring,
             links: adapter.links ?? noNetworkLinks,
             bytes: adapter.blobBytes,
-            alarm: adapter.alarm,
+            scheduler:
+                adapter.scheduling && "register" in adapter.scheduling
+                    ? adapter.scheduling
+                    : yield* makeScheduler(adapter.tables, adapter.scheduling),
         });
         return service;
     });

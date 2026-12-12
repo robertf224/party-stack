@@ -3,6 +3,7 @@ import type { BrowserAuthenticationError } from "./BrowserAuthenticationError.js
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
 import type { RuntimeError } from "./Runtime.js";
+import type { SchedulerService } from "./scheduling.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionError, EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
@@ -68,8 +69,8 @@ export interface RuntimeOptions {
     /** Acquired by the platform layer in its scope, including explicit memory tables. */
     tables: TablesService;
     destroy?: Effect.Effect<void, RuntimeError>;
-    /** The platform's wake-up slot, where it has one. */
-    alarm?: Alarm;
+    /** Supply a native slot for the table scheduler, or a scheduler owned by the platform. */
+    scheduling?: Alarm | SchedulerService;
 }
 
 export type RuntimeAcquisitionError = RuntimeError | OntologyStorageError | EncryptionError;

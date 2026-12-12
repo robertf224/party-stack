@@ -1,13 +1,14 @@
 import { Clock, Duration, Effect, FiberHandle, FiberSet, Schedule, Semaphore } from "effect";
-import { RuntimeError } from "./Runtime.js";
+import { RuntimeError } from "./RuntimeError.js";
 import type { Scope } from "effect";
 
 /** Host wake capability, not a promise of punctual or exactly-once execution. */
-export type AlarmGuarantee = "wakes-host" | "best-effort" | "while-running";
+export type AlarmGuarantee = "durable-at-least-once" | "durable-best-effort" | "while-running";
 
 /**
  * One wake-up slot. Delivery may be late or repeated. Only its scheduler should set it.
- * `wakes-host` starts an inactive host; `best-effort` may not deliver in the background;
+ * Both durable variants retain the request across host inactivity. Only
+ * `durable-at-least-once` promises a delivery attempt. `durable-best-effort` may skip it.
  * `while-running` delivers only while this process and the alarm's Scope remain alive.
  */
 export interface Alarm {
@@ -19,7 +20,7 @@ export interface Alarm {
     /**
      * Acquire the exclusive wake handler for this Scope. A second owner must fail.
      * Await its result and preserve failures so the host can retry. The handler may call set.
-     * Releasing stops future calls; an already-running call may finish.
+     * Releasing detaches the callback without cancelling a durable wake. In-flight work may finish.
      */
     readonly onWake: (
         wake: Effect.Effect<void, RuntimeError>
