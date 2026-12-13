@@ -134,6 +134,22 @@ export async function loadFoundryMetaLinkTypes(
         }
     }
     const selected = [...outgoing.values()];
+    // When both ends are bounded to the same set and every type was returned,
+    // all matching inverse sides are already here. A one-sided bound or an OR
+    // over endpoints can still need a neighbor outside the selection.
+    const coversSelection = (names: readonly string[] | undefined) =>
+        names?.length === outgoing.size && names.every((name) => outgoing.has(name));
+    if (
+        coversSelection(lookup?.values) &&
+        coversSelection(planMetaLookup(predicate, { "source.objectType": "objectType" })?.values) &&
+        coversSelection(planMetaLookup(predicate, { "target.objectType": "objectType" })?.values)
+    ) {
+        return convertFoundryMetaLinkTypes(
+            selected.map((linkTypes) => ({
+                linkTypes: linkTypes.filter((side) => outgoing.has(side.objectTypeApiName)),
+            }))
+        );
+    }
     const selectedRids = new Set(selected.flatMap((sides) => sides.map((side) => side.linkTypeRid)));
     // A link needs both outgoing sides. Resolve only the unselected neighbors,
     // then ask the batch endpoint for the inverse sides of the selected links.

@@ -1,11 +1,15 @@
 import { createMetaLiveOntology } from "@party-stack/ontology";
-import { eq, queryOnce } from "@tanstack/db";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { eq, field, inArray, or } from "@party-stack/ontology-storage";
+import { eq as dbEq, queryOnce } from "@tanstack/db";
+import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 
 const mocks = vi.hoisted(() => ({
     bulkLoadOntologyEntities: vi.fn(),
+    getByRidBatch: vi.fn(),
     getFullMetadataBatch: vi.fn(),
     searchActionTypes: vi.fn(),
 }));
@@ -20,6 +24,7 @@ vi.mock("@osdk/foundry.ontologies", async (importOriginal) => {
         ...original,
         ActionTypesV2: {
             ...original.ActionTypesV2,
+            getByRidBatch: mocks.getByRidBatch,
             search: mocks.searchActionTypes,
         },
         ActionTypesFullMetadata: {
@@ -38,6 +43,7 @@ const client: OntologyClient = {
 
 beforeEach(() => {
     mocks.bulkLoadOntologyEntities.mockReset();
+    mocks.getByRidBatch.mockReset();
     mocks.getFullMetadataBatch.mockReset();
     mocks.searchActionTypes.mockReset();
     mocks.bulkLoadOntologyEntities.mockResolvedValue({
@@ -46,8 +52,8 @@ beforeEach(() => {
 });
 
 describe("Foundry ActionType metadata ID queries", () => {
-    it("includes a function-backed action returned by ActionTypesV2.search", async () => {
-        mocks.searchActionTypes.mockResolvedValue({
+    it("loads a function-backed action by RID from a live query", async () => {
+        mocks.getByRidBatch.mockResolvedValue({
             data: [
                 {
                     apiName: "create-task",
@@ -68,18 +74,14 @@ describe("Foundry ActionType metadata ID queries", () => {
             const rows = await queryOnce((q) =>
                 q
                     .from({ ActionType: meta.objects.ActionType })
-                    .where(({ ActionType }) => eq(ActionType.id, "ri.actions.main.action-type.create-task"))
+                    .where(({ ActionType }) => dbEq(ActionType.id, "ri.actions.main.action-type.create-task"))
             );
 
-            expect(mocks.searchActionTypes).toHaveBeenCalledWith(
+            expect(mocks.searchActionTypes).not.toHaveBeenCalled();
+            expect(mocks.getByRidBatch).toHaveBeenCalledExactlyOnceWith(
                 expect.anything(),
-                "ri.ontology.main.ontology.example",
-                expect.objectContaining({
-                    where: {
-                        type: "actionTypeRid",
-                        value: "ri.actions.main.action-type.create-task",
-                    },
-                }),
+                client.ontologyRid,
+                { requests: [{ actionTypeRid: "ri.actions.main.action-type.create-task" }] },
                 { preview: true }
             );
             expect(mocks.getFullMetadataBatch).not.toHaveBeenCalled();
@@ -92,6 +94,115 @@ describe("Foundry ActionType metadata ID queries", () => {
         } finally {
             await meta.cleanup();
         }
+    });
+
+    it("batches distinct RIDs at 100 without searching for missing or inaccessible actions", async () => {
+        const ids = Array.from({ length: 101 }, (_, index) => "action-" + index);
+        mocks.getByRidBatch.mockResolvedValue({ data: [] });
+        const request = objectSubset("ActionType", { where: inArray(field("id"), [...ids, ids[0]!]) });
+        const result = await Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+        expect(result).toMatchObject({ complete: true, fulfilledSubset: request, rows: [] });
+        expect(mocks.getByRidBatch.mock.calls.map(([, , body]) => body.requests)).toEqual(
+            [ids.slice(0, 100), ids.slice(100)].map((batch) =>
+                batch.map((actionTypeRid) => ({ actionTypeRid }))
+            )
+        );
+        expect(mocks.searchActionTypes).not.toHaveBeenCalled();
+        expect(mocks.bulkLoadOntologyEntities).not.toHaveBeenCalled();
+        expect(mocks.getFullMetadataBatch).not.toHaveBeenCalled();
+    });
+
+    it.each([404, 405, 501])(
+        "keeps the RID filter when the batch endpoint returns %i",
+        async (statusCode) => {
+            mocks.getByRidBatch.mockRejectedValue({ statusCode });
+            mocks.searchActionTypes.mockResolvedValue({ data: [] });
+            const request = objectSubset("ActionType", { where: eq(field("id"), "edit-task-rid") });
+            await Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+            expect(mocks.getByRidBatch).toHaveBeenCalledOnce();
+            expect(mocks.searchActionTypes).toHaveBeenCalledExactlyOnceWith(
+                expect.anything(),
+                client.ontologyRid,
+                expect.objectContaining({ where: { type: "actionTypeRid", value: "edit-task-rid" } }),
+                { preview: true }
+            );
+        }
+    );
+
+    it.each([
+        [403, "Forbidden"],
+        [500, "Unavailable"],
+    ] as const)(
+        "propagates a batch failure with status %i without retrying through search",
+        async (statusCode, kind) => {
+            mocks.getByRidBatch.mockRejectedValue({ statusCode });
+            const request = objectSubset("ActionType", { where: eq(field("id"), "edit-task-rid") });
+            const result = await Effect.runPromise(
+                Effect.result(makeFoundryMetadataBackend({ client }).loadSubset(request))
+            );
+            expect(result).toMatchObject({ _tag: "Failure", failure: { kind } });
+            expect(mocks.searchActionTypes).not.toHaveBeenCalled();
+        }
+    );
+
+    it("keeps paged, ordered and mixed predicates on action search", async () => {
+        mocks.searchActionTypes.mockResolvedValue({ data: [] });
+        const where = eq(field("id"), "edit-task-rid");
+        const backend = makeFoundryMetadataBackend({ client });
+        for (const query of [
+            { where, limit: 1 },
+            { where, orderBy: [{ field: field("displayName") }] },
+            { where: or(where, eq(field("name"), "otherAction")) },
+        ]) {
+            await Effect.runPromise(backend.loadSubset(objectSubset("ActionType", query)));
+        }
+        expect(mocks.getByRidBatch).not.toHaveBeenCalled();
+        expect(mocks.searchActionTypes).toHaveBeenCalledTimes(3);
+    });
+
+    it("requests defaults for returned RIDs while full metadata is still pending", async () => {
+        const actionType = {
+            apiName: "edit-task",
+            rid: "edit-task-rid",
+            operations: [{ type: "modifyObject", objectTypeApiName: "Task" }],
+            parameters: {},
+        };
+        mocks.getByRidBatch.mockResolvedValue({ data: [actionType] });
+        let release!: () => void;
+        const pending = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        mocks.getFullMetadataBatch.mockImplementation(async () => {
+            await pending;
+            return {
+                data: [{ actionType: { ...actionType, displayName: "Edit task" }, fullLogicRules: [] }],
+            };
+        });
+        const request = objectSubset("ActionType", {
+            where: inArray(field("id"), ["missing", actionType.rid]),
+        });
+        const result = Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+        try {
+            await vi.waitFor(() => {
+                expect(mocks.getFullMetadataBatch).toHaveBeenCalledExactlyOnceWith(
+                    expect.anything(),
+                    client.ontologyRid,
+                    { requests: [{ actionType: actionType.apiName }] },
+                    { preview: true }
+                );
+                expect(mocks.bulkLoadOntologyEntities).toHaveBeenCalledExactlyOnceWith(
+                    expect.anything(),
+                    undefined,
+                    expect.objectContaining({ actionTypes: [{ rid: actionType.rid }] })
+                );
+            });
+        } finally {
+            release();
+        }
+        expect((await result).rows).toMatchObject([
+            { value: { id: actionType.rid, displayName: "Edit task" } },
+        ]);
+        expect(mocks.searchActionTypes).not.toHaveBeenCalled();
     });
 
     it("loads declarative action metadata in batches", async () => {
