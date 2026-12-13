@@ -1,10 +1,7 @@
 import { Context, Effect, Layer } from "effect";
 import { Runtime } from "./Runtime.js";
-import type { ScheduledJob, SchedulerService } from "./scheduling.js";
+import type { SchedulerHostService, SchedulerService } from "./Job.js";
 
-export type { ScheduledJob, SchedulerService } from "./scheduling.js";
-
-/** Expose the partition's scheduler to consumers that only require scheduling. */
 export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
     "@party-stack/runtime/Scheduler"
 ) {
@@ -14,12 +11,11 @@ export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
     );
 }
 
-/** Fixed delay after each attempt (including failure). Invalid intervals fail registration. */
-export const every = (intervalMs: number, run: Effect.Effect<void, unknown>): ScheduledJob => ({
-    next: (now) => {
-        if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0)
-            throw new Error("A periodic interval must be a positive safe integer.");
-        return now + intervalMs;
-    },
-    run,
-});
+export class SchedulerHost extends Context.Service<SchedulerHost, SchedulerHostService>()(
+    "@party-stack/runtime/SchedulerHost"
+) {
+    static readonly layer = Layer.effect(
+        SchedulerHost,
+        Effect.map(Runtime, (runtime) => runtime.schedulerHost)
+    );
+}

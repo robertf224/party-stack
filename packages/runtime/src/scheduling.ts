@@ -1,57 +1,45 @@
-import { Table } from "@party-stack/ontology-storage/tables";
-import { Cause, Clock, Effect, Exit, Scope, Semaphore } from "effect";
-import { makeProcessAlarm, type Alarm, type AlarmGuarantee } from "./Alarm.js";
-import { RuntimeError } from "./RuntimeError.js";
+import { OntologyStorageError } from "@party-stack/ontology-storage";
+import { Cause, Clock, Context, Effect, Exit, Scope, Semaphore } from "effect";
+import { makeProcessAlarm, type Alarm } from "./Alarm.js";
+import {
+    decode,
+    describeSchedule,
+    failure,
+    keyOf,
+    keyFor,
+    schedules,
+    writer,
+    type Changes,
+    type Stored,
+} from "./scheduleStore.js";
+import type { JobExecution, SchedulerHostService, SchedulerService, Scheduling } from "./Job.js";
+import type { RuntimeError } from "./RuntimeError.js";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
-export interface ScheduledJob {
-    /** Pure calculation for ensure and after each attempt. Return null to go dormant. */
-    readonly next: (now: number) => number | null;
-    /** One bounded, repeat-safe pass. Job failures are logged and follow the normal schedule. */
-    readonly run: Effect.Effect<void, unknown>;
-}
-
-export interface SchedulerService {
-    readonly guarantee: AlarmGuarantee;
-    /** Bind code for this Scope. Neither binding nor detaching changes stored intent. */
-    readonly register: (name: string, job: ScheduledJob) => Effect.Effect<void, RuntimeError, Scope.Scope>;
-    /** Initialize from the handler's next(now) only when absent. A cancellation survives ensure. */
-    readonly ensure: (name: string) => Effect.Effect<void, RuntimeError>;
-    /** Replace the registered job's deadline in epoch milliseconds, including after cancellation. */
-    readonly schedule: (name: string, at: number) => Effect.Effect<void, RuntimeError>;
-    /** Persist a disabled schedule, even before first use. */
-    readonly cancel: (name: string) => Effect.Effect<void, RuntimeError>;
-    /** Delete a detached job's record. A later ensure can initialize it again. */
-    readonly forget: (name: string) => Effect.Effect<void, RuntimeError>;
-    /** Host startup barrier. Call after installing handlers. Safe to repeat. */
-    readonly start: Effect.Effect<void, RuntimeError>;
-    /** Dispatch one bounded batch, then rearm. Requires start. */
-    readonly runDue: Effect.Effect<void, RuntimeError>;
-    /** Earliest persisted deadline, even when its handler is detached. */
-    readonly nextDue: Effect.Effect<number | null, RuntimeError>;
-}
-
-type Deadline = { readonly due: number | null };
-const deadlines = Table.make<Deadline>({ name: "party-stack:scheduler" });
 const batchSize = 32;
-const failure = (operation: string) => (cause: unknown) => new RuntimeError({ operation, cause });
-const validate = (at: number) => {
-    if (!Number.isSafeInteger(at) || at < 0)
-        throw new Error("A deadline must be a non-negative safe integer.");
-    return at;
-};
+const currentWriter = Context.Reference<SchedulerService | undefined>(
+    "@party-stack/runtime/Scheduler/currentWriter",
+    { defaultValue: () => undefined }
+);
+type Active = Extract<Stored, { status: "scheduled" }>;
+interface Handler {
+    readonly blocked: WeakSet<Active>;
+    readonly prepare: (
+        payload: string
+    ) => Effect.Effect<(context: JobExecution) => Effect.Effect<void, unknown>, RuntimeError>;
+}
 
-/** One writer per partition. Only the small set of maintenance schedules is cached here. */
+/** One writer per partition. Caches the partition's schedules in memory. */
 export const makeScheduler = Effect.fnUntraced(function* (
     tables: TablesService,
     native?: Alarm
-): Effect.fn.Return<SchedulerService, never, Scope.Scope> {
+): Effect.fn.Return<Scheduling, never, Scope.Scope> {
     const scope = yield* Effect.scope;
     const alarm = native ?? (yield* makeProcessAlarm());
     const state = yield* Semaphore.make(1);
     const running = yield* Semaphore.make(1);
-    const handlers = new Map<string, { job: ScheduledJob }>();
-    const records = new Map<string, Deadline>();
+    const handlers = new Map<string, Handler>();
+    const records = new Map<string, Stored>();
     const missing = new Set<string>();
     const warnMissing = (name: string) =>
         Effect.suspend(() => {
@@ -69,30 +57,38 @@ export const makeScheduler = Effect.fnUntraced(function* (
     const load = Effect.gen(function* () {
         if (loaded) return;
         const rows = yield* tables
-            .read((tx) => tx.query(deadlines))
+            .read((tx) => tx.query(schedules))
             .pipe(Effect.mapError(failure("scheduler.load")));
-        yield* Effect.try({
-            try: () => {
-                for (const { key, value } of rows) {
-                    if (typeof key !== "string") throw new Error("Invalid schedule name.");
-                    if (value.due !== null) validate(value.due);
-                }
-            },
-            catch: failure("scheduler.load"),
-        });
-        for (const { key, value } of rows) records.set(String(key), value);
+        for (const { key, value } of rows) {
+            if (key !== keyOf(value.name, value.id))
+                return yield* failure("scheduler.load")(new Error("Invalid schedule key."));
+            records.set(key, value);
+        }
         loaded = true;
     });
-    const locked = <A>(effect: Effect.Effect<A, RuntimeError>) =>
-        state.withPermits(1)(
-            check.pipe(Effect.andThen(load), Effect.andThen(effect), Effect.uninterruptible)
+    const exclusive = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.flatMap(currentWriter, (active) =>
+            active === scheduler
+                ? Effect.fail(
+                      failure("scheduler.transaction")(
+                          new Error("Use the supplied schedule writer inside a transaction.")
+                      )
+                  )
+                : state.withPermits(1)(check.pipe(Effect.andThen(load), Effect.andThen(effect)))
         );
+    const locked = <A, E>(effect: Effect.Effect<A, E>) => exclusive(Effect.uninterruptible(effect));
     const earliest = (now?: number) => {
         let next: number | null = null;
-        for (const [name, { due }] of records) {
-            if (due === null) continue;
+        for (const row of records.values()) {
+            if (row.status !== "scheduled") continue;
+            const { name, due } = row;
             // An overdue missing handler cannot make progress until code is installed.
-            if (now !== undefined && due <= now && !handlers.has(name)) continue;
+            if (
+                now !== undefined &&
+                due <= now &&
+                (!handlers.has(name) || handlers.get(name)?.blocked.has(row))
+            )
+                continue;
             if (next === null || due < next) next = due;
         }
         return next;
@@ -103,32 +99,70 @@ export const makeScheduler = Effect.fnUntraced(function* (
         if ((yield* alarm.get) !== at) yield* alarm.set(at);
     });
     const rearm = Effect.suspend(() => (started ? arm : Effect.void));
-    const save = Effect.fnUntraced(function* (name: string, due: number | null) {
-        const record = { due };
+    const save = Effect.fnUntraced(function* (key: string, record: Stored) {
         yield* tables
-            .transaction((tx) => tx.put(deadlines, name, record))
+            .transaction((tx) => tx.put(schedules, key, record))
             .pipe(Effect.mapError(failure("scheduler.save")));
-        records.set(name, record);
+        records.set(key, record);
     });
-    const calculate = Effect.fnUntraced(function* (job: ScheduledJob, afterRun: boolean) {
-        const now = yield* Clock.currentTimeMillis;
-        return yield* Effect.try({
-            try: () => {
-                const at = job.next(now);
-                if (at === null) return null;
-                if (afterRun && at <= now) throw new Error("The next deadline must advance past completion.");
-                return validate(at);
-            },
-            catch: failure("scheduler.next"),
-        });
-    });
-    const register: SchedulerService["register"] = (name, job) =>
-        Effect.acquireRelease(
+
+    const transaction: NonNullable<SchedulerService["transaction"]> = (body) =>
+        exclusive(
+            Effect.uninterruptibleMask((restore) =>
+                Effect.gen(function* () {
+                    const { result, changes } = yield* tables
+                        .transaction((tx) => {
+                            const changes: Changes = new Map();
+                            return restore(body(tx, writer(tx, changes))).pipe(
+                                Effect.provideService(currentWriter, scheduler),
+                                Effect.map((result) => ({ result, changes }))
+                            );
+                        })
+                        .pipe(
+                            Effect.mapError((error) =>
+                                error instanceof OntologyStorageError
+                                    ? failure("scheduler.transaction")(error)
+                                    : error
+                            )
+                        );
+                    for (const [key, row] of changes) {
+                        if (row) records.set(key, row);
+                        else records.delete(key);
+                    }
+                    yield* rearm;
+                    return result;
+                })
+            )
+        );
+    const scheduler: SchedulerService = {
+        guarantee: alarm.guarantee,
+        transaction,
+        schedule: (job, options) => transaction((_, writes) => writes.schedule(job, options)),
+        ensure: (job, options) => transaction((_, writes) => writes.ensure(job, options)),
+        cancel: (job, id) => transaction((_, writes) => writes.cancel(job, id)),
+        forget: (job, id) => transaction((_, writes) => writes.forget(job, id)),
+        get: (job, id) =>
+            locked(
+                keyFor(job.name, id).pipe(Effect.flatMap((key) => describeSchedule(job, records.get(key))))
+            ),
+    };
+
+    const register: SchedulerHostService["register"] = (job, run) => {
+        const { name } = job;
+        return Effect.acquireRelease(
             locked(
                 Effect.gen(function* () {
-                    if (handlers.has(name))
-                        return yield* failure("scheduler.register")(new Error(`Duplicate handler: ${name}`));
-                    const entry = { job };
+                    if (!name || handlers.has(name))
+                        return yield* failure("scheduler.register")(
+                            new Error("Expected a unique nonempty job name.")
+                        );
+                    const entry: Handler = {
+                        blocked: new WeakSet(),
+                        prepare: (payload) =>
+                            decode(job, payload).pipe(
+                                Effect.map((value) => (context) => Effect.suspend(() => run(value, context)))
+                            ),
+                    };
                     handlers.set(name, entry);
                     yield* rearm.pipe(Effect.onError(() => Effect.sync(() => handlers.delete(name))));
                     missing.delete(name);
@@ -142,7 +176,54 @@ export const makeScheduler = Effect.fnUntraced(function* (
                     })
                 )
         ).pipe(Effect.asVoid);
+    };
 
+    const dispatch = Effect.fnUntraced(function* (key: string, record: Active, handler: Handler) {
+        const current = (row: Active) =>
+            !closed && handlers.get(row.name) === handler && records.get(key) === row;
+        if (!current(record)) return;
+        // Keep incompatible payloads for a corrected handler or a replacement schedule.
+        const prepared = yield* Effect.result(handler.prepare(record.payload));
+        if (prepared._tag === "Failure") {
+            handler.blocked.add(record);
+            yield* Effect.logWarning("Incompatible scheduled payload", { job: record.name });
+            return;
+        }
+        const claimed = yield* locked(
+            Effect.gen(function* () {
+                if (!current(record)) return;
+                const next = { ...record, attempt: record.attempt + 1 };
+                yield* save(key, next);
+                return next;
+            })
+        );
+        if (!claimed || !current(claimed)) return;
+        const { id, generation, due, attempt, everyMs } = claimed;
+        const result = yield* Effect.exit(prepared.success({ id, generation, scheduledAt: due, attempt }));
+        if (Exit.isFailure(result)) {
+            if (Cause.hasInterrupts(result.cause)) return yield* Effect.interrupt;
+            yield* Effect.logWarning("Scheduled job failed", { job: record.name, generation, attempt });
+        }
+        yield* locked(
+            Effect.gen(function* () {
+                if (!current(claimed)) return;
+                if (everyMs === null) {
+                    yield* save(key, {
+                        ...claimed,
+                        status: Exit.isSuccess(result) ? "completed" : "failed",
+                        due: null,
+                        everyMs: null,
+                    });
+                } else {
+                    // Clock corrections must not reuse a previous occurrence key.
+                    const next = Math.max(due, yield* Clock.currentTimeMillis) + everyMs;
+                    if (!Number.isSafeInteger(next))
+                        return yield* failure("scheduler.next")(new Error("Deadline overflow."));
+                    yield* save(key, { ...claimed, attempt: 0, due: next });
+                }
+            })
+        );
+    });
     const runDue = running.withPermits(1)(
         Effect.gen(function* () {
             const ready = yield* locked(
@@ -153,41 +234,24 @@ export const makeScheduler = Effect.fnUntraced(function* (
                         );
                     const now = yield* Clock.currentTimeMillis;
                     const work = [];
-                    for (const [name, record] of records) {
-                        if (record.due === null || record.due > now) continue;
-                        const handler = handlers.get(name);
-                        if (handler) work.push({ name, handler, record, due: record.due });
-                        else yield* warnMissing(name);
+                    for (const [key, record] of records) {
+                        if (record.status !== "scheduled" || record.due > now) continue;
+                        const handler = handlers.get(record.name);
+                        if (!handler) yield* warnMissing(record.name);
+                        else if (!handler.blocked.has(record)) work.push({ key, handler, record });
                     }
-                    return work.sort((a, b) => a.due - b.due).slice(0, batchSize);
+                    return work.sort((a, b) => a.record.due - b.record.due).slice(0, batchSize);
                 })
             );
-            for (const { name, handler, record } of ready) {
-                // Both identities matter: an in-flight attempt can be detached, cancelled or rescheduled.
-                const current = () =>
-                    !closed && handlers.get(name) === handler && records.get(name) === record;
-                if (!current()) continue;
-                yield* handler.job.run.pipe(
-                    Effect.catchCause((cause) =>
-                        Cause.hasInterrupts(cause)
-                            ? Effect.interrupt
-                            : Effect.logWarning("Scheduled job failed", { job: name, cause })
-                    )
-                );
-                yield* locked(
-                    Effect.gen(function* () {
-                        if (current()) yield* save(name, yield* calculate(handler.job, true));
-                    })
-                );
-            }
+            for (const { key, record, handler } of ready) yield* dispatch(key, record, handler);
             yield* locked(arm);
         })
     );
     const start = locked(
         Effect.gen(function* () {
             if (started) return yield* arm;
-            for (const [name, record] of records) {
-                if (record.due !== null && !handlers.has(name)) yield* warnMissing(name);
+            for (const record of records.values()) {
+                if (record.due !== null && !handlers.has(record.name)) yield* warnMissing(record.name);
             }
             const lease = yield* Scope.fork(scope);
             yield* alarm.onWake(runDue).pipe(
@@ -209,53 +273,8 @@ export const makeScheduler = Effect.fnUntraced(function* (
             })
         )
     );
-    const requireJob = (name: string) =>
-        Effect.suspend(() => {
-            const entry = handlers.get(name);
-            return entry
-                ? Effect.succeed(entry.job)
-                : Effect.fail(failure("scheduler.handler")(new Error(`Missing handler: ${name}`)));
-        });
     return {
-        guarantee: alarm.guarantee,
-        register,
-        start,
-        runDue,
-        nextDue: locked(Effect.sync(() => earliest())),
-        ensure: (name) =>
-            locked(
-                Effect.gen(function* () {
-                    const job = yield* requireJob(name);
-                    if (!records.has(name)) yield* save(name, yield* calculate(job, false));
-                    yield* rearm;
-                })
-            ),
-        schedule: (name, at) =>
-            locked(
-                Effect.gen(function* () {
-                    yield* requireJob(name);
-                    yield* save(
-                        name,
-                        yield* Effect.try({ try: () => validate(at), catch: failure("scheduler.schedule") })
-                    );
-                    yield* rearm;
-                })
-            ),
-        cancel: (name) => locked(save(name, null).pipe(Effect.andThen(rearm))),
-        forget: (name) =>
-            locked(
-                Effect.gen(function* () {
-                    if (handlers.has(name))
-                        return yield* failure("scheduler.forget")(
-                            new Error("Detach the handler before forgetting its schedule.")
-                        );
-                    yield* tables
-                        .transaction((tx) => tx.delete(deadlines, name))
-                        .pipe(Effect.mapError(failure("scheduler.forget")));
-                    records.delete(name);
-                    missing.delete(name);
-                    yield* rearm;
-                })
-            ),
+        scheduler,
+        schedulerHost: { register, start, runDue, nextDue: locked(Effect.sync(() => earliest())) },
     };
 });

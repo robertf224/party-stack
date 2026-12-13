@@ -24,7 +24,8 @@ export type {
 } from "./types.js";
 export * from "./Runtime.js";
 export { makeProcessAlarm, type Alarm, type AlarmGuarantee } from "./Alarm.js";
-export { Scheduler, every, type ScheduledJob, type SchedulerService } from "./Scheduler.js";
+export { Scheduler, SchedulerHost } from "./Scheduler.js";
+export * from "./Job.js";
 
 export {
     makeKeyMaterialStoreKeyring,
