@@ -1,16 +1,18 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { OntologyDescriptionCodec } from "@party-stack/ontology-backend/description";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect";
-import { Rpc, RpcClient, RpcServer } from "effect/rpc";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
+import { RpcClient, RpcServer } from "effect/rpc";
 import { Worker, type WorkerRunner } from "effect/workers";
 import { projectOntologyBackend } from "./authorization.js";
 import { replicaServerBackend } from "./composition.js";
-import { OntologyErrorProjection } from "./errorProjection.js";
 import { withInternalCommands } from "./internalAccess.js";
 import { ontologyServerDispatch, selectOntology } from "./routing.js";
-import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs, makeTracedRpcClient } from "./rpc.js";
-import { WorkerTransport } from "./workerDefinition.js";
+import {
+    makeOntologyProtocolClient,
+    ontologyRpcHandlers,
+    OntologyRpcs,
+    makeOntologyRpcClient,
+} from "./rpc.js";
 import type { OntologyServer } from "./routing.js";
 import type { OntologyRpcServerOptions, OntologyServerClient, OntologyClientOptions } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -18,20 +20,6 @@ import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { TraceStore } from "@party-stack/runtime/tracing";
 import type { WorkerError } from "effect/workers/WorkerError";
-
-// Keep the public protocol description unchanged. Older workers can ignore
-// the request header and older clients never ask for the optional payload.
-const WorkerRpcs = OntologyRpcs.omit("Describe").add(
-    Rpc.make("Describe", {
-        success: Schema.Struct({
-            ...OntologyDescriptionCodec.fields,
-            // Corrupt transfer hints must fall back to a metadata read, even if
-            // the payload is not a string.
-            workerDefinition: Schema.optionalKey(Schema.Unknown),
-        }),
-        error: BackendError,
-    }).middleware(OntologyErrorProjection)
-);
 
 /** Supply a platform runner for the worker global or an individual MessagePort.
  * Multiple port servers can share the same source without sharing request scopes.
@@ -89,10 +77,7 @@ export const serveOntologyWorker = Effect.fn("OntologyServer.serveWorker")(funct
                 Effect.flatMap(Deferred.await(ready), (server) => server.syncOnce(target, settings)),
         };
     } else if ("_tag" in options) router = options;
-    return yield* RpcServer.make(WorkerRpcs, {
-        onRequest: (effect, request) =>
-            request.tag === "Describe" ? Effect.provideService(effect, WorkerTransport, true) : effect,
-    }).pipe(
+    return yield* RpcServer.make(OntologyRpcs).pipe(
         Effect.provide(
             router
                 ? ontologyServerDispatch(router)
@@ -194,7 +179,7 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(funct
                         ),
                 })
             );
-            const rpc = yield* makeTracedRpcClient(WorkerRpcs).pipe(Effect.provideContext(transport));
+            const rpc = yield* makeOntologyRpcClient.pipe(Effect.provideContext(transport));
             return {
                 ontology: Effect.fn("OntologyClient.select")(function* (
                     selected?: string,
@@ -203,9 +188,7 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(funct
                     const name = selected ?? options?.ontology;
                     const client = name === undefined ? rpc : selectOntology(rpc, name);
                     // A worker or message port is on the same device: no network to wait on.
-                    return yield* makeOntologyProtocolClient(client, { ...clientOptions, networks: [] }).pipe(
-                        Effect.provideService(WorkerTransport, true)
-                    );
+                    return yield* makeOntologyProtocolClient(client, { ...clientOptions, networks: [] });
                 }),
             };
         }),

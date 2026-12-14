@@ -56,12 +56,6 @@ import {
 } from "./operations.js";
 import { RpcActivity } from "./rpcActivity.js";
 import { makeRpcBackend } from "./rpcBackend.js";
-import {
-    WorkerTransport,
-    workerDefinitionHeader,
-    encodeWorkerDefinition,
-    decodeWorkerDefinition,
-} from "./workerDefinition.js";
 import type { AttachmentTransferPolicy } from "./attachmentTransfers.js";
 import type { ObjectSelection } from "@party-stack/ontology-backend";
 import type { ClientSession, ClientToken } from "@party-stack/ontology-backend/clients";
@@ -437,21 +431,12 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                       Effect.mapError((cause) => classifyBackendFailure("describe", cause))
                                   )
                                 : undefined;
-                        // Only send the endpoint's authorized definition. Its backing
-                        // replica may contain fields this binding cannot expose.
-                        const transfer =
-                            options.ir &&
-                            definitionHash &&
-                            context.headers[resourceHeader] === undefined &&
-                            context.headers[workerDefinitionHeader] === "1" &&
-                            (yield* WorkerTransport);
                         return {
                             version: ontologyProtocolVersion,
                             replication:
                                 clientSync && options.source
                                     ? ("speculative" as const)
                                     : ("committed" as const),
-                            ...(transfer ? encodeWorkerDefinition(options.ir) : {}),
                             definitionHash,
                             contractHash,
                             sourceId: options.source?.sourceId ?? options.backend?.sourceId ?? "stateless",
@@ -1165,30 +1150,14 @@ const openProtocolClient = Effect.fnUntraced(function* (
     // Serialized RPC clients already decoded Describe with its success schema, and
     // a same-runtime client receives the server's validated value: neither needs a
     // second encode/decode copy. Only a caller-retained description is copied.
-    const transfer =
-        !options?.description &&
-        !options?.resource &&
-        !options?.ir &&
-        !options?.localDefinition &&
-        (yield* WorkerTransport);
-    const received: OntologyDescription & { readonly workerDefinition?: unknown } =
-        yield* options?.description
-            ? accept(options.description)
-            : client
-                  .Describe(undefined, transfer ? { headers: { [workerDefinitionHeader]: "1" } } : undefined)
-                  .pipe(Effect.mapError(unavailable), Effect.flatMap(requireProtocol));
-    // Never expose or persist the transport payload in a retained description.
-    const { workerDefinition, ...ordinary } = received;
-    let description: OntologyDescription = transfer ? ordinary : received;
+    let description = yield* options?.description
+        ? accept(options.description)
+        : client.Describe().pipe(Effect.mapError(unavailable), Effect.flatMap(requireProtocol));
     let ir = options?.ir ?? (options?.resource ? resourceDefinitions[options.resource] : undefined);
-    // Same-runtime and worker clients may already have the definition. A corrupt or
-    // stale copy falls through to the ordinary metadata read.
-    const localDefinition =
-        transfer && typeof workerDefinition === "string"
-            ? decodeWorkerDefinition(workerDefinition)
-            : options?.localDefinition;
-    if (!ir && localDefinition && description.definitionHash !== undefined) {
-        const local = yield* localDefinition;
+    // A client in the server's own runtime uses the server's definition object while it is still
+    // the one described, instead of reading a copy.
+    if (!ir && options?.localDefinition && description.definitionHash !== undefined) {
+        const local = yield* options.localDefinition;
         const hash = local && (yield* Effect.orElseSucceed(ontologyDefinitionHash(local), () => undefined));
         if (hash === description.definitionHash) ir = local;
     }

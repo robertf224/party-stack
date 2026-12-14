@@ -6,18 +6,14 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
-import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
-import { RpcTest } from "effect/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { replicaController } from "../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
-import { makeOntologyServer } from "./routing.js";
-import { ontologyRpcHandlers, OntologyRpcs, type OntologyClient } from "./rpc.js";
 import { makeOntologyWorkerClient, serveOntologyWorker, serveOpenedOntologyWorker } from "./rpcWorker.js";
+import type { OntologyClient } from "./rpc.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
@@ -70,160 +66,6 @@ const openPort = Effect.fnUntraced(function* (
     return yield* makeOntologyWorkerClient()
         .pipe(Effect.flatMap((server) => server.ontology()))
         .pipe(Effect.provide(BrowserWorker.layer(() => channel.port2)));
-});
-
-// Inspect actual MessagePort replies, before the receiving RPC schema can discard unknown fields.
-const definitionPort = Effect.fnUntraced(function* (replace?: (encoded: string) => unknown) {
-    const { port1, port2 } = new MessageChannel();
-    yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-            port1.close();
-            port2.close();
-        })
-    );
-    const definitions: string[] = [];
-    const send = port1.postMessage.bind(port1);
-    vi.spyOn(port1, "postMessage").mockImplementation((message: unknown, transfer) => {
-        const response = Array.isArray(message) && message[1]?.exit?.value;
-        if (typeof response?.workerDefinition === "string") {
-            definitions.push(response.workerDefinition);
-            if (replace) {
-                const replacement = replace(response.workerDefinition);
-                if (replacement === undefined) Reflect.deleteProperty(response, "workerDefinition");
-                else response.workerDefinition = replacement;
-            }
-        }
-        send(message, transfer);
-    });
-    const requests = vi.spyOn(port2, "postMessage");
-    return {
-        definitions,
-        readMetadata: () =>
-            requests.mock.calls.some(([message]) =>
-                JSON.stringify(message).includes('"x-party-stack-resource","meta"')
-            ),
-        runner: BrowserWorkerRunner.layerMessagePort(port1),
-        connect: makeOntologyWorkerClient().pipe(Effect.provide(BrowserWorker.layer(() => port2))),
-    };
-});
-
-test.each(["valid", "missing", "invalid", "malformed", "mismatch", "projected"] as const)(
-    "checks the authorized worker definition before skipping a metadata read (%s)",
-    async (mode) => {
-        await Effect.runPromise(
-            Effect.scoped(
-                Effect.gen(function* () {
-                    const wire = yield* definitionPort((encoded) => {
-                        if (mode === "missing") return undefined;
-                        if (mode === "invalid") return 123;
-                        if (mode === "malformed") return "{";
-                        if (mode === "mismatch")
-                            return Table.make<OntologyIR>({ name: "other" }).encode({
-                                ...ir,
-                                displayName: "Other counters",
-                            });
-                        return encoded;
-                    });
-                    const definition =
-                        mode === "projected"
-                            ? {
-                                  ...ir,
-                                  policy: {
-                                      objects: {
-                                          select: [
-                                              sub("counters", {
-                                                  from: { source: { objectType: "Counter" }, binding: "c" },
-                                                  select: [selectField("id", field("c", "id"))],
-                                              }),
-                                          ],
-                                      },
-                                  },
-                              }
-                            : ir;
-                    const backend = yield* makeOwnedBackend({
-                        namespace: "counter-definitions",
-                        ir: definition,
-                        tables: yield* Memory.make(),
-                        mutators: { increment },
-                    });
-                    const server = yield* makeOntologyServer({
-                        routes: {
-                            counters: {
-                                kind: "owned",
-                                ir: definition,
-                                context: {},
-                                backend,
-                                dangerouslyAllowInternalAccess: mode === "projected" ? undefined : true,
-                            },
-                        },
-                    });
-                    yield* serveOntologyWorker(server).pipe(Effect.provide(wire.runner));
-                    const remote = yield* wire.connect;
-                    const view = yield* remote.ontology("counters");
-                    expect(yield* ontologyDefinitionHash(view.ir!)).toBe(view.definitionHash);
-                    expect(view.ir!.objectTypes[0]!.properties.map((p) => p.name)).toEqual(
-                        mode === "projected" ? ["id"] : ["id", "count"]
-                    );
-                    expect(view.description).not.toHaveProperty("workerDefinition");
-                    expect(wire.definitions).toHaveLength(1);
-                    const sent = Table.make<OntologyIR>({ name: "sent" }).decode(wire.definitions[0]!);
-                    expect(sent.objectTypes[0]!.properties).toEqual(view.ir!.objectTypes[0]!.properties);
-                    expect(wire.readMetadata()).toBe(mode !== "valid" && mode !== "projected");
-                    yield* view.definition.refresh;
-                    yield* remote.ontology("counters", { resource: "meta" });
-                    yield* remote.ontology("counters", { ir: view.ir });
-                    expect(wire.definitions).toHaveLength(1);
-                })
-            )
-        );
-    }
-);
-
-test("a request header alone cannot enable definition transfer outside the worker transport", async () => {
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const rpc = yield* RpcTest.makeClient(OntologyRpcs).pipe(
-                    Effect.provide(ontologyRpcHandlers({ ir, authorize: () => Effect.void }))
-                );
-                const description = yield* rpc.Describe(undefined, {
-                    headers: { "x-party-stack-worker-definition": "1" },
-                });
-                expect(description).not.toHaveProperty("workerDefinition");
-                expect(description.definitionHash).toBe(yield* ontologyDefinitionHash(ir));
-            })
-        )
-    );
-});
-
-test("a rejected worker Describe sends no definition", async () => {
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const wire = yield* definitionPort();
-                yield* serveOntologyWorker({
-                    ir,
-                    authorize: () =>
-                        Effect.fail(
-                            new BackendError({
-                                operation: "describe",
-                                kind: "Forbidden",
-                                retryable: false,
-                                message: "Access denied.",
-                            })
-                        ),
-                    errors: "forward",
-                }).pipe(Effect.provide(wire.runner));
-                const remote = yield* wire.connect;
-                expect(yield* Effect.result(remote.ontology())).toMatchObject({
-                    _tag: "Failure",
-                    failure: { kind: "Forbidden" },
-                });
-                expect(wire.definitions).toEqual([]);
-                expect(wire.readMetadata()).toBe(false);
-            })
-        )
-    );
 });
 
 test("multipart worker delivery carries a rejection after successful actions from two clients", async () => {
