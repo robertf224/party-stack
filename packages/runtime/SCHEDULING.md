@@ -1,58 +1,70 @@
 # Runtime alarms and scheduling
 
-A job names a kind of work and defines its payload schema. A schedule stores one
-instance of that job in a partition. A host binds trusted code to the job name.
-An alarm asks the platform to wake the host once.
+A runtime owns one scheduler per partition. The platform supplies wake delivery.
+Applications choose what a wake means. A connection can refresh a token without
+an ontology. An automation service can interpret a scheduled occurrence as a
+request to execute an ontology action.
 
-`Runtime.make` requires a Scope. It creates one scheduler per runtime and exposes
-two capabilities. `Scheduler.layer` and `SchedulerHost.layer` project those same
-instances. Give application services the producer capability. The host owns the
-lifetime of the runtime and the bindings.
+## The platform
 
-## Maintenance
+The [alarm interface](./src/Alarm.ts) is one replaceable slot.
+`RuntimeOptions.scheduling` accepts a `MakeAlarm` function or a platform-owned
+`{ scheduler, schedulerHost }` pair. Omit it to use a scoped Effect timer and the
+runtime's tables.
 
 ```ts
-const sweep = Job.make({ name: "notes.gc", payload: Schema.Null });
+// The host binds its alarm entry point once at startup.
+type MakeAlarm = (wake: Effect<void, RuntimeError>) => Effect<Alarm, RuntimeError, Scope>;
 
-const { scheduler, schedulerHost } = yield * Runtime;
-yield * schedulerHost.register(sweep, () => collectGarbage);
-yield * scheduler.ensure(sweep, { id: "default", payload: null, at: every(60_000) });
-
-// After all backends have installed their handlers.
-yield * schedulerHost.start;
+interface Alarm {
+    readonly guarantee: WakeGuarantee;
+    // Epoch milliseconds. null explicitly cancels the pending wake.
+    readonly set: (at: number | null) => Effect<void, RuntimeError>;
+    // May be null while the platform is delivering the wake.
+    readonly get: Effect<number | null, RuntimeError>;
+}
 ```
 
-If the host closes after 20 seconds, the next instance restores the remaining
-40 seconds or runs one catch-up pass if overdue. After an attempt the fixed
-delay starts again. Missed intervals do not accumulate.
+A Durable Object adapter would forward its class's `alarm()` event to the bound
+callback after the host has started. Await the callback and propagate errors so
+the platform can retry. Binding a callback does not set a new deadline. Releasing
+the binding must leave durable wakes intact. Native retry limits apply.
 
-## Stored automations
+| WakeGuarantee   | What the host can expect                                         |
+| --------------- | ---------------------------------------------------------------- |
+| `while-running` | The runtime must be alive and runnable.                          |
+| `best-effort`   | The platform can wake an inactive runtime but may skip delivery. |
+| `at-least-once` | The platform promises an attempt. Delivery can repeat.           |
 
-Share a [typed job definition](./src/Job.ts) between writers and workers.
-Use a stable, namespaced name. Version the name for incompatible schema changes.
-A single handler can serve many triggers, even several for one automation.
+Storage durability is independent. A browser using IndexedDB and an in-page timer
+can recover a missed deadline on the next visit even though closing the page
+stops the timer.
+
+## Application code
+
+[JobDefinition](./src/JobDefinition.ts) describes a reusable kind of work.
+A scheduled job is one pending instance keyed by definition name and ID in a
+partition. Version the name for incompatible payload changes. The producer and
+host validate payloads using Effect Schema.
 
 ```ts
-const dispatch = Job.make({
+const dispatch = JobDefinition.make({
     name: "automation.dispatch.v1",
     payload: Schema.Struct({ automationId: Schema.NonEmptyString, revision: Schema.Int }),
 });
 ```
 
-A producer can write a schedule before a handler is installed. With the built-in
-scheduler, save the definition and change its trigger in one transaction.
+The built-in scheduler participates in the active Tables transaction. For
+example, the write side of an owned ontology action can update an automation
+and its time trigger together when both use the same Tables service.
 
 ```ts
-const { scheduler } = yield * Runtime;
-const save = scheduler.transaction;
-if (!save) return yield * saveWithOutbox(definition, trigger);
-
 yield *
-    save((tx, writes) =>
+    storage.transaction((tx) =>
         Effect.gen(function* () {
-            yield* tx.put(definitions, definition.id, definition);
-            if (!definition.enabled) return yield* writes.cancel(dispatch, trigger.id);
-            yield* writes.schedule(dispatch, {
+            yield* tx.put(automations, definition);
+            if (!definition.enabled) return yield* scheduler.cancel(dispatch, trigger.id);
+            yield* scheduler.schedule(dispatch, {
                 id: trigger.id,
                 payload: { automationId: definition.id, revision: definition.revision },
                 at: trigger.nextAt,
@@ -61,107 +73,75 @@ yield *
     );
 ```
 
-The worker registers the handler once per host. The example assumes application
-helpers for authorization, storage and queueing. Use partition-scoped keys and a
-unique constraint or equivalent atomic deduplication in the run queue.
+If an action already owns the transaction, issue the writes directly inside it.
+An external scheduler or a separate database requires its own coordination, such
+as a transactional outbox.
+
+| Producer                             | Behavior                                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `schedule(job, { id, payload, at })` | Create or replace a one-shot. Each replacement gets a fresh occurrence ID, even at the same deadline. Set `ifAbsent: true` for startup defaults. |
+| `get(job, id)`                       | Read the pending instance with its decoded payload and deadline, or undefined.                                                                   |
+| `cancel(job, id)`                    | Delete the pending instance. Persist user preferences such as disabled triggers on the application object.                                       |
+
+## Host
+
+`Runtime.make` requires a Scope. The [Scheduler and SchedulerHost layers](./src/Scheduler.ts)
+expose its existing services. Register trusted handlers for the host's lifetime.
+Closing a registration detaches code while keeping the stored deadline.
 
 ```ts
+const schedulerHost = yield * SchedulerHost;
 yield *
     schedulerHost.register(dispatch, (ref, execution) =>
-        tables.transaction((tx) =>
-            Effect.gen(function* () {
-                const current = yield* tx.get(definitions, ref.automationId);
-                if (!current?.enabled || current.revision !== ref.revision) return;
-                if (!(yield* canRun(tx, current))) return;
-
-                const { id, generation, scheduledAt } = execution;
-                const key = JSON.stringify([dispatch.name, id, generation, scheduledAt]);
-                yield* enqueueOnce(tx, key, current);
-            })
-        )
+        Effect.gen(function* () {
+            // Application helper. Check the current trigger, revision, enabled
+            // state and authority, then enqueue a run once per occurrence.
+            const nextAt = yield* recordRunIfAuthorized(ref, execution.id, execution.occurrenceId);
+            // Optional. Only advance the same still-pending occurrence.
+            if (nextAt !== undefined) return { nextAt };
+        })
     );
+
+// Singleton maintenance uses the same one-shot mechanism.
+yield * Scheduler.periodic({ name: "notes.gc", everyMs: 60_000, run: collectGarbage });
+
+// After all backends have registered. Repeat on resume to reconcile.
+yield * schedulerHost.start;
 ```
 
-Keep definitions, access checks, credentials, quotas, execution history and
-workflow retries in the application. Treat a schedule as a request to check
-whether work is still allowed. Store small references in the payload. Payloads
-are serialized JSON and can remain after completion. Never accept executable
-code or arbitrary job names from end users.
+`register` accepts one handler per definition name. The handler receives the
+payload and `{ id, occurrenceId, scheduledAt, attempt }`. Use a unique key on
+the occurrence in the partition's run queue. Attempts start at one and are
+recorded before invocation. Interrupted delivery and a lost completion write
+preserve the occurrence ID. A retry may observe a committed run.
 
-Use a one-shot for calendar rules. The application computes the next occurrence
-using its time zone and missed-run policy. When advancing a trigger, use
-`writes.get` in the same transaction as the queue insertion and replacement.
-Check that the schedule is still scheduled with the expected generation and due
-time so an old handler cannot undo an edit. For separate stores, use a durable
-outbox with reconciliation. An ordinary handler failure finishes a one-shot as
-failed, so applications needing reliable handoff must recover failed dispatches.
+A void return consumes the one-shot. A returned `nextAt` must be a later epoch
+timestamp. The host conditionally applies either result, so an older completion
+cannot undo a cancellation, edit or handler replacement. Already-started effects
+may still finish. `Scheduler.periodic` preserves existing deadlines, catches up
+once and waits a fixed delay after each attempt, including ordinary failures.
 
-## Interface
+The built-in scheduler logs an ordinary handler failure and consumes that
+one-shot. Keep critical work in a durable queue with recovery for failed
+handoffs. Infrastructure failures during dispatch propagate to the wake source.
+The process alarm retries these failures every second while attached.
 
-[Scheduler](./src/Scheduler.ts) exposes the producer and host services.
-[Job](./src/Job.ts) defines the full public contracts. All operations below
-return Effects. Deadlines are nonnegative integer epoch milliseconds.
+## Application boundary and limits
 
-| Producer operation                    | Behavior                                                                                                                                                                                         |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `schedule(job, { id, payload, at })`  | Create or replace the instance at (job name, ID) in this partition. Each replacement gets a new generation, even at the same deadline.                                                           |
-| `ensure(job, options)`                | Create only if missing. Preserve an existing payload, policy, deadline, cancellation or finished one-shot.                                                                                       |
-| `cancel(job, id)`                     | Persist a disabled record without its payload. Explicit scheduling resumes it.                                                                                                                   |
-| `forget(job, id)`                     | Delete the instance. A later ensure can recreate it. Other instances and handler bindings survive.                                                                                               |
-| `get(job, id)`                        | Return undefined, cancelled, scheduled, completed or failed. Non-cancelled records expose decoded payload, generation, attempt, due and everyMs. Finished records have a null deadline.          |
-| `transaction((tx, writes) => effect)` | Optional. Atomically change application tables and schedules with the supplied transaction and writer. Keep the body repeatable, use the supplied writer exclusively and avoid external effects. |
-| `guarantee`                           | Read the platform's wake delivery guarantee.                                                                                                                                                     |
+For stored automations, keep definitions, credentials, trigger rules, permissions
+and execution history in the application. A time trigger can request a runtime
+wake. A query trigger can observe changes and persist its progress with run
+creation. Both can feed the same authorized run queue. A query subscription
+alone cannot wake a stopped process. It needs a durable change source or a
+scheduled reconciliation pass. These automation services are future consumers.
 
-A number for `at` means one-shot. `every(intervalMs, firstAt?)` persists a
-positive fixed delay. The first deadline defaults to one interval from creation.
-Both the producer and the handler validate payloads through Effect Schema.
+The built-in scheduler scans pending rows in `party-stack:scheduler` and assumes
+one live host per small partition. Each wake dispatches up to 32 instances
+oldest first. Overdue jobs without compatible handlers stay pending without
+immediate rearming. Large partitions and distributed claims belong in platform
+implementations.
 
-| Host operation           | Behavior                                                                                                                             |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `register(job, handler)` | Bind one handler per name in the caller's Scope. Closing it detaches code and preserves stored work. Duplicate live bindings fail.   |
-| `start`                  | Attach the alarm callback and reconcile the slot. Before startup writes persist without arming. Repeat to retry reconciliation.      |
-| `runDue`                 | After startup, dispatch a serialized batch of up to 32 due instances, oldest first, then rearm. A host can also call this on resume. |
-| `nextDue`                | Read the earliest stored deadline, including detached jobs. This can differ from the pending platform slot.                          |
-
-Handlers receive the decoded payload and `{ id, generation, scheduledAt, attempt }`.
-The scheduler records the one-based attempt before invocation. An interrupted
-pass or lost completion write leaves the same occurrence pending. A retry keeps
-the generation and scheduled time. Exclude attempt from the deduplication key.
-A crash may consume an attempt without running the handler.
-
-An ordinary handler failure is logged. Recurring jobs advance after success or
-failure. Cancellation and detachment cannot undo effects already in progress.
-A stale completion cannot overwrite a cancellation, replacement or new binding.
-Missing or incompatible handlers leave overdue work stored and excluded from
-immediate rearming until corrected. Long handlers delay others. Keep work bounded.
-
-## Platform boundary
-
-`RuntimeOptions.scheduling` accepts an [Alarm](./src/Alarm.ts) or a platform-owned
-`Scheduling` pair of `{ scheduler, schedulerHost }`. The default combines the
-runtime's tables with a scoped Effect timer. The alarm has one replaceable slot.
-`set(at)` requests a wake, `set(null)` clears it, and `get` reads the pending
-slot, which may be null during delivery. `onWake` exclusively binds a callback.
-Releasing that binding preserves durable wakes. On cold start, install handlers
-and await startup before forwarding an event. Await the callback and propagate
-infrastructure failures. Native retry limits apply. The process alarm retries a
-failed wake every second while attached.
-
-| AlarmGuarantee          | Delivery                                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------------------- |
-| `while-running`         | The timer runs only while the process is alive and runnable.                                  |
-| `durable-best-effort`   | The platform retains the request across inactivity but may skip delivery. Catch up on resume. |
-| `durable-at-least-once` | The platform retains the request and promises a delivery attempt. Repeats are possible.       |
-
-These describe wake delivery only. Job success, timeliness and table durability
-depend on the host and application. Table commits and alarm updates are separate.
-An alarm failure after commit leaves the writes in place. Retry startup to
-reconcile. A crash before arming may require another host activation.
-
-The built-in scheduler requires **one live owner per storage partition**. It
-caches all rows of `party-stack:scheduler` on first use, including terminal
-records. Retire old records with forget. A new host can take over after shutdown.
-For concurrent producers and workers or large partitions, inject a platform pair.
-A SQL implementation needs indexed due times, leases, conditional completion and
-independent recovery of due partitions. A platform can also route individual
-instances to separate actors behind the same services.
+Schedule writes and object changes commit together. An [after-commit
+notification](../ontology-storage/TABLES.md#services-layers-and-transactions)
+then reconciles the alarm. A failed alarm update retries while the host is
+alive. A crash between commit and arming can require another activation.

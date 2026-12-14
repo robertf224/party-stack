@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema } from "effect";
 import { expect, test } from "vitest";
 import { keyCode } from "../query/evaluate.js";
-import { Table, contains, eq, field, gte, ilike, type Key } from "../table-api.js";
+import { Table, afterCommit, contains, eq, field, gte, ilike, type Key } from "../table-api.js";
 import * as Memory from "./tables.js";
 import type { Transaction } from "../tables.js";
 
@@ -310,3 +310,35 @@ it.effect.prop(
     // Each generated case rebuilds 260 rows and three indexes; keep the full oracle workload on CI.
     { arbitrary: { runs: 100, size: 12, seed: "memory-cow-transactions-v1" }, timeout: 30_000 }
 );
+
+test("commit notifications coalesce, read committed rows outside the transaction and skip rollback", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const counter = Table.make<number>({ name: "counter" });
+            const seen: (number | undefined)[] = [];
+            const notify = tables
+                .read((tx) => tx.get(counter, "n"))
+                .pipe(
+                    Effect.tap((n) =>
+                        Effect.sync(() => {
+                            seen.push(n);
+                        })
+                    ),
+                    Effect.orDie,
+                    Effect.asVoid
+                );
+            yield* afterCommit(tables, notify);
+            const write = (n: number) =>
+                Effect.gen(function* () {
+                    yield* tables.put(counter, "n", n);
+                    yield* afterCommit(tables, notify);
+                    yield* afterCommit(tables, notify);
+                    expect(seen).toEqual([undefined]);
+                });
+            yield* Effect.flip(tables.withTransaction(write(1).pipe(Effect.andThen(Effect.fail("abort")))));
+            yield* tables.withTransaction(write(2));
+            expect(seen).toEqual([undefined, 2]);
+        })
+    );
+});

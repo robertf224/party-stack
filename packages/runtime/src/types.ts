@@ -1,8 +1,8 @@
-import type { Alarm } from "./Alarm.js";
+import type { MakeAlarm } from "./Alarm.js";
 import type { BrowserAuthenticationError } from "./BrowserAuthenticationError.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
-import type { Scheduling } from "./Job.js";
+import type { Scheduling } from "./JobDefinition.js";
 import type { RuntimeError } from "./Runtime.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
@@ -70,7 +70,7 @@ export interface RuntimeOptions {
     tables: TablesService;
     destroy?: Effect.Effect<void, RuntimeError>;
     /** Supply a native slot for the table scheduler, or a scheduler owned by the platform. */
-    scheduling?: Alarm | Scheduling;
+    scheduling?: MakeAlarm | Scheduling;
 }
 
 export type RuntimeAcquisitionError = RuntimeError | OntologyStorageError | EncryptionError;

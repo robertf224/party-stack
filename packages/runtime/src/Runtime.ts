@@ -5,7 +5,7 @@ import { RuntimePartition } from "./RuntimePartition.js";
 import { makeScheduler } from "./scheduling.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
-import type { Scheduling } from "./Job.js";
+import type { Scheduling } from "./JobDefinition.js";
 import type { RuntimeOptions, BrowserAuthentication, NetworkLinks } from "./types.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
@@ -34,7 +34,7 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
         const partition = yield* RuntimePartition;
 
         const scheduling =
-            adapter.scheduling && "scheduler" in adapter.scheduling
+            typeof adapter.scheduling === "object"
                 ? adapter.scheduling
                 : yield* makeScheduler(adapter.tables, adapter.scheduling);
         const service = Runtime.of({

@@ -10,6 +10,8 @@ type Identity = symbol | TablesService;
 export interface TransactionState {
     readonly tx: Transaction;
     readonly writable: boolean;
+    /** Set lazily by services that need to reconcile committed state. */
+    afterCommit?: Set<Effect.Effect<void>>;
     /** One wrapper per object-storage service touched in this physical transaction. */
     readonly bindings: Map<symbol, unknown>;
     readonly invalidate: (cause: Cause.Cause<OntologyStorageError>) => void;

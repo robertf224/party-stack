@@ -84,6 +84,13 @@ Effects, so uniqueness checks cannot race within that transaction. Keep callback
 short and confined to local work; run networking and other external side effects
 outside them. Only a successful database commit completes the returned Effect.
 
+Use `afterCommit(tables, notification)` from the tables entry point for a short,
+repeatable notification that reads committed state, such as reconciling a timer.
+It runs immediately outside a transaction. Inside one, the same Effect instance
+runs once after the driver commits and releases its locks. Rollback and abandoned
+retry attempts discard their notifications. Keep the notification infallible.
+A crash can prevent delivery, so persist required work in the transaction itself.
+
 ## Values and optional codecs
 
 No Effect Schema or Effect Data declaration is required. The default portable
