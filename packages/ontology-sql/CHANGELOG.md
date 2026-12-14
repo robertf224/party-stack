@@ -1,5 +1,14 @@
 # @party-stack/ontology-sql
 
+## 0.1.6
+
+### Patch Changes
+
+- Updated dependencies [549dba5]
+- Updated dependencies [549dba5]
+    - @party-stack/ontology-storage@0.6.1
+    - @party-stack/ontology-spec@0.10.1
+
 ## 0.1.5
 
 ### Patch Changes
