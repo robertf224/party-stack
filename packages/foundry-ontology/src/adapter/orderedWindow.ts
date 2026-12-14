@@ -4,6 +4,7 @@ import {
     cursorOf,
     evaluateQuery,
     field,
+    filterOperand,
     isUndefined,
     not,
     throughCursor,
@@ -37,7 +38,8 @@ import type { Cursor, Filter, Key, Order, Query } from "@party-stack/ontology-st
  * So Foundry's first rows are the query's first rows whenever the query places missing values
  * as Foundry does. When the leading field may be missing and the query places those rows the
  * other way, the missing and present rows are read as two filtered segments in the query's
- * order; the second is asked for only if the first does not fill the window. A later field
+ * order; the second is asked for only if the first does not fill the window and the filter can
+ * match a missing value (a `like` or comparison on the field cannot). A later field
  * placed the other way cannot be split like that, and is loaded in full.
  *
  * Foundry's ordering compares strings by UTF-16 code unit, as storage does, including an emoji
@@ -144,7 +146,10 @@ export async function loadWindow(
     const key = definition.primaryKey;
     const start = plan.after ? not(throughCursor(plan.order, plan.after, field(key))) : undefined;
     const segments: { readonly where: Filter | undefined; readonly fields: SearchOrderByV2["fields"] }[] = [];
-    if (plan.split) {
+    if (plan.split && requiresPresent(where, plan.split.name)) {
+        // No missing value can match: the present rows are the whole window.
+        segments.push({ where: all(where, start), fields: plan.fields });
+    } else if (plan.split) {
         const missing = isUndefined(field(plan.split.name));
         const absent = { where: all(where, start, missing), fields: plan.fields.slice(1) };
         const present = { where: all(where, start, not(missing)), fields: plan.fields };
@@ -187,4 +192,43 @@ export async function loadWindow(
         ).length;
     }
     return { rows, requests };
+}
+
+/** Whether every row `filter` matches has a value for the top-level property `name`: it compares
+ * the property with a value by `like`, equality, `>` or `>=` (a missing value orders below every
+ * value, so `<` is left out), or requires it present (`not` equal to undefined or null), in every
+ * branch of an `or` or some term of an `and`. */
+export function requiresPresent(filter: Filter | undefined, name: string): boolean {
+    if (!filter) return false;
+    const isProperty = (operand: ReturnType<typeof filterOperand>) =>
+        operand?.kind === "field" && operand.field.path.length === 1 && operand.field.path[0] === name;
+    switch (filter.kind) {
+        case "and":
+            return filter.value.expressions.some((child) => requiresPresent(child as Filter, name));
+        case "or":
+            return (
+                filter.value.expressions.length > 0 &&
+                filter.value.expressions.every((child) => requiresPresent(child as Filter, name))
+            );
+        case "not": {
+            const inner = filter.value.expression as Filter;
+            if (inner.kind !== "eq") return false;
+            const left = filterOperand(inner.value.left);
+            const right = filterOperand(inner.value.right);
+            const [property, other] = isProperty(left) ? [left, right] : [right, left];
+            return isProperty(property) && other?.kind === "literal" && other.value == null;
+        }
+        case "eq":
+        case "gt":
+        case "gte":
+        case "like":
+        case "ilike": {
+            const left = filterOperand(filter.value.left);
+            const right = filterOperand(filter.value.right);
+            const [property, other] = isProperty(left) ? [left, right] : [right, left];
+            return isProperty(property) && other?.kind === "literal" && other.value != null;
+        }
+        default:
+            return false;
+    }
 }

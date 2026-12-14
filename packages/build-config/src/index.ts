@@ -9,6 +9,20 @@ type TaskOptions = Exclude<TaskDefinition, string | string[]>;
 /** Tests live beside the code they test, in src/ or in scripts/. */
 const testInclude = ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.{ts,tsx}"];
 
+/**
+ * Vite reads the workspace lockfile to key its dependency cache, so Vite+ records it as an input
+ * of every Vite-based task, and a dependency change anywhere in the workspace reran every test.
+ * Vite+ already tracks each dependency file a task loads, so the lockfile adds nothing.
+ */
+const workspaceLockfile = { pattern: "!node_modules/.pnpm/lock.yaml", base: "workspace" } as const;
+
+/** Tests run Vite, which reads the workspace lockfile. */
+const testTask = {
+    command: "vp test",
+    dependsOn: ["build"],
+    cache: { input: [{ auto: true }, workspaceLockfile] },
+} satisfies TaskOptions;
+
 /** Override individual task options without repeating their command or prerequisites. */
 export type LibraryConfig = Omit<ViteUserConfig, "run"> & {
     run?: Omit<RunConfig, "tasks"> & {
@@ -39,7 +53,7 @@ export function defineLibraryConfig(config: LibraryConfig = {}): ViteUserConfig 
                     cache: { input: [{ auto: true }, "!.", "*.{json,jsonc,ts,mts,js,mjs}", "!lib/**"] },
                     dependsOn: ["check", { task: "build", from: ["dependencies", "devDependencies"] }],
                 },
-                test: { command: "vp test", dependsOn: ["build"] },
+                test: testTask,
             },
         },
         pack: {
@@ -87,11 +101,12 @@ export function defineAppConfig(config: AppConfig = {}): ViteUserConfig {
                                 "*.{json,jsonc,ts,mts,js,mjs}",
                                 "!dist",
                                 "!dist/**",
+                                workspaceLockfile,
                             ],
                         },
                         dependsOn: ["check", { task: "build", from: ["dependencies", "devDependencies"] }],
                     },
-                    test: { command: "vp test", dependsOn: ["build"] },
+                    test: testTask,
                     dev: {
                         command: "vp dev",
                         dependsOn: [{ task: "build", from: ["dependencies", "devDependencies"] }],

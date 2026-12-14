@@ -59,8 +59,8 @@ const check = (dialect: Dialect) =>
         const ci: Query = { where: ilike(field("name"), "PRÉFIX-99%"), limit: 5 };
         expect(compileQuery(dialect, indexes, ci).complete).toBe(true);
         expect(yield* tables.query(table, ci)).toEqual(applyQuery(all, ci));
-        // Dynamic row-valued patterns remain residual. Early SQL LIMIT could
-        // return a short page before the exact predicate is evaluated.
+        // Dynamic row-valued patterns remain residual. SQL returns ordered batches that the
+        // tables layer filters, reading on while the window is short (see orderedBatches.test.ts).
         const residual: Query = {
             where: and(gte(field("n"), 900), like(field("name"), field("pattern"))),
             limit: 5,
@@ -69,7 +69,8 @@ const check = (dialect: Dialect) =>
         const partial = compileQuery(dialect, indexes, residual);
         expect(partial.complete).toBe(false);
         expect(partial.condition).toContain(">=");
-        expect(partial.pagination).toBe("");
+        expect(partial.batch).toBeGreaterThanOrEqual(256);
+        expect(partial.pagination).toContain("LIMIT");
         expect(yield* tables.query(table, residual)).toEqual(applyQuery(all, residual));
         const arrays = Table.make<{ title: string; tags: string[] }>({ name: "native_membership" });
         yield* tables.put(arrays, "label", { title: "unrelated", tags: ["urgent"] });

@@ -3,30 +3,29 @@ import { filterOperand } from "./filter.js";
 import type { Field, Index, Query, Filter } from "../model.js";
 import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
+const indexModes = { scalar: false, elements: true, size: "list", presence: "size" } as const;
+
 /** Lazy query indexes are bounded by declared top-level properties, not query literals or
  * dynamic paths, and fit each property's type: a scalar property gets a scalar index, a
  * scalar list an element index for `contains`, and any list a size index for its
- * missing-value and `length` checks. No scalar index is requested for a list or struct. */
+ * missing-value and `length` checks. Geopoint presence also uses the size projection:
+ * it preserves undefined and null and maps every present point to zero. */
 export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectTypeDef): readonly Index[] {
     const indexes = new Map<string, Index>();
     const store = { name: object.name, definition: object };
-    const fits = (field: Field, mode: boolean | "list") => {
+    const add = (field: Field, kind: keyof typeof indexModes) => {
         if (field.path.length !== 1 || !object.properties.some((property) => property.name === field.path[0]))
             return false;
         try {
-            validateField(ir, store, field, mode);
-            return true;
+            validateField(ir, store, field, indexModes[kind]);
         } catch {
             return false;
         }
-    };
-    const add = (field: Field, kind: "scalar" | "elements" | "size") => {
-        if (!fits(field, kind === "scalar" ? false : kind === "elements" ? true : "list")) return false;
         const name = `query:${kind}:${JSON.stringify(field.path)}`;
         indexes.set(name, {
             name,
             field,
-            ...(kind === "elements" ? { multiEntry: true } : kind === "size" ? { size: true } : {}),
+            ...(kind === "elements" ? { multiEntry: true } : kind === "scalar" ? {} : { size: true }),
         });
         return true;
     };
@@ -42,12 +41,14 @@ export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectType
             [left, 0],
             [right, 1],
         ] as const) {
-            // A list's length and missing-value checks use its size index; a scalar's
-            // missing value is an ordinary key of its scalar index.
             if (operand?.kind === "length") add(operand.field, "size");
-            else if (operand?.kind === "field")
+            else if (operand?.kind === "field") {
                 if (index === 0 && p.kind === "contains") add(operand.field, "elements");
-                else if (!add(operand.field, "scalar") && presence) add(operand.field, "size");
+                else if (!add(operand.field, "scalar") && presence) {
+                    // Reuse a list's size index before requesting a presence-only projection.
+                    if (!add(operand.field, "size")) add(operand.field, "presence");
+                }
+            }
         }
     };
     if (query.where) visit(query.where);

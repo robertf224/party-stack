@@ -142,7 +142,9 @@ export function evaluatePolicyView(
         const grants = new Map<string, { value: Record<string, unknown>; fields: Set<string>; key: Key }>();
         for (const document of documents) {
             const proposed =
-                strategy === "eager" ? [document] : authorizationPlans(document, objectType, query);
+                strategy === "eager"
+                    ? [document]
+                    : authorizationPlans(document, objectType, query, documents.length === 1);
             // A physical caller predicate may use semantics the logical IR cannot
             // express yet. Keep the original plan rather than changing behavior.
             const plans = proposed.some(

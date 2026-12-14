@@ -21,7 +21,8 @@ import {
 } from "@dnd-kit/core";
 import { BackendError } from "@party-stack/ontology-backend";
 import { OntologyProvider, useOntology } from "@party-stack/ontology-react";
-import { eq, ilike, inArray, or, useLiveQuery } from "@tanstack/react-db";
+import { escapeLike } from "@party-stack/ontology-spec/query";
+import { eq, inArray, like, or, useLiveQuery } from "@tanstack/react-db";
 import { useNavigate } from "@tanstack/react-router";
 import {
     useEffect,
@@ -1727,6 +1728,19 @@ function ConnectProfileDialog({
     );
 }
 
+/** Values that start with `text`, either case of its first letter ("gol" finds "Gold" and
+ * "gold"). Each prefix is a case-sensitive LIKE, which Foundry answers exactly as a string range.
+ * `%` and `_` in the text match themselves. */
+function startsWithText(value: Parameters<typeof like>[0], text: string) {
+    const [first = "", ...rest] = text;
+    const tail = escapeLike(rest.join(""));
+    const starts = [...new Set([first.toUpperCase(), first.toLowerCase()])]
+        .filter((letter) => [...letter].length === 1)
+        .map((letter) => `${escapeLike(letter)}${tail}%`);
+    const [one, two] = starts.length ? starts : [`${escapeLike(text)}%`];
+    return two ? or(like(value, one!), like(value, two)) : like(value, one!);
+}
+
 export function IssueTracker({ initialProjectId = "" }: { initialProjectId?: string }) {
     const [profiles, setProfiles] = useState<ConnectedProfile[]>(() => getIssueTrackerProfiles());
 
@@ -1955,7 +1969,7 @@ function ConnectedIssueTrackerView({
             let query = q.from({ Issue: trackerObjects.Issue });
             if (searchQuery)
                 query = query.where(({ Issue }) =>
-                    or(ilike(Issue.issueTitle, `${searchQuery}%`), inArray(searchQuery, Issue.issueLabels))
+                    or(startsWithText(Issue.issueTitle, searchQuery), inArray(searchQuery, Issue.issueLabels))
                 );
             if (selectedProjectId) query = query.where(({ Issue }) => eq(Issue.projectId, selectedProjectId));
             if (statusFilter !== "All")

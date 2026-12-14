@@ -40,6 +40,14 @@ export interface DriverQueryResult<A> {
      * Raw/native results omit this and decode at the public table boundary.
      */
     readonly decodedRows?: readonly Row<A>[];
+    /**
+     * Set when the driver could order the candidates natively but not apply the whole filter: `rows`
+     * is then a prefix of the candidates in the query's order (its `orderBy`, then primary key),
+     * starting after `query.after` and ignoring `query.offset`. The caller filters them and, while
+     * it needs more matches and `exhausted` is false, asks again after the last candidate. Without
+     * it, an incomplete result holds every candidate.
+     */
+    readonly orderedBatch?: { readonly exhausted: boolean };
 }
 export interface DriverTransaction {
     /** Exact per-partition windows only. Undefined declines the optimization;
@@ -114,6 +122,12 @@ export interface DriverTransaction {
         put: readonly Entry[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly delete: (table: string, key: string) => Effect.Effect<void, OntologyStorageError>;
+    /** Remove rows and all their index entries, including folded companions, in this
+     * transaction. Missing keys and duplicates have the same effect as repeated deletes. */
+    readonly deleteMany?: (
+        table: string,
+        keys: readonly string[]
+    ) => Effect.Effect<void, OntologyStorageError>;
     readonly indexes: (table: string) => Effect.Effect<readonly unknown[], OntologyStorageError>;
     /** Publish only after backfill. Native drivers validate uniqueness before DDL so
      * expected conflicts can be caught without aborting the native transaction. */

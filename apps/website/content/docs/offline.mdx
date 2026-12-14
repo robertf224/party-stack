@@ -159,6 +159,8 @@ const settings = {
     },
     cache: {
         objects: {
+            // Unread rows nothing protects stay 10 minutes by default.
+            // An owner with durable storage can keep an offline cache longer.
             minUnusedAgeMs: 24 * 60 * 60 * 1000,
             sweepIntervalMs: 60_000,
             maxBytes: 64 * 1024 * 1024,
@@ -193,6 +195,7 @@ a stale answer is wrong rather than late, such as permissions. This applies to
 backends without a change journal, and not to one-shot (`live: false`) replicas,
 which have no background refresh.
 
+[Caching and retention](/docs/caching) lists every setting with its default.
 `maxBytes` triggers collection toward `targetBytes`. Active demand, pins, and
 pending actions protect the data they need. These limits cover cached payloads,
 not the process's total memory or database overhead.

@@ -115,6 +115,16 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                                 diagnostic: true,
                                 generation: opened.generation,
                             });
+                            let sent = opened.generation;
+                            const viewSent = yield* Queue.sliding<void>(1);
+                            // ACK releases the next capture. When the child already wants a newer
+                            // view, give the existing sender a chance to publish it first. Wait
+                            // outside installation, for this generation only, and never cancel an
+                            // in-flight update if the parent is slow to acquire the new leases.
+                            const awaitView = Effect.fnUntraced(function* (generation: number) {
+                                yield* Queue.offer(selectionWake, undefined);
+                                while (sent < generation) yield* Queue.take(viewSent);
+                            });
                             let changes = 0;
                             const consume = Stream.runForEach(opened.subscription.frames, (frame) =>
                                 Effect.gen(function* () {
@@ -134,11 +144,11 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                                     // A replayed same-row target can precede the current
                                     // action interests. Its delivery ACK unlocks the latest
                                     // capture; semantic pruning waits for that current view.
-                                    if (
-                                        source &&
-                                        meta.client &&
-                                        meta.generation === (yield* child.parentDeliveryGeneration)
-                                    )
+                                    const requested =
+                                        source && meta.client
+                                            ? yield* child.parentDeliveryGeneration
+                                            : undefined;
+                                    if (source && meta.client && meta.generation === requested)
                                         yield* source
                                             .acknowledge(
                                                 opened.session ?? meta.client,
@@ -156,6 +166,13 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                                                     },
                                                 })
                                             );
+                                    else if (
+                                        source?.updateView &&
+                                        opened.session &&
+                                        requested !== undefined &&
+                                        sent < requested
+                                    )
+                                        yield* awaitView(requested).pipe(Effect.timeoutOption(250));
                                     yield* opened.subscription.acknowledge(installed.position).pipe(
                                         Effect.withSpan("Replica.acknowledgeDelivery", {
                                             attributes: {
@@ -171,7 +188,6 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                             // parent supports it, so the subsets both views select keep
                             // their demand and loads. Otherwise, or if the parent no longer
                             // has this subscription open, subscribe again with the new view.
-                            let sent = opened.generation;
                             const changed = Effect.gen(function* () {
                                 for (;;) {
                                     yield* Queue.take(selectionWake);
@@ -184,6 +200,7 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                                             : undefined;
                                     if (updated !== undefined) {
                                         sent = updated;
+                                        yield* Queue.offer(viewSent, undefined);
                                         continue;
                                     }
                                     return yield* new BackendError({

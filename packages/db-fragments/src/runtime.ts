@@ -23,6 +23,32 @@ const passthrough = new WeakSet<Facades>();
 const incompatible = () =>
     new Error("TanStack DB's include internals changed. db-fragments cannot bind this list safely.");
 
+/** A route as DB builds it. Published builds shorten its internal property names (rc.1.8
+ * names the correlation key `B` and the projected bindings `ei`), and they can change in any
+ * release, so read them by position in the route's shape: the one route field besides
+ * `active` and `parentContext`, and the one context field besides `value` and `identity`. */
+function readRoute(raw: Record<string, unknown>): Route {
+    const named = (object: Record<string, unknown>, known: readonly string[], required: boolean) => {
+        const others = Object.keys(object).filter((key) => !known.includes(key));
+        if (others.length > 1 || (required && others.length === 0)) throw incompatible();
+        return others[0] === undefined ? undefined : object[others[0]];
+    };
+    const context = raw.parentContext as Record<string, unknown> | null | undefined;
+    const projected = context ? named(context, ["value", "identity"], false) : undefined;
+    if (projected !== undefined && (typeof projected !== "object" || projected === null))
+        throw incompatible();
+    return {
+        active: raw.active === true,
+        correlationKey: named(raw, ["active", "parentContext"], true),
+        parentContext: context
+            ? {
+                  value: context.value as Record<string, unknown> | undefined,
+                  projectedBindings: projected as Record<string, unknown> | undefined,
+              }
+            : null,
+    };
+}
+
 /** Compatibility boundary for DB 1.0 RC. Keep all materializer reflection here.
  * No global runtime is modified; the native graph still owns child collections.
  * Weak maps retain plans/bindings only, never another copy of result rows.
@@ -103,9 +129,10 @@ const runtime: IncludesRuntime = {
                 (key) => typeof key === "symbol" && key.description === "includesRouting"
             );
             if (!symbol) throw incompatible();
-            const routes = Reflect.get(value, symbol) as Record<string, Route>;
+            const routes = Reflect.get(value, symbol) as Record<string, Record<string, unknown> | undefined>;
             for (const entry of lists) {
-                const route = routes[entry.fieldName];
+                const raw = routes[entry.fieldName];
+                const route = raw ? readRoute(raw) : undefined;
                 if (!route?.active) continue;
                 const child = entry.resultPath.reduce<unknown>(
                     (part, key) => (part && typeof part === "object" ? Reflect.get(part, key) : undefined),
@@ -206,7 +233,7 @@ export function fragmentInclude<Result extends Context>(
     query: QueryBuilder<Result>,
     list = false
 ): ReturnType<typeof include<Result>> {
-    const wrapper = include(
+    const native = include(
         list
             ? (query as BaseQueryBuilder<Result>).limit(
                   pageSize((query as BaseQueryBuilder<Result>)._getQuery())
@@ -219,8 +246,10 @@ export function fragmentInclude<Result extends Context>(
         initialListQuery(query);
         templates.set(ownRuntime, (query as BaseQueryBuilder<Result>)._getQuery());
     }
-    Reflect.set(wrapper, "runtime", ownRuntime);
-    return wrapper;
+    // DB registers a wrapper's runtime when it constructs the wrapper, so build one with ours
+    // rather than replacing the property on the native wrapper.
+    const Wrapper = native.constructor as new (query: unknown, runtime: IncludesRuntime) => typeof native;
+    return new Wrapper(Reflect.get(native, "query"), ownRuntime);
 }
 
 export function listRecipe(collection: object): ListRecipe | undefined {

@@ -1,5 +1,35 @@
 # @party-stack/website
 
+## 0.0.29
+
+### Patch Changes
+
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+    - @party-stack/ontology-devtools@0.10.1
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/ontology@0.29.1
+    - @party-stack/web-runtime@0.6.10
+    - @party-stack/design-system@0.1.1
+    - @party-stack/ontology-react@0.5.1
+
+## 0.0.28
+
+### Patch Changes
+
+- Updated dependencies [8d41be5]
+- Updated dependencies [47380d7]
+- Updated dependencies [67af9f5]
+    - @party-stack/ontology@0.29.0
+    - @party-stack/ontology-backend@0.10.4
+    - @party-stack/ontology-react@0.5.0
+    - @party-stack/ontology-devtools@0.10.0
+    - @party-stack/web-runtime@0.6.9
+
 ## 0.0.27
 
 ### Patch Changes

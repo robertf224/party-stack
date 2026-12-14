@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import { Table, eq, field, contains } from "@party-stack/ontology-storage/tables";
+import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { indexesForQuery, makeOntologyStorage, makeStorageModel } from "@party-stack/ontology-storage";
+import { Table, eq, field, contains, and, ne } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -160,6 +162,57 @@ test("a batch that would break a unique index fails as writing its rows one by o
             expect(yield* tables.query(tasks, { where: eq(field("email"), "t1@example.test") })).toEqual([
                 task(9, { email: "t1@example.test" }),
             ]);
+        })
+    );
+});
+
+test("SQLite applies the page limit when filtering on geopoint presence", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const { tables, statements } = yield* fixture;
+            const ir: OntologyIR = {
+                types: [],
+                actionTypes: [],
+                functions: [],
+                linkTypes: [],
+                objectTypes: [
+                    {
+                        name: "Place",
+                        displayName: "Place",
+                        pluralDisplayName: "Places",
+                        primaryKey: "id",
+                        properties: [
+                            { name: "id", displayName: "ID", type: o.string({}) },
+                            { name: "title", displayName: "Title", type: o.string({}) },
+                            {
+                                name: "point",
+                                displayName: "Point",
+                                type: o.optional({ type: o.geopoint({}) }),
+                            },
+                        ],
+                    },
+                ],
+            };
+            const model = yield* makeStorageModel({ namespace: "map", ir });
+            const storage = makeOntologyStorage(model, tables);
+            const places = model.objects.Place!;
+            const point = { lat: 0, lon: 0 };
+            yield* storage.put(places, { id: "a", title: "First" });
+            yield* storage.put(places, { id: "b", title: "Last", point });
+            yield* storage.put(places, { id: "d", title: "Hill", point });
+            const query = {
+                where: and(ne(field("point"), undefined), ne(field("point"), null)),
+                orderBy: [{ field: field("title") }, { field: field("id") }],
+                limit: 2,
+            };
+            for (const index of indexesForQuery(query, ir, places.definition))
+                yield* storage.ensureIndex(places, index);
+            // Cover a new write as well as rows backfilled when the index was installed.
+            yield* storage.put(places, { id: "c", title: "Hill", point });
+            statements.length = 0;
+            expect((yield* storage.query(places, query)).map((row) => row.key)).toEqual(["c", "d"]);
+            const reads = statements.filter((sql) => sql.startsWith("SELECT row_key,data FROM"));
+            expect(reads).toEqual([expect.stringMatching(/ORDER BY .* LIMIT /)]);
         })
     );
 });

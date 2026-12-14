@@ -1,9 +1,10 @@
 import { getCollectionDemands, type CollectionDemandDiagnostic } from "@party-stack/ontology/tanstack";
+import { IR } from "@tanstack/db";
 import { demandId, type ReplicationDemand } from "../replicationActivity.js";
 import { queryConsumers, type DemandOwner } from "./registry.js";
 
 interface Graph {
-    getSourceCollections(): readonly object[];
+    readonly sources: readonly object[];
     readonly subscriptions: Record<string, object>;
 }
 /** TanStack DB 1.0 adapter. Private inspection is confined here and fails closed.
@@ -16,14 +17,18 @@ function queryGraph(collection: object): Graph | undefined {
         (symbol) => symbol.description === "liveQueryInternal"
     );
     if (!key) return;
-    const utility = Reflect.get(utils, key) as { getBuilder?: () => Graph } | undefined;
+    const utility = Reflect.get(utils, key) as { getBuilder?: () => unknown } | undefined;
     if (typeof utility?.getBuilder !== "function") return;
-    const graph = utility.getBuilder();
-    return typeof graph?.getSourceCollections === "function" &&
-        graph.subscriptions &&
-        typeof graph.subscriptions === "object"
-        ? graph
-        : undefined;
+    const builder = utility.getBuilder() as
+        | { readonly query?: IR.QueryIR; readonly subscriptions?: Record<string, object> }
+        | undefined;
+    if (!builder?.query || !builder.subscriptions || typeof builder.subscriptions !== "object") return;
+    // Published builds shorten private members, including the builder's source list (from rc.1.7),
+    // so derive the sources from its query with DB's public IR helper instead.
+    return {
+        sources: IR.collectCollectionSources(builder.query).map((source) => source.collection),
+        subscriptions: builder.subscriptions,
+    };
 }
 
 export function queryDemandGraph(
@@ -54,7 +59,7 @@ export function queryDemandGraph(
         const graph = queryGraph(current);
         if (!graph) return;
         const subscriptions = new Set(Object.values(graph.subscriptions));
-        for (const source of graph.getSourceCollections()) {
+        for (const source of graph.sources) {
             for (const demand of getCollectionDemands(source))
                 if (demand.subscription && subscriptions.has(demand.subscription))
                     result.push({ ...demand, collection: source });

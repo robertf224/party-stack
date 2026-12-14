@@ -1,7 +1,8 @@
 import { it } from "@effect/vitest";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Stream } from "effect";
+import { Deferred, Effect, Fiber, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 import {
     makeDeliveryManager,
@@ -247,5 +248,186 @@ it.effect("committed query sources can reuse an installed target without a row-s
             metadata: { generation: 2 },
         });
         yield* second.acknowledge(next.at(-1)!);
+    })
+);
+
+it.effect("a superseded capture does not advance the installed diff or leak transaction writes", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const manager = yield* makeDeliveryManager({ tables, namespace: "coalescing" });
+        const first = yield* openView(manager, { generation: 1, rowSelection: "old", keys: ["one", "two"] });
+        const initial = (yield* collect(first)).at(-1)!;
+        yield* first.acknowledge(initial);
+        const markers = Table.make<number>({ name: "capture-side-effects" });
+        let attempt = 0;
+        const next = yield* manager.open({
+            identity: "new",
+            binding: "caller",
+            resume: initial,
+            changes: Effect.succeed(Stream.never),
+            retrySuperseded: (generation) => (generation === 2 ? Effect.void : undefined),
+            capture: (tx, emit) =>
+                Effect.gen(function* () {
+                    const generation = ++attempt + 1;
+                    yield* tx.put(markers, generation, generation).pipe(Effect.orDie);
+                    for (const key of generation === 2 ? ["one", "three", "temp"] : ["two", "three"])
+                        yield* emit(row(key));
+                    return {
+                        sourceId: "source",
+                        schemaHash: "schema",
+                        generation,
+                        revision: generation,
+                        coverage: [],
+                    };
+                }),
+        });
+        const result = yield* collect(next);
+        expect(attempt).toBe(2);
+        expect(result).toHaveLength(1);
+        expect(result[0]).toMatchObject({
+            sequence: 2,
+            previous: 1,
+            kind: "patch",
+            metadata: { generation: 3 },
+            changes: [
+                { kind: "put", record: { key: "three" } },
+                { kind: "remove", ref: { key: "one" } },
+            ],
+        });
+        expect(yield* tables.read((tx) => tx.keys(markers))).toEqual([3]);
+    }).pipe(Effect.timeout("2 seconds"))
+);
+
+it.effect(
+    "two supersessions skip both unpublished views but continuous edits cannot starve a shared row",
+    () =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const manager = yield* makeDeliveryManager({ tables, namespace: "rapid-views" });
+            const markers = Table.make<number>({ name: "attempts" });
+            const waiting = yield* Deferred.make<void>();
+            const superseded: number[] = [];
+            let attempts = 0;
+            const delivery = yield* manager.open({
+                identity: "changing",
+                binding: "caller",
+                changes: Effect.succeed(Stream.never),
+                retrySuperseded: (generation) => {
+                    superseded.push(generation);
+                    return Effect.andThen(Deferred.succeed(waiting, undefined), Effect.sleep("20 millis"));
+                },
+                capture: (tx, emit, checkpoint) =>
+                    Effect.gen(function* () {
+                        const generation = ++attempts;
+                        yield* tx.put(markers, generation, generation).pipe(Effect.orDie);
+                        yield* emit(row("stable"));
+                        if (generation > 1 && checkpoint) yield* checkpoint(generation);
+                        yield* emit(row(String(generation)));
+                        return {
+                            sourceId: "source",
+                            schemaHash: "schema",
+                            generation,
+                            revision: generation,
+                            coverage: [],
+                        };
+                    }),
+            });
+            const read = yield* Effect.forkChild(collect(delivery));
+            yield* Deferred.await(waiting);
+            yield* TestClock.adjust("50 millis");
+            expect(read.pollUnsafe()).toBeDefined();
+            const result = yield* Fiber.join(read);
+            expect(attempts).toBe(3);
+            expect(superseded).toEqual([1, 2]);
+            expect(yield* tables.read((tx) => tx.keys(markers))).toEqual([3]);
+            expect(result).toHaveLength(1);
+            expect(result[0]).toMatchObject({
+                sequence: 1,
+                metadata: { generation: 3 },
+                changes: [
+                    { kind: "put", record: row("stable") },
+                    { kind: "put", record: row("3") },
+                ],
+            });
+        })
+);
+
+it.effect("a stalled replacement cannot starve a shared row", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const manager = yield* makeDeliveryManager({ tables, namespace: "stalled-view" });
+        const waiting = yield* Deferred.make<void>();
+        let attempts = 0;
+        const delivery = yield* manager.open({
+            identity: "stable",
+            binding: "caller",
+            changes: Effect.succeed(Stream.never),
+            retrySuperseded: () => Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never),
+            capture: (_tx, emit) =>
+                Effect.gen(function* () {
+                    attempts++;
+                    yield* emit(row("stable"));
+                    return {
+                        sourceId: "source",
+                        schemaHash: "schema",
+                        generation: 1,
+                        revision: 1,
+                        coverage: [],
+                    };
+                }),
+        });
+        const read = yield* Effect.forkChild(collect(delivery));
+        yield* Deferred.await(waiting);
+        yield* TestClock.adjust(300);
+        const completed = read.pollUnsafe();
+        expect(completed).toBeDefined();
+        const result = yield* Fiber.join(read);
+        expect(attempts).toBe(2);
+        expect(result[0]?.changes).toEqual([{ kind: "put", record: row("stable") }]);
+    })
+);
+
+it.effect("pending actions publish immediately even when the row selection changes during capture", () =>
+    Effect.gen(function* () {
+        const manager = yield* makeDeliveryManager({
+            tables: yield* Memory.make(),
+            namespace: "action-view",
+        });
+        let attempts = 0;
+        const delivery = yield* manager.open({
+            identity: "actions",
+            binding: "caller",
+            changes: Effect.succeed(Stream.never),
+            retrySuperseded: () => Effect.void,
+            capture: (_tx, emit) =>
+                Effect.gen(function* () {
+                    attempts++;
+                    yield* emit(row("stable"));
+                    yield* emit({
+                        kind: "pending",
+                        id: "edit",
+                        value: {
+                            invocation: { id: "edit", name: "update", parameters: {} },
+                            requestIdentity: "edit",
+                            state: "queued",
+                            createdAt: 1,
+                            sequence: 1,
+                            optimistic: true,
+                            attempts: 0,
+                        },
+                    });
+                    return {
+                        sourceId: "source",
+                        schemaHash: "schema",
+                        revision: 1,
+                        generation: 1,
+                        coverage: [],
+                    };
+                }),
+        });
+        const result = yield* collect(delivery);
+        expect(attempts).toBe(1);
+        expect(result[0]?.changes).toHaveLength(2);
+        expect(result[0]?.changes[1]).toMatchObject({ kind: "put", record: { kind: "pending", id: "edit" } });
     })
 );

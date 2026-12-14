@@ -4,14 +4,21 @@ import type { Field, Filter, Query } from "../model.js";
 import type { ObjectStore } from "./model.js";
 import type { OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
-/** `true` validates a scalar-array field for `contains`; `"presence"` accepts any declared
- * field, for comparing it with a missing value; `"length"` accepts a list or string field,
- * and `"list"` a list field, for a size index. */
+const fieldLabels = {
+    presence: "",
+    length: "list or string ",
+    list: "list ",
+    size: "list or top-level geopoint ",
+} as const;
+
+/** `true` validates a scalar-array field for `contains`. `"presence"` accepts any declared
+ * field for comparison with a missing value. A size index can also encode geopoint
+ * presence, but `length` remains limited to lists and strings. */
 export function validateField(
     ir: OntologyIR,
     object: Pick<ObjectStore<unknown>, "name" | "definition">,
     field: Field,
-    mode: boolean | "presence" | "length" | "list" = false
+    mode: boolean | keyof typeof fieldLabels = false
 ): void {
     const multiEntry = mode === true;
     const visit = (
@@ -37,6 +44,8 @@ export function validateField(
         }
         if (!path.length && mode === "presence") return true;
         if (!path.length && mode === "length") return type.kind === "list" || type.kind === "string";
+        if (!path.length && mode === "size")
+            return type.kind === "list" || (field.path.length === 1 && type.kind === "geopoint");
         if (!path.length && mode === "list") return type.kind === "list";
         if (!path.length && list)
             return type.kind === "list" && visit(type.value.elementType, [], seen, false);
@@ -90,10 +99,12 @@ export function validateField(
     if (
         !field.path.length ||
         !visit({ kind: "struct", value: { fields: object.definition.properties } }, field.path)
-    )
+    ) {
+        const label = typeof mode === "string" ? fieldLabels[mode] : multiEntry ? "scalar-array " : "scalar ";
         throw new TypeError(
-            `Expected a declared ${mode === "presence" ? "" : mode === "length" ? "list or string " : mode === "list" ? "list " : multiEntry ? "scalar-array " : "scalar "}field on ${object.name}: ${JSON.stringify(field.path)}.`
+            `Expected a declared ${label}field on ${object.name}: ${JSON.stringify(field.path)}.`
         );
+    }
 }
 export function validateObjectQuery(ir: OntologyIR, object: ObjectStore<unknown>, query: Query): void {
     validateQuery(query);

@@ -1,3 +1,4 @@
+import { likePrefix } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import {
     sameField,
@@ -71,11 +72,12 @@ function fieldLookup(indexes: readonly StoredIndex[], filter: Filter): Plan | un
         }));
     } else if (filter.kind === "like" || filter.kind === "ilike") {
         if (right?.kind !== "literal" || typeof right.value !== "string") return undefined;
-        const pattern = filter.kind === "ilike" ? right.value.toLowerCase() : right.value;
-        const wildcard = pattern.search(/[%_]/);
-        if (wildcard === 0) return undefined;
-        const lower = scalarKey(wildcard < 0 ? pattern : pattern.slice(0, wildcard));
-        ranges = [wildcard < 0 ? { lower, upper: lower } : { lower, upper: `${lower}g`, upperOpen: true }];
+        const { prefix, rest } = likePrefix(
+            filter.kind === "ilike" ? right.value.toLowerCase() : right.value
+        );
+        if (!prefix && rest !== "none") return undefined;
+        const lower = scalarKey(prefix);
+        ranges = [rest === "none" ? { lower, upper: lower } : { lower, upper: `${lower}g`, upperOpen: true }];
     } else {
         if (!comparison) return undefined;
         const value = scalarKey(comparison.value);

@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/foundry-ontology",
-    "version": "0.23.0",
+    "version": "0.23.2",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -56,7 +56,7 @@
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/db": "1.0.0-rc.1.8",
         "@types/node": "^24.10.1",
         "@types/react": "^19.3.0",
         "react": "^19.3.0",

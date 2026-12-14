@@ -576,6 +576,8 @@ test("query rendering distinguishes nullish values and pattern wildcards without
     expect(pattern).toContain('title="Any sequence of characters"');
     expect(pattern).toContain('title="One character"');
     expect(render("eq", "%a_b%")).not.toContain("ps-query-wildcard");
+    // Escaped wildcards are literal characters.
+    expect(render("like", "50\\%\\_%").match(/class="ps-query-wildcard"/g)).toHaveLength(1);
     expect(nullOrderLabel({ direction: "asc", nulls: "first" })).toBe("");
     expect(nullOrderLabel({ direction: "desc", nulls: "last" })).toBe("");
     expect(nullOrderLabel({ direction: "desc", nulls: "first" })).toBe(" · nulls first");

@@ -68,7 +68,7 @@ groups, sort order, limits, cursor/pagination and component counts.
 Field display names come from the ontology definition; AND, OR and NOT grouping is
 preserved. Default null placement (first ascending, last descending) is omitted;
 nondefault placement is shown. Missing/undefined and explicit null values use muted
-special-value tokens. LIKE/ILIKE patterns highlight `%` and `_` wildcard characters.
+special-value tokens. LIKE/ILIKE patterns highlight `%` and `_` wildcard characters, but not ones escaped with a backslash.
 This view is named Queries so richer query definitions can grow into it.
 Demand leases retain query consumers; row GC remains mark-and-sweep. Subscription
 and watcher counts are omitted from the inspector; it shows attributed components.

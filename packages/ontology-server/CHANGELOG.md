@@ -1,5 +1,34 @@
 # @party-stack/ontology-server
 
+## 0.16.7
+
+### Patch Changes
+
+- Updated dependencies [9a54842]
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+- Updated dependencies [9a54842]
+- Updated dependencies [9a54842]
+- Updated dependencies [9a54842]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-replica@0.11.0
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/runtime@0.7.10
+
+## 0.16.6
+
+### Patch Changes
+
+- Updated dependencies [47380d7]
+- Updated dependencies [573d0b8]
+- Updated dependencies [df4c276]
+    - @party-stack/ontology-backend@0.10.4
+    - @party-stack/ontology-replica@0.10.0
+
 ## 0.16.5
 
 ### Patch Changes

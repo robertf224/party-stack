@@ -1,5 +1,33 @@
 # @party-stack/ontology-devtools
 
+## 0.10.1
+
+### Patch Changes
+
+- 9a54842: A backslash in a LIKE or ILIKE pattern makes the character after it literal: `50\%%` matches values that start with "50%", and `a\_b` matches only "a_b". Before, `%` and `_` were always wildcards and a backslash was an ordinary character, so a search could not match those characters literally. `escapeLike(text)`, exported from `@party-stack/ontology-spec/query` and `@party-stack/ontology-storage`, turns typed text into a pattern that matches it as typed.
+
+    Every evaluator agrees: the reference evaluator, storage's matcher and index planner, the SQLite and PostgreSQL stores, the DuckDB compiler (`ESCAPE '\'`), and TanStack DB through the dependency patch. The Foundry adapter unescapes a pattern's literal start before sending it as an equality or a string range. Salesforce metadata search uses the shared matcher. Better Auth escapes the values in its `contains`, `starts_with`, `ends_with` and case-insensitive equality filters, so they no longer fall back to local filtering when a value holds `%` or `_`. Devtools no longer highlights escaped characters as wildcards.
+
+    A pattern that relied on a backslash being literal must now double it: `a\\b`.
+
+- @party-stack/ontology@0.29.1
+    - @party-stack/runtime@0.7.10
+    - @party-stack/design-system@0.1.1
+    - @party-stack/icons@0.2.2
+    - @party-stack/icons-lucide@0.2.3
+
+## 0.10.0
+
+### Minor Changes
+
+- 67af9f5: Move to TanStack DB and React DB 1.0.0-rc.1.8. The peer dependencies now require that exact release, and `@party-stack/dependency-patches` ships its patches ported to it: run `dependency-patches setup` again after upgrading. The patches change nothing in behavior: exact ordered windows (`sync.supportsOrderedWindow`), `DbClient.collection` row types on TypeScript 7.1, synchronous Suspense readiness and initial-load retries. rc.1.6 through rc.1.8 fix ordered-window repairs that issued an extra request after their ordering changed, revalidate an ordered prefix when a retired request deletes one of its rows, and batch ordered cold loads. `@party-stack/db-fragments` adapts its list adapter to rc.1.8: DB now records an include wrapper's runtime when it constructs the wrapper, and its published build shortens the internal names of an include route's fields, which the adapter now reads by the route's shape. `@party-stack/ontology-devtools` finds a live query's source collections through DB's public `IR.collectCollectionSources`, because the published build renames the private method it used.
+
+### Patch Changes
+
+- Updated dependencies [8d41be5]
+- Updated dependencies [67af9f5]
+    - @party-stack/ontology@0.29.0
+
 ## 0.9.6
 
 ### Patch Changes

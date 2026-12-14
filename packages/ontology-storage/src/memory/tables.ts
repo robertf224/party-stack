@@ -106,12 +106,50 @@ export const make = () =>
                                 ? setRoot(working.entries, table, { byName: updated })
                                 : HashMap.remove(working.entries, table);
                         };
+                        const removeRows = (table: string, keys: readonly string[]) => {
+                            const rows = get(working.rows, table);
+                            if (!rows) return;
+                            let byKey = rows.byKey;
+                            let sorted = rows.keys;
+                            for (const key of keys) {
+                                if (!HashMap.has(byKey, key)) continue;
+                                byKey = HashMap.remove(byKey, key);
+                                sorted = BTree.remove(sorted, key, Order.String);
+                            }
+                            if (byKey === rows.byKey) return;
+                            working.rows = HashMap.size(byKey)
+                                ? setRoot(working.rows, table, { byKey, keys: sorted })
+                                : HashMap.remove(working.rows, table);
+                        };
+                        const removeEntries = (table: string, name: string, keys: readonly string[]) => {
+                            const previous = index(table, name);
+                            if (!previous) return;
+                            let { sorted, byRow } = previous;
+                            for (const key of keys) {
+                                const values = get(byRow, key);
+                                if (!values) continue;
+                                for (const value of typeof values === "string" ? [values] : values)
+                                    sorted = BTree.remove(
+                                        sorted,
+                                        { table, index: name, value, key },
+                                        entryOrder
+                                    );
+                                byRow = HashMap.remove(byRow, key);
+                            }
+                            if (byRow !== previous.byRow)
+                                putIndex(table, name, sorted ? { sorted, byRow } : undefined);
+                        };
                         const raw: DriverTransaction = {
                             query: (table, indexes, query) => queryRows(raw, table, indexes, query),
                             get: (table, key) =>
                                 run(false, () => {
                                     const rows = get(working.rows, table);
                                     return rows ? get(rows.byKey, key) : undefined;
+                                }),
+                            getMany: (table, keys) =>
+                                run(false, () => {
+                                    const rows = get(working.rows, table);
+                                    return keys.map((key) => rows && get(rows.byKey, key));
                                 }),
                             keys: (table, options) =>
                                 run(false, () => {
@@ -166,17 +204,16 @@ export const make = () =>
                                             : BTree.set(previous?.keys, row.key, Order.String),
                                     });
                                 }),
-                            delete: (table, key) =>
+                            delete: (table, key) => run(true, () => removeRows(table, [key])),
+                            deleteMany: (table, keys) =>
                                 run(true, () => {
-                                    const rows = get(working.rows, table);
-                                    if (!rows || !HashMap.has(rows.byKey, key)) return;
-                                    const byKey = HashMap.remove(rows.byKey, key);
-                                    working.rows = HashMap.size(byKey)
-                                        ? setRoot(working.rows, table, {
-                                              byKey,
-                                              keys: BTree.remove(rows.keys, key, Order.String),
-                                          })
-                                        : HashMap.remove(working.rows, table);
+                                    // Walk the actual indexes (including folded companions) once.
+                                    // Each updated root is published once for the whole batch.
+                                    const indexes = get(working.entries, table);
+                                    if (indexes)
+                                        for (const name of HashMap.keys(indexes.byName))
+                                            removeEntries(table, name, keys);
+                                    removeRows(table, keys);
                                 }),
                             clear: (table) =>
                                 run(true, () => {
@@ -212,28 +249,8 @@ export const make = () =>
                                 }),
                             deleteEntries: (table, name, key) =>
                                 run(true, () => {
-                                    const previous = index(table, name);
-                                    if (!previous) return;
-                                    if (key === undefined) {
-                                        putIndex(table, name, undefined);
-                                        return;
-                                    }
-                                    const values = get(previous.byRow, key);
-                                    if (!values) return;
-                                    let sorted = previous.sorted;
-                                    for (const value of typeof values === "string" ? [values] : values)
-                                        sorted = BTree.remove(
-                                            sorted,
-                                            { table, index: name, value, key },
-                                            entryOrder
-                                        );
-                                    putIndex(
-                                        table,
-                                        name,
-                                        sorted
-                                            ? { sorted, byRow: HashMap.remove(previous.byRow, key) }
-                                            : undefined
-                                    );
+                                    if (key === undefined) putIndex(table, name, undefined);
+                                    else removeEntries(table, name, [key]);
                                 }),
                             countEntries: (table, name, range = {}) =>
                                 run(false, () => {

@@ -1,5 +1,5 @@
+import { matchLike, type Filter, type Query } from "@party-stack/ontology-storage";
 import { fieldValues, filterOperand } from "@party-stack/ontology-storage/tables";
-import type { Filter, Query } from "@party-stack/ontology-storage";
 
 export type MetaNameQuery =
     | { type: "getBatch"; names: string[] }
@@ -19,9 +19,7 @@ export function matchesMetaNameQuery(
     }
 ): boolean {
     if (query.type !== "search") return true;
-    const escaped = query.pattern.replace(/[|\\{}()[\]^$+*?.-]/g, "\\$&");
-    const expression = escaped.replaceAll("%", ".*").replaceAll("_", ".");
-    return new RegExp(`^${expression}$`, query.caseInsensitive ? "i" : undefined).test(value[query.field]);
+    return matchLike(value[query.field], query.pattern, query.caseInsensitive);
 }
 
 /** Native storage query candidate selection; the caller rechecks the entire predicate. */

@@ -343,7 +343,7 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
                 const subset = {
                     objectType: "Issue",
                     query: {
-                        where: and(eq(field("project"), "one"), like(field("title"), "hello%")),
+                        where: and(eq(field("project"), "one"), like(field("title"), "hello%_")),
                         orderBy: [{ field: field("rank") }],
                     },
                 };
@@ -358,9 +358,21 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
                     value: [
                         { type: "eq", field: "project", value: "one" },
                         {
-                            type: "wildcard",
-                            propertyIdentifier: { type: "property", apiName: "title" },
-                            value: "hello*",
+                            type: "and",
+                            value: [
+                                {
+                                    type: "and",
+                                    value: [
+                                        { type: "gte", field: "title", value: "hello" },
+                                        { type: "lt", field: "title", value: "hellp" },
+                                    ],
+                                },
+                                {
+                                    type: "wildcard",
+                                    propertyIdentifier: { type: "property", apiName: "title" },
+                                    value: "hello*",
+                                },
+                            ],
                         },
                     ],
                 };
@@ -398,7 +410,7 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
                 const search = {
                     objectType: "Issue",
                     query: {
-                        where: or(ilike(field("title"), "urgent%"), contains(field("tags"), "urgent")),
+                        where: or(ilike(field("title"), "urgent%_"), contains(field("tags"), "urgent")),
                         limit: 1,
                         offset: 1,
                     },

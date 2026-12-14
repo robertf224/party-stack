@@ -11,7 +11,7 @@ function databaseDirectory(filename: string) {
 }
 
 /** Opens a scoped connection beside the existing Expo replica files. */
-export const openSqliteClient = Effect.fn("ExpoRuntime.openSqliteClient")(function* (filename: string) {
+export const openSqlite = Effect.fn("ExpoRuntime.openSqliteClient")(function* (filename: string) {
     const location = yield* Effect.try({
         try: () => {
             const directory = databaseDirectory(filename);
@@ -25,11 +25,15 @@ export const openSqliteClient = Effect.fn("ExpoRuntime.openSqliteClient")(functi
         try: () => import("@effect/sql-sqlite-react-native/SqliteClient"),
         catch: (cause) => storageError("sql", "open", cause),
     });
-    return yield* driver.make({ filename, location }).pipe(
+    const client = yield* driver.make({ filename, location }).pipe(
         Effect.provide(Reactivity.layer),
         Effect.catchDefect((cause) => Effect.fail(storageError("sql", "open", cause)))
     );
+    return { client, withAsyncPageRead: driver.withAsyncQuery };
 });
+
+export const openSqliteClient = (filename: string) =>
+    openSqlite(filename).pipe(Effect.map(({ client }) => client));
 
 /** The partition owner closes its connection before destroying the database. */
 export function deleteSqliteDatabase(filename: string) {

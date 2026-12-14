@@ -55,22 +55,25 @@ export const check = Effect.fnUntraced(function* (options: CheckOptions) {
     const idToken = yield* oidc.npmIdToken;
     const untrusted = Option.isNone(idToken)
         ? []
-        : yield* Effect.filter(
+        : yield* Effect.forEach(
               releasing.filter((state) => state.exists),
               (state) =>
-                  Effect.map(
-                      registry.exchange(state.pkg.name, idToken.value),
-                      (exchange) => !exchange.trusted
+                  Effect.map(registry.exchange(state.pkg.name, idToken.value), (exchange) =>
+                      exchange.trusted ? [] : [{ name: state.pkg.name, exchange }]
                   ),
               { concurrency: 8 }
-          ).pipe(Effect.map((states) => states.map((state) => state.pkg.name)));
+          ).pipe(Effect.map((results) => results.flat()));
 
     yield* Console.log(
         `To publish: ${releasing.map((state) => `${state.pkg.name}@${state.pkg.version}`).join(", ")}`
     );
     const problems = [
         ...missing.map((name) => `${name} isn't on npm yet, so it can't have a trusted publisher.`),
-        ...untrusted.map((name) => `${name} doesn't trust this workflow.`),
+        // npm's own answer says why, such as a mismatched repository or a missing publisher.
+        ...untrusted.map(
+            ({ name, exchange }) =>
+                `${name} doesn't trust this workflow (npm answered ${exchange.status}: ${exchange.message}).`
+        ),
     ];
     if (Option.isNone(idToken)) {
         problems.push("Trust wasn't checked: that needs a GitHub Actions job with `id-token: write`.");
@@ -78,7 +81,7 @@ export const check = Effect.fnUntraced(function* (options: CheckOptions) {
     const result = {
         releasing: releasing.map((state) => state.pkg.name),
         missing,
-        untrusted,
+        untrusted: untrusted.map(({ name }) => name),
         checkedTrust: Option.isSome(idToken),
     } satisfies CheckResult;
     if (problems.length === 0) {

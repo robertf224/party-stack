@@ -183,6 +183,11 @@ element for a missing or empty list. Without a size index, SQL storage still com
 a length compared against an emptiness bound (`= 0`, `< 1`, `> 0`, `>= 1`, ...) from the
 field's multi-entry projection, and other length checks are evaluated on rows.
 
+For a top-level geopoint, a comparison with `null` or `undefined` uses the same size
+projection. It preserves both missing values separately and assigns every present
+point the key `0`. SQL can then filter by presence before applying an ordered page
+limit. The coordinates themselves remain outside the scalar ordering.
+
 Orders support multiple fields, asc/desc, offset/limit, and exclusive keyset cursors
 containing every sort value plus the row key. Use `cursorOf(row, query)` to form one.
 Keys break sorting ties in ascending order, including descending field orders.

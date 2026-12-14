@@ -1,5 +1,23 @@
 # @party-stack/ontology-backend
 
+## 0.10.5
+
+### Patch Changes
+
+- d92dccf: Expo replicas now read SQLite delivery pages asynchronously and yield while preparing rows. A newer view can replace an unpublished capture without any application configuration. Avoid redundant coverage scans, row reads and attachment updates when installing a new view.
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+
+## 0.10.4
+
+### Patch Changes
+
+- 47380d7: Push the sort and bounded prefix of an ordered subset into a single flat authorization grant. Row restrictions, field masking, and final offsets still apply.
+
 ## 0.10.3
 
 ### Patch Changes

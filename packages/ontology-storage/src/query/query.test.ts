@@ -61,8 +61,8 @@ test("LIKE and ILIKE follow TanStack's wildcard and JS lowercase semantics", () 
         ["a\nb", "a%b", true],
         ["a.b[", "a.b[", true],
         ["axb", "a.b", false],
-        ["a\\bc", "a\\%", true],
-        ["abc", "a\\%", false],
+        ["a%", "a\\%", true],
+        ["a\\bc", "a\\%", false],
         ["😀", "_", false],
         ["😀", "__", true],
     ] as const)

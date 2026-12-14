@@ -20,6 +20,7 @@
         "attachments",
         "encrypted-values",
         "offline",
+        "caching",
         "authorization",
         "---Understand the system---",
         "architecture",

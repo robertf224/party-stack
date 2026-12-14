@@ -202,7 +202,13 @@ const pattern =
         pattern: R
     ): Expr<boolean, S | ScopeOf<R>, I | InputsOf<R>> =>
         expr(o.Expression[kind]({ left: irOf(value), right: lower(pattern) }), value, pattern);
+/**
+ * Whether `value` matches `pattern`: `%` matches any run of characters and `_` exactly one. A
+ * backslash makes the character after it literal (`\%`, `\_`, `\\`); `escapeLike(text)`
+ * matches `text` as typed. `ilike` compares lowercased.
+ */
 export const like = pattern("like");
+/** `like`, comparing lowercased. */
 export const ilike = pattern("ilike");
 export const concat = <const E extends readonly AnyOperand<string | Nullish>[]>(
     ...values: E

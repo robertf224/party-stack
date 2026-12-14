@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema } from "effect";
 import { expect, test } from "vitest";
 import { keyCode } from "../query/evaluate.js";
-import { Table, contains, eq, field, gte, type Key } from "../table-api.js";
+import { Table, contains, eq, field, gte, ilike, type Key } from "../table-api.js";
 import * as Memory from "./tables.js";
 import type { Transaction } from "../tables.js";
 
@@ -27,6 +27,72 @@ const setup = Effect.fnUntraced(function* (unique = false) {
     yield* tables.ensureIndex(table, { name: "tags", field: field("tags"), multiEntry: true });
     yield* tables.putMany(table, initial);
     return { tables, table };
+});
+
+test("batched reads preserve duplicates and batched removals update every index atomically", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const table = Table.make<{ label: string; tags: string[] }>({ name: "batch" });
+            yield* tables.ensureIndex(table, { name: "label", field: field("label"), unique: true });
+            yield* tables.ensureIndex(table, { name: "tags", field: field("tags"), multiEntry: true });
+            const rows = [1, "1", "other"].map((key, i) => ({
+                key,
+                value: { label: `Value-${i}`, tags: ["shared", `tag-${i}`] },
+            }));
+            yield* tables.putMany(table, rows);
+            expect(yield* tables.getMany(table, ["1", 1, "gone", 1])).toEqual([rows[1], rows[0], rows[0]]);
+            const remove = tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    yield* tx.deleteMany!(table, [1, "gone", "other", 1]);
+                    expect(yield* tx.keys(table)).toEqual(["1"]);
+                    expect(yield* tx.query(table, { where: contains(field("tags"), "shared") })).toEqual([
+                        rows[1],
+                    ]);
+                    expect(yield* tx.query(table, { where: ilike(field("label"), "val%") })).toEqual([
+                        rows[1],
+                    ]);
+                    yield* tx.put(table, "replacement", rows[0]!.value);
+                    expect(yield* tx.query(table, { where: eq(field("label"), "Value-0") })).toEqual([
+                        { key: "replacement", value: rows[0]!.value },
+                    ]);
+                    return yield* Effect.fail("abort");
+                })
+            );
+            expect(yield* Effect.flip(remove)).toBe("abort");
+            expect(yield* tables.query(table, { where: ilike(field("label"), "val%") })).toEqual(rows);
+            expect(yield* tables.query(table, { where: contains(field("tags"), "shared") })).toEqual(rows);
+        })
+    );
+});
+
+test("a batch validates all keys and respects transaction and table boundaries", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const { tables, table } = yield* setup();
+            const mismatch = Table.make<Value>({ name: table.name, version: table.version + 1 });
+            let closed: Transaction | undefined;
+            yield* tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    closed = tx;
+                    const invalid = yield* Effect.flip(tx.deleteMany!(table, [0, Number.NaN]));
+                    expect(invalid.reason).toMatchObject({ _tag: "QueryError" });
+                    const outdated = yield* Effect.flip(tx.deleteMany!(mismatch, [0]));
+                    expect(outdated.reason).toMatchObject({ _tag: "SchemaMismatch" });
+                    expect(yield* tx.get(table, 0)).toEqual(initial[0]!.value);
+                    yield* tx.deleteMany!(
+                        table,
+                        initial.slice(0, 200).map((row) => row.key)
+                    );
+                })
+            );
+            expect(yield* tables.query(table)).toEqual(
+                sort(new Map(initial.slice(200).map((row) => [row.key, row.value])))
+            );
+            const error = yield* Effect.flip(closed!.deleteMany!(table, []));
+            expect(error.reason).toMatchObject({ _tag: "TransactionError", kind: "Closed" });
+        })
+    );
 });
 
 test("failed transactions discard row, ordered-index and reverse-entry roots together", async () => {
@@ -157,7 +223,7 @@ const generator = Arbitrary.schema(
     Schema.Struct({
         operations: Schema.Array(
             Schema.Struct({
-                kind: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
+                kind: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
                 key: Schema.Int.check(Schema.isBetween({ minimum: -10, maximum: 300 })),
                 numericKey: Schema.Boolean,
                 rank: Schema.Int.check(Schema.isBetween({ minimum: -30, maximum: 300 })),
@@ -181,6 +247,9 @@ it.effect.prop(
             const operations = input.operations.map((operation) => ({
                 ...operation,
                 key: operation.numericKey ? operation.key : `key-${operation.key}`,
+                page: initial
+                    .slice(Math.abs(operation.key), Math.abs(operation.key) + 32)
+                    .map((row) => row.key),
                 value: {
                     rank: operation.rank,
                     group: Math.abs(operation.rank % 7),
@@ -193,6 +262,7 @@ it.effect.prop(
                         for (const operation of operations) {
                             if (operation.kind === 0) yield* tx.put(table, operation.key, operation.value);
                             else if (operation.kind === 1) yield* tx.delete(table, operation.key);
+                            else if (operation.kind === 2) yield* tx.deleteMany!(table, operation.page);
                             else yield* tx.clear(table);
                         }
                         if (input.rollback) return yield* Effect.fail("generated rollback");
@@ -203,7 +273,9 @@ it.effect.prop(
                 for (const operation of operations) {
                     if (operation.kind === 0) expected.set(operation.key, operation.value);
                     else if (operation.kind === 1) expected.delete(operation.key);
-                    else expected.clear();
+                    else if (operation.kind === 2) {
+                        for (const key of operation.page) expected.delete(key);
+                    } else expected.clear();
                 }
             const rows = sort(expected);
             expect(yield* tables.query(table)).toEqual(rows);

@@ -74,7 +74,44 @@ export type ReplicaUsage = Schema.Schema.Type<typeof ReplicaUsageSchema>;
 export const ReplicaStatusSchema = Schema.Struct({
     sourceId: Schema.String,
     upstreamId: Schema.String,
+    /** The API family the replica uses upstream: a backend (`adapter`) or a parent replica
+     * (`protocol`). `sync` says how committed state actually arrives. */
     mode: Schema.Literals(["adapter", "protocol"]),
+    /**
+     * How committed state reaches this replica, and so what an unfinished demand waits for:
+     * `loads` (the replica fetches subsets and keeps them fresh by watches or polls), `journal`
+     * (fetches, then the backend's change journal), `selected-delivery` (an owned backend
+     * delivers the selected view; the replica fetches nothing), `parent-delivery` (a parent
+     * replica delivers the selected view with its predictions) or `parent` (a parent replica
+     * without delivery).
+     */
+    sync: Schema.optional(
+        Schema.Literals(["loads", "journal", "selected-delivery", "parent-delivery", "parent"])
+    ),
+    /** For a delivery-fed replica: the view it wants, the view it last sent upstream, and the
+     * last delivery it installed. A `requestedGeneration` above `subscribedGeneration` means the
+     * new view has not reached the source yet; a `lastFrame` older than `subscribedAt` means the
+     * source has not answered it. */
+    delivery: Schema.optional(
+        Schema.Struct({
+            requestedGeneration: Schema.Number,
+            subscribedGeneration: Schema.optional(Schema.Number),
+            subscribedAt: Schema.optional(Schema.Number),
+            /** Subscriptions opened so far, including reconnects and view replacements. */
+            subscriptions: Schema.Number,
+            lastFrame: Schema.optional(
+                Schema.Struct({
+                    sequence: Schema.Number,
+                    kind: Schema.Literals(["snapshot", "patch"]),
+                    /** The view generation the subscription that carried it was opened with. */
+                    generation: Schema.optional(Schema.Number),
+                    /** Object types whose complete coverage the frame carried. */
+                    coverage: Schema.Array(Schema.String),
+                    receivedAt: Schema.Number,
+                })
+            ),
+        })
+    ),
     networkOnline: Schema.Boolean,
     authentication: Schema.optional(ConnectionStateSchema),
     watchError: Schema.optional(DemandFailure),
@@ -121,6 +158,9 @@ export const ReplicaStatusSchema = Schema.Struct({
             watchError: Schema.optional(DemandFailure),
             revision: Schema.Number,
             installed: Schema.Number,
+            /** Set while `installed` is behind `revision`: whether the demand waits for the
+             * replica's own load, a delivery covering it, or its parent replica. */
+            waitingFor: Schema.optional(Schema.Literals(["load", "delivery", "parent"])),
             /** Coverage reused by the last completed demand check; diagnostic only. */
             coveredBy: Schema.optional(CompiledSubsetSchema),
             coverageProof: Schema.optional(

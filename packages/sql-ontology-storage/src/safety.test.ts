@@ -1,5 +1,6 @@
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { escapeLike } from "@party-stack/ontology-storage";
 import {
     Table,
     and,
@@ -42,7 +43,7 @@ const check = Effect.fnUntraced(function* (dialect: Dialect) {
         eq(field(hostile), hostile),
         eq(hostile, field(hostile)),
         inArray(field(hostile), [hostile]),
-        like(field(hostile), hostile),
+        like(field(hostile), escapeLike(hostile)),
     ]) {
         assert.deepEqual(
             (yield* tables.query(table, { where: predicate })).map((r) => r.key),

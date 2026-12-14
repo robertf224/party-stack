@@ -1,7 +1,7 @@
 import { BackendError, classifyBackendFailure, isUnauthenticatedError } from "@party-stack/ontology-backend";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
-import { accessTokenNeedsRefresh, connectionAccessToken } from "./core/accessToken.js";
+import { accessTokenNeedsRefresh } from "./core/accessToken.js";
 import { connectBackendError } from "./core/backend.js";
 import { connectError } from "./core/errors.js";
 import { createDefaultConnectionEgressHandlers } from "./createDefaultConnectionEgressHandlers.js";
@@ -15,7 +15,7 @@ import type {
     ConnectionLifecycle,
     ConnectionState,
 } from "./types.js";
-import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { BackendEncryptedValues, OntologyBackendService } from "@party-stack/ontology-backend";
 
 /** Scoped identity and egress for one saved connection. Cached data can reopen
  * while authentication is required; actual egress always requires active credentials.
@@ -138,6 +138,32 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                     retryable: false,
                     message: "Service connector is unavailable.",
                 });
+            // The last credential decrypted, by its ciphertext. Every request reads the saved
+            // connection, but decrypts only a credential it has not seen: a renewed or rotated
+            // one has a new ciphertext. Decryption is slow on mobile JS engines.
+            let decrypted: { readonly ciphertext: string; readonly value: string } | undefined;
+            const decryptCredential = Effect.fnUntraced(function* (
+                value: Parameters<BackendEncryptedValues["decrypt"]>[0],
+                property: "accessToken" | "apiKey"
+            ): Effect.fn.Return<string, BackendError> {
+                if (decrypted?.ciphertext === value.ciphertext) return decrypted.value;
+                if (!backend.encrypted)
+                    return yield* new BackendError({
+                        operation: "decrypt",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "Connection property decryption is unavailable.",
+                    });
+                const result = yield* backend.encrypted.decrypt({
+                    ...value,
+                    source: { objectType: ref.objectType, primaryKey: ref.id, property },
+                });
+                const text = yield* Schema.decodeUnknownEffect(Schema.String)(result.value).pipe(
+                    Effect.mapError((cause) => classifyBackendFailure("connect.credential", cause))
+                );
+                decrypted = { ciphertext: value.ciphertext, value: text };
+                return text;
+            });
             const currentCredential = Effect.fnUntraced(function* (
                 renewEarly = true
             ): Effect.fn.Return<string, BackendError> {
@@ -161,8 +187,17 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                         yield* renew(credentialGeneration);
                         return yield* currentCredential(false);
                     }
-                    // This manager owns renewal; the helper only reads and decrypts.
-                    return yield* connectionAccessToken(backend, ref.id, { refresh: false });
+                    // This manager owns renewal, so the row read above is the one to use.
+                    const accessToken = (current as ConnectOntology["objectTypes"]["OAuthConnection"])
+                        .accessToken;
+                    if (!accessToken)
+                        return yield* new BackendError({
+                            operation: "connect.read",
+                            kind: "Unauthenticated",
+                            retryable: false,
+                            message: "Access credentials are unavailable.",
+                        });
+                    return yield* decryptCredential(accessToken, "accessToken");
                 }
                 const expiresAt = (
                     current as
@@ -183,13 +218,7 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
                     return yield* unavailable("The selected connection has expired.");
                 const apiKey = (current as ConnectOntology["objectTypes"]["ApiKeyConnection"]).apiKey;
                 if (!apiKey || !backend.encrypted) return yield* unavailable("API key is unavailable.");
-                const result = yield* backend.encrypted.decrypt({
-                    ...apiKey,
-                    source: { objectType: ref.objectType, primaryKey: ref.id, property: "apiKey" },
-                });
-                return yield* Schema.decodeUnknownEffect(Schema.String)(result.value).pipe(
-                    Effect.mapError((cause) => classifyBackendFailure("connect.credential", cause))
-                );
+                return yield* decryptCredential(apiKey, "apiKey");
             });
             let state: ConnectionState = { status: row.status };
             let fingerprint = JSON.stringify(row);

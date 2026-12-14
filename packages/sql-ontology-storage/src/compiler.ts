@@ -1,3 +1,4 @@
+import { likePrefix, likeTokens, type LikeToken } from "@party-stack/ontology-storage";
 import {
     keyCode,
     scalarKey,
@@ -57,22 +58,24 @@ const unknown: Fragment = { sql: undefined, complete: false };
 function encodedPattern(pattern: string) {
     let like = "6",
         regex = "^6",
-        stars = 0;
-    for (let i = 0; i < pattern.length; i++) {
-        const unit = pattern[i]!;
-        if (unit === "%") {
-            if (i && pattern[i - 1] === "%") continue;
-            stars++;
-            like += "%";
-            regex += "([0-9a-f]{4})*";
-        } else if (unit === "_") {
+        stars = 0,
+        previous: LikeToken | undefined;
+    for (const token of likeTokens(pattern)) {
+        if (token.kind === "any") {
+            if (previous?.kind !== "any") {
+                stars++;
+                like += "%";
+                regex += "([0-9a-f]{4})*";
+            }
+        } else if (token.kind === "one") {
             like += "____";
             regex += "[0-9a-f]{4}";
         } else {
-            const encoded = scalarKey(unit).slice(1);
+            const encoded = scalarKey(token.char).slice(1);
             like += encoded;
             regex += encoded;
         }
+        previous = token;
     }
     return { like, regex: `${regex}$`, stars };
 }
@@ -190,11 +193,12 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             const expr = expression(left.field, p.kind === "ilike");
             if (!expr) return unsupported();
             const pattern = p.kind === "ilike" ? right.value.toLowerCase() : right.value;
-            const wildcard = pattern.search(/[%_]/);
-            if (wildcard < 0) return { sql: `${expr} = ${bind(scalarKey(pattern))}`, complete: true };
-            const lower = scalarKey(pattern.slice(0, wildcard));
+            const start = likePrefix(pattern);
+            if (start.rest === "none")
+                return { sql: `${expr} = ${bind(scalarKey(start.prefix))}`, complete: true };
+            const lower = scalarKey(start.prefix);
             const prefix = `(${expr} >= ${bind(lower)} AND ${expr} < ${bind(`${lower}g`)})`;
-            if (pattern.slice(wildcard) === "%") return { sql: prefix, complete: true };
+            if (start.rest === "any") return { sql: prefix, complete: true };
             // Avoid engine-specific regex/LIKE program-size limits; the exact
             // shared matcher remains available for large client patterns.
             if (pattern.length > 256) return { sql: prefix, complete: false };
@@ -308,16 +312,24 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
                 : ` LIMIT ${bind(query.limit)}`;
         if (query.offset !== undefined) pagination += ` OFFSET ${bind(query.offset)}`;
     }
+    // The order is native but part of the filter is not: return ordered candidate batches that
+    // the caller filters, rather than every candidate (see `DriverQueryResult.orderedBatch`).
+    let batch: number | undefined;
+    if (!complete && knownOrder && query.limit !== undefined) {
+        batch = Math.max(256, ((query.offset ?? 0) + query.limit) * 2);
+        pagination = ` LIMIT ${bind(batch)}`;
+    }
     // A very large predicate/cursor remains correct without exceeding driver variable limits.
     if (params.length > 500) {
         params.length = 0;
         condition = "1=1";
         pagination = "";
         complete = false;
+        batch = undefined;
     }
     if (dialect === "sqlite" && used.size)
         condition = [`(${condition})`, ...[...used].map(presentExpression)].join(" AND ");
-    return { condition, order, pagination, params, complete };
+    return { condition, order, pagination, params, complete, batch };
 }
 
 /** Rank only after the complete predicate and portable ordering are native.

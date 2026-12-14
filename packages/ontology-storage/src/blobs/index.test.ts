@@ -35,6 +35,43 @@ function memoryBytes() {
     return { values, bytes };
 }
 
+it("owner batches reflect roots added and released in this transaction across pages", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                const blobs = yield* makeBlobStorage({
+                    namespace: "owners",
+                    tables,
+                    bytes: memoryBytes().bytes,
+                });
+                yield* tables.transaction((tx) => blobs.in(tx).retain("before", ["one", "two"]));
+                const owners = [
+                    "before",
+                    ...Array.from({ length: 260 }, (_, i) => "absent-" + i),
+                    "after",
+                    "before",
+                ];
+                yield* tables.transaction((tx) =>
+                    Effect.gen(function* () {
+                        const batch = blobs.in(tx);
+                        const read = batch.ownersWithRoots!;
+                        expect(yield* read([])).toEqual(new Set());
+                        expect(yield* read(owners)).toEqual(new Set(["before"]));
+                        yield* batch.retain("after", ["one"], { bytes: false, group: "test" });
+                        yield* batch.retain("unrelated", ["one"]);
+                        expect(yield* read(owners)).toEqual(new Set(["before", "after"]));
+                        yield* batch.release("before");
+                        expect(yield* read(owners)).toEqual(new Set(["after"]));
+                        yield* batch.releaseGroup("test");
+                        expect(yield* read(owners)).toEqual(new Set());
+                    })
+                );
+            })
+        )
+    );
+});
+
 it("durable outbox roots compose atomically, survive reopen and preserve aliases after byte eviction", async () => {
     await Effect.runPromise(
         Effect.scoped(

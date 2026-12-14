@@ -1,4 +1,5 @@
 import { resolveType } from "@party-stack/ontology-spec/utils";
+import { likePrefix } from "@party-stack/ontology-storage";
 import {
     filterOperand,
     inValues,
@@ -93,10 +94,28 @@ const missing = (filter: Filter): Field | undefined => {
 const sendable = (operand: FilterOperand | undefined): operand is { kind: "literal"; value: Scalar } =>
     operand?.kind === "literal" && operand.value != null && typeof operand.value !== "bigint";
 
-/** Foundry matches `wildcard` against each lowercased token of a string: `*` cannot lead,
- * and a pattern cannot span spaces or punctuation. A LIKE pattern that starts with a word
- * is sent as that word's prefix, which the value's first token must start with. The
- * result is a superset; patterns that start with a wildcard or punctuation stay local. */
+/** Rows whose value starts with `start`, as a string range: from `start` up to `start` with its
+ * last character incremented. Undefined when a bound would hold a character at U+D800 or later,
+ * which Foundry's ranges compare differently from storage. */
+function prefixRange(term: Target, start: string): SearchJsonQueryV2 | undefined {
+    if (!start || /[\uD800-\uFFFF]/.test(start) || start.charCodeAt(start.length - 1) >= 0xd7ff) return;
+    const end = start.slice(0, -1) + String.fromCharCode(start.charCodeAt(start.length - 1) + 1);
+    return {
+        type: "and",
+        value: [
+            { type: "gte", ...on(term), value: start },
+            { type: "lt", ...on(term), value: end },
+        ],
+    } as SearchJsonQueryV2;
+}
+
+/** A case-sensitive LIKE prefix (`abc%`) is sent exactly as a string range; a pattern that
+ * continues after its literal start is narrowed by that range. Otherwise, Foundry matches
+ * `wildcard` against each lowercased token of a string: `*` cannot lead, and a pattern cannot
+ * span spaces or punctuation. A pattern that starts with a word is sent as that word's prefix,
+ * which one of the value's tokens must start with. The result is a superset, rechecked here;
+ * patterns that start with a wildcard or punctuation stay local. For a prefix that ignores the
+ * case of its first letter, an app sends `like "Gol%" or like "gol%"`: two exact ranges. */
 function likeFilter(
     field: Field,
     pattern: string,
@@ -105,16 +124,29 @@ function likeFilter(
 ): Translation | undefined {
     const term = target(field.path, structs);
     if (!term || (term.kind !== undefined && term.kind !== "string")) return;
-    // Without wildcards, LIKE is equality where Foundry compares exactly, and otherwise a word
-    // prefix like any other pattern.
-    if (!insensitive && !/[%_]/.test(pattern) && comparable(term))
-        return { query: { type: "eq", ...on(term), value: pattern }, exact: true };
-    const word = /^[a-z0-9]+/.exec(pattern.toLowerCase())?.[0];
-    if (!word) return;
-    return {
-        query: { type: "wildcard", propertyIdentifier: term.identifier, value: `${word}*` },
-        exact: false,
-    };
+    // The pattern's literal start, unescaped (a backslash makes `%` or `_` literal). Without
+    // wildcards, LIKE is equality where Foundry compares exactly.
+    const start = likePrefix(pattern);
+    if (!insensitive && start.rest === "none" && comparable(term))
+        return { query: { type: "eq", ...on(term), value: start.prefix }, exact: true };
+    // A case-sensitive literal start narrows Foundry's search to the range of strings that
+    // start with it, since Foundry's ranges compare like storage below U+D800. A pattern that is
+    // just that start and `%` is exact; otherwise the word prefix below narrows it further.
+    const word = /^[a-z0-9]+/.exec(start.prefix.toLowerCase())?.[0];
+    const wildcard = word
+        ? ({ type: "wildcard", propertyIdentifier: term.identifier, value: `${word}*` } as SearchJsonQueryV2)
+        : undefined;
+    const range =
+        !insensitive && start.prefix && comparable(term) ? prefixRange(term, start.prefix) : undefined;
+    if (range) {
+        if (start.rest === "any") return { query: range, exact: true };
+        return {
+            query: wildcard ? ({ type: "and", value: [range, wildcard] } as SearchJsonQueryV2) : range,
+            exact: false,
+        };
+    }
+    if (!wildcard) return;
+    return { query: wildcard, exact: false };
 }
 
 /** Filters Foundry can answer, shared by HTTP reads and WebSocket watches. Unsupported

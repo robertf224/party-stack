@@ -359,7 +359,12 @@ describe("action type search prefilter", () => {
     });
 
     it("finds escaped-pattern matches through the windowed path", async () => {
-        const values = [actionType("a", "Create\\_task"), actionType("b", "Create task")];
+        // `\\_` is a literal underscore: it matches neither a space nor a backslash.
+        const values = [
+            actionType("a", "Create_task"),
+            actionType("b", "Create task"),
+            actionType("c", "Create\\_task"),
+        ];
         foundry(values);
         const query: Query = {
             where: ilike(field("displayName"), "%create\\_task%"),

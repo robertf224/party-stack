@@ -21,10 +21,12 @@ import {
 import {
     caseInsensitiveIndex,
     applyQuery,
+    cursorOf,
     decodeKey,
     fieldIndex,
     sizeKey,
     keyCode,
+    matches,
     readField,
     sameField,
     scalarKey,
@@ -35,7 +37,14 @@ import { FieldSchema, IndexSchema } from "./query/schema.js";
 import { StoredIndexSchema } from "./storage/schema.js";
 import { utf8Bytes } from "./storage/values.js";
 import { CurrentTransactions, provideTransaction, TransactionIdentity } from "./transactionContext.js";
-import type { Driver, DriverTransaction, Entry, StoredIndex, StoredRow } from "./driver/index.js";
+import type {
+    Driver,
+    DriverQueryResult,
+    DriverTransaction,
+    Entry,
+    StoredIndex,
+    StoredRow,
+} from "./driver/index.js";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
 
 export interface TableQueryOptions {
@@ -128,6 +137,12 @@ export interface Transaction extends ReadTransaction {
         rows: readonly Row<NoInfer<A>>[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly delete: <A>(table: Table<A>, key: Key) => Effect.Effect<void, OntologyStorageError>;
+    /** Available inside transactions with a batch-capable driver. Validates every key
+     * before deleting any rows. Otherwise callers can use individual deletes. */
+    readonly deleteMany?: <A>(
+        table: Table<A>,
+        keys: readonly Key[]
+    ) => Effect.Effect<void, OntologyStorageError>;
     readonly clear: <A>(table: Table<A>) => Effect.Effect<void, OntologyStorageError>;
     readonly ensureIndex: <A>(table: Table<A>, index: Index) => Effect.Effect<void, OntologyStorageError>;
     /** Remove an index with its entries in this transaction; a missing name is a no-op.
@@ -136,6 +151,9 @@ export interface Transaction extends ReadTransaction {
 }
 export interface TablesService extends Transaction {
     readonly [TransactionIdentity]?: symbol;
+    /** Drivers with a blocking default can run a page read asynchronously on the
+     * same connection. Await the native operation before closing its transaction. */
+    readonly withAsyncPageRead?: <A, E, R>(query: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /** Effect-style transaction combinators. Service operations reuse the contextual transaction. */
     readonly withTransaction: <A, E, R>(
         effect: Effect.Effect<A, E, R>
@@ -339,13 +357,38 @@ function transaction(
         yield* attempt("query", () => validateQuery(query));
         if (query.limit === 0) return [];
         const indexes = yield* definitions(table);
-        const result = yield* raw.query(table, indexes, query);
-        const decoded = result.decodedRows
-            ? [...result.decodedRows]
-            : yield* codec("decode", () =>
-                  result.rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
-              );
-        return result.complete ? decoded : yield* attempt("query", () => applyQuery(decoded, query));
+        const decode = (result: DriverQueryResult<A>) =>
+            result.decodedRows
+                ? Effect.succeed([...result.decodedRows])
+                : codec("decode", () =>
+                      result.rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
+                  );
+        let result = yield* raw.query(table, indexes, query);
+        if (result.complete) return yield* decode(result);
+        if (!result.orderedBatch || query.limit === undefined) {
+            const decoded = yield* decode(result);
+            return yield* attempt("query", () => applyQuery(decoded, query));
+        }
+        // The driver orders the candidates natively but cannot apply the whole filter. Filter its
+        // ordered batches until the window is full, instead of reading every candidate.
+        const wanted = (query.offset ?? 0) + query.limit;
+        const matched: Row<A>[] = [];
+        for (;;) {
+            const candidates = yield* decode(result);
+            for (const row of candidates) if (matches(row.value, query.where)) matched.push(row);
+            if (
+                matched.length >= wanted ||
+                !candidates.length ||
+                !result.orderedBatch ||
+                result.orderedBatch.exhausted
+            )
+                break;
+            result = yield* raw.query(table, indexes, {
+                ...query,
+                after: cursorOf(candidates.at(-1)!, query),
+            });
+        }
+        return yield* attempt("query", () => applyQuery(matched, query));
     });
     const keys = Effect.fnUntraced(function* <A>(table: ReadTable<A>, options: TableKeysOptions = {}) {
         const query: Query = {
@@ -431,6 +474,13 @@ function transaction(
                 yield* raw.deleteEntries(table.name, caseInsensitiveIndex(index.name), code);
             }
         yield* raw.delete(table.name, code);
+    });
+    const deleteMany = Effect.fnUntraced(function* <A>(table: Table<A>, keys: readonly Key[]) {
+        yield* assertWrite();
+        if (!keys.length) return;
+        const codes = yield* attempt("key", () => keys.map(keyCode));
+        yield* definitions(table);
+        yield* raw.deleteMany!(table.name, codes);
     });
     const entryCodes = (index: StoredIndex, value: unknown) =>
         Effect.try({
@@ -729,7 +779,10 @@ function transaction(
             bulkSpan(
                 diagnostic,
                 "Tables.putMany.proof.previous",
-                Effect.forEach(plans, (plan) => raw.get(table.name, plan.code), { concurrency: 128 })
+                readMany(
+                    table.name,
+                    plans.map((plan) => plan.code)
+                )
             )
         );
         if (Exit.isFailure(prefetched)) {
@@ -1087,6 +1140,9 @@ function transaction(
         putMany: (table, rows) => guarded(api.putMany(table, rows)),
         insert: (table, key, value) => guarded(api.insert(table, key, value)),
         delete: (table, key) => guarded(api.delete(table, key)),
+        ...(raw.deleteMany
+            ? { deleteMany: <A>(table: Table<A>, keys: readonly Key[]) => guarded(deleteMany(table, keys)) }
+            : {}),
         clear: (table) => guarded(api.clear(table)),
         ensureIndex: (table, index) => guarded(api.ensureIndex(table, index)),
         dropIndex: (table, name) => guarded(api.dropIndex(table, name)),

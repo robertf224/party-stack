@@ -168,6 +168,7 @@ export const selectCase = (options: SelectCaseSelection): QuerySelection =>
 export { validateQueryDocument, selectedProperty } from "./validate.js";
 export type { QueryValidationOptions } from "./validate.js";
 export { equalValues, compareValues, evaluateOperator, matchPattern, booleanValue } from "./operators.js";
+export { escapeLike, likePrefix, likeTokens, type LikeToken } from "./like.js";
 
 export { validatePolicy } from "./policy.js";
 

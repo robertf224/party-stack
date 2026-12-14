@@ -220,3 +220,16 @@ it.effect("snapshot fallback preserves cached confirmation separately from curre
         })
     )
 );
+
+it.effect("by default a cached row nothing protects is collected ten minutes after its last read", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* TestClock.adjust("9 minutes");
+            expect(yield* f.replica.collectGarbage()).toBe(0);
+            yield* TestClock.adjust("1 minute");
+            yield* TestClock.adjust(1);
+            expect(yield* f.replica.collectGarbage()).toBe(1);
+        })
+    )
+);

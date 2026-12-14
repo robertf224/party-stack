@@ -45,7 +45,8 @@ export type {
     AggregateQuery,
     AggregateResult,
 } from "./model.js";
-export { cursorOf } from "./query/evaluate.js";
+export { cursorOf, matchLike } from "./query/evaluate.js";
+export { escapeLike, likePrefix, likeTokens, type LikeToken } from "@party-stack/ontology-spec/query/ir";
 export { throughCursor } from "./query/cursorFilter.js";
 export {
     fieldValues,

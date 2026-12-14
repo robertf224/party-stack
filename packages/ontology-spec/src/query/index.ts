@@ -61,3 +61,5 @@ export type {
     TypedQuery,
 } from "./typed.js";
 export type { Query, QueryDocument } from "./ir.js";
+/** `text` as a LIKE pattern that matches it literally. */
+export { escapeLike } from "./like.js";

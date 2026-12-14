@@ -503,7 +503,10 @@ test("a real TanStack query forwards its predicate and numeric window into Repli
     );
 });
 
-test("overlapping scoped subsets share materialized rows and unload without clobbering another query", async () => {
+// The collection mirrors every row the replica makes visible. Each load holds its own demand until
+// its unload or abort; which rows exist is the replica's decision, and reaches the collection as
+// ordinary changes.
+test("a mirrored collection holds every visible row, and each load holds its own demand", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -561,26 +564,25 @@ test("overlapping scoped subsets share materialized rows and unload without clob
                     await collection._sync.loadSubset(second);
                     await collection._sync.loadSubset(duplicate);
                 });
-                expect([...collection.keys()]).toEqual(["a", "c"]);
+                const all = rows.map((row) => row.key);
+                expect([...collection.keys()]).toEqual(all);
+                // Releasing a demand removes no row; the replica decides when rows go.
                 collection._sync.unloadSubset(first);
                 yield* Effect.sleep(1);
-                expect([...collection.keys()]).toEqual(["a", "c"]);
                 expect(releases).toBe(1);
-                local = local.map((row) =>
-                    row.key === "a" ? { ...row, value: { ...row.value, rank: 0 } } : row
-                );
+                expect([...collection.keys()]).toEqual(all);
+                // A row the replica changes or removes is mirrored as such.
+                local = local
+                    .filter((row) => row.key !== "b")
+                    .map((row) => (row.key === "a" ? { ...row, value: { ...row.value, rank: 0 } } : row));
                 revision++;
                 yield* PubSub.publish(eventsBus, undefined);
                 yield* Effect.sleep(5);
-                expect([...collection.keys()]).toEqual(["c"]);
+                expect([...collection.keys()]).toEqual(all.filter((key) => key !== "b"));
+                expect(collection.get("a")?.rank).toBe(0);
                 controller.abort();
                 yield* Effect.sleep(1);
                 expect(releases).toBe(2);
-                local = rows;
-                revision++;
-                yield* PubSub.publish(eventsBus, undefined);
-                yield* Effect.sleep(5);
-                expect([...collection.keys()]).toEqual(["a", "c"]);
                 collection._sync.unloadSubset(duplicate);
                 yield* Effect.sleep(1);
                 expect(releases).toBe(3);

@@ -2,6 +2,7 @@ import {
     and,
     contains,
     eq,
+    escapeLike,
     evaluateQuery,
     field,
     gt,
@@ -38,8 +39,8 @@ export function authQuery(schema: AuthSchema, model: string, clauses: readonly C
         const key = field(name);
         const scalar = (value: unknown) => encodeAuthValue(attribute, value) as Scalar;
         const insensitive = mode === "insensitive";
-        const wildcard = (value: string) => value.includes("%") || value.includes("_");
-        const textEquals = (value: string) => (insensitive ? ilike(key, value) : eq(key, value));
+        // A case-insensitive match is an ILIKE of the escaped value, so `%` and `_` stay literal.
+        const textEquals = (value: string) => (insensitive ? ilike(key, escapeLike(value)) : eq(key, value));
         const equal = (value: unknown): Filter =>
             value === null
                 ? eq(key, undefined)
@@ -51,12 +52,7 @@ export function authQuery(schema: AuthSchema, model: string, clauses: readonly C
         let matches: ((row: AuthRow) => boolean) | undefined;
         if (operator === "in" || operator === "not_in") {
             if (!Array.isArray(value)) throw new TypeError("Membership filters require a list.");
-            residual = insensitive && value.some((entry) => typeof entry === "string" && wildcard(entry));
-            predicate = residual
-                ? undefined
-                : insensitive
-                  ? or(...value.map(equal))
-                  : inArray(key, value.map(scalar));
+            predicate = insensitive ? or(...value.map(equal)) : inArray(key, value.map(scalar));
             if (operator === "not_in" && predicate) predicate = not(predicate);
             const normalized = value.map((entry) =>
                 insensitive && typeof entry === "string" ? entry.toLowerCase() : entry
@@ -73,9 +69,8 @@ export function authQuery(schema: AuthSchema, model: string, clauses: readonly C
                 predicate = contains(key, scalar(value));
             } else {
                 if (typeof value !== "string") throw new TypeError("String filters require text.");
-                const pattern = `${operator !== "starts_with" ? "%" : ""}${value}${operator !== "ends_with" ? "%" : ""}`;
+                const pattern = `${operator !== "starts_with" ? "%" : ""}${escapeLike(value)}${operator !== "ends_with" ? "%" : ""}`;
                 predicate = insensitive ? ilike(key, pattern) : like(key, pattern);
-                residual = wildcard(value);
                 matches = (row) => {
                     const actual = row[name];
                     if (typeof actual !== "string") return false;
@@ -89,8 +84,7 @@ export function authQuery(schema: AuthSchema, model: string, clauses: readonly C
                 };
             }
         } else if (operator === "eq" || operator === "ne") {
-            residual = insensitive && typeof value === "string" && wildcard(value);
-            predicate = residual ? undefined : equal(value);
+            predicate = equal(value);
             if (operator === "ne" && predicate) predicate = not(predicate);
             matches = (row) => {
                 const actual = row[name];

@@ -1,6 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { field, inArray } from "@party-stack/ontology-storage";
+import { and, field, inArray, isUndefined, not, ne } from "@party-stack/ontology-storage";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -23,7 +23,7 @@ const ir: OntologyIR = {
             primaryKey: "id",
             properties: [
                 { name: "id", displayName: "ID", type: o.string({}) },
-                { name: "file", displayName: "File", type: o.attachment({}) },
+                { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) },
             ],
         },
     ],
@@ -42,8 +42,39 @@ const override = (id: string, file: string): DeliveryRecord => ({
     value: { deleted: false, value: { id, file: { id: file } } },
 });
 
-const fixture = Effect.fnUntraced(function* () {
-    const tables = yield* Memory.make();
+const fixture = Effect.fnUntraced(function* (batch = true) {
+    const storage = yield* Memory.make();
+    const reads: number[] = [];
+    const repairQueries: string[] = [];
+    const ownerPages: number[] = [];
+    const rootIds: string[][] = [];
+    const baseName = JSON.stringify(["replica", "delivery-child", "parent-base:Document"]);
+    const tables: typeof storage = {
+        ...storage,
+        transaction: (body) =>
+            storage.transaction((tx) =>
+                body({
+                    ...tx,
+                    query: new Proxy(tx.query, {
+                        apply(query, _this, args) {
+                            const [table, scan] = args;
+                            if (table.name === baseName && scan?.where && scan.limit === undefined)
+                                repairQueries.push(table.name);
+                            return Reflect.apply(query, tx, args);
+                        },
+                    }),
+                    deleteMany: batch ? tx.deleteMany : undefined,
+                    get: (table, key, options) => {
+                        if (table.name === baseName) reads.push(1);
+                        return tx.get(table, key, options);
+                    },
+                    getMany: (table, keys) => {
+                        if (table.name === baseName && keys.length) reads.push(keys.length);
+                        return tx.getMany(table, keys);
+                    },
+                })
+            ),
+    };
     const blobs = yield* makeBlobStorage({
         namespace: "delivery-blobs",
         tables,
@@ -79,12 +110,20 @@ const fixture = Effect.fnUntraced(function* () {
             ...blobs,
             in: (tx) => ({
                 ...blobs.in(tx),
+                ownersWithRoots: batch
+                    ? (owners) => {
+                          ownerPages.push(owners.length);
+                          return blobs.in(tx).ownersWithRoots!(owners);
+                      }
+                    : undefined,
                 retain: (owner, ids, settings) => {
                     if (
                         settings?.group ===
                         JSON.stringify(["replica-row", "delivery-child", "base", "Document"])
-                    )
+                    ) {
                         retained.push(owner);
+                        rootIds.push([...ids]);
+                    }
                     return blobs.in(tx).retain(owner, ids, settings);
                 },
             }),
@@ -132,7 +171,7 @@ const fixture = Effect.fnUntraced(function* () {
                 coverage: [{ subset: { objectType: "Document", query }, complete: true }],
             },
         });
-    return { child, blobs, retained, snapshot, patch };
+    return { child, blobs, retained, snapshot, patch, reads, ownerPages, rootIds, repairQueries };
 });
 
 test("snapshot repair retains final attachment roots after replacing inherited rows", async () => {
@@ -232,3 +271,135 @@ test("membership patches retain final attachment roots once and release a delete
         )
     );
 });
+
+test.each([true, false])(
+    "a view change publishes the final visible change once (batched deletes %s)",
+    async (batch) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const f = yield* fixture(batch);
+                    for (const id of ["old", "new", "overlay", "outside"])
+                        yield* f.blobs.stage(id, new Blob([id]));
+                    const ids = Array.from({ length: 131 }, (_, i) => `row-${i}`);
+                    yield* f.snapshot([
+                        ...ids.map((id) => base(id, "old")),
+                        override("row-1", "overlay"),
+                        base("outside", "outside"),
+                    ]);
+                    const pull = yield* Stream.toPull(f.child.observeRows("Document"));
+                    const initial = (yield* pull)[0]!;
+                    expect(initial.rows).toHaveLength(132);
+                    f.reads.length = 0;
+                    const remove = (key: string): DeliveryChange => ({
+                        kind: "remove",
+                        ref: { kind: "base", objectType: "Document", key },
+                    });
+                    yield* f.patch(
+                        [
+                            ...ids.map(remove),
+                            remove("outside"),
+                            remove("row-130"),
+                            { kind: "put", record: base("row-0", "new") },
+                            remove("row-0"),
+                            { kind: "put", record: base("row-0", "new") },
+                        ],
+                        { where: inArray(field("id"), ids) }
+                    );
+                    const reads = [...f.reads];
+                    const delta = (yield* pull)[0]!;
+                    expect(delta.reset).toBe(false);
+                    expect(delta.revision).toBe(initial.revision + 1);
+                    expect(delta.rows).toMatchObject([
+                        { key: "row-0", value: { id: "row-0", file: { id: "new" } } },
+                    ]);
+                    expect(delta.removed).toEqual(ids.slice(2));
+                    expect(yield* f.child.get("Document", "row-1")).toMatchObject({
+                        file: { id: "overlay" },
+                    });
+                    expect(yield* f.child.get("Document", "outside")).toMatchObject({
+                        file: { id: "outside" },
+                    });
+                    expect(yield* f.blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
+                    expect((yield* f.blobs.metadata("old"))?.byteKey).toBeUndefined();
+                    const singles = reads.filter((n) => n === 1).length;
+                    expect(singles < 10).toBe(batch);
+                })
+            )
+        );
+    }
+);
+
+const presence: Query = { where: and(not(isUndefined(field("id"))), ne(field("id"), null)) };
+const plain = (id: string): DeliveryRecord => ({
+    kind: "base",
+    objectType: "Document",
+    key: id,
+    value: { id },
+});
+test("a broad view skips the value query only if each cached base key belongs to the new view", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                yield* f.blobs.stage("overlay", new Blob(["file"]));
+                yield* f.snapshot([plain("a"), plain("b"), override("a", "overlay")]);
+                f.repairQueries.length = 0;
+                yield* f.patch([], presence);
+                expect(f.repairQueries).toEqual([]);
+                yield* f.patch(
+                    [{ kind: "remove", ref: { kind: "base", objectType: "Document", key: "b" } }],
+                    { where: inArray(field("id"), ["a"]) }
+                );
+                expect(yield* f.child.get("Document", "b")).toBeDefined();
+                // Two delivery entries (base and override for a), but only one of two cached base keys is covered.
+                f.repairQueries.length = 0;
+                yield* f.patch([], presence);
+                expect(f.repairQueries).toHaveLength(1);
+                expect(yield* f.child.get("Document", "b")).toBeUndefined();
+                expect(yield* f.child.get("Document", "a")).toMatchObject({ file: { id: "overlay" } });
+            })
+        )
+    );
+});
+test("a bounded key read never proves membership for the unexamined suffix", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                yield* f.snapshot(Array.from({ length: 513 }, (_, i) => plain(String(i))));
+                f.repairQueries.length = 0;
+                yield* f.patch([], presence);
+                expect(f.repairQueries).toHaveLength(1);
+            })
+        )
+    );
+});
+test.each([true, false])(
+    "attachment batches release replaced files and preserve new roots (batch %s)",
+    async (batch) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const f = yield* fixture(batch);
+                    for (const id of ["old", "new"]) yield* f.blobs.stage(id, new Blob([id]));
+                    yield* f.snapshot([base("a", "old")]);
+                    f.ownerPages.length = 0;
+                    f.rootIds.length = 0;
+                    const rows = [
+                        plain("a"),
+                        base("b", "new"),
+                        ...Array.from({ length: 129 }, (_, i) => plain("blank-" + i)),
+                    ];
+                    yield* f.patch(rows.map((record) => ({ kind: "put", record })));
+                    expect(f.ownerPages).toEqual(batch ? [128, 3] : []);
+                    expect(f.rootIds).toHaveLength(batch ? 2 : 131);
+                    expect(f.rootIds.filter((group) => group.length)).toEqual([["new"]]);
+                    expect(yield* f.blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
+                    expect((yield* f.blobs.metadata("old"))?.byteKey).toBeUndefined();
+                    expect((yield* f.blobs.metadata("new"))?.byteKey).toBeDefined();
+                })
+            )
+        );
+    }
+);

@@ -6,8 +6,8 @@ application builds. The CLI supports pnpm 10.34.6 and newer 10.x, and pnpm 11.x.
 
 | Group                   | Upstream package                   | Fix                                                                               |
 | ----------------------- | ---------------------------------- | --------------------------------------------------------------------------------- |
-| `tanstack-db` (default) | `@tanstack/db@1.0.0-rc.1.4`        | Bounded ordered query prefixes; `DbClient.collection` row types on TypeScript 7.1 |
-| `tanstack-db`           | `@tanstack/react-db@1.0.0-rc.1.4`  | Synchronous Suspense readiness and initial-load retries                           |
+| `tanstack-db` (default) | `@tanstack/db@1.0.0-rc.1.8`        | Bounded ordered query prefixes; `DbClient.collection` row types on TypeScript 7.1 |
+| `tanstack-db`           | `@tanstack/react-db@1.0.0-rc.1.8`  | Synchronous Suspense readiness and initial-load retries                           |
 | `op-sqlite`             | `@op-engineering/op-sqlite@18.2.5` | iOS installation and async callbacks in the worker's own runtime                  |
 
 ## Using the published CLI

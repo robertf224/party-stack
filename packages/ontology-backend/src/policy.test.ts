@@ -509,3 +509,64 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
         ).map((row) => row.key)
     ).toEqual(["bid-a", "bid-b"]);
 });
+
+it("reads only the ordered authorized prefix, then masks fields and applies the caller's offset", async () => {
+    const ir = definition();
+    ir.policy = {
+        objects: {
+            select: [
+                sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: eq(field("i", "projectId"), literal("visible")),
+                    select: [selectField("title", field("i", "title"))],
+                }),
+            ],
+        },
+    };
+    const issues = [
+        { id: "0", title: "A", projectId: "denied", secret: "private" },
+        ...["d", "c", "b", "a"].map((id) => ({ id, title: "B", projectId: "visible", secret: "masked" })),
+    ];
+    const scan: Scan = { orderBy: [{ field: scanField("title") }], offset: 1, limit: 1 };
+    const { source, calls } = reader(ir, { Issue: issues });
+    const rows = await Effect.runPromise(evaluatePolicyView(source, {}).tx.loadSubset("Issue", scan));
+    const eager = evaluatePolicyView(reader(ir, { Issue: issues }).source, {}, undefined, "eager");
+    expect(rows).toEqual(await Effect.runPromise(eager.tx.loadSubset("Issue", scan)));
+    expect(rows).toEqual([{ key: "b", value: { id: "b", title: "B" } }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.query?.limit).toBe(2);
+    expect(calls[0]?.returned).toBe(2);
+    expect(calls[0]?.query?.orderBy?.[0]?.field).toEqual(scanField("title"));
+});
+
+it("leaves the caller's window outside multiple grants and an inexact caller filter", async () => {
+    const ir = definition();
+    const grant = (name: string, project: string) =>
+        sub(name, {
+            from: { source: { objectType: "Issue" }, binding: "i" },
+            where: eq(field("i", "projectId"), literal(project)),
+            select: [selectField("rank", field("i", "rank"))],
+        });
+    ir.policy = { objects: { select: [grant("first", "p1")] } };
+    const extra = { select: [grant("second", "p2")] };
+    const data = {
+        Issue: [
+            { id: "a", rank: 2, projectId: "p1" },
+            { id: "b", rank: 1, projectId: "p2" },
+            { id: "c", rank: 0, projectId: "p1" },
+        ],
+    };
+    const page = { orderBy: [{ field: scanField("rank") }], offset: 1, limit: 1 };
+    const cases = [
+        { options: { additionalObjects: extra }, query: page, expected: ["b"] },
+        { options: undefined, query: { ...page, where: lt(scanField("rank"), 3) }, expected: ["a"] },
+    ];
+    for (const { options, query, expected } of cases) {
+        const { source, calls } = reader(ir, data);
+        const rows = await Effect.runPromise(
+            evaluatePolicyView(source, {}, options).tx.loadSubset("Issue", query)
+        );
+        expect(rows.map((row) => row.key)).toEqual(expected);
+        expect(calls.every((call) => call.query?.limit === undefined)).toBe(true);
+    }
+});

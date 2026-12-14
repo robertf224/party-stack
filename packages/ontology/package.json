@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/ontology",
-    "version": "0.28.4",
+    "version": "0.29.1",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
@@ -93,8 +93,9 @@
         "zod": "^4.4.3"
     },
     "devDependencies": {
+        "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.4",
+        "@tanstack/db": "1.0.0-rc.1.8",
         "@types/node": "^24.10.1",
         "better-sqlite3": "^12.9.0",
         "typescript": "~7.0.2",
@@ -102,6 +103,6 @@
         "vite-plus": "catalog:"
     },
     "peerDependencies": {
-        "@tanstack/db": "1.0.0-rc.1.4"
+        "@tanstack/db": "1.0.0-rc.1.8"
     }
 }
