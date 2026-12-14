@@ -258,6 +258,52 @@ describe("native selective Foundry metadata", () => {
         }
     );
 
+    const sourceBound = inArray(field("source", "objectType"), ["Post", "Author"]);
+    const targetBound = inArray(field("target", "objectType"), ["Author", "Post"]);
+    it.each([
+        ["both", and(sourceBound, targetBound), ["by"], 0],
+        ["one", sourceBound, ["about", "by"], 1],
+        ["either", or(sourceBound, targetBound), ["about", "by"], 1],
+        ["different", and(sourceBound, eq(field("target", "objectType"), "Topic")), ["about"], 1],
+        ["incomplete", and(sourceBound, targetBound), ["by"], 1],
+    ] as const)(
+        "skips unrelated inverses only when both endpoints have the same complete selection (%s)",
+        async (scope, where, expected, inverseCalls) => {
+            const post = objectMetadata("Post", "Post", [
+                side("author", "Author", "by", "authorId"),
+                side("topic", "Topic", "about", "topicId"),
+            ]);
+            const posts = (rid: string) => ({ ...side("posts", "Post", rid), cardinality: "MANY" as const });
+            const author = objectMetadata("Author", "Author", [posts("by")]);
+            vi.mocked(ObjectTypesV2.getFullMetadataBatch).mockImplementation(
+                async (_client, _ontology, body) => ({
+                    data: body.includeLinkTypes
+                        ? scope === "incomplete"
+                            ? [post]
+                            : [post, author]
+                        : body.requests.map(({ objectType }) => objectMetadata(objectType)),
+                })
+            );
+            vi.mocked(ObjectTypesV2.getOutgoingLinkTypesByObjectTypeRidBatch).mockImplementation(
+                async (_client, _ontology, body) => ({
+                    data: Object.fromEntries(
+                        body.requests.map(({ objectTypeRid }) => [
+                            objectTypeRid,
+                            [posts(objectTypeRid === "rid-Author" ? "by" : "about")],
+                        ])
+                    ),
+                })
+            );
+            const { snapshot } = await load("LinkType", { where });
+            expect(snapshot.rows.map(({ key }) => key)).toEqual(expect.arrayContaining([...expected]));
+            expect(snapshot.rows).toHaveLength(expected.length);
+            expect(ObjectTypesV2.getFullMetadataBatch).toHaveBeenCalledTimes(1 + inverseCalls);
+            expect(ObjectTypesV2.getOutgoingLinkTypesByObjectTypeRidBatch).toHaveBeenCalledTimes(
+                inverseCalls
+            );
+        }
+    );
+
     it("deduplicates an endpoint union and batches neighbor and inverse lookups at 100", async () => {
         const names = Array.from({ length: 205 }, (_, index) => `Neighbor${index}`);
         vi.mocked(ObjectTypesV2.getFullMetadataBatch).mockImplementation(
