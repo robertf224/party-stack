@@ -1,3 +1,4 @@
+import { inputAttachmentTypes } from "./attachmentTypes.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
@@ -69,41 +70,13 @@ function getActionParameterValueType(
     return unwrapValueType(ir, parameter.type);
 }
 
-/** The first attachment type inside a type, through optionals, lists, struct fields, union
- * variants and named types; undefined when it holds none. */
-export function findAttachmentType(
-    ir: OntologyIR,
-    type: TypeDef,
-    seen = new Set<string>()
-): TypeDef | undefined {
-    switch (type.kind) {
-        case "attachment":
-            return type;
-        case "optional":
-            return findAttachmentType(ir, type.value.type, seen);
-        case "list":
-            return findAttachmentType(ir, type.value.elementType, seen);
-        case "struct":
-            for (const field of type.value.fields) {
-                const found = findAttachmentType(ir, field.type, seen);
-                if (found) return found;
-            }
-            return undefined;
-        case "union":
-            for (const variant of type.value.variants) {
-                const found = findAttachmentType(ir, variant.type, seen);
-                if (found) return found;
-            }
-            return undefined;
-        case "ref": {
-            if (seen.has(type.value.name)) return undefined;
-            seen.add(type.value.name);
-            return findAttachmentType(ir, resolveType(ir, type), seen);
-        }
-        default:
-            return undefined;
-    }
-}
+/** Compare the portable definition, including provider metadata, independently of object key order. */
+const attachmentKey = (type: Extract<TypeDef, { kind: "attachment" }>) =>
+    JSON.stringify(type.value, (_, value: unknown) =>
+        value && typeof value === "object" && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+            : value
+    );
 
 function getFunctionParameterValueType(
     ir: OntologyIR,
@@ -114,7 +87,15 @@ function getFunctionParameterValueType(
     const parameter = fn.parameters.find((candidate) => candidate.name === target.parameter);
     if (parameter === undefined)
         throw new Error(`Unknown parameter "${target.parameter}" on "${target.function}".`);
-    const found = findAttachmentType(ir, parameter.type);
+    const types = new Map(ir.types.map((entry) => [entry.name, entry.type]));
+    let found: Extract<TypeDef, { kind: "attachment" }> | undefined;
+    for (const candidate of inputAttachmentTypes(parameter.type, types)) {
+        if (found && attachmentKey(found) !== attachmentKey(candidate))
+            throw new Error(
+                `Ambiguous attachment target for parameter "${target.parameter}" on "${target.function}". Pass the file directly at its position instead.`
+            );
+        found = candidate;
+    }
     if (found === undefined)
         throw new Error(`Parameter "${target.parameter}" on "${target.function}" takes no attachments.`);
     return found;

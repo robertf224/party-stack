@@ -18,6 +18,8 @@ export interface OntologyDefinition {
         string,
         {
             parameters: Record<string, unknown>;
+            /** SDK callers may supply files while handlers and the protocol use handles. */
+            inputParameters?: Record<string, unknown>;
             returnType: unknown;
         }
     >;

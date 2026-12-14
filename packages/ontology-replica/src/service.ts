@@ -6,7 +6,11 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream, Scope } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
-import { prepareActionParameters, prepareFunctionUploads, uploadAllowanceMs } from "./attachments/prepare.js";
+import {
+    prepareActionParameters,
+    prepareFunctionParameters,
+    uploadAllowanceMs,
+} from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
@@ -711,26 +715,17 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 ? // Staged byte sources stay open while the call reads them.
                   Effect.scoped(
                       Effect.flatMap(
-                          prepareFunctionUploads({
+                          prepareFunctionParameters({
                               ir: options.ir,
                               functionName: name,
                               parameters,
                               blobManager: manager,
+                              attachmentUploads,
                           }),
-                          (staged) => {
-                              const uploads = [
-                                  ...(attachmentUploads ?? []),
-                                  ...staged.filter(
-                                      (upload) =>
-                                          !attachmentUploads?.some(
-                                              (given) => given.attachment.id === upload.attachment.id
-                                          )
-                                  ),
-                              ];
-                              // Only calls with attachments carry uploads.
+                          ({ parameters: normalized, attachmentUploads: uploads }) => {
                               return uploads.length
-                                  ? options.backend!.executeFunction(name, parameters, uploads)
-                                  : options.backend!.executeFunction(name, parameters);
+                                  ? options.backend!.executeFunction(name, normalized, uploads)
+                                  : options.backend!.executeFunction(name, normalized);
                           }
                       )
                   )

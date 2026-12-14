@@ -2,6 +2,7 @@ import { Effect, Exit, Scope, Stream } from "effect";
 import type { AttachmentMetadata, AttachmentMetadataSelection, PartialAttachmentMetadata } from "./types.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { ReplicaAttachments } from "@party-stack/ontology-replica";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { OntologyAttachmentCreateTarget } from "@party-stack/ontology-spec/utils";
 import type * as v from "@party-stack/ontology-spec/values";
 import type { ByteInput, ReadableByteInput, ByteSource } from "@party-stack/ontology-storage/blobs";
@@ -20,48 +21,59 @@ interface LiveOntologyAttachmentCreateOptions {
     eager?: boolean;
 }
 
-interface AttachmentOntologyDefinition {
-    objectTypes: Record<string, Record<string, unknown>>;
-    actionTypes: Record<
-        string,
-        {
-            parameters: Record<string, unknown>;
-        }
-    >;
-}
+type AttachmentOntologyDefinition = Pick<OntologyDefinition, "objectTypes" | "actionTypes"> &
+    Partial<Pick<OntologyDefinition, "functions">>;
 
-type ExtractAttachment<Value> =
+// A struct with a string id also matches the structural handle type. Only
+// stop at a handle when it has the optional handle keys too.
+type ExtractAttachment<Value, Seen = never> =
     Value extends v.attachment<infer Type>
-        ? v.attachment<Type>
-        : NonNullable<Value> extends ReadonlyArray<infer Element>
-          ? ExtractAttachment<Element>
-          : never;
+        ? keyof v.attachment extends keyof Value
+            ? v.attachment<Type>
+            : NestedAttachments<Value, Seen>
+        : NestedAttachments<Value, Seen>;
 
-type AttachmentAtTarget<
-    Ontology extends AttachmentOntologyDefinition,
-    Target,
-> = string extends keyof Ontology["objectTypes"]
-    ? v.attachment
+// Compare each ancestor exactly. A child can satisfy its parent's required
+// fields without being a recursive reference to the parent.
+type SeenBefore<Value, Seen> = Seen extends unknown
+    ? (<T>() => T extends Value ? 1 : 2) extends <T>() => T extends Seen ? 1 : 2
+        ? true
+        : false
+    : never;
+
+type NestedAttachments<Value, Seen> =
+    true extends SeenBefore<Value, Seen>
+        ? never
+        : Value extends ReadonlyArray<infer Element>
+          ? ExtractAttachment<Element, Seen | Value>
+          : Value extends Record<string, unknown>
+            ? { [K in keyof Value]-?: ExtractAttachment<Value[K], Seen | Value> }[keyof Value]
+            : never;
+
+type AttachmentAtField<Fields, Name> = Name extends keyof Fields
+    ? unknown extends Fields[Name]
+        ? v.attachment
+        : ExtractAttachment<Fields[Name]>
+    : never;
+
+type AttachmentAtTarget<Ontology extends AttachmentOntologyDefinition, Target> = Target extends {
+    kind: "objectProperty";
+    objectType: infer ObjectType extends keyof Ontology["objectTypes"];
+    property: infer Property;
+}
+    ? AttachmentAtField<Ontology["objectTypes"][ObjectType], Property>
     : Target extends {
-            kind: "objectProperty";
-            objectType: infer ObjectType;
-            property: infer Property;
+            kind: "actionParameter";
+            actionType: infer ActionType extends keyof Ontology["actionTypes"];
+            parameter: infer Parameter;
         }
-      ? ObjectType extends keyof Ontology["objectTypes"]
-          ? Property extends keyof Ontology["objectTypes"][ObjectType]
-              ? ExtractAttachment<Ontology["objectTypes"][ObjectType][Property]>
-              : never
-          : never
+      ? AttachmentAtField<Ontology["actionTypes"][ActionType]["parameters"], Parameter>
       : Target extends {
-              kind: "actionParameter";
-              actionType: infer ActionType;
+              kind: "functionParameter";
+              function: infer Name extends keyof NonNullable<Ontology["functions"]>;
               parameter: infer Parameter;
           }
-        ? ActionType extends keyof Ontology["actionTypes"]
-            ? Parameter extends keyof Ontology["actionTypes"][ActionType]["parameters"]
-                ? ExtractAttachment<Ontology["actionTypes"][ActionType]["parameters"][Parameter]>
-                : never
-            : never
+        ? AttachmentAtField<NonNullable<Ontology["functions"]>[Name]["parameters"], Parameter>
         : v.attachment;
 
 type LiveOntologyAttachmentCreateResult<

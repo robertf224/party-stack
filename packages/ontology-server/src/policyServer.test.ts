@@ -293,6 +293,40 @@ test("schema projection includes grants from repeated types and ancestor selecti
     );
 });
 
+test("a policy-bound owned function cannot receive an independent storage reader", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const ir = definition();
+                ir.functions.push({
+                    name: "inspect",
+                    displayName: "Inspect",
+                    parameters: [property("file", o.attachment({}))],
+                    returnType: o.boolean({}),
+                });
+                ir.policy!.functions!.push({ function: "inspect", check: literal(true) });
+                const owned = yield* makeOwnedBackend({
+                    ir,
+                    namespace: "file-policy",
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                    attachments: {
+                        read: () => Effect.die("Forbidden read"),
+                        metadata: () => Effect.die("Forbidden metadata"),
+                    },
+                    functions: { inspect: (_tx, _args, ...extra) => Effect.succeed(extra.length > 0) },
+                });
+                const view = yield* projectOntologyBackend({ backend: owned, ir, context: principal });
+                const file = { id: "unreadable" };
+                expect(yield* Effect.result(view.backend.attachments!.read(file))).toMatchObject({
+                    _tag: "Failure",
+                });
+                expect(yield* view.backend.executeFunction("inspect", { file })).toBe(false);
+            })
+        )
+    );
+});
+
 test("owned checks share the mutation snapshot and handlers only receive their granted read view", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {

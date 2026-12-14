@@ -1,5 +1,4 @@
 import type { OntologyObject } from "@party-stack/ontology-spec";
-import type { attachment } from "@party-stack/ontology-spec/values";
 import type { Collection, InitialQueryBuilder } from "@tanstack/db";
 
 export interface OntologyPropertyChange {
@@ -45,8 +44,6 @@ export type OntologyFunctionHandler = (options: {
     tx: OntologyReadTx;
     args: Record<string, unknown>;
     context: Record<string, unknown>;
-    /** Reads an attachment in the call's arguments, such as a model function's images. */
-    attachments: { readonly blob: (value: attachment) => Promise<Blob> };
 }) => unknown;
 
 export type OntologyFunctionRegistry = Record<string, OntologyFunctionHandler>;

@@ -1,10 +1,13 @@
 import { pascalCase } from "change-case";
 import { CodeBlockWriter, Project, Writers, type WriterFunction } from "ts-morph";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
+import { inputAttachmentTypes } from "../utils/attachmentTypes.js";
 import { unwrapType } from "../utils/types.js";
 import { buildJsDocs } from "./utils/buildJsDocs.js";
 import type {
     OntologyIR,
+    ActionTypeDef,
+    FunctionDef,
     ObjectTypeDef,
     StructTypeDef,
     TypeDef,
@@ -36,43 +39,17 @@ export interface GenerateTypeDefinitionsOpts {
     objectTypes?: ReadonlyMap<string, ObjectTypeDef>;
 }
 
+type InputAliases = ReadonlyMap<string | ActionTypeDef | FunctionDef, string>;
+
 interface GenerateTypeContext {
     objectTypes?: ReadonlyMap<string, ObjectTypeDef>;
     types?: ReadonlyMap<string, TypeDef>;
     attachmentInputs?: boolean;
+    inputAliases?: InputAliases;
 }
 
-function hasAttachments(
-    type: TypeDef,
-    types: ReadonlyMap<string, TypeDef>,
-    seen = new Set<string>()
-): boolean {
-    switch (type.kind) {
-        case "attachment":
-            return true;
-        case "ref": {
-            if (seen.has(type.value.name)) return false;
-            const next = types.get(type.value.name);
-            return next ? hasAttachments(next, types, new Set([...seen, type.value.name])) : false;
-        }
-        case "optional":
-            return hasAttachments(type.value.type, types, seen);
-        case "list":
-            return hasAttachments(type.value.elementType, types, seen);
-        case "map":
-            return hasAttachments(type.value.valueType, types, seen);
-        case "struct":
-            return type.value.fields.some((field) => hasAttachments(field.type, types, seen));
-        case "union":
-            return type.value.variants.some((variant) => hasAttachments(variant.type, types, seen));
-        case "result":
-            return (
-                hasAttachments(type.value.okType, types, seen) ||
-                hasAttachments(type.value.errType, types, seen)
-            );
-        default:
-            return false;
-    }
+function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
+    return !inputAttachmentTypes(type, types).next().done;
 }
 
 export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {}): string {
@@ -163,6 +140,8 @@ export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {})
             return `v.Encrypted<${generateForTypeDef(type.value.type, { ...ctx, attachmentInputs: false })}>`;
 
         case "ref":
+            if (ctx.attachmentInputs && ctx.inputAliases)
+                return ctx.inputAliases.get(type.value.name) ?? type.value.name;
             return ctx.attachmentInputs && ctx.types && hasAttachments(type, ctx.types)
                 ? `${type.value.name}Input`
                 : type.value.name;
@@ -288,10 +267,30 @@ function linksByObjectType(
         .filter(([, named]) => named.length > 0);
 }
 
+/** Reserve the public names before allocating aliases. Both a type and a
+ * function called Scan would otherwise compete for ScanInput. */
+function inputAliasesFor(ir: OntologyIR, outputTypeName: string): InputAliases {
+    const types = new Map(ir.types.map((type) => [type.name, type.type]));
+    const used = new Set([outputTypeName, ...types.keys(), ...ir.objectTypes.map((type) => type.name)]);
+    const aliases = new Map<string | ActionTypeDef | FunctionDef, string>();
+    const reserve = (key: string | ActionTypeDef | FunctionDef, prefix: string) => {
+        let name = `${prefix}Input`;
+        for (let suffix = 2; used.has(name); suffix++) name = `${prefix}Input${suffix}`;
+        used.add(name);
+        aliases.set(key, name);
+    };
+    for (const type of ir.types) if (hasAttachments(type.type, types)) reserve(type.name, type.name);
+    for (const call of [...ir.actionTypes, ...ir.functions])
+        if (call.parameters.some((parameter) => hasAttachments(parameter.type, types)))
+            reserve(call, pascalCase(call.name));
+    return aliases;
+}
+
 function addOntologyAggregateType(
     sourceFile: import("ts-morph").SourceFile,
     ir: OntologyIR,
-    outputTypeName: string
+    outputTypeName: string,
+    inputAliases: InputAliases
 ): void {
     const properties = [
         {
@@ -331,66 +330,34 @@ function addOntologyAggregateType(
                   }),
     });
 
-    properties.push({
-        name: "actionTypes",
-        type:
-            ir.actionTypes.length === 0
-                ? "Record<never, never>"
-                : Writers.objectType({
-                      properties: ir.actionTypes.map((action) => ({
-                          name: renderPropertyName(action.name),
-                          type: Writers.objectType({
-                              properties: [
-                                  {
-                                      name: "parameters",
-                                      type: `${pascalCase(action.name)}Parameters`,
-                                  },
-                                  ...(action.parameters.some((parameter) =>
-                                      hasAttachments(
-                                          parameter.type,
-                                          new Map(ir.types.map((type) => [type.name, type.type]))
-                                      )
-                                  )
-                                      ? [
-                                            {
-                                                name: "inputParameters",
-                                                type: `${pascalCase(action.name)}Input`,
-                                            },
-                                        ]
-                                      : []),
-                                  {
-                                      name: "returnType",
-                                      type: action.returnType ? `${pascalCase(action.name)}Return` : "void",
-                                  },
-                              ],
+    for (const name of ["actionTypes", "functions"] as const) {
+        const calls = ir[name];
+        properties.push({
+            name,
+            type:
+                calls.length === 0
+                    ? "Record<never, never>"
+                    : Writers.objectType({
+                          properties: calls.map((call) => {
+                              const prefix = pascalCase(call.name);
+                              const input = inputAliases.get(call);
+                              return {
+                                  name: renderPropertyName(call.name),
+                                  type: Writers.objectType({
+                                      properties: [
+                                          { name: "parameters", type: `${prefix}Parameters` },
+                                          ...(input ? [{ name: "inputParameters", type: input }] : []),
+                                          {
+                                              name: "returnType",
+                                              type: call.returnType ? `${prefix}Return` : "void",
+                                          },
+                                      ],
+                                  }),
+                              };
                           }),
-                      })),
-                  }),
-    });
-
-    properties.push({
-        name: "functions",
-        type:
-            ir.functions.length === 0
-                ? "Record<never, never>"
-                : Writers.objectType({
-                      properties: ir.functions.map((fn) => ({
-                          name: renderPropertyName(fn.name),
-                          type: Writers.objectType({
-                              properties: [
-                                  {
-                                      name: "parameters",
-                                      type: `${pascalCase(fn.name)}Parameters`,
-                                  },
-                                  {
-                                      name: "returnType",
-                                      type: `${pascalCase(fn.name)}Return`,
-                                  },
-                              ],
-                          }),
-                      })),
-                  }),
-    });
+                      }),
+        });
+    }
 
     sourceFile.addTypeAlias({
         name: outputTypeName,
@@ -416,96 +383,41 @@ function addOntologyContextType(
     });
 }
 
-function addActionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: OntologyIR): void {
-    const objectTypes = new Map(ir.objectTypes.map((objectType) => [objectType.name, objectType]));
-    const types = new Map(ir.types.map((type) => [type.name, type.type]));
-    for (const actionType of ir.actionTypes) {
-        if (actionType.returnType)
-            sourceFile.addTypeAlias({
-                name: `${pascalCase(actionType.name)}Return`,
-                isExported: true,
-                type: generateForTypeDef(actionType.returnType, { objectTypes }),
-            });
+function addParameterTypes(
+    sourceFile: import("ts-morph").SourceFile,
+    call: ActionTypeDef | FunctionDef,
+    context: Required<Pick<GenerateTypeContext, "objectTypes" | "inputAliases">>
+): void {
+    const action = "logic" in call;
+    const prefix = pascalCase(call.name);
+    const parameterType = (attachmentInputs: boolean) =>
+        withWriter(
+            Writers.objectType({
+                properties: call.parameters.map((parameter) => {
+                    const { type, isOptional } = unwrapType(parameter.type);
+                    const value = generateForTypeDef(type, { ...context, attachmentInputs });
+                    return {
+                        name: renderPropertyName(parameter.name),
+                        type: isOptional ? union([value, action ? "null" : "undefined"]) : value,
+                        hasQuestionToken:
+                            isOptional ||
+                            ("defaultValue" in parameter && parameter.defaultValue !== undefined),
+                    };
+                }),
+            })
+        );
+    sourceFile.addTypeAlias({
+        name: `${prefix}Parameters`,
+        isExported: true,
+        type: parameterType(false),
+    });
+    const input = context.inputAliases.get(call);
+    if (input)
         sourceFile.addTypeAlias({
-            name: `${pascalCase(actionType.name)}Parameters`,
+            name: input,
             isExported: true,
-            type: withWriter(
-                Writers.objectType({
-                    properties: actionType.parameters.map((parameter) => {
-                        const parameterType = parameter.type;
-                        const isOptional = parameterType.kind === "optional";
-                        const type = isOptional ? parameterType.value.type : parameterType;
-                        const renderedType = generateForTypeDef(type, { objectTypes });
-                        return {
-                            name: renderPropertyName(parameter.name),
-                            type: isOptional ? union([renderedType, "null"]) : renderedType,
-                            hasQuestionToken: isOptional || parameter.defaultValue !== undefined,
-                        };
-                    }),
-                })
-            ),
+            type: parameterType(true),
         });
-        if (actionType.parameters.some((parameter) => hasAttachments(parameter.type, types)))
-            sourceFile.addTypeAlias({
-                name: `${pascalCase(actionType.name)}Input`,
-                isExported: true,
-                type: withWriter(
-                    Writers.objectType({
-                        properties: actionType.parameters.map((parameter) => {
-                            const optional = parameter.type.kind === "optional";
-                            const type =
-                                parameter.type.kind === "optional"
-                                    ? parameter.type.value.type
-                                    : parameter.type;
-                            const value = generateForTypeDef(type, {
-                                objectTypes,
-                                types,
-                                attachmentInputs: true,
-                            });
-                            return {
-                                name: renderPropertyName(parameter.name),
-                                type: optional ? union([value, "null"]) : value,
-                                hasQuestionToken: optional || parameter.defaultValue !== undefined,
-                            };
-                        }),
-                    })
-                ),
-            });
-    }
-}
-
-function addFunctionParameterTypes(sourceFile: import("ts-morph").SourceFile, ir: OntologyIR): void {
-    const objectTypes = new Map(ir.objectTypes.map((objectType) => [objectType.name, objectType]));
-    for (const fn of ir.functions) {
-        sourceFile.addTypeAlias({
-            name: `${pascalCase(fn.name)}Parameters`,
-            isExported: true,
-            type: withWriter(
-                Writers.objectType({
-                    properties: fn.parameters.map((parameter) => {
-                        const parameterType = parameter.type;
-                        const isOptional = parameterType.kind === "optional";
-                        const type = isOptional ? parameterType.value.type : parameterType;
-                        const renderedType = generateForTypeDef(type, { objectTypes });
-                        return {
-                            name: renderPropertyName(parameter.name),
-                            type: isOptional ? union([renderedType, "undefined"]) : renderedType,
-                            hasQuestionToken: isOptional,
-                        };
-                    }),
-                })
-            ),
-        });
-        sourceFile.addTypeAlias({
-            name: `${pascalCase(fn.name)}Return`,
-            isExported: true,
-            type: generateForTypeDef(fn.returnType, { objectTypes }),
-            docs: buildJsDocs({
-                description: fn.description,
-                deprecated: fn.deprecated,
-            }),
-        });
-    }
 }
 
 export function generateTypes(ir: OntologyIR, opts: GenerateTypesOpts = {}): string {
@@ -517,17 +429,35 @@ export function generateTypes(ir: OntologyIR, opts: GenerateTypesOpts = {}): str
     });
     const project = new Project({ useInMemoryFileSystem: true });
     const aggregateFile = project.createSourceFile("ontology-aggregate.ts", "");
-    const types = new Map(ir.types.map((type) => [type.name, type.type]));
-    for (const type of ir.types)
-        if (hasAttachments(type.type, types))
+    const inputAliases = inputAliasesFor(ir, outputTypeName);
+    for (const type of ir.types) {
+        const input = inputAliases.get(type.name);
+        if (input)
             aggregateFile.addTypeAlias({
-                name: `${type.name}Input`,
+                name: input,
                 isExported: true,
-                type: generateForTypeDef(type.type, { objectTypes, types, attachmentInputs: true }),
+                type: generateForTypeDef(type.type, { objectTypes, inputAliases, attachmentInputs: true }),
             });
+    }
     addOntologyContextType(aggregateFile, ir, outputTypeName);
-    addActionParameterTypes(aggregateFile, ir);
-    addFunctionParameterTypes(aggregateFile, ir);
-    addOntologyAggregateType(aggregateFile, ir, outputTypeName);
+    for (const action of ir.actionTypes) {
+        if (action.returnType)
+            aggregateFile.addTypeAlias({
+                name: `${pascalCase(action.name)}Return`,
+                isExported: true,
+                type: generateForTypeDef(action.returnType, { objectTypes }),
+            });
+        addParameterTypes(aggregateFile, action, { objectTypes, inputAliases });
+    }
+    for (const fn of ir.functions) {
+        addParameterTypes(aggregateFile, fn, { objectTypes, inputAliases });
+        aggregateFile.addTypeAlias({
+            name: `${pascalCase(fn.name)}Return`,
+            isExported: true,
+            type: generateForTypeDef(fn.returnType, { objectTypes }),
+            docs: buildJsDocs({ description: fn.description, deprecated: fn.deprecated }),
+        });
+    }
+    addOntologyAggregateType(aggregateFile, ir, outputTypeName, inputAliases);
     return `${typeDefinitions}\n\n${aggregateFile.getFullText().trim()}`.trim();
 }

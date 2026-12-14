@@ -10,12 +10,7 @@ import {
     or,
     indexesForQuery,
 } from "@party-stack/ontology-storage";
-import {
-    collectByteBlob,
-    digestBytes,
-    byteSource,
-    type ByteInput,
-} from "@party-stack/ontology-storage/blobs";
+import { digestBytes, byteSource } from "@party-stack/ontology-storage/blobs";
 import { Table, gt } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
@@ -35,13 +30,11 @@ import type { DeliveryPolicy } from "./delivery.js";
 import type {
     ActionRequest,
     ActionReceipt,
-    AttachmentUpload,
     BackendCommit,
     ObjectChange,
     OntologyBackendService,
 } from "./index.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
-import type { attachment } from "@party-stack/ontology-spec/values";
 import type {
     Index,
     Key,
@@ -68,10 +61,6 @@ export interface OwnedReadTransaction {
         objectType: string,
         query?: Query
     ): Effect.Effect<readonly { readonly key: Key; readonly value: Record<string, unknown> }[], BackendError>;
-}
-/** Attachment bytes for a function handler: the call's staged uploads, or this backend's own. */
-export interface OwnedFunctionAttachments {
-    readonly blob: (value: attachment) => Effect.Effect<Blob, BackendError>;
 }
 export interface OwnedTransaction extends OwnedReadTransaction {
     put(objectType: string, value: Record<string, unknown>): Effect.Effect<void, BackendError>;
@@ -119,15 +108,12 @@ export interface OwnedBackendOptions {
             (tx: OwnedTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
         >
     >;
-    /** Function handlers by name, each run in a read transaction. `attachments.blob` reads an
-     * attachment in the call's parameters. */
     readonly functions?: Readonly<
         Record<
             string,
             (
                 tx: OwnedReadTransaction,
-                parameters: Record<string, unknown>,
-                attachments: OwnedFunctionAttachments
+                parameters: Record<string, unknown>
             ) => Effect.Effect<unknown, BackendError>
         >
     >;
@@ -314,23 +300,6 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             ? Effect.succeed(store)
             : Effect.fail(fault("object", "InvalidRequest", `Unknown object type ${JSON.stringify(name)}.`));
     };
-    const functionAttachments = (uploads?: readonly AttachmentUpload[]): OwnedFunctionAttachments => ({
-        blob: (value) => {
-            const upload = uploads?.find((candidate) => candidate.attachment.id === value.id);
-            const bytes: Effect.Effect<ByteInput, BackendError, Scope.Scope> = upload
-                ? Effect.succeed(upload.blob)
-                : options.attachments
-                  ? options.attachments.read(value)
-                  : Effect.fail(fault("attachment.read", "NotFound", "Attachment is unavailable."));
-            return Effect.scoped(
-                Effect.flatMap(bytes, (input) =>
-                    collectByteBlob(input).pipe(
-                        Effect.mapError((cause) => classifyBackendFailure("attachment.read", cause))
-                    )
-                )
-            );
-        },
-    });
     const read = (native: ReadStorageTransaction): OwnedReadTransaction => ({
         get: (name, key) => boundary(Effect.flatMap(object(name), (store) => native.get(store, key))),
         loadSubset: (name, query) =>
@@ -899,7 +868,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                 // successful preflight never promises a later transaction will commit.
                 return { certain: false as const };
             }),
-        executeFunction: (name, parameters, attachmentUploads) =>
+        executeFunction: (name, parameters) =>
             boundary(
                 storage.read((native) =>
                     Effect.gen(function* () {
@@ -927,11 +896,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                         const permittedRead = authorize
                             ? yield* authorize(read(native), name, parsed)
                             : read(native);
-                        const result = yield* handler(
-                            permittedRead,
-                            parsed,
-                            functionAttachments(attachmentUploads)
-                        );
+                        const result = yield* handler(permittedRead, parsed);
                         return yield* Schema.decodeUnknownEffect(
                             Schema.toEncoded(schemas.functionReturnSchemas[name]!)
                         )(result).pipe(

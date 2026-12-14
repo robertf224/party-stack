@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { makeFoundryOntologyBackend } from "./adapter/makeFoundryOntologyBackend.js";
 import { makeFoundryMetadataBackend as makeMetadataBackend } from "./meta/backend.js";
 import type { FoundryUsersIntegration } from "./adapter/makeFoundryOntologyBackend.js";
+import type { FoundryVisionFunction } from "./adapter/vision.js";
 import type { ConnectionEgress } from "@party-stack/connect";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -31,6 +32,7 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     context: Record<string, unknown>;
     users?: FoundryUsersIntegration;
     watch?: boolean;
+    visionFunctions?: readonly FoundryVisionFunction[];
 }) {
     return yield* makeFoundryOntologyBackend({
         ...options,

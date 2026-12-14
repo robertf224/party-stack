@@ -7,4 +7,6 @@
 "@party-stack/foundry-ontology": minor
 ---
 
-Functions take attachments. When a function runs, attachments in its parameters that the caller staged locally go with the call, as they do for actions: `executeFunction` takes `attachmentUploads`, a view over a server stages them there first so the call carries handles only, and remote handles are never downloaded. The `functionParameter` attachment target checks a file against the attachment type inside a function parameter. Owned function handlers read attachments with `attachments.blob`, and Foundry uploads them as attachments or media and passes their ids, as for actions. Function calls take a `signal`: `ontology.functions.name(parameters, { signal })`.
+Pass a `File`, `Blob` or reusable attachment handle to a function, including nested parameters. Function inputs share action validation and multipart HTTP transport. Workers stream uploads with the call. Use the `functionParameter` target to stage a reusable file when the parameter has one attachment type. Regenerate ontology types to use the new input signatures. Function calls accept an optional abort signal.
+
+Backends can consume byte sources in the optional third argument to `executeFunction`. Ordinary Foundry queries receive attachment IDs or media references. Register a `foundryVisionFunction` with `visionFunctions` to call an allowed Foundry vision model directly with image bytes and a prompt.

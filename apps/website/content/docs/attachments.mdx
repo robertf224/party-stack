@@ -34,22 +34,37 @@ support at the final provider boundary depends on the adapter.
 
 ## Pass files to a function
 
+Pass a `File` or `Blob` directly at any attachment position. Each file is checked
+against the type at that position, including nested fields and the selected union
+variant. Regenerate your ontology types to get the function input signatures.
+
 ```ts
-const { attachment } = await ontology.attachments.create(file, {
-    target: { kind: "functionParameter", function: "readPages", parameter: "pages" },
-});
-const result = await ontology.functions.readPages({ pages: [attachment] }, { signal });
+const result = await ontology.functions.readPages({ pages: [photo], prompt }, { signal });
 ```
 
-A `functionParameter` target checks the file against the attachment type inside
-that parameter's type, through lists, structs and unions. When the function runs,
-attachments the app staged locally go with the call, as for actions: a view over a
-server stages them there first, so the call itself carries handles only, and
-remote handles are never downloaded. Foundry receives them as uploaded attachments
-or media, by their Foundry IDs. An owned function's handler reads them with
-`attachments.blob(value)`.
+For a reusable handle, create the attachment once. An explicit target must
+identify one attachment type. If a parameter contains different attachment
+constraints, pass the files inline so each one can be checked separately.
 
-Function calls take a `signal`; aborting it cancels the call at its source.
+```ts
+const { attachment } = await ontology.attachments.create(photo, {
+    target: { kind: "functionParameter", function: "readPages", parameter: "pages" },
+});
+await ontology.functions.readPages({ pages: [attachment, anotherPhoto], prompt }, { signal });
+```
+
+Inline bytes and locally staged attachments travel with the call. Remote handles
+stay remote. A function call bypasses the action outbox. Abort the signal to
+interrupt the operation, including uploads and supported provider requests.
+
+HTTP sends the parameters and files together as one multipart request. Workers
+transfer bounded chunks scoped to the call. Backends receive handles in the
+parameters and the corresponding byte sources in `executeFunction`'s optional
+third argument. Consume these sources in upload order before returning. Owned
+function handlers still receive their read transaction and parameters only.
+
+Foundry ontology queries receive uploaded attachment IDs or media references.
+For a model that takes image bytes, see [Foundry vision functions](/docs/foundry#call-a-vision-model).
 
 ## Display an image
 

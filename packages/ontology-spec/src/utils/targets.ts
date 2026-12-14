@@ -34,8 +34,7 @@ export type OntologyAttachmentBindingTarget<IR extends OntologyIR = OntologyIR> 
     | OntologyObjectPropertyTarget<IR>
     | OntologyActionParameterTarget<IR>;
 
-/** An attachment for a function parameter: the attachment type inside that parameter's type,
- * such as an image in a model function's messages. */
+/** The single attachment type inside a function parameter. Pass files inline when it has several. */
 export type OntologyFunctionParameterTarget<IR extends OntologyIR = OntologyIR> = {
     kind: "functionParameter";
     function: FunctionName<IR>;

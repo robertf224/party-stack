@@ -1,13 +1,16 @@
-import { makeOwnedBackend, type OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
+import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
+import { makeOntologyBackend, type OntologyBackendService } from "@party-stack/ontology-backend";
 import { makeOntologyServer } from "@party-stack/ontology-server";
+import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
 import { localClient } from "./local.js";
+import { workerClient } from "./worker.js";
 import type { attachment } from "@party-stack/ontology-spec/values";
 
 const ir: OntologyIR = {
@@ -49,28 +52,33 @@ const target = { kind: "functionParameter", function: "readPages", parameter: "p
 const page = (...bytes: number[]) =>
     new Blob([new Uint8Array([137, 80, 78, 71, ...bytes])], { type: "image/png" });
 
-type Handler = NonNullable<OwnedBackendOptions["functions"]>[string];
-/** Reports the pages it was given: their byte counts, so a test can tell the bytes arrived. */
-const readPages: Handler = (_tx, parameters, attachments) =>
-    Effect.gen(function* () {
-        const sizes = yield* Effect.forEach(parameters.pages as attachment[], (value) =>
-            Effect.map(attachments.blob(value), (blob) => blob.size)
-        );
-        return JSON.stringify({ prompt: parameters.prompt, sizes });
-    });
+type Handler = OntologyBackendService["executeFunction"];
 
-const owned = (functions: OwnedBackendOptions["functions"]) =>
+const readPages: Handler = (_name, parameters, uploads) =>
     Effect.gen(function* () {
-        return yield* makeOwnedBackend({
-            namespace: "function-attachments",
-            ir,
-            tables: yield* Memory.make(),
-            mutators: {},
-            functions,
+        const sizes = new Map<string, number>();
+        for (const { attachment, blob } of uploads ?? []) {
+            const bytes = yield* collectByteBlob(blob).pipe(Effect.orDie);
+            sizes.set(attachment.id, bytes.size);
+        }
+        return JSON.stringify({
+            prompt: parameters.prompt,
+            sizes: (parameters.pages as attachment[]).map(({ id }) => sizes.get(id)),
         });
     });
 
-const serve = (functions: OwnedBackendOptions["functions"]) =>
+const provider = (executeFunction: Handler) =>
+    makeOntologyBackend({
+        name: "pages",
+        sourceId: "pages",
+        supportsIdempotency: false,
+        ir,
+        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        applyAction: () => Effect.die("Unexpected action"),
+        executeFunction,
+    });
+
+const serve = (executeFunction: Handler) =>
     Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
         return yield* makeOntologyServer({
@@ -80,44 +88,48 @@ const serve = (functions: OwnedBackendOptions["functions"]) =>
                 visits: {
                     kind: "replica",
                     definition: { kind: "static", ir },
-                    backend: yield* owned(functions),
+                    backend: provider(executeFunction),
                     dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
     });
 
-const read = async (live: Awaited<ReturnType<typeof createLiveOntology>>) => {
-    const first = await live.attachments.create(page(1, 2, 3), { target });
-    const second = await live.attachments.create(page(1), { target });
-    return live.functions.readPages!({ pages: [first.attachment, second.attachment], prompt: "Fill it." });
-};
-
-test("a function receives attachments the caller just created, in process", async () => {
-    const live = await createLiveOntology({ ir, backend: owned({ readPages }) });
-    try {
-        expect(JSON.parse((await read(live)) as string)).toEqual({ prompt: "Fill it.", sizes: [7, 5] });
-    } finally {
-        await live.cleanup();
-    }
+const worker = Effect.gen(function* () {
+    const { port1, port2 } = new MessageChannel();
+    yield* Effect.addFinalizer(() => Effect.sync(() => port1.close()));
+    yield* serveOntologyWorker(serve(readPages)).pipe(
+        Effect.provide(BrowserWorkerRunner.layerMessagePort(port1))
+    );
+    return yield* workerClient(() => port2);
 });
 
-test("a view over a server stages the attachments there before the call", async () => {
-    const client = await createOntologyClient(localClient(serve({ readPages })));
-    try {
-        const live = await createLiveOntology({ client, ontology: "visits" });
+for (const transport of ["local", "worker"] as const) {
+    test(`a ${transport} replica forwards inline files and reusable handles without reordering`, async () => {
+        const client = await createOntologyClient(
+            transport === "local" ? localClient(serve(readPages)) : worker
+        );
         try {
-            expect(JSON.parse((await read(live)) as string)).toEqual({ prompt: "Fill it.", sizes: [7, 5] });
+            const live = await createLiveOntology({ client, ontology: "visits" });
+            try {
+                const { attachment } = await live.attachments.create(page(1, 2, 3), { target });
+                const file = new File([new Uint8Array(135000)], "page.png", { type: "image/png" });
+                const raw = await live.functions.readPages!({
+                    pages: [attachment, file, page(1), attachment],
+                    prompt: "Fill it.",
+                });
+                expect(JSON.parse(raw as string)).toEqual({ prompt: "Fill it.", sizes: [7, 135000, 5, 7] });
+            } finally {
+                await live.cleanup();
+            }
         } finally {
-            await live.cleanup();
+            await client.cleanup();
         }
-    } finally {
-        await client.cleanup();
-    }
-});
+    });
+}
 
 test("the attachment target checks a file against the parameter's attachment type", async () => {
-    const live = await createLiveOntology({ ir, backend: owned({ readPages }) });
+    const live = await createLiveOntology({ ir, backend: Effect.succeed(provider(readPages)) });
     try {
         await expect(
             live.attachments.create(new Blob([new Uint8Array([1])], { type: "image/jpeg" }), { target })
@@ -131,18 +143,19 @@ test("aborting a function call interrupts it at the server", async () => {
     let started!: () => void;
     const running = new Promise<void>((resolve) => (started = resolve));
     let interrupted = false;
-    const slow: Handler = () =>
-        Effect.sync(() => started()).pipe(
+    const slow: Handler = (...call) =>
+        readPages(...call).pipe(
+            Effect.andThen(Effect.sync(() => started())),
             Effect.andThen(Effect.never),
             Effect.onInterrupt(() => Effect.sync(() => (interrupted = true)))
         );
-    const client = await createOntologyClient(localClient(serve({ readPages: slow })));
+    const client = await createOntologyClient(localClient(serve(slow)));
     try {
         const live = await createLiveOntology({ client, ontology: "visits" });
         try {
             const controller = new AbortController();
             const call = live.functions.readPages!(
-                { pages: [], prompt: "Hi" },
+                { pages: [page(1)], prompt: "Hi" },
                 { signal: controller.signal }
             );
             await running;

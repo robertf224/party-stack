@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { o } from "../ir/generated/builders.js";
 import { getTargetValueType, resolveType, unwrapValueType } from "./types.js";
-import type { OntologyIR } from "../ir/generated/types.js";
+import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 describe("unwrapValueType", () => {
     it("unwraps nested optional and list wrappers", () => {
@@ -93,6 +93,60 @@ describe("resolveType", () => {
 });
 
 describe("getTargetValueType", () => {
+    const png = o.attachment({
+        constraint: { content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
+    });
+    const page = o.ref({ name: "Page" });
+    const targetType = (type: TypeDef) =>
+        getTargetValueType(
+            {
+                types: [{ name: "Page", type: png }],
+                objectTypes: [],
+                linkTypes: [],
+                actionTypes: [],
+                functions: [
+                    {
+                        name: "scan",
+                        displayName: "Scan",
+                        parameters: [{ name: "input", displayName: "Input", type }],
+                        returnType: o.string({}),
+                    },
+                ],
+            },
+            { kind: "functionParameter", function: "scan", parameter: "input" }
+        );
+
+    it("resolves a single attachment definition across named and nested function inputs", () => {
+        const input = o.union({
+            variants: [
+                { name: "text", type: o.string({}) },
+                { name: "pages", type: o.optional({ type: o.list({ elementType: page }) }) },
+                { name: "cover", type: png },
+            ],
+        });
+        expect(targetType(input)).toEqual(png);
+        expect(() => targetType(o.encrypted({ type: page }))).toThrow("takes no attachments");
+    });
+
+    it("rejects a function target with different attachment definitions in fields or variants", () => {
+        const fields = [
+            { name: "image", displayName: "Image", type: page },
+            { name: "document", displayName: "Document", type: o.attachment({}) },
+        ];
+        expect(() => targetType(o.struct({ fields }))).toThrow("Ambiguous attachment target");
+        expect(() => targetType(o.union({ variants: fields }))).toThrow("Ambiguous attachment target");
+    });
+
+    it("compares nested constraints independently of property order", () => {
+        const first = o.attachment({ constraint: { size: { min: 1, max: 2 } } });
+        const second = o.attachment({ constraint: { size: { max: 2, min: 1 } } });
+        const variants = [
+            { name: "first", type: first },
+            { name: "second", type: second },
+        ];
+        expect(targetType(o.union({ variants }))).toEqual(first);
+    });
+
     it("returns the unwrapped type for a target property", () => {
         const ir: OntologyIR = {
             types: [

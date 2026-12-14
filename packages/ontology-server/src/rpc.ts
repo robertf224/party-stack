@@ -39,7 +39,7 @@ import {
     SubscriptionRef,
 } from "effect";
 import { Rpc, RpcClient, RpcGroup, RpcMiddleware, RpcSchema } from "effect/rpc";
-import { expectedBindingHeaders, expectedDefinitionHeader, withExpectedBinding } from "./bindingFence.js";
+import { expectedBindingHeaders, contractHash, withExpectedBinding } from "./bindingFence.js";
 import {
     OntologyErrorProjection,
     errorProjectionLayer,
@@ -918,11 +918,7 @@ const makeDefinitionClient = Effect.fnUntraced(function* (
             );
     });
     // The contract this client accepted: of its definition, or as described.
-    const schemaHash = ir
-        ? yield* ontologyDefinitionContractHash(ir).pipe(
-              Effect.mapError((cause) => classifyBackendFailure("remote.definition", cause))
-          )
-        : description.contractHash;
+    const schemaHash = ir ? yield* contractHash(ir) : description.contractHash;
     const validate =
         options?.validate ??
         ((fresh: OntologyDescription) =>
@@ -984,10 +980,7 @@ const makeDefinitionClient = Effect.fnUntraced(function* (
     // lifecycle handling even when the transport successfully delivered a frame.
     // Requests carry it too, so a server whose definition changed rejects them with
     // SchemaMismatch instead of serving them under a contract the client does not know.
-    const headers = {
-        ...expectedBindingHeaders(description),
-        ...(schemaHash !== undefined ? { [expectedDefinitionHeader]: schemaHash } : {}),
-    };
+    const headers = expectedBindingHeaders(description, schemaHash);
     const checkFrame = Effect.fnUntraced(function* (frame: DeliveryFrame) {
         if (frame.metadata) {
             if (frame.metadata.sourceId !== description.sourceId)

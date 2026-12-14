@@ -20,7 +20,7 @@ import {
     makeAttachmentHttpHandler,
     makeHttpAttachmentClient,
 } from "./attachmentHttp.js";
-import { expectedBindingHeaders } from "./bindingFence.js";
+import { contractHash, expectedBindingHeaders } from "./bindingFence.js";
 import {
     ontologyUrl,
     ontologyHeader,
@@ -210,19 +210,32 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                     name ? selectOntology(rpc, name) : rpc,
                     clientOptions
                 );
+                const schemaHash = client.ir
+                    ? yield* contractHash(client.ir)
+                    : client.description.contractHash;
                 const uploads = yield* makeHttpAttachmentClient(ontologyUrl(url, name)).pipe(
                     Effect.provideService(
                         HttpClient.HttpClient,
                         HttpClient.mapRequest(
                             http,
-                            HttpClientRequest.setHeaders(expectedBindingHeaders(client.description))
+                            HttpClientRequest.setHeaders(
+                                expectedBindingHeaders(client.description, schemaHash)
+                            )
                         )
                     )
                 );
+                const executeFunction: typeof client.backend.executeFunction = (name, parameters, files) =>
+                    files?.length
+                        ? observeOntologyClientFailure(
+                              client,
+                              uploads.executeFunction(name, parameters, files)
+                          )
+                        : client.backend.executeFunction(name, parameters);
                 return {
                     ...client,
                     backend: {
                         ...client.backend,
+                        executeFunction,
                         attachments: client.backend.attachments && {
                             ...client.backend.attachments,
                             stage: client.backend.attachments.stage
@@ -243,6 +256,7 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                     },
                     operations: {
                         ...client.operations,
+                        executeFunction,
                         attachments: {
                             ...client.operations.attachments,
                             create: (input, options) =>

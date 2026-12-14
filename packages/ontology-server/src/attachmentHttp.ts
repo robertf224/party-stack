@@ -5,40 +5,55 @@ import {
     classifyBackendFailure,
     projectBackendError,
     type ActionRequest,
+    type AttachmentUpload,
+    type OntologyBackendService,
 } from "@party-stack/ontology-backend";
 import { ActionRequestSchema, protocolValueCodec } from "@party-stack/ontology-backend/protocol";
+import { resolveActionUploads } from "@party-stack/ontology-replica/attachments";
 import {
     attachmentByteSource,
     byteChunks,
     byteSource,
-    collectActionAttachments,
     readableByteSource,
     type ByteInput,
     type ByteSource,
 } from "@party-stack/ontology-storage/blobs";
 import { Cause, Context, Deferred, Effect, Fiber, Queue, Schema, Stream } from "effect";
 import { Headers, HttpClient, HttpClientRequest, Multipart } from "effect/http";
-import { Attachment, AttachmentUploadSchema } from "./attachmentTransfers.js";
+import {
+    Attachment,
+    AttachmentUploadSchema,
+    FunctionPayload,
+    FunctionResult,
+    UploadFiles,
+    maxFiles,
+    uploadFiles,
+} from "./attachmentTransfers.js";
 import { withExpectedBinding } from "./bindingFence.js";
 import { errorContext } from "./errorProjection.js";
-import { ontologyAttachmentHandlers, type OntologyOperationOptions } from "./operations.js";
+import {
+    executeUploadedFunction,
+    ontologyAttachmentHandlers,
+    type OntologyOperationOptions,
+} from "./operations.js";
 import type { ProtocolAttachments } from "./operations.js";
 import type { Scope } from "effect";
 
 const uploadParameter = "attachment-upload";
 const actionParameter = "action-upload";
+const functionParameter = "function-upload";
 const maxMetadataBytes = 256 * 1024;
-const maxFiles = 32;
-const Payload = Schema.Struct({
+const ActionPayload = Schema.Struct({
     request: protocolValueCodec(ActionRequestSchema),
-    files: Schema.Array(
-        Schema.Struct({
-            attachment: Attachment,
-            size: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-            type: Schema.String,
-            name: Schema.optional(Schema.String),
-        })
-    ).check(Schema.isMinLength(1), Schema.isMaxLength(maxFiles)),
+    files: UploadFiles,
+});
+const decodePayload = Effect.fnUntraced(function* (text: string, isFunction: boolean) {
+    if (isFunction) {
+        const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FunctionPayload))(text);
+        return { operation: "ExecuteFunction" as const, ...data };
+    }
+    const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ActionPayload))(text);
+    return { operation: "ApplyAction" as const, ...data };
 });
 const invalid = (message: string) =>
     new BackendError({
@@ -53,7 +68,11 @@ const failure = (cause: unknown) =>
 const status = (kind: BackendError["kind"]) => backendErrorStatus({ kind });
 export const isAttachmentHttpRequest = (request: Request) => {
     const url = new URL(request.url);
-    return url.searchParams.has(uploadParameter) || url.searchParams.has(actionParameter);
+    return (
+        url.searchParams.has(uploadParameter) ||
+        url.searchParams.has(actionParameter) ||
+        url.searchParams.has(functionParameter)
+    );
 };
 
 /** Byte bodies stay on one HTTP request. No upload registry or cross-request affinity is required. */
@@ -119,20 +138,23 @@ export const makeAttachmentHttpHandler = Effect.fnUntraced(function* <R>(
         }
         const backend = options.backend;
         const ir = options.ir ?? options.replica?.ir;
+        const isFunction = url.searchParams.has(functionParameter);
         if (!backend || !ir)
             return yield* new BackendError({
-                operation: "applyAction",
+                operation: isFunction ? "executeFunction" : "applyAction",
                 kind: "NotImplemented",
-                message: "Multipart actions require a native backend and its ontology definition.",
+                message: "Multipart calls require a native backend and its ontology definition.",
                 retryable: false,
             });
         const requestContext = yield* Effect.context<R | Scope.Scope>();
-        const result = yield* Deferred.make<
-            import("@party-stack/ontology-backend").ActionReceipt,
-            BackendError
-        >();
-        let payload: typeof Payload.Type | undefined;
+        const result = yield* Deferred.make<Response, BackendError>();
+        let payload: Effect.Success<ReturnType<typeof decodePayload>> | undefined;
+        const check = (call: NonNullable<typeof payload>) =>
+            call.operation === "ExecuteFunction"
+                ? authorize({ operation: call.operation, ...call.request }, headers)
+                : authorize({ operation: call.operation, invocation: call.request }, headers);
         let queues: Queue.Queue<Uint8Array, BackendError | Cause.Done>[] = [];
+        let consumed = 0;
         let nextFile = 0;
         let total = 0;
         const parse = Stream.fromReadableStream({
@@ -141,7 +163,7 @@ export const makeAttachmentHttpHandler = Effect.fnUntraced(function* <R>(
         }).pipe(
             Stream.pipeThroughChannel(Multipart.makeChannel(headers)),
             Stream.mapError((cause) =>
-                cause instanceof BackendError ? cause : invalid("Invalid multipart action body.")
+                cause instanceof BackendError ? cause : invalid("Invalid multipart body.")
             )
         );
         const producer = Effect.gen(function* () {
@@ -149,52 +171,52 @@ export const makeAttachmentHttpHandler = Effect.fnUntraced(function* <R>(
                 Effect.gen(function* () {
                     if (part._tag === "Field") {
                         if (payload || part.key !== "payload")
-                            return yield* invalid("Expected one action payload before files.");
-                        payload = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Payload))(
-                            part.value
-                        ).pipe(Effect.mapError(() => invalid("Invalid multipart action payload.")));
-                        action.name = payload.request.name;
-                        const ids = payload.files.map((file) => file.attachment.id);
-                        if (new Set(ids).size !== ids.length)
-                            return yield* invalid("Duplicate action attachment ID.");
-                        const actionPayload = payload;
-                        const references = yield* Effect.try({
-                            try: () =>
-                                new Map(
-                                    collectActionAttachments(
-                                        ir,
-                                        actionPayload.request.name,
-                                        actionPayload.request.parameters
-                                    ).map((reference) => [reference.attachment.id, reference])
-                                ),
-                            catch: () => invalid("Invalid action attachment references."),
-                        });
-                        if (ids.some((id) => !references.has(id)))
-                            return yield* invalid("An upload is not referenced by the action parameters.");
-                        yield* authorize({ operation: "ApplyAction", invocation: payload.request }, headers);
-                        queues = yield* Effect.forEach(payload.files, () =>
+                            return yield* invalid("Expected one payload before files.");
+                        const call = yield* decodePayload(part.value, isFunction).pipe(
+                            Effect.mapError(() => invalid("Invalid multipart payload."))
+                        );
+                        payload = call;
+                        if (call.operation === "ApplyAction") action.name = call.request.name;
+                        yield* check(call);
+                        queues = yield* Effect.forEach(call.files, () =>
                             Queue.bounded<Uint8Array, BackendError | Cause.Done>(1)
                         );
                         yield* Effect.addFinalizer(() =>
                             Effect.forEach(queues, Queue.shutdown, { discard: true })
                         );
-                        const invocation = {
-                            ...payload.request,
-                            attachmentUploads: payload.files.map((file, index) => ({
-                                ...references.get(file.attachment.id)!,
-                                blob: checked(
-                                    {
-                                        size: file.size,
-                                        type: file.type,
-                                        name: file.name,
-                                        stream: Stream.fromQueue(queues[index]!),
-                                    },
-                                    Effect.void
-                                ),
-                            })),
-                        };
+                        const uploads = call.files.map((file, index) => ({
+                            attachment: file.attachment,
+                            blob: checked(
+                                {
+                                    size: file.size,
+                                    type: file.type,
+                                    name: file.name,
+                                    stream: Stream.fromQueue(queues[index]!),
+                                },
+                                Effect.sync(() => {
+                                    consumed++;
+                                })
+                            ),
+                        }));
+                        const dispatch = Effect.gen(function* () {
+                            if (call.operation === "ExecuteFunction") {
+                                const value = yield* executeUploadedFunction(options, call.request, uploads);
+                                return Response.json(Schema.encodeSync(FunctionResult)(value));
+                            }
+                            const attachmentUploads = yield* resolveActionUploads(
+                                ir,
+                                call.request.name,
+                                call.request.parameters,
+                                uploads
+                            );
+                            const receipt = yield* backend.applyAction({
+                                ...call.request,
+                                attachmentUploads,
+                            });
+                            return Response.json(Schema.encodeSync(ActionReceiptSchema)(receipt));
+                        });
                         yield* Effect.forkScoped(
-                            backend.applyAction(invocation).pipe(
+                            dispatch.pipe(
                                 Effect.exit,
                                 Effect.flatMap((exit) => Deferred.done(result, exit))
                             )
@@ -210,19 +232,18 @@ export const makeAttachmentHttpHandler = Effect.fnUntraced(function* <R>(
                             Effect.gen(function* () {
                                 total += bytes.length;
                                 if (total > maxTotal)
-                                    return yield* invalid("Action attachments exceed the total byte limit.");
+                                    return yield* invalid("Attachments exceed the total byte limit.");
                                 if (!(yield* Queue.offer(queues[index]!, bytes)))
-                                    return yield* invalid("The action upload has ended.");
+                                    return yield* invalid("The upload has ended.");
                             })
                     );
                     // Withhold the final EOF until the entire multipart body and final authorization pass.
-                    // Providers cannot dispatch the action while an extra/malformed trailing part remains.
+                    // Providers cannot dispatch the call while an extra/malformed trailing part remains.
                     if (index < queues.length - 1) yield* Queue.end(queues[index]!);
                 })
             );
-            if (!payload || nextFile !== queues.length)
-                return yield* invalid("Incomplete action attachment list.");
-            yield* authorize({ operation: "ApplyAction", invocation: payload.request }, headers);
+            if (!payload || nextFile !== queues.length) return yield* invalid("Incomplete attachment list.");
+            yield* check(payload);
             yield* Queue.end(queues.at(-1)!);
         }).pipe(
             Effect.provideContext(
@@ -241,9 +262,11 @@ export const makeAttachmentHttpHandler = Effect.fnUntraced(function* <R>(
             Effect.onError((cause) => Deferred.failCause(result, Cause.map(cause, failure)))
         );
         const pump = yield* Effect.forkScoped(producer);
-        const receipt = yield* Deferred.await(result);
+        const response = yield* Deferred.await(result);
+        if (consumed !== queues.length)
+            return yield* invalid("The provider returned before reading the uploads.");
         yield* Fiber.join(pump);
-        return Response.json(Schema.encodeSync(ActionReceiptSchema)(receipt));
+        return response;
     });
     return (request: Request) => {
         const action: { name?: string } = {};
@@ -309,6 +332,7 @@ export const makeAttachmentHttpHandler = Effect.fnUntraced(function* <R>(
 export const makeHttpAttachmentClient = Effect.fnUntraced(function* (url: string): Effect.fn.Return<
     {
         readonly create: ProtocolAttachments["create"];
+        readonly executeFunction: OntologyBackendService["executeFunction"];
         readonly applyAction: (
             request: ActionRequest
         ) => Effect.Effect<import("@party-stack/ontology-backend").ActionReceipt, BackendError>;
@@ -346,20 +370,18 @@ export const makeHttpAttachmentClient = Effect.fnUntraced(function* (url: string
             );
             return { attachment: yield* execute(request, Attachment) };
         });
-    const applyAction = Effect.fnUntraced(function* (invocation: ActionRequest) {
-        const uploads = invocation.attachmentUploads ?? [];
-        const files = uploads.map((upload) => ({
-            attachment: upload.attachment,
-            size: byteSource(upload.blob).size,
-            type: byteSource(upload.blob).type,
-            name: byteSource(upload.blob).name,
-        }));
+    const multipart = Effect.fnUntraced(function* <A, I>(
+        parameter: string,
+        uploads: readonly AttachmentUpload[],
+        encodePayload: (files: typeof UploadFiles.Type) => unknown,
+        response: Schema.Codec<A, I>
+    ) {
         const payload = yield* Effect.try({
-            try: () => JSON.stringify(Schema.encodeSync(Payload)({ request: invocation, files })),
-            catch: () => invalid("Invalid action upload metadata."),
+            try: () => JSON.stringify(encodePayload(uploadFiles(uploads))),
+            catch: () => invalid("Invalid upload metadata."),
         });
         if (new TextEncoder().encode(payload).length > maxMetadataBytes)
-            return yield* invalid("Action upload metadata is too large.");
+            return yield* invalid("Upload metadata is too large.");
         const boundary = `party-${crypto.randomUUID()}`;
         const encode = (text: string) => new TextEncoder().encode(text);
         const content = Stream.concat(
@@ -389,13 +411,29 @@ export const makeHttpAttachmentClient = Effect.fnUntraced(function* (url: string
         );
         return yield* execute(
             HttpClientRequest.post(url).pipe(
-                HttpClientRequest.setUrlParam(actionParameter, "1"),
+                HttpClientRequest.setUrlParam(parameter, "1"),
                 HttpClientRequest.bodyStream(content, {
                     contentType: `multipart/form-data; boundary=${boundary}`,
                 })
             ),
-            ActionReceiptSchema
+            response
         );
     });
-    return { create, applyAction };
+    return {
+        create,
+        applyAction: (request) =>
+            multipart(
+                actionParameter,
+                request.attachmentUploads ?? [],
+                (files) => Schema.encodeSync(ActionPayload)({ request, files }),
+                ActionReceiptSchema
+            ),
+        executeFunction: (name, parameters, uploads) =>
+            multipart(
+                functionParameter,
+                uploads ?? [],
+                (files) => Schema.encodeSync(FunctionPayload)({ request: { name, parameters }, files }),
+                FunctionResult
+            ),
+    };
 });

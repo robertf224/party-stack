@@ -378,3 +378,55 @@ test("managed replica routes resolve action parameters from the replica without 
         )
     );
 });
+
+test("a provider rejection interrupts stalled file reads and beats late chunk errors", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const definition = {
+                    ...ir,
+                    functions: [
+                        {
+                            name: "read",
+                            displayName: "Read",
+                            parameters: [{ name: "page", displayName: "Page", type: o.attachment({}) }],
+                            returnType: o.string({}),
+                        },
+                    ],
+                };
+                const backend = yield* owned(definition);
+                const server = yield* makeOntologyServer({
+                    kind: "proxy",
+                    ir: definition,
+                    dangerouslyAllowInternalAccess: true,
+                    enableRealtime: true,
+                    backend: {
+                        ...backend,
+                        executeFunction: () =>
+                            Effect.fail(
+                                new BackendError({
+                                    operation: "read",
+                                    kind: "Forbidden",
+                                    message: "No access.",
+                                    retryable: false,
+                                })
+                            ),
+                    },
+                });
+                const client = yield* (yield* makeOntologyLocalClient(server)).ontology();
+                const page = { id: "page" };
+                for (const blob of [
+                    { stream: Stream.never, type: "image/jpeg" },
+                    new Blob([new Uint8Array(2000000)]),
+                ]) {
+                    const result = yield* Effect.result(
+                        client.backend
+                            .executeFunction("read", { page }, [{ attachment: page, blob }])
+                            .pipe(Effect.timeout(1000))
+                    );
+                    expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
+                }
+            })
+        )
+    );
+});

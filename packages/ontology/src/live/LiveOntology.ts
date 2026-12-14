@@ -64,19 +64,23 @@ export type LiveOntologyObjects<
     readonly [ObjectTypeName in keyof ObjectTypes]: OntologyCollection<ObjectTypes[ObjectTypeName]>;
 };
 
+type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call extends {
+    inputParameters: infer Input extends Record<string, unknown>;
+}
+    ? Input
+    : Call["parameters"];
+
 export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTypes"]> = {
     [ActionTypeName in keyof ActionTypes]: LiveOntologyAction<
         ActionTypes[ActionTypeName]["parameters"],
         ActionTypes[ActionTypeName] extends { returnType: infer Return } ? Return : unknown,
-        ActionTypes[ActionTypeName] extends { inputParameters: infer Input extends Record<string, unknown> }
-            ? Input
-            : ActionTypes[ActionTypeName]["parameters"]
+        CallInputs<ActionTypes[ActionTypeName]>
     >;
 };
 
 export type LiveOntologyFunctions<Functions extends OntologyDefinition["functions"]> = {
     [FunctionName in keyof Functions]: LiveOntologyFunction<
-        Functions[FunctionName]["parameters"],
+        CallInputs<Functions[FunctionName]>,
         Functions[FunctionName]["returnType"]
     >;
 };

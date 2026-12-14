@@ -1,4 +1,5 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, type AttachmentUpload as CallUpload } from "@party-stack/ontology-backend";
+import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
 import { byteSource, byteChunks, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import { Effect, Queue, Schema, Semaphore, Stream } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
@@ -44,6 +45,25 @@ export const AttachmentUploadSchema = Schema.Struct({
     target: Schema.optional(Target),
     eager: Schema.optional(Schema.Boolean),
 });
+export const maxFiles = 32;
+export const UploadFiles = Schema.Array(
+    Schema.Struct({
+        attachment: Attachment,
+        size: Schema.optional(Counter),
+        type: Schema.String,
+        name: Schema.optional(Schema.String),
+    })
+).check(Schema.isMinLength(1), Schema.isMaxLength(maxFiles));
+export const uploadFiles = (uploads: readonly CallUpload[]) =>
+    uploads.map(({ attachment, blob }) => {
+        const { size, type, name } = byteSource(blob);
+        return { attachment, size, type, name };
+    });
+export const FunctionRequest = protocolValueCodec(
+    Schema.Struct({ name: Schema.NonEmptyString, parameters: Schema.Record(Schema.String, Schema.Unknown) })
+);
+export const FunctionPayload = Schema.Struct({ request: FunctionRequest, files: UploadFiles });
+export const FunctionResult = protocolValueCodec(Schema.Unknown);
 const Chunk = Schema.Struct({
     uploadId: Schema.NonEmptyString,
     sequence: Counter,
@@ -72,6 +92,15 @@ export const AttachmentTransferRpcs = RpcGroup.make(
         error: BackendError,
         stream: true,
     }).annotate(RpcActivity, "transfer"),
+    Rpc.make("ExecuteFunctionWithUploads", {
+        payload: FunctionPayload,
+        success: Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("ready"), uploadId: Schema.NonEmptyString }),
+            Schema.Struct({ kind: Schema.Literal("complete"), result: FunctionResult }),
+        ]),
+        error: BackendError,
+        stream: true,
+    }).annotate(RpcActivity, "transfer"),
     Rpc.make("WriteAttachmentChunk", { payload: Chunk, error: BackendError }),
     Rpc.make("ReadAttachment", {
         payload: Attachment,
@@ -83,9 +112,9 @@ export const AttachmentTransferRpcs = RpcGroup.make(
 export type AttachmentUpload = Schema.Schema.Type<typeof AttachmentUploadSchema>;
 export type AttachmentValue = Schema.Schema.Type<typeof Attachment>;
 type Frame = Pick<Schema.Schema.Type<typeof Chunk>, "bytes" | "end">;
-const rejected = (message: string) =>
+const rejected = (message: string, operation = "attachment.transfer") =>
     new BackendError({
-        operation: "attachment.transfer",
+        operation,
         kind: "InvalidRequest",
         message,
         retryable: false,
@@ -106,6 +135,14 @@ export interface AttachmentTransferPolicy<R = never> {
 
 export const attachmentTransferHandlers = <R>(
     options: AttachmentTransferPolicy<R> & {
+        authorizeFunction(
+            request: typeof FunctionRequest.Type,
+            headers: Headers
+        ): Effect.Effect<void, BackendError, R>;
+        executeFunction(
+            request: typeof FunctionRequest.Type,
+            uploads: readonly CallUpload[]
+        ): Effect.Effect<unknown, BackendError, R>;
         authorizeUpload(request: AttachmentUpload, headers: Headers): Effect.Effect<void, BackendError, R>;
         create(request: AttachmentUpload, blob: ByteInput): Effect.Effect<AttachmentValue, BackendError, R>;
         read(
@@ -117,15 +154,16 @@ export const attachmentTransferHandlers = <R>(
     const uploads = new Map<
         string,
         {
-            request: AttachmentUpload;
+            files: readonly AttachmentUpload[];
+            index: number;
+            authorize: (headers: Headers) => Effect.Effect<void, BackendError, R>;
             owner: string;
             clientId: number;
             reserved: number;
-            queue: Queue.Queue<Frame, BackendError>;
+            queues: Queue.Queue<Frame, BackendError>[];
             gate: Semaphore.Semaphore;
             sequence: number;
             size: number;
-            ended: boolean;
         }
     >();
     const limits = {
@@ -163,95 +201,131 @@ export const attachmentTransferHandlers = <R>(
             message: "Attachment transfer capacity is in use.",
             retryable: true,
         });
+    // One reservation and sequence per call. Each end frame closes one file. A provider
+    // can read the streams in wire order without staging them in a shared blob store.
+    const transfer = <A>(
+        files: readonly AttachmentUpload[],
+        context: { headers: Headers; client: { id: number } },
+        authorize: (headers: Headers) => Effect.Effect<void, BackendError, R>,
+        consume: (sources: readonly ByteInput[]) => Effect.Effect<A, BackendError, R>
+    ) =>
+        Stream.unwrap(
+            Effect.gen(function* () {
+                yield* Effect.annotateCurrentSpan("activity", "transfer");
+                yield* authorize(context.headers);
+                if (files.some((file) => file.size !== undefined && file.size > limits.maxBytes))
+                    return yield* rejected("Attachment exceeds the configured upload limit.");
+                const principal = yield* owner(context.headers);
+                const id = crypto.randomUUID();
+                const queues = yield* Effect.forEach(files, () => Queue.bounded<Frame, BackendError>(1));
+                const entry = {
+                    files,
+                    queues,
+                    authorize,
+                    owner: principal,
+                    clientId: context.client.id,
+                    reserved: files.reduce((sum, file) => sum + (file.size ?? limits.maxBytes), 0),
+                    gate: yield* Semaphore.make(1),
+                    index: 0,
+                    sequence: 0,
+                    size: 0,
+                };
+                yield* Effect.acquireRelease(
+                    Effect.gen(function* () {
+                        const active = [...uploads.values()];
+                        if (
+                            active.length >= limits.maxConcurrent ||
+                            active.filter((item) => item.owner === principal).length >= limits.maxPerOwner ||
+                            active.reduce((total, item) => total + item.reserved, entry.reserved) >
+                                limits.maxReservedBytes
+                        )
+                            return yield* limited();
+                        uploads.set(id, entry);
+                    }),
+                    () =>
+                        Effect.sync(() => {
+                            uploads.delete(id);
+                            for (const queue of queues) Queue.shutdownUnsafe(queue);
+                        })
+                );
+                let consumed = 0;
+                const sources = files.map(({ size, type, name }, index) => ({
+                    size,
+                    type,
+                    name,
+                    stream: Stream.fromQueue(queues[index]!).pipe(
+                        Stream.timeout(limits.idleTimeoutMs),
+                        Stream.mapError((cause) =>
+                            cause instanceof BackendError ? cause : rejected("Attachment transfer timed out.")
+                        ),
+                        Stream.takeUntil((frame) => frame.end),
+                        Stream.map((frame) => frame.bytes),
+                        Stream.onEnd(
+                            Effect.sync(() => {
+                                consumed++;
+                            })
+                        )
+                    ),
+                }));
+                const complete = Effect.gen(function* () {
+                    const value = yield* consume(sources);
+                    if (consumed !== files.length)
+                        return yield* rejected("Attachment writer returned before the upload finished.");
+                    return value;
+                }).pipe(
+                    Effect.timeout(limits.maxDurationMs),
+                    Effect.catchTag("TimeoutError", () =>
+                        Effect.fail(
+                            new BackendError({
+                                operation: "attachment.transfer",
+                                kind: "Unavailable",
+                                message: "Attachment transfer deadline expired.",
+                                retryable: true,
+                            })
+                        )
+                    )
+                );
+                return Stream.concat(
+                    Stream.succeed({ kind: "ready" as const, uploadId: id }),
+                    Stream.fromEffect(complete)
+                );
+            })
+        );
     return AttachmentTransferRpcs.toLayer({
         CreateAttachment: (request, context) =>
-            Stream.unwrap(
-                Effect.gen(function* () {
-                    yield* Effect.annotateCurrentSpan("activity", "transfer");
-                    yield* options.authorizeUpload(request, context.headers);
-                    if (request.size !== undefined && request.size > limits.maxBytes)
-                        return yield* rejected("Attachment exceeds the configured upload limit.");
-                    const principal = yield* owner(context.headers);
-                    const id = crypto.randomUUID();
-                    const queue = yield* Queue.bounded<Frame, BackendError>(1);
-                    const transfer = {
-                        request,
-                        owner: principal,
-                        clientId: context.client.id,
-                        reserved: request.size ?? limits.maxBytes,
-                        queue,
-                        gate: yield* Semaphore.make(1),
-                        sequence: 0,
-                        size: 0,
-                        ended: false,
-                    };
-                    yield* Effect.acquireRelease(
-                        Effect.gen(function* () {
-                            const active = [...uploads.values()];
-                            if (
-                                active.length >= limits.maxConcurrent ||
-                                active.filter((item) => item.owner === principal).length >=
-                                    limits.maxPerOwner ||
-                                active.reduce((total, item) => total + item.reserved, transfer.reserved) >
-                                    limits.maxReservedBytes
-                            )
-                                return yield* limited();
-                            uploads.set(id, transfer);
-                        }),
-                        () =>
-                            Effect.sync(() => {
-                                uploads.delete(id);
-                                Queue.shutdownUnsafe(queue);
-                            })
-                    );
-                    const consume = Effect.gen(function* () {
-                        const stream = Stream.fromQueue(queue).pipe(
-                            Stream.timeout(limits.idleTimeoutMs),
-                            Stream.mapError((cause) =>
-                                cause instanceof BackendError
-                                    ? cause
-                                    : rejected("Attachment transfer timed out.")
-                            ),
-                            Stream.takeUntil((frame) => frame.end),
-                            Stream.map((frame) => frame.bytes)
-                        );
-                        const attachment = yield* options.create(request, {
-                            stream,
-                            size: request.size,
-                            type: request.type,
-                            name: request.name,
-                        });
-                        if (!transfer.ended)
-                            return yield* rejected("Attachment writer returned before the upload finished.");
-                        return {
-                            kind: "complete" as const,
-                            attachment,
-                        };
-                    });
-                    return Stream.concat(
-                        Stream.succeed({ kind: "ready" as const, uploadId: id }),
-                        Stream.fromEffect(
-                            consume.pipe(
-                                Effect.timeout(limits.maxDurationMs),
-                                Effect.catchTag("TimeoutError", () =>
-                                    Effect.fail(
-                                        new BackendError({
-                                            operation: "attachment.transfer",
-                                            kind: "Unavailable",
-                                            message: "Attachment transfer deadline expired.",
-                                            retryable: true,
-                                        })
-                                    )
-                                )
-                            )
+            transfer(
+                [request],
+                context,
+                (headers) => options.authorizeUpload(request, headers),
+                ([blob]) =>
+                    options
+                        .create(request, blob!)
+                        .pipe(Effect.map((attachment) => ({ kind: "complete" as const, attachment })))
+            ),
+        ExecuteFunctionWithUploads: ({ request, files }, context) =>
+            transfer(
+                files,
+                context,
+                (headers) => options.authorizeFunction(request, headers),
+                (sources) =>
+                    options
+                        .executeFunction(
+                            request,
+                            files.map(({ attachment }, index) => ({
+                                attachment,
+                                blob: sources[index]!,
+                            }))
                         )
-                    );
-                })
+                        .pipe(Effect.map((result) => ({ kind: "complete" as const, result })))
             ),
         WriteAttachmentChunk: (request, context) =>
             Effect.gen(function* () {
                 const transfer = uploads.get(request.uploadId);
-                if (!transfer) return yield* rejected("The attachment transfer has ended.");
+                if (!transfer)
+                    return yield* rejected(
+                        "The attachment transfer has ended.",
+                        "attachment.transfer.closed"
+                    );
                 if (
                     transfer.clientId !== context.client.id ||
                     transfer.owner !== (yield* owner(context.headers))
@@ -264,29 +338,36 @@ export const attachmentTransferHandlers = <R>(
                     });
                 yield* transfer.gate.withPermits(1)(
                     Effect.gen(function* () {
+                        const file = transfer.files[transfer.index];
+                        const queue = transfer.queues[transfer.index];
+                        if (!file || !queue)
+                            return yield* rejected(
+                                "The attachment transfer has ended.",
+                                "attachment.transfer.closed"
+                            );
+                        const size = transfer.size + request.bytes.length;
                         if (
-                            transfer.ended ||
                             request.sequence !== transfer.sequence ||
-                            transfer.size + request.bytes.length > limits.maxBytes ||
-                            (transfer.request.size !== undefined &&
-                                transfer.size + request.bytes.length > transfer.request.size) ||
-                            (request.end &&
-                                transfer.request.size !== undefined &&
-                                transfer.size + request.bytes.length !== transfer.request.size)
+                            size > limits.maxBytes ||
+                            (file.size !== undefined &&
+                                (size > file.size || (request.end && size !== file.size)))
                         ) {
                             const error = rejected("Invalid attachment chunk sequence or size.");
-                            yield* Queue.fail(transfer.queue, error);
+                            yield* Queue.fail(queue, error);
                             return yield* error;
                         }
-                        if (request.end)
-                            yield* options
-                                .authorizeUpload(transfer.request, context.headers)
-                                .pipe(Effect.tapError((error) => Queue.fail(transfer.queue, error)));
+                        if (request.end && transfer.index === transfer.files.length - 1)
+                            yield* transfer
+                                .authorize(context.headers)
+                                .pipe(Effect.tapError((error) => Queue.fail(queue, error)));
                         transfer.sequence++;
-                        transfer.size += request.bytes.length;
-                        transfer.ended = request.end;
-                        if (!(yield* Queue.offer(transfer.queue, { bytes: request.bytes, end: request.end })))
-                            return yield* rejected("The attachment transfer has ended.");
+                        transfer.size = request.end ? 0 : size;
+                        if (request.end) transfer.index++;
+                        if (!(yield* Queue.offer(queue, { bytes: request.bytes, end: request.end })))
+                            return yield* rejected(
+                                "The attachment transfer has ended.",
+                                "attachment.transfer.closed"
+                            );
                     })
                 );
             }),
