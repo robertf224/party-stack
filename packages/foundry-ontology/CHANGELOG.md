@@ -1,5 +1,19 @@
 # @party-stack/foundry-ontology
 
+## 0.23.3
+
+### Patch Changes
+
+- 549dba5: Batch exact action ID lookups, load defaults alongside full metadata, and skip unrelated inverse link requests for bounded object selections.
+- Updated dependencies [549dba5]
+- Updated dependencies [549dba5]
+    - @party-stack/ontology-storage@0.6.1
+    - @party-stack/ontology-spec@0.10.1
+    - @party-stack/connect@0.5.4
+    - @party-stack/ontology@0.29.2
+    - @party-stack/ontology-backend@0.10.6
+    - @party-stack/runtime@0.7.11
+
 ## 0.23.2
 
 ### Patch Changes

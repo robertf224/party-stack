@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/indexeddb-ontology-storage",
-    "version": "0.2.16",
+    "version": "0.2.17",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

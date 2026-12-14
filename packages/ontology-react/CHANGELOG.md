@@ -1,5 +1,12 @@
 # @party-stack/ontology-react
 
+## 0.5.2
+
+### Patch Changes
+
+- @party-stack/ontology@0.29.2
+    - @party-stack/ontology-backend@0.10.6
+
 ## 0.5.1
 
 ### Patch Changes

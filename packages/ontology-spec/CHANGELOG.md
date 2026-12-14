@@ -1,5 +1,11 @@
 # @party-stack/ontology-spec
 
+## 0.10.1
+
+### Patch Changes
+
+- 549dba5: Reuse input types and expanded field types across expressions in the same action to reduce validation time for actions with many parameters.
+
 ## 0.10.0
 
 ### Minor Changes
