@@ -88,6 +88,19 @@ Object, metadata, and Admin Users reads use the native backend's Effect-valued
 confirmation reads, and optimistic state; TanStack collections materialize that
 state for applications. Provider collection-option helpers are no longer exported.
 
+Set `requireBoundedWindows: true` on `makeFoundryBackend` or
+`makeFoundryOntologyBackend` to cap each limited object read at `offset + limit`
+rows, including reads ordered implicitly by primary key. The adapter can sort
+a primary-key lookup locally when all distinct keys fit that prefix. Larger
+key sets require the same source ordering and pagination as other filters.
+
+With this option, an unsupported order, a sort rejected by Foundry, or a filter
+or cursor that would require scanning extra candidates fails with a
+non-retryable `NotImplemented` error. Limited reads through a users integration
+also fail because the integration cannot guarantee this bound. The default
+keeps local sorting and candidate scans available. Reads without a limit are
+unchanged in either mode.
+
 The Foundry backend uses the scoped Effect object-set watcher. Watch messages are
 invalidation hints; Replica refreshes the affected demand. They do not establish a
 durable edits-history cursor. Actions save receipts before confirmation reads, so

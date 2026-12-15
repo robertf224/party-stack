@@ -31,6 +31,8 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     context: Record<string, unknown>;
     users?: FoundryUsersIntegration;
     watch?: boolean;
+    /** Fail limited object reads that could fetch more than offset + limit rows. */
+    requireBoundedWindows?: boolean;
 }) {
     return yield* makeFoundryOntologyBackend({
         ...options,

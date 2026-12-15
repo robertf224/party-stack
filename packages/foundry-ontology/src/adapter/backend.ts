@@ -70,6 +70,13 @@ const invalidResponse = (operation: string, cause: unknown) =>
         cause: Redacted.make(cause),
     });
 const unavailable = (cause: unknown) => classifyFoundryFailure("foundry.sync", cause);
+const unsupportedWindow = (message: string) =>
+    new BackendError({
+        operation: "foundry.loadSubset",
+        kind: "NotImplemented",
+        message,
+        retryable: false,
+    });
 
 /** Each logical object set has its own acknowledgement. Pump before returning so
  * changes between that acknowledgement and the snapshot read remain observable.
@@ -228,6 +235,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     ir: OntologyIR;
     context: Record<string, unknown>;
     watch?: boolean;
+    requireBoundedWindows?: boolean;
     users?: {
         objectType: string;
         loadSubset: (query: Query, signal: AbortSignal) => Promise<BackendSnapshot>;
@@ -380,11 +388,20 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         })
                 )
             );
-            if (subset.objectType === options.users?.objectType)
+            const bound =
+                options.requireBoundedWindows && subset.query?.limit !== undefined
+                    ? (subset.query.offset ?? 0) + subset.query.limit
+                    : undefined;
+            if (subset.objectType === options.users?.objectType) {
+                if (bound !== undefined)
+                    return yield* unsupportedWindow(
+                        "The Foundry users integration cannot guarantee a bounded read."
+                    );
                 return yield* Effect.tryPromise({
                     try: (signal) => options.users!.loadSubset(subset.query ?? {}, signal),
                     catch: unavailable,
                 });
+            }
             const definition = options.ir.objectTypes.find((type) => type.name === subset.objectType);
             if (!definition)
                 return yield* new BackendError({
@@ -396,20 +413,25 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const predicate = subset.query?.where;
             const candidates = fieldValues(predicate, [definition.primaryKey]);
             const keys = candidates?.every(Schema.is(KeySchema))
-                ? (candidates as readonly (string | number)[])
+                ? [...new Set(candidates as readonly (string | number)[])]
                 : undefined;
+            // With a bound, a key lookup can order locally only if all distinct keys fit the prefix.
+            const byKey = keys && (bound === undefined || keys.length <= bound);
             const arrays = arrayProperties(options.ir, definition);
             const nullFree = nullFreeProperties(options.ir, definition);
             const structs = yield* structsOf(definition, predicate);
             const plan = analyzeSubsetFilter(predicate, arrays, nullFree, structs);
-            const pushed = keys
-                ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
+            const pushed = byKey
+                ? { type: "in" as const, field: definition.primaryKey, value: keys }
                 : plan.query;
             const properties = definition.properties.map((property) => property.name);
             const decode = (value: Record<string, unknown>) => options.decodeObject(subset.objectType, value);
             // An ordered, limited subset is loaded as only its window (see `orderedWindow.ts`).
-            // A lookup by key is already bounded by its keys.
-            const window = keys ? "keys" : planWindow(options.ir, definition, subset.query);
+            const window = byKey ? "keys" : planWindow(options.ir, definition, subset.query);
+            if (bound !== undefined && window === "order")
+                return yield* unsupportedWindow(
+                    "Foundry cannot serve this order and page as a bounded read."
+                );
             let windowRows: readonly Record<string, unknown>[] | undefined;
             let scannedThrough: WindowResult["scannedThrough"];
             let windowOutcome: string = typeof window === "string" ? window : "bounded";
@@ -418,7 +440,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                 const result = yield* Effect.tryPromise({
                     try: async (
                         signal
-                    ): Promise<WindowResult | { declined: "unsortable"; requests: number }> => {
+                    ): Promise<WindowResult | { declined: "unsortable" | "filter"; requests: number }> => {
                         const search: WindowSearch = (request) =>
                             searchFoundryObjects(
                                 options.client,
@@ -437,7 +459,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                                 window,
                                 definition,
                                 predicate,
-                                { arrays, nullFree, structs },
+                                { arrays, nullFree, structs, requireExact: bound !== undefined },
                                 search
                             );
                         } catch (cause) {
@@ -453,13 +475,18 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                     scannedThrough = result.scannedThrough;
                     if (scannedThrough) windowOutcome = "looser";
                 } else {
+                    if (result.declined === "filter")
+                        return yield* unsupportedWindow(
+                            "Foundry cannot apply this filter or cursor exactly."
+                        );
+                    if (bound !== undefined)
+                        return yield* unsupportedWindow("Foundry cannot sort by a property in this order.");
                     windowOutcome = result.declined;
                     // Foundry indexes some properties without sorting: the app should not order
                     // a limited list by one. It is loaded in full, as any order Foundry cannot serve.
-                    if (result.declined === "unsortable")
-                        yield* Effect.logWarning(
-                            `Foundry cannot sort ${subset.objectType} by the order this list asks for, so every row its filter matches is loaded.`
-                        );
+                    yield* Effect.logWarning(
+                        `Foundry cannot sort ${subset.objectType} by the order this list asks for, so every row its filter matches is loaded.`
+                    );
                 }
             }
             const bounded = typeof window !== "string" && windowRows !== undefined ? window : undefined;
@@ -474,6 +501,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                             {
                                 signal,
                                 where: pushed,
+                                ...(bound === undefined ? {} : { limit: bound }),
                             },
                             decode
                         ),

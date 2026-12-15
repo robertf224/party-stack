@@ -203,6 +203,8 @@ export interface FoundryOntologyBackendOptions {
     ir: OntologyIR;
     users?: FoundryUsersIntegration;
     watch?: boolean;
+    /** Fail limited object reads that could fetch more than offset + limit rows. */
+    requireBoundedWindows?: boolean;
     context?: Record<string, unknown>;
 }
 
@@ -716,6 +718,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         ir: opts.ir,
         context,
         watch: opts.watch,
+        requireBoundedWindows: opts.requireBoundedWindows,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
         users: opts.users && {
             objectType: opts.users.objectType,

@@ -134,9 +134,10 @@ export async function loadWindow(
         readonly arrays: ArrayProperties;
         readonly nullFree: ReadonlySet<string>;
         readonly structs?: StructFields;
+        readonly requireExact?: boolean;
     },
     search: WindowSearch
-): Promise<WindowResult> {
+): Promise<WindowResult | { declined: "filter"; requests: number }> {
     let requests = 0;
     if (plan.limit === 0) return { rows: [], requests };
     const all = (...filters: (Filter | undefined)[]) => {
@@ -164,6 +165,9 @@ export async function loadWindow(
             : undefined;
         const exact =
             !translated || translated.predicates.every((predicate) => predicate.execution === "source");
+        // Even a bounded page of candidates can force the consumer to read every subsequent
+        // page to fill the window. Check the whole segment, including its cursor, before search.
+        if (!exact && properties.requireExact) return { declined: "filter", requests };
         const wanted = plan.limit - matched;
         requests++;
         const batch = await search({
