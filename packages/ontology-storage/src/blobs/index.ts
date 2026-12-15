@@ -44,6 +44,8 @@ export interface BlobRetentionTransaction {
 export interface BlobStorageService {
     readonly usage: Effect.Effect<number, Failure>;
     readonly in: (tx: Transaction) => BlobRetentionTransaction;
+    /** Best-effort local file reference while bytes are retained. This does not acquire a lease. */
+    readonly localUri?: (id: string) => Effect.Effect<string | undefined, Failure>;
     readonly metadata: (id: string) => Effect.Effect<BlobRecord | undefined, Failure>;
     readonly records: (
         query?: import("../model.js").Query
@@ -451,6 +453,13 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         usage: tables.read(usage.total),
         in: retention,
         metadata: (id) => tables.read((tx) => find(tx, id)),
+        localUri:
+            bytes.localUri &&
+            Effect.fnUntraced(function* (id: string) {
+                const record = yield* tables.read((tx) => find(tx, id));
+                if (!record?.byteKey || record.writing || !record.bytesRetained) return;
+                return yield* io(bytes.localUri!(record.byteKey));
+            }),
         records: (query) => tables.query(records, query),
         stage: (id, value) => write(id, value, "staged"),
         cache: (id, value) => write(id, value, "cached"),

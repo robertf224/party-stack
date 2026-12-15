@@ -35,6 +35,37 @@ function memoryBytes() {
     return { values, bytes };
 }
 
+it.effect("local URIs require retained bytes and resolve aliases without opening streams", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const { values, bytes } = memoryBytes();
+        const lookups: string[] = [];
+        const store: BlobBytesService = {
+            ...bytes,
+            read: () => Effect.die("A URI lookup opened a stream"),
+            localUri: (key) =>
+                Effect.sync(() => {
+                    lookups.push(key);
+                    return values.has(key) ? "file:///cache/photo" : undefined;
+                }),
+        };
+        const blobs = yield* makeBlobStorage({ namespace: "local-files", tables, bytes: store });
+        const uri = blobs.localUri!;
+        yield* blobs.stage("draft", new Blob(["photo"]));
+        yield* blobs.bindRemoteId("draft", "published");
+        const key = (yield* blobs.metadata("draft"))!.byteKey!;
+        yield* tables.transaction((tx) => blobs.in(tx).retain("row", ["draft"], { bytes: false }));
+        expect(yield* uri("draft")).toBeUndefined();
+        expect(yield* uri("absent")).toBeUndefined();
+        expect(lookups).toEqual([]);
+        yield* tables.transaction((tx) => blobs.in(tx).retain("pin", ["published"]));
+        expect(yield* uri("published")).toBe("file:///cache/photo");
+        yield* tables.transaction((tx) => blobs.in(tx).release("pin"));
+        expect(yield* uri("draft")).toBeUndefined();
+        expect(lookups).toEqual([key]);
+    })
+);
+
 it("owner batches reflect roots added and released in this transaction across pages", async () => {
     await Effect.runPromise(
         Effect.scoped(

@@ -15,6 +15,12 @@ export interface PinWrite {
     readonly inputs?: Readonly<Record<string, unknown>>;
     readonly attachments?: "none" | "all";
 }
+export const PinErrorSchema = Schema.Struct({
+    kind: BackendErrorKindSchema,
+    message: Schema.String,
+    retrying: Schema.optional(Schema.Boolean),
+});
+export type PinError = typeof PinErrorSchema.Type;
 export interface PinRecord<Inputs extends Readonly<Record<string, unknown>> = Record<string, unknown>> {
     readonly id: string;
     readonly name: string;
@@ -25,7 +31,8 @@ export interface PinRecord<Inputs extends Readonly<Record<string, unknown>> = Re
     readonly attachments: "none" | "all";
     readonly generation: string;
     readonly ready: boolean;
-    readonly error?: { readonly kind: BackendError["kind"]; readonly message: string };
+    /** A live owner schedules another attempt when error.retrying is true. */
+    readonly error?: PinError;
 }
 export interface PinUpdate {
     readonly set?: readonly PinWrite[];
@@ -48,7 +55,7 @@ export const PinRecordSchema = Schema.Struct({
     attachments: Schema.Literals(["none", "all"]),
     generation: Schema.String,
     ready: Schema.Boolean,
-    error: Schema.optional(Schema.Struct({ kind: BackendErrorKindSchema, message: Schema.String })),
+    error: Schema.optional(PinErrorSchema),
 });
 export const PinUpdateSchema = Schema.Struct({
     set: Schema.optional(Schema.Array(PinWriteSchema)),

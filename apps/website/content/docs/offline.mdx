@@ -146,6 +146,55 @@ await ontology.pins(appDownload).remove();
 The devtools Pinned panel groups downloads by family, showing its object/query tree
 once and each input set with its status and a command to remove or cancel it.
 
+## Track downloads on the owning replica
+
+For a live pin, `error.retrying === true` means the owner scheduled another
+attempt. A change to the visible data can also wake a live pin independently of
+that timer. A one-shot replica (`live: false`) has no automatic retry. Older
+records may omit this flag. Use the pin's `ready` field to decide whether
+its data is available offline.
+
+Configure the owner's `demand` options to share a file transfer limit and
+observe progress for projects in the query above.
+
+```ts
+import type { DemandPolicy } from "@party-stack/ontology-replica";
+
+const demand: DemandPolicy = {
+    pinAttachmentConcurrency: 3,
+    countPinResults: ({ project }) => (Array.isArray(project) ? project.length : undefined),
+    onPinProgress(id, generation, { results, files, downloaded, installed }) {
+        console.log({ id, generation, results, files, downloaded, installed });
+    },
+    onPinInstalled(id, generation, files, localUri) {
+        for (const attachment of files.values()) {
+            // Queue the lookup Effect on the owner to run when a preview is needed.
+            enqueuePreview(id, generation, attachment, localUri(attachment.id));
+        }
+    },
+};
+```
+
+The limit applies across pins. Without it each pin downloads its files sequentially.
+The counts include cache hits and count each attachment ID once per pin. Progress
+can restart on retry and totals can change on refresh. Match events by pin ID and
+generation.
+
+`onPinInstalled` runs after a pin with `attachments: "all"` commits, including
+when every file was cached. It can run again after a refresh. Keep callbacks
+synchronous and queue expensive work separately. A callback error cannot undo
+the installation.
+
+An optional `BlobBytesService.localUri` method lets the owning process use
+a retained file in place. The callback's lookup Effect never downloads bytes.
+It returns `undefined` for unsupported stores, files outside this installation,
+or bytes no longer retained. A lookup does not extend retention. Handle a file
+disappearing before use and keep these paths local to the owner.
+
+To remove old downloads before the replica resumes them, set
+`demand.retirePinPrefix` to a nonempty prefix reserved for retired pin names.
+This removes every matching revision and input set.
+
 ## Configure the owning replica
 
 Set these options on the owning replica, or on a server route returning

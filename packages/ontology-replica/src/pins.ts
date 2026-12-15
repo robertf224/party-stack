@@ -1,4 +1,4 @@
-import { BackendError, BackendErrorKindSchema, classifyBackendFailure } from "@party-stack/ontology-backend";
+import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -6,6 +6,7 @@ import { Effect, Exit, Queue, Schema, Scope, Semaphore, Stream, PubSub, Cause, T
 import { Fiber } from "effect";
 import { downloadPinFiles, pinFiles, pinProgress, type PinFilePool } from "./pinFiles.js";
 import { retentionQuery } from "./retention.js";
+import { PinErrorSchema, type PinError } from "./systemOntology.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService } from "./engine.js";
 import type { BackendAttachments } from "@party-stack/ontology-backend";
@@ -27,7 +28,7 @@ export interface PinState {
     /** Durable cancellation work survives process exit before roots are released. */
     readonly removed?: boolean;
     readonly installed?: PinDefinition;
-    readonly error?: { readonly kind: BackendError["kind"]; readonly message: string };
+    readonly error?: PinError;
 }
 export interface PinGraph {
     readonly query: QueryDocument;
@@ -39,7 +40,7 @@ export interface PinStatus extends PinGraph {
     readonly previousGraphRetained: boolean;
     /** Last completed graph kept available while the desired graph is replaced. */
     readonly retainedGraph?: PinGraph;
-    readonly error?: { readonly kind: BackendError["kind"]; readonly message: string };
+    readonly error?: PinError;
 }
 
 export const PinOptionsSchema = Schema.Struct({
@@ -56,7 +57,7 @@ export const PinStatusSchema = Schema.Struct({
     ready: Schema.Boolean,
     previousGraphRetained: Schema.Boolean,
     retainedGraph: Schema.optional(PinGraphSchema),
-    error: Schema.optional(Schema.Struct({ kind: BackendErrorKindSchema, message: Schema.String })),
+    error: Schema.optional(PinErrorSchema),
 });
 
 /** One durable desired graph and its last complete predecessor. Candidate demand
@@ -341,9 +342,8 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                                 }),
                                         });
                                         yield* Effect.annotateCurrentSpan("count", evaluated.entities.length);
-                                        const finalIds = files
-                                            ? [...pinFiles(ir, evaluated.entities).keys()]
-                                            : [];
+                                        const finalFiles = files && pinFiles(ir, evaluated.entities);
+                                        const finalIds = finalFiles ? [...finalFiles.keys()] : [];
                                         if (
                                             missing.size ||
                                             (files && finalIds.some((key) => !files.has(key)))
@@ -390,7 +390,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                         return {
                                             visibleRevision: yield* engine.visibleRevision(tx),
                                             value: evaluated.value,
-                                            files: finalIds.length,
+                                            files: finalFiles,
                                         };
                                     })
                                 )
@@ -404,7 +404,24 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                     visibleRevision: installed.visibleRevision,
                                     subsets: [...acquired.values()],
                                 };
-                                report?.(installed.value, installed.files, true);
+                                const { files: retainedFiles } = installed;
+                                report?.(installed.value, retainedFiles?.size ?? 0, true);
+                                if (retainedFiles && options.demand?.onPinInstalled) {
+                                    const localUri = options.blobs?.localUri;
+                                    try {
+                                        options.demand.onPinInstalled(
+                                            id,
+                                            desired.generation,
+                                            retainedFiles,
+                                            (key) =>
+                                                localUri && retainedFiles.has(key)
+                                                    ? localUri(key)
+                                                    : Effect.succeed(undefined)
+                                        );
+                                    } catch {
+                                        // An observer cannot veto a committed installation.
+                                    }
+                                }
                                 if (previous) yield* Scope.close(previous, Exit.void);
                                 return;
                             }
@@ -442,6 +459,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                         )
                     )
                 );
+                const retrying = options.live && result._tag === "Failure" && result.failure.retryable;
                 if (result._tag === "Failure")
                     yield* boundary(
                         tables.transaction((tx) =>
@@ -450,12 +468,16 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                 if (latest?.desired.generation === desired.generation)
                                     yield* tx.put(state, id, {
                                         ...latest,
-                                        error: { kind: result.failure.kind, message: result.failure.message },
+                                        error: {
+                                            kind: result.failure.kind,
+                                            message: result.failure.message,
+                                            retrying,
+                                        },
                                     });
                             })
                         )
                     );
-                if (options.live && result._tag === "Failure" && result.failure.retryable)
+                if (retrying)
                     retryFiber = yield* Effect.forkIn(
                         Effect.sleep(Math.max(5_000, result.failure.retryAfterMs ?? 0)).pipe(
                             Effect.andThen(Queue.offer(queue, undefined)),

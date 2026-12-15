@@ -1,5 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { Effect, MutableHashMap, Option, RcMap, Semaphore } from "effect";
+import type { attachment } from "@party-stack/ontology-spec/values";
 import type { Scope } from "effect";
 
 export interface DemandRefreshPolicy {
@@ -45,6 +46,16 @@ export interface DemandPolicy {
     /** Reports first acquisition progress and each completed installation. May
      * restart on retry. Ignore events for generations you no longer observe. */
     readonly onPinProgress?: (id: string, generation: string, stats: PinProgress) => void;
+
+    /** Runs synchronously after an attachments-enabled graph commits, including on refresh.
+     * The resolver is local to the owner and returns undefined for unknown or unavailable files.
+     * Queue expensive work separately. Throwing here cannot undo an installation. */
+    readonly onPinInstalled?: (
+        id: string,
+        generation: string,
+        files: ReadonlyMap<string, attachment>,
+        localUri: (attachmentId: string) => Effect.Effect<string | undefined, unknown>
+    ) => void;
 
     readonly refresh?: DemandRefreshPolicy;
     /** Keep an unused subset's upstream demand (its watch or polling, and any refresh in

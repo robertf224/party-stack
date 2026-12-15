@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -11,7 +11,7 @@ import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { makeNetworkConnectivity, MemoryBlobBytesStore, RuntimeError } from "@party-stack/runtime";
-import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
+import { Effect, Exit, Option, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
@@ -20,7 +20,7 @@ import { replicaStateSource } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
-import type { PinProgress } from "./demandCache.js";
+import type { DemandPolicy, PinProgress } from "./demandCache.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -594,11 +594,16 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
             project: index < 4 ? "a" : "b",
             file: { id },
         }));
+        const bytes = new MemoryBlobBytesStore();
         const blobs = yield* makeBlobStorage({
             namespace: "shared-files",
             tables: f.tables,
-            bytes: new MemoryBlobBytesStore(),
+            bytes: Object.assign(bytes, {
+                localUri: (key: string) =>
+                    Effect.succeed(bytes.blobs.has(key) ? "file:///cache/" + key : undefined),
+            }),
         });
+        const installed: Parameters<NonNullable<DemandPolicy["onPinInstalled"]>>[] = [];
         const transfers: string[] = [];
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -614,6 +619,10 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
             blobs,
             demand: {
                 pinAttachmentConcurrency: 2,
+                onPinInstalled: (...args) => {
+                    installed.push(args);
+                    throw new Error("Preview observer disconnected");
+                },
                 countPinResults: (value) =>
                     Array.isArray(value.projects) ? value.projects.length : undefined,
                 onPinProgress: (id, generation, stats) => {
@@ -645,6 +654,7 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
         yield* pins.update({ set: writes });
         yield* Deferred.await(entered);
         expect(active).toBe(2);
+        expect(installed).toEqual([]);
         expect((yield* pins.list).every((row) => !row.ready)).toBe(true);
         const readyCount = (count: number) =>
             pins.changes.pipe(
@@ -656,8 +666,15 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
         yield* readyCount(2);
         const rows = yield* pins.list;
         expect(rows).toHaveLength(2);
-        for (const { id, generation, ready } of rows) {
+        for (const { id, generation, ready, name } of rows) {
             expect(ready).toBe(true);
+            const event = installed.find(([pin, revision]) => pin === id && revision === generation);
+            expect(event).toBeDefined();
+            const [, , files, localUri] = event!;
+            expect([...files.keys()].sort()).toEqual(name === "a" ? ["x", "y", "z"] : ["q", "r", "x"]);
+            expect(files.get("x")).toMatchObject({ id: "x" });
+            expect(yield* localUri("x")).toBe("file:///cache/" + (yield* blobs.metadata("x"))!.byteKey);
+            expect(yield* localUri(name === "a" ? "q" : "y")).toBeUndefined();
             const updates = progress
                 .filter((p) => p.id === id && p.generation === generation)
                 .map((p) => p.stats);
@@ -668,9 +685,13 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
         expect(peak).toBe(2);
         expect(transfers.sort()).toEqual(["q", "r", "x", "y", "z"]);
         expect(active).toBe(0);
-        yield* pins.set({ ...writes[0]!, name: "cached" });
-        yield* readyCount(3);
+        const cached = { ...writes[0]!, name: "cached" };
+        const rowsOnly = { name: "rows", query: document("a") };
+        yield* pins.update({ set: [cached, rowsOnly] });
+        yield* readyCount(4);
         expect(transfers).toHaveLength(5);
+        expect(installed.some(([id]) => id === pinRecordKey(cached))).toBe(true);
+        expect(installed.some(([id]) => id === pinRecordKey(rowsOnly))).toBe(false);
     })
 );
 
@@ -731,6 +752,64 @@ test("cancelling a pin releases its transfer slot and lets a peer retain the sha
         )
     );
 });
+
+it.effect.each([
+    { live: true, retryable: true },
+    { live: true, retryable: false },
+    { live: false, retryable: true },
+])("pin errors report automatic retries with live=$live and retryable=$retryable", ({ live, retryable }) =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        const blobs = yield* makeBlobStorage({
+            namespace: "retry-files",
+            tables: f.tables,
+            bytes: new MemoryBlobBytesStore(),
+        });
+        const installed: string[] = [];
+        let unavailable = true;
+        const {
+            demand: { pins },
+        } = yield* makeReplica({
+            ...f,
+            ir,
+            namespace: "retry-files",
+            blobs,
+            live,
+            demand: { onPinInstalled: (id) => installed.push(id) },
+            attachments: {
+                read: () =>
+                    unavailable
+                        ? Effect.fail(
+                              new BackendError({
+                                  operation: "attachment.read",
+                                  kind: retryable ? "Unavailable" : "Forbidden",
+                                  message: "File unavailable",
+                                  retryable,
+                              })
+                          )
+                        : Effect.succeed(byteSource(new Blob(["file"]))),
+            },
+        });
+        const write = { name: "files", query: document("a"), attachments: "all" as const };
+        yield* pins.set(write);
+        const failed = yield* pins.changes.pipe(
+            Stream.filter((rows) => !!rows[0]?.error),
+            Stream.runHead
+        );
+        expect(Option.getOrThrow(failed)).toMatchObject([
+            { ready: false, error: { retrying: live && retryable } },
+        ]);
+        expect(installed).toEqual([]);
+        // A new visible revision can also wake any live pin, independently of the retry timer.
+        if (!live || !retryable) return;
+        unavailable = false;
+        yield* TestClock.adjust(5000);
+        const [row] = yield* pins.list;
+        expect(row?.ready).toBe(true);
+        expect(row?.error).toBeUndefined();
+        expect(installed).toEqual([pinRecordKey(write)]);
+    })
+);
 
 it.effect("invalid pin attachment budgets fail before any demand starts", () =>
     Effect.gen(function* () {
