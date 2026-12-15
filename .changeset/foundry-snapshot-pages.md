@@ -2,4 +2,4 @@
 "@party-stack/foundry-ontology": minor
 ---
 
-Add `makeFoundryObjectPageReader` to read selected properties one snapshot page at a time. Callers can checkpoint each page with its continuation token and resume without collecting the full object set in memory.
+Foundry backends now expose `readSnapshotPage` to read selected properties one page at a time. Callers can save each page with its cursor and resume without collecting the full object set in memory.

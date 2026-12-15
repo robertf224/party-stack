@@ -1,34 +1,42 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { unwrapValueType } from "@party-stack/ontology-spec/utils";
 import { Effect, Redacted, Schema } from "effect";
-import { createFoundryCodec } from "./foundryCodec.js";
 import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { fetchObjectPage } from "./foundryObjectSearch.js";
+import type { FoundryCodec } from "./foundryCodec.js";
+import type { FoundryOntologyBackendOptions } from "./makeFoundryOntologyBackend.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
-import type { OntologyClient } from "@party-stack/foundry-client";
-import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Row } from "@party-stack/ontology-storage";
 
-export interface FoundryObjectPageRequest {
+const Cursor = Schema.Struct({
+    pageToken: Schema.NonEmptyString,
+    pageSize: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+const isCursor = Schema.is(Cursor);
+
+/** Save the provider token and the accepted page size together, including after a size retry. */
+export type FoundrySnapshotCursor = typeof Cursor.Type;
+
+export interface FoundrySnapshotPageRequest {
     readonly objectType: string;
     /** Property names. The primary key is always included, even for an empty selection. */
     readonly select: readonly string[];
     readonly where?: SearchJsonQueryV2;
     readonly orderBy?: SearchOrderByV2;
+    /** Requested initial size. Resuming always uses the size in the cursor. */
     readonly pageSize: number;
     /** On the first page only, retry InvalidPageSize once with this smaller size. */
     readonly fallbackPageSize?: number;
-    readonly pageToken?: string;
+    readonly cursor?: FoundrySnapshotCursor;
 }
 
-export interface FoundryObjectPage {
+export interface FoundrySnapshotPage {
     readonly rows: readonly Row<Record<string, unknown>>[];
-    /** Preserve this size with the continuation, even for a short or empty page. */
-    readonly pageSize: number;
-    readonly nextPageToken?: string;
+    /** Only the absence of a continuation signals the end of this snapshot. */
+    readonly nextCursor?: FoundrySnapshotCursor;
 }
 
-const operation = "foundry.loadObjectPage";
+const operation = "foundry.readSnapshotPage";
 const decodeKey = Schema.decodeUnknownSync(Schema.Union([Schema.String, Schema.Finite]));
 const scalar = new Set([
     "string",
@@ -51,22 +59,33 @@ const expired = () =>
     });
 
 /**
- * Read one projected snapshot page through the client's authenticated egress.
- * Persist the rows with their next token and page size. Resume with the same
- * projection, filter and order until the token is absent. These partial rows
+ * Persist the rows with their cursor. Resume with the same projection, filter
+ * and order until the cursor is absent. These partial rows
  * carry no replica coverage and must be stored separately from complete objects.
  */
-export function makeFoundryObjectPageReader(client: OntologyClient, ir: OntologyIR) {
-    const codec = createFoundryCodec(ir);
-    return Effect.fn("Foundry.loadObjectPage")(function* (
-        request: FoundryObjectPageRequest
-    ): Effect.fn.Return<FoundryObjectPage, BackendError> {
-        const { objectType, pageSize, pageToken, fallbackPageSize } = request;
+export function makeSnapshotPageReader(
+    { client, ir, users }: FoundryOntologyBackendOptions,
+    codec: FoundryCodec
+) {
+    return Effect.fn("Foundry.readSnapshotPage")(function* (
+        request: FoundrySnapshotPageRequest
+    ): Effect.fn.Return<FoundrySnapshotPage, BackendError> {
+        const { objectType, cursor, fallbackPageSize, where, orderBy } = request;
         const definition = ir.objectTypes.find((type) => type.name === objectType);
         if (!definition) return yield* invalidRequest("Unknown Foundry object type.");
+        if (objectType === users?.objectType)
+            return yield* new BackendError({
+                operation,
+                kind: "NotImplemented",
+                retryable: false,
+                message: "The integrated user directory does not support Foundry object snapshots.",
+            });
+        if (cursor !== undefined && !isCursor(cursor))
+            return yield* invalidRequest("Invalid snapshot cursor.");
+        const pageToken = cursor?.pageToken;
+        const pageSize = cursor?.pageSize ?? request.pageSize;
         if (!Number.isSafeInteger(pageSize) || pageSize < 1)
             return yield* invalidRequest("Invalid page size.");
-        if (pageToken === "") return yield* invalidRequest("Invalid page token.");
         if (
             pageToken === undefined &&
             fallbackPageSize !== undefined &&
@@ -86,7 +105,7 @@ export function makeFoundryObjectPageReader(client: OntologyClient, ir: Ontology
                         client,
                         objectType,
                         select,
-                        { ...request, pageSize: size, signal },
+                        { where, orderBy, pageSize: size, pageToken, signal },
                         operation
                     ),
                     size,
@@ -127,7 +146,11 @@ export function makeFoundryObjectPageReader(client: OntologyClient, ir: Ontology
                     const value = needsSource ? codec.decodeObject(objectType, selected) : selected;
                     return { key: decodeKey(value[definition.primaryKey]), value };
                 });
-                return { rows, pageSize: size, nextPageToken: page.nextPageToken };
+                const nextCursor =
+                    page.nextPageToken === undefined
+                        ? undefined
+                        : { pageToken: page.nextPageToken, pageSize: size };
+                return { rows, nextCursor };
             },
             catch: (cause) =>
                 new BackendError({

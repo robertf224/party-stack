@@ -1,7 +1,13 @@
 import { o, type OntologyIR } from "@party-stack/ontology";
 import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { createOntologyClient, makeFoundryObjectPageReader } from "../index.js";
+import {
+    createOntologyClient,
+    makeFoundryBackend,
+    makeFoundryOntologyBackend,
+    type FoundrySnapshotPageRequest,
+    type FoundryUsersIntegration,
+} from "../index.js";
 
 const ir: OntologyIR = {
     actionTypes: [],
@@ -25,18 +31,54 @@ const ir: OntologyIR = {
 };
 const query = { objectType: "Task", select: ["label"], pageSize: 3 };
 
-function reader(serve: (request: Request) => Promise<Response>) {
-    return makeFoundryObjectPageReader(
-        createOntologyClient({
+function reader(serve: (request: Request) => Promise<Response>, users?: FoundryUsersIntegration) {
+    const open = makeFoundryOntologyBackend({
+        client: createOntologyClient({
             baseUrl: "https://foundry.example/",
             ontologyRid: "ontology",
             fetch: (input, init) => serve(new Request(input, init)),
         }),
-        ir
-    );
+        ir,
+        users,
+        watch: false,
+    });
+    return (request: FoundrySnapshotPageRequest) =>
+        Effect.scoped(open.pipe(Effect.flatMap((backend) => backend.readSnapshotPage(request))));
 }
 
-test("reads a single projected page and resumes short pages in a new reader", async () => {
+test("a connected backend reads snapshots through its selected egress", async () => {
+    const fetch = vi.fn(() => Effect.succeed(Response.json({ data: [{ id: 42, label: "Review" }] })));
+    const page = await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* makeFoundryBackend({
+                    baseUrl: "https://foundry.example/",
+                    ontologyId: "ontology",
+                    ir,
+                    context: {},
+                    watch: false,
+                    egress: { fetch, createWebSocket: () => Effect.die("unexpected watch") },
+                });
+                return yield* backend.readSnapshotPage(query);
+            })
+        )
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(page.rows).toEqual([{ key: 42, value: { id: 42, label: "Review" } }]);
+    expect(page.nextCursor).toBeUndefined();
+});
+
+test("does not treat the integrated user directory as a Foundry object set", async () => {
+    const serve = vi.fn(async () => Response.json({ data: [] }));
+    const read = reader(serve, {
+        objectType: "Task",
+        loadSubset: async () => ({ rows: [], complete: true }),
+    });
+    await expect(Effect.runPromise(read(query))).rejects.toMatchObject({ kind: "NotImplemented" });
+    expect(serve).not.toHaveBeenCalled();
+});
+
+test("reads a single projected page and resumes short pages on a new backend", async () => {
     const requests: unknown[] = [];
     const serve = async (request: Request) => {
         expect(request.url).toBe("https://foundry.example/api/v2/ontologies/ontology/objectSets/loadObjects");
@@ -66,13 +108,14 @@ test("reads a single projected page and resumes short pages in a new reader", as
     expect(requests).toEqual([expected]);
     expect(first).toEqual({
         rows: [{ key: 0, value: { id: 0, label: "Draft", done: false } }],
-        pageSize: 3,
-        nextPageToken: "part:two",
+        nextCursor: { pageSize: 3, pageToken: "part:two" },
     });
-    const resumed = await Effect.runPromise(reader(serve)({ ...request, pageToken: first.nextPageToken }));
+    const resumed = await Effect.runPromise(
+        reader(serve)({ ...request, cursor: structuredClone(first.nextCursor) })
+    );
     expect(requests).toEqual([expected, { ...expected, pageToken: "part:two" }]);
     expect(resumed.rows).toEqual([{ key: 1, value: { id: 1, label: "Review" } }]);
-    expect(resumed.nextPageToken).toBeUndefined();
+    expect(resumed.nextCursor).toBeUndefined();
 });
 
 test("falls back once for a rejected initial size and preserves a continuation on an empty page", async () => {
@@ -90,11 +133,10 @@ test("falls back once for a rejected initial size and preserves a continuation o
                 : { data: [{ id: "3", label: "Extra" }] }
         );
     });
-    const first = await Effect.runPromise(read({ ...query, select: [], fallbackPageSize: 2 }));
-    expect(first).toEqual({ rows: [], pageSize: 2, nextPageToken: "more" });
-    const last = await Effect.runPromise(
-        read({ ...query, select: [], pageSize: first.pageSize, pageToken: first.nextPageToken })
-    );
+    const request = { ...query, select: [], fallbackPageSize: 2 };
+    const first = await Effect.runPromise(read(request));
+    expect(first).toEqual({ rows: [], nextCursor: { pageSize: 2, pageToken: "more" } });
+    const last = await Effect.runPromise(read({ ...request, cursor: first.nextCursor }));
     expect(requests).toMatchObject([
         { select: ["id"], pageSize: 3 },
         { select: ["id"], pageSize: 2 },
@@ -125,7 +167,9 @@ test.each([
     { select: ["unknown"] },
     { pageSize: 0 },
     { pageSize: 1.5 },
-    { pageToken: "" },
+    { cursor: { pageToken: "", pageSize: 3 } },
+    { cursor: { pageToken: "more", pageSize: 0 } },
+    { cursor: { pageToken: "more", pageSize: 1.5 } },
     { fallbackPageSize: 4 },
 ])("rejects an invalid request before fetching ($#)", async (invalid) => {
     const serve = vi.fn(async () => Response.json({ data: [] }));
@@ -146,7 +190,7 @@ test.each([
 ])("fails malformed or oversized pages without returning partial rows ($#)", async (data) => {
     const read = reader(async () => Response.json(data));
     await expect(Effect.runPromise(read(query))).rejects.toMatchObject({
-        operation: "foundry.loadObjectPage",
+        operation: "foundry.readSnapshotPage",
         kind: "InvalidResponse",
         retryable: false,
     });
@@ -163,8 +207,9 @@ test.each([
     "classifies %s %s %s with token %s as %s",
     async (status, errorCode, errorName, pageToken, kind) => {
         const serve = vi.fn(async () => Response.json({ errorCode, errorName }, { status }));
+        const cursor = pageToken && { pageToken, pageSize: 3 };
         await expect(
-            Effect.runPromise(reader(serve)({ ...query, pageToken, fallbackPageSize: 1 }))
+            Effect.runPromise(reader(serve)({ ...query, cursor, fallbackPageSize: 1 }))
         ).rejects.toMatchObject({ kind, retryable: false });
         expect(serve).toHaveBeenCalledOnce();
     }
@@ -172,7 +217,9 @@ test.each([
 
 test("rejects a non-advancing token", async () => {
     const read = reader(async () => Response.json({ data: [], nextPageToken: "same" }));
-    await expect(Effect.runPromise(read({ ...query, pageToken: "same" }))).rejects.toMatchObject({
+    await expect(
+        Effect.runPromise(read({ ...query, cursor: { pageToken: "same", pageSize: 3 } }))
+    ).rejects.toMatchObject({
         kind: "ResultExpired",
     });
 });

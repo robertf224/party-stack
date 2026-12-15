@@ -4,24 +4,36 @@ Native Foundry data, metadata, and account-connection capabilities.
 
 ## Resumable object pages
 
-`makeFoundryObjectPageReader(client, ir)` reads one page of a Foundry snapshot through
-an authenticated ontology client. It always selects the primary key and decodes only
-the requested columns. Store these partial rows separately from complete replica objects.
+The backends returned by `makeFoundryBackend` and `makeFoundryOntologyBackend`
+offer `readSnapshotPage` through their existing authenticated connection. Use it
+for a bulk read that can stop after any page. It always selects the primary key
+and decodes only the requested columns. Store these partial rows separately from
+complete replica objects. This direct Foundry operation is available only on the
+native backend, outside the shared ontology RPC and replica APIs.
 
 ```ts
-import { makeFoundryObjectPageReader } from "@party-stack/foundry-ontology";
+import { makeFoundryBackend, type FoundrySnapshotCursor } from "@party-stack/foundry-ontology";
 import { Effect } from "effect";
 
-const readPage = makeFoundryObjectPageReader(client, ir);
-const query = { objectType: "Task", select: ["label"] };
-const page = await Effect.runPromise(readPage({ ...query, pageSize: 500 }), { signal });
+const download = Effect.gen(function* () {
+    const backend = yield* makeFoundryBackend(options);
+    const query = { objectType: "Task", select: ["label"], pageSize: 500 };
+    let cursor: FoundrySnapshotCursor | undefined = yield* loadCursor();
+    do {
+        const page = yield* backend.readSnapshotPage({ ...query, cursor });
+        yield* savePage(page.rows, page.nextCursor);
+        cursor = page.nextCursor;
+    } while (cursor);
+});
+await Effect.runPromise(Effect.scoped(download), { signal });
 ```
 
-Commit `page.rows`, `page.nextPageToken` and `page.pageSize` together. For the next
-read, pass the token as `pageToken` and reuse the returned page size, selection and
-any Foundry `where` or `orderBy` clauses. Continue while a token exists, even after
-a short or empty page. If Foundry rejects the initial size with `InvalidPageSize`,
-an optional smaller `fallbackPageSize` enables one retry before the snapshot starts.
+Commit the rows and `nextCursor` together. Resume against the same source and
+reuse the selection and any Foundry `where` or `orderBy` clauses. Continue while
+a cursor exists, even after a short or empty page. If Foundry rejects the initial
+size with `InvalidPageSize`, an optional smaller `fallbackPageSize` enables one
+retry before the snapshot starts. The cursor carries both the token and accepted
+size so the next read automatically uses the right size.
 
 A rejected or non-advancing continuation fails with `BackendError` kind
 `ResultExpired`. Start a fresh snapshot in that case. The reader leaves storage,

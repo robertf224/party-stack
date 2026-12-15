@@ -34,6 +34,7 @@ import {
 import { createFoundryCodec } from "./foundryCodec.js";
 import { classifyFoundryFailure } from "./foundryErrors.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
+import { makeSnapshotPageReader } from "./foundryObjectPage.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
@@ -794,6 +795,8 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
     }).pipe(
         Effect.map((native) => ({
             ...native,
+            // A direct Foundry read. Partial projections never establish replica coverage.
+            readSnapshotPage: makeSnapshotPageReader(opts, codec),
             validateAction: (
                 name: string,
                 parameters: Record<string, unknown>,
