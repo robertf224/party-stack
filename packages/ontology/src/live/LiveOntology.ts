@@ -13,7 +13,6 @@ export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
-import type { OrderedPage, OrderedPageOptions } from "../tanstack/orderedPage.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
@@ -25,12 +24,7 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
-import type {
-    AnyTypedQuery,
-    DistinctQuery,
-    QueryInputs,
-    QueryResult,
-} from "@party-stack/ontology-spec/query";
+import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
@@ -144,13 +138,6 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
     functions: LiveOntologyFunctions<Ontology["functions"]>;
     /**
-     * Prepare a live ascending page with the primary key breaking ties. Returns undefined
-     * when the source cannot serve an exact window. Only subscribing acquires demand.
-     */
-    readonly page: <Name extends keyof Ontology["objectTypes"] & string>(
-        options: OrderedPageOptions<Ontology["objectTypes"][Name], Name>
-    ) => OrderedPage<Ontology["objectTypes"][Name]> | undefined;
-    /**
      * Run a query once against the source. Nothing is cached or kept live. Grouped queries are
      * aggregated by the source where it can; a source that cannot aggregate a grouped query fails
      * it rather than reading every row.
@@ -161,7 +148,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
      * and whether the requested limit left more choices, or why exact grouping was unavailable.
      */
     query: {
-        <const Q extends DistinctQuery | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+        <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
             query: Q,
             ...options: LiveOntologyTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;

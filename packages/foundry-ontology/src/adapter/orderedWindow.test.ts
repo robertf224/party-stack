@@ -16,6 +16,7 @@ import {
     not,
     or,
 } from "@party-stack/ontology-storage";
+import { queryOnce } from "@tanstack/db";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -548,23 +549,17 @@ test("a live page seeks past the last displayed title in one bounded Foundry rea
     const f = foundry(rows);
     const ontology = await createLiveOntology({ ir, backend: f.backend });
     const anchor = rows[150]!;
-    const next = ontology.page({
-        objectType: "Task",
-        orderBy: "title",
-        after: { key: anchor.id as string, value: anchor.title },
-        limit: 50,
-    })!;
-    const controller = new AbortController();
+    const order = { direction: "asc", nulls: "last", stringSort: "lexical" } as const;
     try {
-        const keys = await new Promise<readonly (string | number)[]>((resolve, reject) => {
-            next.subscribe({
-                signal: controller.signal,
-                next(page) {
-                    if (page.settled) resolve(page.rows.map((row) => row.key));
-                },
-                error: reject,
-            });
-        });
+        const page = await queryOnce((q) =>
+            q
+                .from({ task: ontology.objects.Task! })
+                .orderBy(({ task }) => task.title, order)
+                .orderBy(({ task }) => task.id, order)
+                .after([anchor.title, anchor.id])
+                .limit(51)
+        );
+        const keys = page.slice(0, 50).map((row) => row.id);
         expect(keys).toEqual(
             rows
                 .slice(100, 150)
@@ -573,7 +568,6 @@ test("a live page seeks past the last displayed title in one bounded Foundry rea
         );
         expect(f.requests.map((request) => request.pageSize)).toEqual([58]);
     } finally {
-        controller.abort();
         await ontology.cleanup();
     }
 });

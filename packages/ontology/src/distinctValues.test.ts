@@ -86,7 +86,7 @@ test("requests exact groups once and distinguishes a lookahead group from a prov
 });
 
 test("maps null and omitted scalar groups to a single missing key, preserving zero and false", async () => {
-    const read = makeLiveQuery(ir, async () => ({ groups: [{ value: 0 }, { value: null }, {}] }));
+    const read = makeLiveQuery(ir, async () => ({ result: [{ value: 0 }, { value: null }, {}] }));
     const result = await read(tasks.distinct(({ task }) => task.points));
     expect(result).toEqual({
         status: "exact",
@@ -95,7 +95,7 @@ test("maps null and omitted scalar groups to a single missing key, preserving ze
     });
     if (result.status === "exact")
         expectTypeOf<(typeof result.values)[number]>().toEqualTypeOf<number | undefined>();
-    const flags = makeLiveQuery(ir, async () => ({ groups: [{ value: false }] }));
+    const flags = makeLiveQuery(ir, async () => ({ result: [{ value: false }] }));
     expect(await flags(tasks.distinct(({ task }) => task.open))).toEqual({
         status: "exact",
         values: [false],
@@ -130,7 +130,7 @@ test("never returns values from incomplete provider results, including after err
 });
 
 test("distinguishes unsupported operations from invalid requests, auth and availability failures", async () => {
-    const query = vi.fn(async () => ({ groups: [] }));
+    const query = vi.fn(async () => ({ result: [] }));
     const read = makeLiveQuery(ir, query);
     // A dynamic ontology doesn't know the column type until execution.
     const dynamic = (type: string, property: string) =>
@@ -157,20 +157,28 @@ test("distinguishes unsupported operations from invalid requests, auth and avail
         query.mockRejectedValueOnce(failure);
         await expect(read(statuses)).rejects.toBe(failure);
     }
-    for (const [operation, kind] of [
-        ["query", "NotImplemented"],
-        ["foundry.aggregateSubset", "InvalidRequest"],
-    ] as const) {
-        query.mockRejectedValueOnce(
-            new BackendError({ operation, kind, message: "provider error", retryable: false })
-        );
-        expect(await read(statuses)).toMatchObject({ status: "unsupported" });
-    }
+    const invalid = new BackendError({
+        operation: "foundry.aggregateSubset",
+        kind: "InvalidRequest",
+        message: "invalid filter",
+        retryable: false,
+    });
+    query.mockRejectedValueOnce(invalid);
+    await expect(read(statuses)).rejects.toBe(invalid);
+    const unsupported = new BackendError({
+        operation: "query",
+        kind: "NotImplemented",
+        message: "unsupported",
+        retryable: false,
+    });
+    query.mockRejectedValue(unsupported);
+    expect(await read(statuses)).toMatchObject({ status: "unsupported", reason: "unsupported" });
+    await expect(read({ statuses, tasks })).rejects.toBe(unsupported);
 });
 
 test("rejects malformed groups without interpreting them as a missing choice", async () => {
     for (const groups of [null, [null], [{ unexpected: "x" }], [{ value: 42 }], [{ value: [] }]]) {
-        const read = makeLiveQuery(ir, async () => ({ groups }));
+        const read = makeLiveQuery(ir, async () => ({ result: groups }));
         await expect(read(statuses)).rejects.toMatchObject({ kind: "InvalidResponse" });
     }
 });
@@ -181,7 +189,7 @@ test("forwards cancellation and drops a response from a superseded request", asy
     const query = vi.fn(async (_: QueryDocument, settings?: { signal?: AbortSignal }) => {
         expect(settings?.signal).toBe(signal);
         controller.abort(new Error("cancelled"));
-        return { groups: [] };
+        return { result: [] };
     });
     const read = makeLiveQuery(ir, query);
     await expect(read(statuses, { signal })).rejects.toThrow("cancelled");

@@ -30,65 +30,54 @@ for the remaining integration work.
 See [encrypted values](./encrypted-values.md) for explicit decryption, encrypted
 local caching, authority key ownership, and Foundry response-identity limitations.
 
-## Live ordered pages
+## Live ordered windows
 
-Use `ontology.page` for a picker that shows one live page at a time. For a
-list that keeps earlier rows visible as it grows, use TanStack's
-`useLiveInfiniteQuery` or [related lists](https://partystack.dev/docs/queries#related-lists)
-with `useListFragment`.
-
-Preparing a page checks whether the live collection can serve the exact filter
-and order. If it returns `undefined`, no subscription was opened. The caller
-can choose a different query. This check bounds the requested window. Providers
-may scan more rows to satisfy the request. For local-only reads, use `cachedObjects`.
+Use the same TanStack live query for a growing list and a picker that shows
+one page at a time. Install the [shared DB patch](../dependency-patches/README.md)
+to get `.after()` and ordered window support.
 
 ```ts
-import { eq, IR } from "@tanstack/db";
-import type { OrderedPageCursor } from "@party-stack/ontology";
+import { Query, eq } from "@tanstack/db";
 
-let stop: (() => void) | undefined;
-function openPage(after?: OrderedPageCursor) {
-    stop?.();
-    const page = ontology.page({
-        objectType: "Task",
-        orderBy: "name",
-        where: eq(new IR.PropRef<boolean>(["done"]), false),
-        limit: 50,
-        after,
-    });
-    if (!page) return useAlternativeQuery();
-    stop = page.subscribe({
-        next(page) {
-            renderRows(page.rows, page.settled);
-            setShowMore(page.next ? () => openPage(page.next) : undefined);
-        },
-        error: showError,
-    });
-}
-openPage();
-onClose(() => stop?.());
+const asc = { direction: "asc", stringSort: "lexical", nulls: "last" } as const;
+const tasks = new Query()
+    .from({ task: ontology.objects.Task })
+    .where(({ task }) => eq(task.done, false))
+    .orderBy(({ task }) => task.name, asc)
+    .orderBy(({ task }) => task.id, asc);
+
+const first = tasks.limit(50);
+const expanded = tasks.limit(100);
+const next = tasks.after([last.name, last.id]).limit(50);
 ```
 
-Each subscription emits cached rows while loading, then reports `settled: true`
-when the source resolves. Offline readers can show provisional rows immediately.
-Provisional rows can have gaps, so `next` is available only after settlement.
-A local edit that moves the page past its known boundary can trigger another
-bounded read. Keep rendering provisional rows while waiting for the new cursor.
-Use `current()` to inspect the in-memory page without starting a read. This
-snapshot always has `settled: false`. Unsubscribe or pass an `AbortSignal` as
-`signal` to `subscribe` when changing filters or leaving the view.
+For an existing live collection, `await list.utils.setWindow({ offset: 0, limit: 100 })`
+also grows the window. The replica reuses a fresh, complete prefix for the same
+filter, order and starting cursor. It requests the remaining rows plus headroom
+for edits. A seek fully covered by a confirmed prefix can reuse it. Partial
+overlaps start at the requested cursor. The adapter may still have to read
+additional rows to answer an unsupported sort or filter.
 
-The order is ascending, with missing values last and the primary key breaking
-ties. Omitting `orderBy` orders by primary key alone. The subscription requests
-one extra row to detect a following page. The replica may reserve a few more
-rows for edits. A cursor records the last visible row's position. Reuse it only
-with the same filter and order. Pages are live, so a change to an earlier
-boundary can require reopening the following page with the new cursor.
+Use one scalar value per order term and finish with the unique primary key.
+Strings require lexical order. Keep the filter, direction and missing-value
+placement unchanged between pages. For a Show more button, request one extra
+row, display the first 50 and use the last displayed row for the next cursor.
+Wait for the live query to settle before advancing. Cached rows shown during
+loading can have gaps. Release subscriptions when switching queries.
+
+A cursor denotes a position in a live order. If an edit changes an earlier
+page's last row, derive the next cursor from the updated page. The replica
+checks confirmed edits against the known boundary and verifies the proof again
+before installing a suffix. If the proof changed it retries the requested bound.
+Growing the window preserves the original confirmation time. Changes that have
+not reached the replica can remain invisible until refresh.
 
 ## Distinct property values
 
 End a typed query with `.distinct(...)` for a one-time list of choices from a
-string, number or boolean property. Run it on its own with `ontology.query`.
+string, number or boolean property on a named object type. Pass it to
+`ontology.query`, include it in a batch, or select it inside a parent query.
+For a `related(...)` source, use `.groupBy()` directly.
 It uses the same exact grouping as `groupBy` and `select`, with the predicate
 applied before grouping. Use the generated `query` for your ontology.
 
@@ -114,6 +103,7 @@ for more complex ordering or offsets. Omit `.limit()` for all groups. A
 limit bounds the returned choices and uses one extra group to determine
 completeness. Providers may still need to aggregate the entire matching set.
 
-Unsupported grouping and inexact provider answers return `status: "unsupported"`.
-The helper never substitutes sampled objects for an exact result. Authentication,
-permission, cancellation and transport errors propagate to the caller.
+For a standalone read, unsupported grouping and inexact answers return
+`status: "unsupported"`. An error in a batched or nested selection rejects
+the whole query. Invalid requests, authorization failures, cancellations and
+transport errors always propagate.

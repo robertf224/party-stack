@@ -28,10 +28,4 @@ export type {
 } from "@party-stack/ontology-server/rpc";
 
 export type { BackendError } from "@party-stack/ontology-backend";
-export type {
-    OrderedPage,
-    OrderedPageCursor,
-    OrderedPageOptions,
-    OrderedPageSnapshot,
-} from "./tanstack/orderedPage.js";
 export type { DistinctValuesResult } from "@party-stack/ontology-spec/query";

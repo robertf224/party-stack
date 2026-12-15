@@ -168,6 +168,14 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                 values: ["done", "open"],
                 complete: true,
             });
+            const batch = await live.query(
+                {
+                    choices,
+                    summary: from({ task: "Task" }).aggregate(() => ({ total: count() })),
+                },
+                { inputs: { state: "open" } }
+            );
+            expect(batch).toEqual({ choices: points, summary: { total: 4 } });
             const totals = await live.query({
                 totals: from({ task: "Task" }).aggregate(({ task }) => ({
                     count: count(),

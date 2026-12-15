@@ -13,7 +13,6 @@ import {
     persistedCollectionOptions,
     scopedCollection,
 } from "../tanstack/index.js";
-import { orderedPage } from "../tanstack/orderedPage.js";
 import { makeLiveQuery } from "./query.js";
 import type { OntologyApplyActionResult } from "../live/actions/types.js";
 import type { LiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
@@ -342,7 +341,6 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
-        page: (settings) => orderedPage({ ir, objects }, settings),
         query: makeLiveQuery(ir, (document, settings) =>
             run(replica.query(document, { inputs: settings?.inputs }), settings?.signal)
         ),

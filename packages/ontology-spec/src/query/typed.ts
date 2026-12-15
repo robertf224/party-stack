@@ -491,12 +491,6 @@ export type DistinctValuesResult<Value extends Scalar = Scalar> =
       }
     | { readonly status: "unsupported"; readonly reason: "unsupported" | "inexact" };
 
-/** A standalone read. Its groups are an ordinary typed query, with one extra key for bounded reads. */
-export interface DistinctQuery<Value extends Scalar = Scalar, I = unknown> {
-    readonly kind: "distinct";
-    readonly groups: TypedQuery<{ value: Value | undefined }[], I>;
-    readonly limit?: number;
-}
 /** A plain value in a selection: a literal. Other plain objects are structs. */
 type Plain = string | number | boolean | null | timestamp | date;
 const isPlain = (value: unknown): boolean => {
@@ -627,18 +621,14 @@ type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate e
 /** The result of a query, of a record of queries run together, or of a function returning either. */
 export type QueryResult<Q> = Q extends (...args: never[]) => infer Returned
     ? QueryResult<Returned>
-    : Q extends DistinctQuery<infer Value, unknown>
-      ? DistinctValuesResult<Value>
-      : Q extends TypedQuery<infer R, unknown>
-        ? R
-        : { -readonly [K in keyof Q]: QueryResult<Q[K]> };
+    : Q extends TypedQuery<infer R, unknown>
+      ? R
+      : { -readonly [K in keyof Q]: QueryResult<Q[K]> };
 type InputUnion<Q> = Q extends (...args: never[]) => infer Returned
     ? InputUnion<Returned>
-    : Q extends DistinctQuery<Scalar, infer I>
+    : Q extends TypedQuery<unknown, infer I>
       ? I
-      : Q extends TypedQuery<unknown, infer I>
-        ? I
-        : { [K in keyof Q]-?: InputUnion<Q[K]> }[keyof Q];
+      : { [K in keyof Q]-?: InputUnion<Q[K]> }[keyof Q];
 type Intersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void
     ? I
     : never;
@@ -651,7 +641,12 @@ export type QueryInputs<Q> = [InputUnion<Q>] extends [never]
     : { -readonly [K in keyof Intersection<InputUnion<Q>>]: Intersection<InputUnion<Q>>[K] };
 
 type Callback<Result> = (refs: never) => Result;
+type Groups = readonly { readonly value?: Scalar | null }[];
+type DecodeDistinct = (query: Query, standalone: boolean) => (rows: unknown) => Groups;
+type Projectors = Map<string, { name: string; project: (value: unknown) => unknown }>;
+
 interface State {
+    readonly distinct?: { readonly limit?: number };
     readonly alias: string;
     readonly source: QuerySource;
     readonly where: readonly Callback<Expr<boolean, "row">>[];
@@ -667,6 +662,7 @@ interface State {
     readonly inputs: Readonly<Record<string, ConstTypeDef>>;
 }
 interface Compiled {
+    readonly projectors: Projectors;
     readonly query: Query;
     readonly inputs: Map<string, FieldDef>;
 }
@@ -674,7 +670,8 @@ interface Compiled {
 const compile = (
     state: State,
     select: Callback<Selection<ExprScope>>,
-    scope: ReadonlySet<string>
+    scope: ReadonlySet<string>,
+    decodeDistinct?: DecodeDistinct
 ): Compiled => {
     const { alias } = state;
     // The IR binds a group by name; typed queries read its keys by their own names instead.
@@ -728,7 +725,14 @@ const compile = (
         ...(state.limit !== undefined ? { limit: state.limit } : {}),
         ...(state.offset !== undefined ? { offset: state.offset } : {}),
     };
-    const select$ = selections(select(refs), new Set([...scope, alias, ...(group ? [group] : [])]), inputs);
+    const projectors: Projectors = new Map();
+    const select$ = selections(
+        select(refs),
+        new Set([...scope, alias, ...(group ? [group] : [])]),
+        inputs,
+        projectors,
+        decodeDistinct
+    );
     return {
         query: {
             from: { source: state.source, binding: alias },
@@ -742,6 +746,7 @@ const compile = (
             select: select$,
         },
         inputs,
+        projectors,
     };
 };
 /** A plain object in a selection is a struct of its values. */
@@ -759,30 +764,104 @@ const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): 
         }),
     });
 };
+// Keep result projections local to the compiler. The wire document is an
+// ordinary grouped query, including for nested and batched selections.
+function projectRecord(projectors: Projectors, row: unknown, required = false) {
+    if (!projectors.size || row == null) return row;
+    const result = { ...(row as Record<string, unknown>) };
+    for (const [key, { name, project }] of projectors) {
+        if (!required && !Object.hasOwn(result, key)) continue;
+        result[name] = project(result[key]);
+        if (key !== name) delete result[key];
+    }
+    return result;
+}
+
+function projectDistinct(limit?: number, decode?: (rows: unknown) => Groups) {
+    return (rows: unknown): DistinctValuesResult => {
+        const groups = decode ? decode(rows) : (rows as Groups);
+        const values = [...new Set(groups.map((group) => group.value ?? undefined))];
+        return {
+            status: "exact",
+            values: limit === undefined ? values : values.slice(0, limit),
+            complete: limit === undefined || groups.length <= limit,
+        };
+    };
+}
+
+// Mutually exclusive arms can use the same name with different result shapes.
+// Give projected fields in those arms private, collision-free wire names.
+function selectionNames(selection: Record<string, unknown>, names = new Set<string>()) {
+    for (const [name, value] of Object.entries(selection)) {
+        if (value instanceof SelectCase) {
+            for (const [, arm] of value.branches) selectionNames(arm, names);
+            if (value.otherwise) selectionNames(value.otherwise, names);
+        } else names.add(name);
+    }
+    return names;
+}
+
 const selections = (
     selection: Record<string, unknown>,
     scope: ReadonlySet<string>,
-    inputs: Map<string, FieldDef>
+    inputs: Map<string, FieldDef>,
+    projectors: Projectors,
+    decodeDistinct?: DecodeDistinct,
+    conditionalNames?: ReadonlySet<string>
 ): QuerySelection[] =>
     Object.entries(selection).map(([name, value]) => {
         if (value instanceof Builder) {
-            const compiled = value.compile(scope);
+            const compiled = value.compile(scope, decodeDistinct);
+            let transform: ((value: unknown) => unknown) | undefined;
+            if (value.state.distinct) {
+                transform = projectDistinct(
+                    value.state.distinct.limit,
+                    decodeDistinct?.(compiled.query, scope.size === 0)
+                );
+            } else if (compiled.projectors.size) {
+                const row = (item: unknown) => projectRecord(compiled.projectors, item);
+                const many = value.cardinality === "many";
+                const project = many ? (items: unknown) => (items as unknown[]).map(row) : row;
+                const field = many ? "rows" : "row";
+                transform = value.state.approximate
+                    ? (value) => {
+                          const wrapper = value as Record<string, unknown>;
+                          return { ...wrapper, [field]: project(wrapper[field]) };
+                      }
+                    : project;
+            }
+            let key = name;
+            if (transform) {
+                if (conditionalNames) {
+                    let index = projectors.size;
+                    do key = `~project${index++}`;
+                    while (conditionalNames.has(key) || projectors.has(key));
+                }
+                projectors.set(key, { name, project: transform });
+            }
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
             return o.QuerySelection.sub({
-                name,
+                name: key,
                 query: compiled.query,
                 cardinality: value.cardinality === "many" ? "many" : "one",
             });
         }
-        if (value instanceof SelectCase)
+        if (value instanceof SelectCase) {
+            const names = conditionalNames ?? selectionNames(selection);
             return o.QuerySelection.selectCase({
                 branches: value.branches.map(([condition, select]) => {
                     for (const [input, definition] of inputsOf(condition))
                         mergeInput(inputs, input, definition);
-                    return { condition: lower(condition), select: selections(select, scope, inputs) };
+                    return {
+                        condition: lower(condition),
+                        select: selections(select, scope, inputs, projectors, decodeDistinct, names),
+                    };
                 }),
-                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs) } : {}),
+                ...(value.otherwise
+                    ? { else: selections(value.otherwise, scope, inputs, projectors, decodeDistinct, names) }
+                    : {}),
             });
+        }
         if (isPlain(value))
             return o.QuerySelection.field({ name, expression: o.Expression.literal({ value }) });
         if (!isExpr(value))
@@ -857,7 +936,7 @@ export interface From<
     >(
         key: (refs: RowRefs<O, A, N, E>) => K,
         options?: { readonly direction?: "asc" | "desc"; readonly nulls?: "first" | "last" }
-    ): DistinctQuery<ValueOf<K> & Scalar, I | InputsOf<K>>;
+    ): TypedQuery<DistinctValuesResult<ValueOf<K> & Scalar>, I | InputsOf<K>>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N, E>) => Sel
@@ -970,11 +1049,7 @@ class Builder {
         const read = (refs: Record<string, Expr<Scalar, "group">>) => refs[name]!;
         let groups = this.groupBy((refs) => ({ [name]: key(refs) })).orderBy(read, direction, nulls);
         if (limit !== undefined) groups = groups.limit(limit + 1);
-        return {
-            kind: "distinct" as const,
-            groups: groups.select((refs) => ({ value: read(refs) })),
-            limit,
-        };
+        return groups.with({ distinct: { limit } }).select((refs) => ({ value: read(refs) }));
     }
     groupBy(keys: NonNullable<State["groupBy"]>["keys"]) {
         return this.with({ groupBy: { keys } });
@@ -995,13 +1070,18 @@ class Builder {
             this.cardinality === "many" ? "one" : this.cardinality
         );
     }
-    compile(scope: ReadonlySet<string> = new Set()): Compiled {
+    compile(scope: ReadonlySet<string> = new Set(), decodeDistinct?: DecodeDistinct): Compiled {
         if (!this.selection && this.state.groupBy)
             throw new Error("A grouped query selects what it returns: call select after groupBy.");
         // Without a selection, each row is the whole object, selected under one hidden name.
         const alias = this.state.alias;
         const whole = (refs: never) => ({ [wholeRow]: (refs as Record<string, unknown>)[alias] });
-        return compile(this.state, (this.selection ?? whole) as Callback<Selection<ExprScope>>, scope);
+        return compile(
+            this.state,
+            (this.selection ?? whole) as Callback<Selection<ExprScope>>,
+            scope,
+            decodeDistinct
+        );
     }
     get ir(): Query {
         return this.compile().query;
@@ -1073,14 +1153,20 @@ export const compileQuery = (
          * object; a policy grant exposes only its primary key.
          */
         readonly entityMode?: boolean;
+        /** @internal A runtime with an ontology can validate scalar groups before unwrapping. */
+        readonly decodeDistinct?: DecodeDistinct;
     }
 ): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
     const single = query instanceof Builder;
     const inputs = new Map<string, FieldDef>();
+    const projectors: Projectors = new Map();
+    const decode = options?.decodeDistinct;
     const compiled = selections(
         (single ? { [resultName]: query } : query) as Record<string, unknown>,
         new Set(),
-        inputs
+        inputs,
+        projectors,
+        decode && ((group, root) => decode(group, single && root))
     );
     const select = options?.entityMode ? compiled.map(withoutWholeRows) : compiled;
     // Rows only need unwrapping when some query in the document is unselected.
@@ -1089,7 +1175,11 @@ export const compileQuery = (
         : (value: unknown) => value;
     return {
         document: { ...(inputs.size ? { inputs: [...inputs.values()] } : {}), select },
-        unwrap: single ? (result) => unwrap(result[resultName]) : (result) => unwrap(result),
+        unwrap: (result) => {
+            if (!projectors.size) return unwrap(single ? result[resultName] : result);
+            const projected = projectRecord(projectors, result, true) as Record<string, unknown>;
+            return unwrap(single ? projected[resultName] : projected);
+        },
     };
 };
 

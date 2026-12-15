@@ -117,7 +117,7 @@ describe("typed queries", () => {
         expectTypeOf<QueryInputs<typeof statuses>>().toEqualTypeOf<{ projectId: string }>();
         type Exact = Extract<QueryResult<typeof statuses>, { status: "exact" }>;
         expectTypeOf<Exact["values"][number]>().toEqualTypeOf<string | undefined>();
-        const { document } = compileQuery(statuses.groups);
+        const { document } = compileQuery(statuses);
         valid(document);
         expect(document).toEqual(
             compileQuery(
@@ -129,8 +129,12 @@ describe("typed queries", () => {
             ).document
         );
         const unbounded = from({ value: "Task" }).distinct(({ value }) => value.estimate);
-        valid(compileQuery(unbounded.groups).document);
-        expect(unbounded.limit).toBeUndefined();
+        valid(compileQuery(unbounded).document);
+        expect(compileQuery(unbounded).unwrap({ result: [{ value: 0 }, {}] })).toEqual({
+            status: "exact",
+            values: [0, undefined],
+            complete: true,
+        });
         expect(() => tasks.limit(0).distinct(({ task }) => task.status)).toThrow(RangeError);
         expect(() => tasks.offset(1).distinct(({ task }) => task.status)).toThrow("Offsets");
         expect(() => tasks.orderBy(({ task }) => task.id).distinct(({ task }) => task.status)).toThrow(
@@ -138,6 +142,60 @@ describe("typed queries", () => {
         );
         // @ts-expect-error Lists are not scalar group keys.
         tasks.distinct(({ task }) => task.labels);
+    });
+
+    it("projects distinct values inside a selection while leaving grouped siblings intact", () => {
+        const tasks = from({ task: "Task" });
+        const statuses = tasks.limit(1).distinct(({ task }) => task.status);
+        const projects = from({ project: "Project" }).select(({ project }) => ({ id: project.id, statuses }));
+        const groups = tasks
+            .groupBy(({ task }) => ({ value: task.status }))
+            .select(({ value }) => ({ value }));
+        const { document, unwrap } = compileQuery({ projects, groups });
+        valid(document);
+        const rows = [{ value: "active" }, { value: "done" }];
+        expect(
+            unwrap({
+                projects: [
+                    { id: "a", statuses: rows },
+                    { id: "b", statuses: [] },
+                ],
+                groups: rows,
+            })
+        ).toEqual({
+            projects: [
+                { id: "a", statuses: { status: "exact", values: ["active"], complete: false } },
+                { id: "b", statuses: { status: "exact", values: [], complete: true } },
+            ],
+            groups: rows,
+        });
+    });
+
+    it("keeps distinct limits local to each conditional arm sharing a result name", () => {
+        const tasks = from({ task: "Task" });
+        const choices = (limit: number) => tasks.limit(limit).distinct(({ task }) => task.status);
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            ...selectCase(
+                { when: eq(project.title, "Short"), then: { choices: choices(1) } },
+                { when: eq(project.title, "Long"), then: { choices: choices(5) } },
+                { else: { choices: "none" } }
+            ),
+        }));
+        const { document, unwrap } = compileQuery(projects);
+        valid(document);
+        const selection = projects.ir.select[0]!;
+        if (selection.kind !== "selectCase") throw new Error("Expected conditional selection");
+        const [short, long] = selection.value.branches.map(({ select }) => {
+            const field = select[0]!;
+            if (field.kind !== "sub") throw new Error("Expected a subquery");
+            return field.value.name;
+        });
+        const rows = [{ value: "active" }, { value: "done" }];
+        expect(unwrap({ result: [{ [short!]: rows }, { [long!]: rows }, { choices: "none" }] })).toEqual([
+            { choices: { status: "exact", values: ["active"], complete: false } },
+            { choices: { status: "exact", values: ["active", "done"], complete: true } },
+            { choices: "none" },
+        ]);
     });
 
     it("compile to the same IR as the low-level builders, with bindings named by their aliases", () => {
