@@ -14,8 +14,9 @@ export const captureAttachmentInputs = Effect.fnUntraced(function* (
     ir: OntologyIR,
     definitions: readonly FunctionParameterDef[],
     input: Record<string, unknown>,
-    newId: () => string
+    kind: "action" | "function"
 ) {
+    let copiedHandles = false;
     const files: Array<{
         attachment: { id: string; type: string };
         blob: Blob;
@@ -35,9 +36,20 @@ export const captureAttachmentInputs = Effect.fnUntraced(function* (
             return yield* invalidAttachment("Files require declared attachment positions.");
         switch (type.kind) {
             case "attachment": {
-                if (!(value instanceof Blob)) return value;
+                if (!(value instanceof Blob)) {
+                    // Functions may translate a local ID to an earlier action's remote ID.
+                    // Give each declared position its own handle before looking up storage.
+                    if (kind === "function" && Predicate.isObject(value) && typeof value.id === "string") {
+                        copiedHandles = true;
+                        return { ...value, id: value.id };
+                    }
+                    return value;
+                }
                 yield* validateAttachmentSource(byteSource(value), type.value);
-                const attachment = { id: newId(), type: value.type };
+                const attachment = {
+                    id: kind === "action" ? "pending" : crypto.randomUUID(),
+                    type: value.type,
+                };
                 files.push({ attachment, blob: value, path });
                 return attachment;
             }
@@ -102,7 +114,7 @@ export const captureAttachmentInputs = Effect.fnUntraced(function* (
             parameters[parameter.name] = yield* visit(parameter.type, parameters[parameter.name], [
                 parameter.name,
             ]);
-    return { parameters: files.length ? parameters : input, files };
+    return { parameters: files.length || copiedHandles ? parameters : input, files };
 });
 
 /** Native input boundary only. Binary values become stable handles before intent
@@ -129,7 +141,7 @@ export const makeActionAttachmentInputs = Effect.fnUntraced(function* (options: 
                     options.ir,
                     action.parameters,
                     captured.parameters,
-                    () => "pending"
+                    "action"
                 );
                 if (!files.length) return yield* submit(request);
                 if (!options.manager)

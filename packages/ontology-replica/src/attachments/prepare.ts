@@ -148,15 +148,26 @@ export const resolveActionUploads = resolveReceived("actionTypes");
 const prepareUploads = Effect.fnUntraced(function* (
     ir: OntologyIR,
     definitions: readonly FunctionParameterDef[],
-    parameters: Record<string, unknown>,
-    manager?: Manager,
-    supplied: readonly AttachmentUpload[] = []
+    input: Record<string, unknown>,
+    manager: Manager | undefined,
+    call: { kind: "action" } | { kind: "function"; uploads?: readonly AttachmentUpload[] }
 ) {
+    const { parameters, files } =
+        call.kind === "function"
+            ? yield* captureAttachmentInputs(ir, definitions, input, "function")
+            : { parameters: input, files: [] };
+    const supplied = call.kind === "function" ? [...(call.uploads ?? []), ...files] : [];
     const { positions, uploads } = yield* resolveSupplied(ir, definitions, parameters, supplied);
     if (manager) {
         for (const [id, entries] of positions) {
             const record = yield* manager.storage.metadata(id).pipe(Effect.mapError(failure));
-            if (record?.state !== "staged" || record.remoteId) continue;
+            if (record?.remoteId) {
+                // Only the function snapshot owns these handles. Action intent keeps its original IDs.
+                if (call.kind === "function" && record.remoteId !== id)
+                    for (const { attachment } of entries) attachment.id = record.remoteId;
+                continue;
+            }
+            if (record?.state !== "staged") continue;
             const blob = yield* manager.source(id).pipe(Effect.mapError(failure));
             uploads.push(yield* resolveUpload(entries, blob));
         }
@@ -172,7 +183,9 @@ export const prepareActionParameters = Effect.fn("Ontology.prepareActionParamete
 }) {
     const action = opts.ir.actionTypes.find((candidate) => candidate.name === opts.actionTypeName);
     if (!action) return yield* invalidAttachment("Unknown action type.");
-    return yield* prepareUploads(opts.ir, action.parameters, opts.parameters, opts.blobManager);
+    return yield* prepareUploads(opts.ir, action.parameters, opts.parameters, opts.blobManager, {
+        kind: "action",
+    });
 });
 
 export const prepareFunctionParameters = Effect.fn("Ontology.prepareFunctionParameters")(function* (opts: {
@@ -183,12 +196,8 @@ export const prepareFunctionParameters = Effect.fn("Ontology.prepareFunctionPara
     attachmentUploads?: readonly AttachmentUpload[];
 }) {
     const fn = opts.ir.functions.find((candidate) => candidate.name === opts.functionName);
-    const definitions = fn?.parameters ?? [];
-    const { parameters, files } = yield* captureAttachmentInputs(opts.ir, definitions, opts.parameters, () =>
-        crypto.randomUUID()
-    );
-    return yield* prepareUploads(opts.ir, definitions, parameters, opts.blobManager, [
-        ...(opts.attachmentUploads ?? []),
-        ...files,
-    ]);
+    return yield* prepareUploads(opts.ir, fn?.parameters ?? [], opts.parameters, opts.blobManager, {
+        kind: "function",
+        uploads: opts.attachmentUploads,
+    });
 });

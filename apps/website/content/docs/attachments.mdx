@@ -34,9 +34,9 @@ support at the final provider boundary depends on the adapter.
 
 ## Pass files to a function
 
-Pass a `File` or `Blob` directly at any attachment position. Each file is checked
-against the type at that position, including nested fields and the selected union
-variant. Regenerate your ontology types to get the function input signatures.
+Pass a `File` or `Blob` to an attachment parameter, including list elements and
+struct fields. Each file is checked against the constraints of its own field or
+element. Regenerate your ontology types to get the function input signatures.
 
 ```ts
 const result = await ontology.functions.readPages({ pages: [photo], prompt }, { signal });
@@ -63,7 +63,14 @@ parameters and the corresponding byte sources in `executeFunction`'s optional
 third argument. Consume these sources in upload order before returning. Owned
 function handlers still receive their read transaction and parameters only.
 
-Foundry ontology queries receive uploaded attachment IDs or media references.
+Foundry ontology queries receive attachment RIDs or media references. When an
+action receipt maps a local handle to a Foundry RID, you can pass the same handle
+to a query without uploading the file again.
+
+The Foundry adapter doesn't encode attachments inside unions or results yet.
+Use separate handles for ordinary attachment and media reference fields in the
+same call.
+
 For a model that takes image bytes, see [Foundry vision functions](/docs/foundry#call-a-vision-model).
 
 ## Display an image

@@ -277,7 +277,8 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 retryable: false,
                 message: "Foundry media references must be uploaded during action execution.",
             });
-        const filename = byteSource(input).name ?? "";
+        const source = byteSource(input);
+        const filename = source.name ?? "";
         if (!isFoundryAttachmentRid(value.id)) {
             const uploaded = yield* call(
                 (client, signal) => uploadFoundryAttachment(client, input, { filename, signal }),
@@ -294,12 +295,27 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 isFoundryNotFoundError(cause) ? Effect.succeed(false) : Effect.fail(onError(cause))
             )
         );
-        if (!exists)
+        if (exists) {
+            // Multipart validation and authorization finish at EOF, before the action can commit.
+            const size = yield* source.stream.pipe(
+                Stream.runFold(
+                    () => 0,
+                    (total, chunk) => total + chunk.byteLength
+                ),
+                Effect.mapError(onError)
+            );
+            if (source.size !== undefined && size !== source.size)
+                return yield* attachmentFailure(
+                    "InvalidRequest",
+                    "Attachment size does not match its declared size."
+                );
+        } else {
             yield* call(
                 (client, signal) =>
                     uploadFoundryAttachment(client, input, { filename, rid: value.id, signal }),
                 onError
             );
+        }
         return undefined;
     });
 

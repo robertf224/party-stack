@@ -1,7 +1,9 @@
 import { o } from "@party-stack/ontology";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { makeOntologyHttpBackend, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream, Fiber, Scope, Exit } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { Temporal } from "temporal-polyfill";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodeFoundryMediaId } from "./foundryMediaId.js";
@@ -502,31 +504,104 @@ describe("Foundry attachments", () => {
     const target = attachmentType.value;
     const blob = new Blob(["attachment"], { type: "text/plain" });
 
+    const actionOptions = {
+        client: { ontologyRid: "ontology" } as OntologyClient,
+        watch: false,
+        ir: {
+            types: [],
+            objectTypes: [],
+            linkTypes: [],
+            functions: [],
+            actionTypes: [
+                {
+                    name: "save",
+                    displayName: "Save",
+                    logic: [],
+                    parameters: [
+                        {
+                            name: "files",
+                            displayName: "Files",
+                            type: o.list({ elementType: attachmentType }),
+                        },
+                    ],
+                },
+            ],
+        },
+    };
+    const actionAdapter = makeFoundryOntologyBackend(actionOptions);
+
+    it("rejects a short native upload even when Foundry already has the RID", async () => {
+        const attachment = { id: "ri.attachments.main.attachment.existing" };
+        attachmentMocks.get.mockResolvedValue({ rid: attachment.id });
+        ontologyMocks.applyWithOverrides.mockResolvedValue({ edits: { type: "edits", edits: [] } });
+        const blob = { type: "text/plain", size: 3, stream: Stream.make(new Uint8Array([1, 2])) };
+        await expect(
+            applyNative(
+                actionAdapter,
+                "save",
+                { files: [attachment] },
+                {
+                    attachmentUploads: [{ attachment, blob, target }],
+                }
+            )
+        ).rejects.toMatchObject({ kind: "InvalidRequest", actionOutcome: "not-committed" });
+        expect(ontologyMocks.applyWithOverrides).not.toHaveBeenCalled();
+    });
+
+    it("validates multipart bytes for an existing RID before applying an action", async () => {
+        const attachment = { id: "ri.attachments.main.attachment.existing" };
+        attachmentMocks.get.mockResolvedValue({ rid: attachment.id });
+        ontologyMocks.applyWithOverrides.mockResolvedValue({ edits: { type: "edits", edits: [] } });
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const handler = yield* makeOntologyHttpHandler({
+                        enableRealtime: true,
+                        ir: actionOptions.ir,
+                        backend: yield* actionAdapter,
+                        authorize: () => Effect.void,
+                    });
+                    const client = yield* makeOntologyHttpBackend({ url: "https://ontology.test/rpc" }).pipe(
+                        Effect.provide(FetchHttpClient.layer),
+                        Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
+                            handler(new Request(input, init))
+                        )
+                    );
+                    const save = (id: string, size: number) =>
+                        client.applyAction({
+                            id,
+                            name: "save",
+                            parameters: { files: [attachment] },
+                            attachmentUploads: [
+                                {
+                                    attachment,
+                                    blob: {
+                                        type: "text/plain",
+                                        size,
+                                        stream: Stream.make(new Uint8Array([1, 2])),
+                                    },
+                                },
+                            ],
+                        });
+                    const rejected = yield* Effect.flip(save("truncated", 3));
+                    expect(rejected).toMatchObject({
+                        kind: "InvalidRequest",
+                        actionOutcome: "not-committed",
+                    });
+                    expect(ontologyMocks.applyWithOverrides).not.toHaveBeenCalled();
+                    expect(yield* save("complete", 2)).toMatchObject({ outcome: "committed" });
+                    expect(ontologyMocks.applyWithOverrides).toHaveBeenCalledOnce();
+                    expect(
+                        ontologyMocks.applyWithOverrides.mock.calls[0]?.[3].request.parameters.files
+                    ).toEqual([attachment.id]);
+                    expect(attachmentMocks.upload).not.toHaveBeenCalled();
+                    expect(attachmentMocks.uploadWithRid).not.toHaveBeenCalled();
+                })
+            )
+        );
+    });
+
     it("uploads ordinary attachments inside native action execution and returns mappings only in its receipt", async () => {
-        const actionAdapter = makeFoundryOntologyBackend({
-            client: { ontologyRid: "ontology" } as OntologyClient,
-            watch: false,
-            ir: {
-                types: [],
-                objectTypes: [],
-                linkTypes: [],
-                functions: [],
-                actionTypes: [
-                    {
-                        name: "save",
-                        displayName: "Save",
-                        logic: [],
-                        parameters: [
-                            {
-                                name: "files",
-                                displayName: "Files",
-                                type: o.list({ elementType: attachmentType }),
-                            },
-                        ],
-                    },
-                ],
-            },
-        });
         attachmentMocks.upload.mockResolvedValue({ rid: "ri.attachments.main.attachment.canonical" });
         ontologyMocks.applyWithOverrides.mockResolvedValue({
             operationId: "provider-1",

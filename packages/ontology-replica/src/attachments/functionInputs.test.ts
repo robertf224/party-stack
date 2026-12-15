@@ -16,7 +16,14 @@ const document = o.attachment({ constraint: { size: { max: 4 } } });
 const ir: OntologyIR = {
     types: [],
     objectTypes: [],
-    actionTypes: [],
+    actionTypes: [
+        {
+            name: "save",
+            displayName: "Save",
+            parameters: [{ name: "page", displayName: "Page", type: image }],
+            logic: [],
+        },
+    ],
     linkTypes: [],
     functions: [
         {
@@ -68,7 +75,16 @@ const fixture = Effect.fnUntraced(function* (storage: boolean) {
                 read: () => Effect.die("Unexpected remote read"),
                 metadata: () => Effect.die("Unexpected remote metadata"),
             },
-            applyAction: () => Effect.die("Unexpected action"),
+            applyAction: ({ id, attachmentUploads = [] }) =>
+                Effect.succeed({
+                    operationId: id,
+                    outcome: "committed" as const,
+                    affected: [],
+                    attachmentIdMappings: attachmentUploads.map(({ attachment }) => ({
+                        localId: attachment.id,
+                        remoteId: "provider-page",
+                    })),
+                }),
             loadSubset: () => Effect.die("Unexpected load"),
             executeFunction: (_, parameters, uploads = []) =>
                 Effect.gen(function* () {
@@ -151,6 +167,32 @@ it.effect(
             assert.strictEqual(error.kind, "InvalidRequest");
             assert.lengthOf(calls, 2);
         })
+);
+
+it.effect("a function reuses an action's remote ID without uploading again or changing local handles", () =>
+    Effect.gen(function* () {
+        const { replica, calls } = yield* fixture(true);
+        const { attachment } = yield* replica.attachments.create(photo);
+        const localId = attachment.id;
+        const receipt = yield* replica.actions.apply({
+            id: "save-page",
+            name: "save",
+            parameters: { page: attachment },
+        });
+        assert.deepStrictEqual(receipt.attachmentIdMappings, [{ localId, remoteId: "provider-page" }]);
+
+        const other = { id: "other-page" };
+        const bundle = { pages: [attachment, other, attachment], extra: extra({ id: "doc" }) };
+        yield* replica.executeFunction("scan", { bundle });
+        const remote = { ...attachment, id: "provider-page" };
+        assert.deepStrictEqual(calls, [
+            { parameters: { bundle: { ...bundle, pages: [remote, other, remote] } }, uploads: [] },
+        ]);
+        assert.deepStrictEqual(
+            bundle.pages.map((page) => page.id),
+            [localId, other.id, localId]
+        );
+    })
 );
 
 it.effect("proxies reject duplicate, unreferenced and incorrectly typed function uploads", () =>
