@@ -2,7 +2,7 @@ import { Clock, Duration, Effect, FiberHandle, FiberSet, Schedule, Semaphore } f
 import { RuntimeError } from "./RuntimeError.js";
 import type { Scope } from "effect";
 
-/** Wake delivery is independent of the durability of the schedule table. */
+/** Wake delivery is independent of the persistence of source data. */
 export type WakeGuarantee = "while-running" | "best-effort" | "at-least-once";
 
 /** One replaceable platform wake, shared by the partition. */

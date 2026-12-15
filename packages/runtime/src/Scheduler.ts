@@ -1,8 +1,27 @@
-import { Cause, Clock, Context, Effect, Exit, Layer, Schema } from "effect";
-import { JobDefinition } from "./JobDefinition.js";
+import { Context, Effect, Layer } from "effect";
 import { Runtime } from "./Runtime.js";
-import { RuntimeError } from "./RuntimeError.js";
-import type { SchedulerHostService, SchedulerService } from "./JobDefinition.js";
+import type { RuntimeError } from "./RuntimeError.js";
+import type { Scope } from "effect";
+
+/** A subsystem that owns its deadlines, progress and recovery state. */
+export interface DeadlineSource {
+    /** Read the earliest deadline in epoch milliseconds, or null for no work. */
+    readonly next: Effect.Effect<number | null, unknown>;
+    /** Recheck eligibility and make one bounded pass. Safe on late or repeated delivery. */
+    readonly runDue: Effect.Effect<void, unknown>;
+}
+
+export interface SchedulerService {
+    /** Attach for this scope. Detaching leaves the source's durable state intact. */
+    readonly register: (
+        name: string,
+        source: DeadlineSource
+    ) => Effect.Effect<void, RuntimeError, Scope.Scope>;
+    /** Notify after changing a deadline. Coalesced until commit inside a Runtime Tables transaction. */
+    readonly refresh: Effect.Effect<void>;
+    /** Bind the partition's alarm after installing its sources. Safe to repeat. */
+    readonly start: Effect.Effect<void, RuntimeError>;
+}
 
 export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
     "@party-stack/runtime/Scheduler"
@@ -10,43 +29,5 @@ export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(
     static readonly layer = Layer.effect(
         Scheduler,
         Effect.map(Runtime, (runtime) => runtime.scheduler)
-    );
-
-    /** Fixed delay for singleton maintenance. Startup preserves an existing deadline. */
-    static readonly periodic = Effect.fnUntraced(function* (options: {
-        readonly name: string;
-        readonly everyMs: number;
-        readonly run: Effect.Effect<void, unknown>;
-    }) {
-        const { name, everyMs, run } = options;
-        const scheduler = yield* Scheduler;
-        const host = yield* SchedulerHost;
-        const job = JobDefinition.make({ name, payload: Schema.Null });
-        const at = (yield* Clock.currentTimeMillis) + everyMs;
-        if (!Number.isSafeInteger(everyMs) || everyMs <= 0 || !Number.isSafeInteger(at))
-            return yield* new RuntimeError({
-                operation: "scheduler.periodic",
-                cause: new Error("Invalid interval."),
-            });
-        yield* host.register(job, (_, execution) =>
-            Effect.gen(function* () {
-                const result = yield* Effect.exit(run);
-                if (Exit.isFailure(result)) {
-                    if (Cause.hasInterrupts(result.cause)) return yield* Effect.interrupt;
-                    yield* Effect.logWarning("Periodic maintenance failed", { name });
-                }
-                return { nextAt: Math.max(execution.scheduledAt, yield* Clock.currentTimeMillis) + everyMs };
-            })
-        );
-        yield* scheduler.schedule(job, { id: "default", payload: null, at, ifAbsent: true });
-    });
-}
-
-export class SchedulerHost extends Context.Service<SchedulerHost, SchedulerHostService>()(
-    "@party-stack/runtime/SchedulerHost"
-) {
-    static readonly layer = Layer.effect(
-        SchedulerHost,
-        Effect.map(Runtime, (runtime) => runtime.schedulerHost)
     );
 }

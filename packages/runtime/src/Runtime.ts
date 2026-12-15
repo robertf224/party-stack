@@ -5,7 +5,7 @@ import { RuntimePartition } from "./RuntimePartition.js";
 import { makeScheduler } from "./scheduling.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
-import type { Scheduling } from "./JobDefinition.js";
+import type { SchedulerService } from "./Scheduler.js";
 import type { RuntimeOptions, BrowserAuthentication, NetworkLinks } from "./types.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
@@ -13,7 +13,8 @@ import type { TablesService } from "@party-stack/ontology-storage/tables";
 
 export { RuntimeError };
 /** Acquired platform capabilities and application-boundary bridges, owned by an Effect Scope. */
-export interface RuntimeService extends Scheduling {
+export interface RuntimeService {
+    readonly scheduler: SchedulerService;
     readonly capacity?: ResourceCapacity;
     /** Context-derived partition key; identity selection uses Connect's userId separately. */
     readonly owner: string;
@@ -33,10 +34,6 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
     static readonly make = Effect.fnUntraced(function* (adapter: RuntimeOptions) {
         const partition = yield* RuntimePartition;
 
-        const scheduling =
-            typeof adapter.scheduling === "object"
-                ? adapter.scheduling
-                : yield* makeScheduler(adapter.tables, adapter.scheduling);
         const service = Runtime.of({
             ...partition,
             capacity: adapter.capacity,
@@ -47,8 +44,7 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             encryptionKeyring: adapter.encryptionKeyring,
             links: adapter.links ?? noNetworkLinks,
             bytes: adapter.blobBytes,
-            scheduler: scheduling.scheduler,
-            schedulerHost: scheduling.schedulerHost,
+            scheduler: yield* makeScheduler(adapter.tables, adapter.alarm),
         });
         return service;
     });
