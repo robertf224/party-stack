@@ -26,9 +26,9 @@
         }
     },
     "dependencies": {
-        "@osdk/foundry.ontologies": "^2.77.0",
+        "@osdk/foundry.ontologies": "^2.92.0",
         "@osdk/shared.client2": "^1.0.0",
-        "@osdk/shared.net.fetch": "^1.12.0",
+        "@osdk/shared.net.fetch": "^1.13.0",
         "jose": "^6.2.10"
     },
     "devDependencies": {

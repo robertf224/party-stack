@@ -1,5 +1,13 @@
 # @party-stack/ontology-storage
 
+## 0.6.1
+
+### Patch Changes
+
+- 549dba5: Copy built-in metadata rows without resolving the recursive schema for each field when the schema contains no attachment or encrypted handles.
+- Updated dependencies [549dba5]
+    - @party-stack/ontology-spec@0.10.1
+
 ## 0.6.0
 
 ### Minor Changes
