@@ -13,12 +13,14 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { makeNetworkConnectivity, MemoryBlobBytesStore, RuntimeError } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
+import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
 import { replicaStateSource } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
+import type { PinProgress } from "./demandCache.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -283,6 +285,65 @@ test("a plural pin update validates all intents atomically before acquisition", 
     );
 });
 
+it.effect("named downloads accept missing and date literals in opaque query parameters", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        const replica = yield* makeReplica({ ...f, namespace: "typed-pins", ir, live: false });
+        const day = Temporal.PlainDate.from("2026-05-02");
+        const writes = [
+            q.eq(q.field("i", "file"), q.literal(undefined)),
+            q.eq(q.literal(day), q.literal(day)),
+        ].map((where) => ({
+            name: "issues",
+            query: {
+                select: [
+                    q.sub("issues", {
+                        from: { source: { objectType: "Issue" }, binding: "i" },
+                        where,
+                        select: [],
+                    }),
+                ],
+            },
+        }));
+        yield* replica.demand.pins.update({ set: writes });
+        const stored = yield* replica.demand.pins.list;
+        expect(stored.map((row) => row.id).sort()).toEqual(writes.map(pinRecordKey).sort());
+        for (const row of stored) {
+            expect(row.ready).toBe(true);
+            expect(pinRecordKey(row)).toBe(row.id);
+        }
+    })
+);
+
+it.effect("retiring a pin family releases its roots before restored demand can fetch data", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        const options = { ...f, namespace: "retire", ir, live: false };
+        const scope = yield* Scope.make();
+        const previous = yield* Scope.provide(makeReplica(options), scope);
+        const kept = { name: "keep", query: document("b") };
+        yield* previous.demand.pins.update({
+            set: [
+                { name: "old/first", query: document("a") },
+                { name: "old/second", query: document("b") },
+                kept,
+            ],
+        });
+        yield* Scope.close(scope, Exit.void);
+        f.loads.length = 0;
+        const reopened = yield* makeReplica({
+            ...options,
+            demand: { retirePinPrefix: "old/", refresh: { maxCoverageAgeMs: 0 } },
+        });
+        yield* reopened.revalidate;
+        expect(yield* reopened.demand.pins.list).toMatchObject([{ id: pinRecordKey(kept), ready: true }]);
+        expect(f.loads.some((load) => JSON.stringify(load.query).includes('"a"'))).toBe(false);
+        yield* reopened.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* reopened.get("Issue", "one")).toBeUndefined();
+        expect(yield* reopened.get("Issue", "two")).toBeDefined();
+    })
+);
+
 test("opening a replica releases a download left by the removed single-pin API", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -523,6 +584,170 @@ test.each(["none", "id", "all"] as const)(
             )
         );
     }
+);
+
+it.effect("live pins share a transfer budget and count a repeated attachment once per graph", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        f.data.Issue = ["x", "x", "y", "z", "x", "q", "r"].map((id, index) => ({
+            id: String(index),
+            project: index < 4 ? "a" : "b",
+            file: { id },
+        }));
+        const blobs = yield* makeBlobStorage({
+            namespace: "shared-files",
+            tables: f.tables,
+            bytes: new MemoryBlobBytesStore(),
+        });
+        const transfers: string[] = [];
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const progress: { id: string; generation: string; stats: PinProgress }[] = [];
+        let active = 0;
+        let peak = 0;
+        const {
+            demand: { pins },
+        } = yield* makeReplica({
+            ...f,
+            ir,
+            namespace: "shared",
+            blobs,
+            demand: {
+                pinAttachmentConcurrency: 2,
+                countPinResults: (value) =>
+                    Array.isArray(value.projects) ? value.projects.length : undefined,
+                onPinProgress: (id, generation, stats) => {
+                    progress.push({ id, generation, stats });
+                    if (stats.downloaded === 0) throw new Error("observer disconnected");
+                },
+            },
+            attachments: {
+                read: (file) =>
+                    Effect.gen(function* () {
+                        transfers.push(file.id);
+                        peak = Math.max(peak, ++active);
+                        yield* Effect.addFinalizer(() =>
+                            Effect.sync(() => {
+                                active--;
+                            })
+                        );
+                        if (active === 2) yield* Deferred.succeed(entered, undefined);
+                        yield* Deferred.await(release);
+                        return byteSource(new Blob([file.id]));
+                    }),
+            },
+        });
+        const writes = ["a", "b"].map((key) => ({
+            name: key,
+            query: document(key),
+            attachments: "all" as const,
+        }));
+        yield* pins.update({ set: writes });
+        yield* Deferred.await(entered);
+        expect(active).toBe(2);
+        expect((yield* pins.list).every((row) => !row.ready)).toBe(true);
+        const readyCount = (count: number) =>
+            pins.changes.pipe(
+                Stream.filter((rows) => rows.length === count && rows.every((row) => row.ready)),
+                Stream.runHead
+            );
+        yield* TestClock.adjust(2000);
+        yield* Deferred.succeed(release, undefined);
+        yield* readyCount(2);
+        const rows = yield* pins.list;
+        expect(rows).toHaveLength(2);
+        for (const { id, generation, ready } of rows) {
+            expect(ready).toBe(true);
+            const updates = progress
+                .filter((p) => p.id === id && p.generation === generation)
+                .map((p) => p.stats);
+            expect(updates[0]).toEqual({ results: 1, downloaded: 0, files: 3, installed: false });
+            expect(updates.at(-1)).toEqual({ results: 1, downloaded: 3, files: 3, installed: true });
+        }
+        expect(progress.some(({ stats }) => !stats.installed && stats.downloaded > 0)).toBe(true);
+        expect(peak).toBe(2);
+        expect(transfers.sort()).toEqual(["q", "r", "x", "y", "z"]);
+        expect(active).toBe(0);
+        yield* pins.set({ ...writes[0]!, name: "cached" });
+        yield* readyCount(3);
+        expect(transfers).toHaveLength(5);
+    })
+);
+
+test("cancelling a pin releases its transfer slot and lets a peer retain the shared file", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                const blobs = yield* makeBlobStorage({
+                    namespace: "cancel-files",
+                    tables: f.tables,
+                    bytes: new MemoryBlobBytesStore(),
+                });
+                const entered = yield* Deferred.make<void>();
+                const interrupted = yield* Deferred.make<void>();
+                const installed: string[] = [];
+                let reads = 0;
+                const {
+                    demand: { pins },
+                } = yield* makeReplica({
+                    ...f,
+                    namespace: "cancel-files",
+                    ir,
+                    blobs,
+                    demand: {
+                        pinAttachmentConcurrency: 1,
+                        onPinProgress: (id, _, stats) => {
+                            if (stats.installed) installed.push(id);
+                        },
+                    },
+                    attachments: {
+                        read: () =>
+                            Effect.suspend(() =>
+                                ++reads === 1
+                                    ? Deferred.succeed(entered, undefined).pipe(
+                                          Effect.andThen(Effect.never),
+                                          Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
+                                      )
+                                    : Effect.succeed(byteSource(new Blob(["file"])))
+                            ),
+                    },
+                });
+                const first = { name: "first", query: document("a"), attachments: "all" as const };
+                const second = { ...first, name: "second" };
+                yield* pins.set(first);
+                yield* Deferred.await(entered);
+                yield* pins.set(second);
+                yield* pins.remove(pinRecordKey(first));
+                yield* Deferred.await(interrupted);
+                yield* pins.changes.pipe(
+                    Stream.filter((rows) => rows.length === 1 && rows[0]!.ready),
+                    Stream.runHead
+                );
+                expect(installed).toEqual([pinRecordKey(second)]);
+                expect(reads).toBe(2);
+                expect((yield* blobs.metadata("file-a"))?.byteKey).toBeDefined();
+            })
+        )
+    );
+});
+
+it.effect("invalid pin attachment budgets fail before any demand starts", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        for (const pinAttachmentConcurrency of [0, -1, 1.5, Infinity]) {
+            const error = yield* Effect.flip(
+                makeReplica({
+                    ...f,
+                    ir,
+                    namespace: "invalid",
+                    demand: { pinAttachmentConcurrency },
+                })
+            );
+            expect(error.kind).toBe("InvalidConfiguration");
+        }
+        expect(f.loads).toEqual([]);
+    })
 );
 
 test("removing a pending named download cancels its acquisition and cannot install the obsolete graph", async () => {

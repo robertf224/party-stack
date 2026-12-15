@@ -6,6 +6,7 @@ import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
+import { makePinFilePool } from "./pinFiles.js";
 import { makeQueryPin } from "./pins.js";
 import {
     pinMutators,
@@ -45,6 +46,9 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
     const backend = yield* makeOwnedBackend({
         ir: systemOntology,
+        // updatePins carries query literals (including missing values and dates)
+        // inside an opaque action parameter.
+        allowPortableParameters: true,
         tables,
         namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
         maintenance: false,
@@ -129,6 +133,24 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             Effect.forEach(rows, (row) => tx.delete("Pin", String(row.key)), { discard: true })
         );
     }
+    const apply = (change: PinUpdate) =>
+        backend.applyAction({
+            id: crypto.randomUUID(),
+            name: "updatePins",
+            parameters: { change },
+        });
+    // Use normal cancellation to release roots even after an interrupted migration.
+    // Reconcile only after retired pins can no longer start a fresh acquisition.
+    const prefix = options.demand?.retirePinPrefix;
+    if (prefix) {
+        const { rows } = yield* backend.loadSubset(objectSubset("Pin"));
+        const remove = rows
+            .filter(({ value }) => typeof value.name === "string" && value.name.startsWith(prefix))
+            .map(({ key }) => String(key));
+        if (remove.length) yield* apply({ remove });
+    }
+    const concurrency = options.demand?.pinAttachmentConcurrency;
+    const pool = concurrency === undefined ? undefined : yield* makePinFilePool(concurrency);
     const owner = yield* Effect.scope;
     const queue = yield* Queue.sliding<void>(1);
     yield* Effect.addFinalizer(() => Queue.shutdown(queue));
@@ -171,7 +193,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             if (!job) {
                 const scope = yield* Scope.fork(owner);
                 const pin = yield* Scope.provide(
-                    makeQueryPin({ ...options, id, onStatusChanged: report(id) }),
+                    makeQueryPin({ ...options, pool, id, onStatusChanged: report(id) }),
                     scope
                 );
                 job = { scope, pin, generation };
@@ -197,13 +219,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         yield* wake;
     } else yield* reconcile();
     const update = (change: PinUpdate) =>
-        backend
-            .applyAction({
-                id: crypto.randomUUID(),
-                name: "updatePins",
-                parameters: { change },
-            })
-            .pipe(Effect.andThen(options.live ? Effect.void : reconcile()), Effect.asVoid);
+        apply(change).pipe(Effect.andThen(options.live ? Effect.void : reconcile()), Effect.asVoid);
     const list = backend
         .loadSubset(objectSubset("Pin"))
         .pipe(

@@ -93,6 +93,9 @@ export interface OwnedBackendOptions {
     readonly blobs?: import("@party-stack/ontology-storage/blobs").BlobStorageService;
     /** Explicit authority scope; otherwise use the authenticated partition, or system for trusted unbound calls. */
     readonly actionScope?: string;
+    /** Also accept schema-valid parameters that require the portable storage codec
+     * (e.g. Temporal values inside an opaque field). JSON receipts keep their identity. */
+    readonly allowPortableParameters?: boolean;
     readonly delivery?: DeliveryPolicy;
     /** Bounded replay history. Cursors behind this floor require a fresh snapshot. */
     readonly history?: { readonly maxCommits?: number; readonly maxAgeMs?: number };
@@ -127,7 +130,7 @@ export interface OwnedBackendOptions {
 export interface OwnedBackendService extends OntologyBackendService {
     readonly storage: OwnedStorageService;
 }
-const selectionIdentity = Table.make<unknown>({ name: "delivery-selection" });
+const portableIdentity = Table.make<unknown>({ name: "portable-identity" });
 const fault = (operation: string, kind: BackendError["kind"], message: string, cause?: unknown) =>
     new BackendError({
         operation,
@@ -472,9 +475,24 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             );
         if (!invocation.id)
             return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
-        const encodedParameters = yield* Schema.encodeEffect(
-            Schema.toCodecJson(Schema.toEncoded(parameterSchema))
-        )(invocation.parameters).pipe(
+        const schema = Schema.toEncoded(parameterSchema);
+        const encodedParameters = yield* Schema.encodeEffect(Schema.toCodecJson(schema))(
+            invocation.parameters
+        ).pipe(
+            // An action's JSON parameters are a record. A canonical string occupies a
+            // disjoint identity space, including for explicit undefined and typed dates.
+            Effect.catch((jsonError) =>
+                options.allowPortableParameters
+                    ? Schema.encodeEffect(schema)(invocation.parameters).pipe(
+                          Effect.flatMap((value) =>
+                              Effect.try({
+                                  try: () => portableIdentity.encode(value),
+                                  catch: () => jsonError,
+                              })
+                          )
+                      )
+                    : Effect.fail(jsonError)
+            ),
             Effect.mapError(
                 (error) =>
                     new BackendError({
@@ -704,7 +722,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                 resume,
                 binding: JSON.stringify([source, schemaHash]),
                 // Through the value codec: filter values may be dates, bigints or undefined.
-                identity: selectionIdentity.encode(selection),
+                identity: portableIdentity.encode(selection),
                 changes: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
                 capture: (_tx, emit) =>
                     boundary(

@@ -19,7 +19,33 @@ export interface DemandRefreshPolicy {
     readonly maxStaleAgeMs?: number;
 }
 
+/** Advisory counts for one generation. A refreshed graph can change the totals.
+ * Check PinRecord.ready for durable availability. */
+export interface PinProgress {
+    /** The application's projection count, when countPinResults is configured. */
+    readonly results?: number;
+    /** Number of distinct files this graph requires. */
+    readonly files: number;
+    /** Files available locally, including cache hits. */
+    readonly downloaded: number;
+    /** The graph was installed in a committed transaction. */
+    readonly installed: boolean;
+}
+
 export interface DemandPolicy {
+    /** Remove saved pins whose names start with this nonempty prefix before resuming
+     * downloads on open. Use only for retired names. Empty or absent keeps all pins. */
+    readonly retirePinPrefix?: string;
+    /** Positive integer limiting simultaneous attachment downloads across all pins.
+     * Omit to keep sequential transfers within each pin, without a shared limit. */
+    readonly pinAttachmentConcurrency?: number;
+    /** Optional synchronous result counter for the projected query value. A nested
+     * projection can have a different count from the set of retained entities. */
+    readonly countPinResults?: (value: Readonly<Record<string, unknown>>) => number | undefined;
+    /** Reports first acquisition progress and each completed installation. May
+     * restart on retry. Ignore events for generations you no longer observe. */
+    readonly onPinProgress?: (id: string, generation: string, stats: PinProgress) => void;
+
     readonly refresh?: DemandRefreshPolicy;
     /** Keep an unused subset's upstream demand (its watch or polling, and any refresh in
      * flight) this long after its last consumer releases it, so a consumer that returns

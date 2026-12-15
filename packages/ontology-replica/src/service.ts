@@ -289,6 +289,14 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             retryable: false,
             message: "Completed action retention must be nonnegative or Infinity.",
         });
+    const transfers = options.demand?.pinAttachmentConcurrency;
+    if (transfers !== undefined && (!Number.isSafeInteger(transfers) || transfers < 1))
+        return yield* new BackendError({
+            operation: "replica.configure",
+            kind: "InvalidConfiguration",
+            retryable: false,
+            message: "Pin attachment concurrency must be a positive integer.",
+        });
     const poll = options.demand?.refresh?.pollIntervalMs;
     if (poll !== undefined && poll !== false && (!Number.isFinite(poll) || poll < 100))
         return yield* new BackendError({

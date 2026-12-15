@@ -69,6 +69,62 @@ test("closing an owned backend releases watches opened by independent request sc
     );
 });
 
+test("portable receipt parameters preserve JSON retries and distinguish typed values", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                let calls = 0;
+                const options = {
+                    namespace: "portable-receipts",
+                    ir: {
+                        ...ir,
+                        actionTypes: [
+                            {
+                                name: "save",
+                                displayName: "Save",
+                                logic: [],
+                                parameters: [
+                                    { name: "name", displayName: "Name", type: o.string({}) },
+                                    { name: "value", displayName: "Value", type: o.unknown({}) },
+                                ],
+                            },
+                        ],
+                    },
+                    tables: yield* Memory.make(),
+                    mutators: {
+                        save: () =>
+                            Effect.sync(() => {
+                                calls++;
+                            }),
+                    },
+                };
+                const original = yield* makeOwnedBackend(options);
+                const request = (id: string, value: unknown) => ({
+                    id,
+                    name: "save",
+                    parameters: { name: "task", value },
+                });
+                const json = request("one", { a: null });
+                const previous = yield* original.applyAction(json);
+                const day = Temporal.PlainDate.from("2026-01-02");
+                const native = request("two", { a: undefined, day });
+                expect((yield* Effect.flip(original.applyAction(native))).kind).toBe("ValidationFailed");
+                const backend = yield* makeOwnedBackend({ ...options, allowPortableParameters: true });
+                expect(yield* backend.applyAction(json)).toEqual(previous);
+                const saved = yield* backend.applyAction(native);
+                expect(yield* backend.applyAction(request("two", { day, a: undefined }))).toEqual(saved);
+                for (const other of [{ day }, { day, a: null }, { a: undefined, day: day.toString() }])
+                    expect((yield* Effect.flip(backend.applyAction(request("two", other)))).kind).toBe(
+                        "Conflict"
+                    );
+                const invalid = { ...native, id: "three", parameters: { ...native.parameters, name: 123 } };
+                expect((yield* Effect.flip(backend.applyAction(invalid))).kind).toBe("ValidationFailed");
+                expect(calls).toBe(2);
+            })
+        )
+    );
+});
+
 test("owned commits atomically persist rows, receipts, and ordered source-scoped change batches", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {
