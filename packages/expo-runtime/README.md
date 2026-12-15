@@ -38,7 +38,9 @@ For a durable parent plus a memory UI replica, build this layer in the applicati
 
 The polyfill replaces global `Blob` with Expo Blob and global `File` with a compatible class extending Expo Blob. It also supplies secure native randomness when the host lacks it and leaves Expo’s installed fetch unchanged. Import it once at startup; it is a separate entry point so importing the runtime alone does not replace Blob or File. Attachment uploads use Expo’s default fetch; do not opt back into React Native fetch with `EXPO_PUBLIC_USE_RN_FETCH`.
 
-Attachment storage requires blobs with `arrayBuffer()`, as provided by Expo Blob and Expo File. Blobs returned by other native libraries may still use React Native's older Blob implementation; convert those to compatible blobs before passing them to the runtime. Cache reads return `expo-file-system` File objects, which Expo fetch accepts as upload bodies.
+Attachment storage requires blobs with `arrayBuffer()`, as provided by Expo Blob and Expo File. Blobs returned by other native libraries may still use React Native's older Blob implementation; convert those to compatible blobs before passing them to the runtime.
+
+The persistent runtime streams cached attachments in 64 KiB chunks. Each playback opens its own read-only handle and closes it on completion, failure, or cancellation. The file store also supports looking up a local URI for native readers without opening a stream. A URI does not keep the file alive. Consumers should handle a missing file if the attachment is released.
 
 ## Effect lifetime
 
