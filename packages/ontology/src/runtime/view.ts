@@ -13,7 +13,7 @@ import {
     persistedCollectionOptions,
     scopedCollection,
 } from "../tanstack/index.js";
-import { withOrderedPages } from "../tanstack/orderedPage.js";
+import { orderedPage } from "../tanstack/orderedPage.js";
 import { makeLiveQuery } from "./query.js";
 import type { OntologyApplyActionResult } from "../live/actions/types.js";
 import type { LiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
@@ -179,12 +179,10 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     const descriptors = ontologyCollections(
         Object.fromEntries(ir.objectTypes.map((type) => [type.name, type.primaryKey]))
     );
-    const objectCollections = <T extends Collection<OntologyObject>>(
-        open: (name: string, primaryKey: string) => T
-    ) => {
-        const collections: Record<string, T> = {};
+    const objectCollections = (localOnly: boolean) => {
+        const collections: Record<string, Collection<OntologyObject>> = {};
         for (const object of ir.objectTypes) {
-            let collection: T | undefined;
+            let collection: Collection<OntologyObject> | undefined;
             Object.defineProperty(collections, object.name, {
                 enumerable: true,
                 get: () => {
@@ -197,17 +195,17 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                             message: "Ontology view is closed.",
                         });
                     // Descriptors and SDK getters share the same client-owned instance.
-                    collection = open(object.name, object.primaryKey);
+                    collection = dbClient.collection(
+                        (localOnly ? descriptors.cachedObjects : descriptors.objects)[object.name]!
+                    );
                     return collection;
                 },
             });
         }
         return collections;
     };
-    const objects = objectCollections((name, primaryKey) =>
-        withOrderedPages(dbClient.collection(descriptors.objects[name]!), primaryKey)
-    );
-    const cachedObjects = objectCollections((name) => dbClient.collection(descriptors.cachedObjects[name]!));
+    const objects = objectCollections(false);
+    const cachedObjects = objectCollections(true);
     const enqueue = async (
         request: Omit<OntologyActionRequest, "idempotencyKey"> & { idempotencyKey?: string },
         visibility?: "confirmed" | "optimistic"
@@ -344,6 +342,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
+        page: (settings) => orderedPage({ ir, objects }, settings),
         query: makeLiveQuery(ir, (document, settings) =>
             run(replica.query(document, { inputs: settings?.inputs }), settings?.signal)
         ),

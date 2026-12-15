@@ -13,10 +13,11 @@ export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
+import type { OrderedPage, OrderedPageOptions } from "../tanstack/orderedPage.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
-import type { LiveOntologyCollection, OntologyCollection } from "./objects/types.js";
+import type { OntologyCollection } from "./objects/types.js";
 import type { OntologyOutbox } from "./outbox/types.js";
 import type { OntologyPins, OntologySystem } from "./pins.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
@@ -34,7 +35,7 @@ import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
 export type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
-export type { LiveOntologyCollection, OntologyCollection } from "./objects/types.js";
+export type { OntologyCollection } from "./objects/types.js";
 
 export type LiveOntologyWriteVisibility = "confirmed" | "optimistic";
 
@@ -60,12 +61,6 @@ export type LiveOntologyFunction<
 > = (parameters: Parameters) => Promise<Return>;
 
 export type LiveOntologyObjects<
-    ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
-> = {
-    readonly [ObjectTypeName in keyof ObjectTypes]: LiveOntologyCollection<ObjectTypes[ObjectTypeName]>;
-};
-
-export type CachedOntologyObjects<
     ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
 > = {
     readonly [ObjectTypeName in keyof ObjectTypes]: OntologyCollection<ObjectTypes[ObjectTypeName]>;
@@ -142,12 +137,19 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     /** Lazy typed collections. Consuming queries acquire upstream subset demand. */
     readonly objects: LiveOntologyObjects<Ontology["objectTypes"]>;
     /** Lazy cache inspection. These collections retain/observe local visible rows without upstream demand. */
-    readonly cachedObjects: CachedOntologyObjects<Ontology["objectTypes"]>;
+    readonly cachedObjects: LiveOntologyObjects<Ontology["objectTypes"]>;
     traces?: TraceStore;
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
     functions: LiveOntologyFunctions<Ontology["functions"]>;
+    /**
+     * Prepare a live ascending page with the primary key breaking ties. Returns undefined
+     * when the source cannot serve an exact window. Only subscribing acquires demand.
+     */
+    readonly page: <Name extends keyof Ontology["objectTypes"] & string>(
+        options: OrderedPageOptions<Ontology["objectTypes"][Name], Name>
+    ) => OrderedPage<Ontology["objectTypes"][Name]> | undefined;
     /**
      * Run a query once against the source. Nothing is cached or kept live. Grouped queries are
      * aggregated by the source where it can; a source that cannot aggregate a grouped query fails

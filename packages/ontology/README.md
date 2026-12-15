@@ -32,33 +32,40 @@ local caching, authority key ownership, and Foundry response-identity limitation
 
 ## Live ordered pages
 
-Use `watchPage` on a live object collection for a finite list. Preparing a page
-checks whether the collection can serve the exact filter and order. If it returns
-`undefined`, no subscription was opened. The caller can choose a different query.
-Only live collections expose this method. Reading `cachedObjects` stays local.
+Use `ontology.page` for a picker that shows one live page at a time. For a
+list that keeps earlier rows visible as it grows, use TanStack's
+`useLiveInfiniteQuery` or [related lists](https://partystack.dev/docs/queries#related-lists)
+with `useListFragment`.
+
+Preparing a page checks whether the live collection can serve the exact filter
+and order. If it returns `undefined`, no subscription was opened. The caller
+can choose a different query. For local-only reads, use `cachedObjects`.
 
 ```ts
 import { eq, IR } from "@tanstack/db";
 import type { OrderedPageCursor } from "@party-stack/ontology";
 
+let stop: (() => void) | undefined;
 function openPage(after?: OrderedPageCursor) {
-    const page = ontology.objects.Task.watchPage({
+    stop?.();
+    const page = ontology.page({
+        objectType: "Task",
         orderBy: "name",
         where: eq(new IR.PropRef<boolean>(["done"]), false),
         limit: 50,
         after,
     });
     if (!page) return useAlternativeQuery();
-    const stop = page.subscribe({
+    stop = page.subscribe({
         next(page) {
             renderRows(page.rows, page.settled);
             setShowMore(page.next ? () => openPage(page.next) : undefined);
         },
         error: showError,
     });
-    onClose(stop);
 }
 openPage();
+onClose(() => stop?.());
 ```
 
 Each subscription emits cached rows while loading, then reports `settled: true`
