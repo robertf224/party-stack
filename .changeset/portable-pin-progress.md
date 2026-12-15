@@ -3,4 +3,4 @@
 "@party-stack/ontology-replica": minor
 ---
 
-Allow offline pin queries with missing-value or date literals while preserving existing JSON action receipts. Replicas can share a bounded attachment download pool across pins, report progress, and retire obsolete pin names before restoring demand.
+Owned backends now fingerprint actions with the portable value codec and continue to recognize existing JSON receipts on retry. This allows offline pin queries with missing-value or date literals. Replicas can share a bounded attachment download pool across pins, report progress, and retire obsolete pin names before restoring demand.

@@ -46,9 +46,6 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
     const backend = yield* makeOwnedBackend({
         ir: systemOntology,
-        // updatePins carries query literals (including missing values and dates)
-        // inside an opaque action parameter.
-        allowPortableParameters: true,
         tables,
         namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
         maintenance: false,

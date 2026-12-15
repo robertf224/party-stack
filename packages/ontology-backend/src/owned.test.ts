@@ -4,12 +4,13 @@ import { byteSource } from "@party-stack/ontology-storage/blobs";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Result, Deferred, Fiber, Scope, Exit, Stream } from "effect";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { Clock, Effect, Result, Deferred, Fiber, Scope, Exit, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
 import { makeOwnedBackend, type OwnedTransaction } from "./owned.js";
 import { objectSubset } from "./subset.js";
-import { BackendError } from "./index.js";
+import { BackendError, type ActionReceipt } from "./index.js";
 
 const ir: OntologyIR = {
     types: [],
@@ -69,7 +70,53 @@ test("closing an owned backend releases watches opened by independent request sc
     );
 });
 
-test("portable receipt parameters preserve JSON retries and distinguish typed values", async () => {
+const receiptTable = (namespace: string) =>
+    Table.make<{ fingerprint: string; receipt: ActionReceipt; completedAt: number }>({
+        name: JSON.stringify(["backend", namespace, "receipts"]),
+    });
+
+test("legacy JSON receipts replay at preflight and inside the write transaction", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                const namespace = "legacy-receipts";
+                const receipts = receiptTable(namespace);
+                const invocation = { id: "old", name: "increment", parameters: { id: "counter", amount: 1 } };
+                const receipt = {
+                    operationId: invocation.id,
+                    outcome: "committed",
+                    cursor: "previous",
+                } as const;
+                yield* tables.put(receipts, '["system","old"]', {
+                    fingerprint: '["increment",{"amount":1,"id":"counter"},[],null]',
+                    receipt,
+                    completedAt: yield* Clock.currentTimeMillis,
+                });
+                for (const race of [false, true]) {
+                    const backend = yield* makeOwnedBackend({
+                        namespace,
+                        ir,
+                        tables: {
+                            ...tables,
+                            // A concurrent commit can become visible only after the preflight.
+                            get: (table, key, options) =>
+                                race && table.name === receipts.name && !options?.forUpdate
+                                    ? Effect.succeed(undefined)
+                                    : tables.get(table, key, options),
+                        },
+                        mutators: { increment: () => Effect.die("replayed a committed action") },
+                    });
+                    expect(yield* backend.applyAction(invocation)).toEqual(receipt);
+                    const changed = { ...invocation, parameters: { ...invocation.parameters, amount: 2 } };
+                    expect((yield* Effect.flip(backend.applyAction(changed))).kind).toBe("Conflict");
+                }
+            })
+        )
+    );
+});
+
+test("new receipts use the portable codec for ordinary and typed parameters", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -98,19 +145,33 @@ test("portable receipt parameters preserve JSON retries and distinguish typed va
                             }),
                     },
                 };
-                const original = yield* makeOwnedBackend(options);
+                const backend = yield* makeOwnedBackend(options);
                 const request = (id: string, value: unknown) => ({
                     id,
                     name: "save",
                     parameters: { name: "task", value },
                 });
                 const json = request("one", { a: null });
-                const previous = yield* original.applyAction(json);
+                const previous = yield* backend.applyAction(json);
+                const receipts = receiptTable(options.namespace);
+                const codec = Table.make<unknown>({ name: "test-value" });
+                const stored = yield* options.tables.get(receipts, '["system","one"]');
+                expect(stored?.fingerprint).toBe(codec.encode([json.name, json.parameters, [], undefined]));
+                expect(yield* backend.applyAction(json)).toEqual(previous);
                 const day = Temporal.PlainDate.from("2026-01-02");
                 const native = request("two", { a: undefined, day });
-                expect((yield* Effect.flip(original.applyAction(native))).kind).toBe("ValidationFailed");
-                const backend = yield* makeOwnedBackend({ ...options, allowPortableParameters: true });
-                expect(yield* backend.applyAction(json)).toEqual(previous);
+                // Pin receipts previously used a JSON array with just the parameters encoded.
+                const legacy = { ...native, id: "pin" };
+                const receipt = { operationId: legacy.id, outcome: "committed" } as const;
+                yield* options.tables.put(receipts, '["system","pin"]', {
+                    fingerprint: JSON.stringify([legacy.name, codec.encode(legacy.parameters), [], null]),
+                    receipt,
+                    completedAt: yield* Clock.currentTimeMillis,
+                });
+                expect(yield* backend.applyAction(legacy)).toEqual(receipt);
+                expect((yield* Effect.flip(backend.applyAction(request("pin", { day })))).kind).toBe(
+                    "Conflict"
+                );
                 const saved = yield* backend.applyAction(native);
                 expect(yield* backend.applyAction(request("two", { day, a: undefined }))).toEqual(saved);
                 for (const other of [{ day }, { day, a: null }, { a: undefined, day: day.toString() }])
@@ -119,6 +180,8 @@ test("portable receipt parameters preserve JSON retries and distinguish typed va
                     );
                 const invalid = { ...native, id: "three", parameters: { ...native.parameters, name: 123 } };
                 expect((yield* Effect.flip(backend.applyAction(invalid))).kind).toBe("ValidationFailed");
+                const unsupported = request("four", Temporal.Duration.from("P1D"));
+                expect((yield* Effect.flip(backend.applyAction(unsupported))).kind).toBe("ValidationFailed");
                 expect(calls).toBe(2);
             })
         )

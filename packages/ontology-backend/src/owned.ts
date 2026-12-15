@@ -93,9 +93,6 @@ export interface OwnedBackendOptions {
     readonly blobs?: import("@party-stack/ontology-storage/blobs").BlobStorageService;
     /** Explicit authority scope; otherwise use the authenticated partition, or system for trusted unbound calls. */
     readonly actionScope?: string;
-    /** Also accept schema-valid parameters that require the portable storage codec
-     * (e.g. Temporal values inside an opaque field). JSON receipts keep their identity. */
-    readonly allowPortableParameters?: boolean;
     readonly delivery?: DeliveryPolicy;
     /** Bounded replay history. Cursors behind this floor require a fresh snapshot. */
     readonly history?: { readonly maxCommits?: number; readonly maxAgeMs?: number };
@@ -152,13 +149,14 @@ const JournalSchema = Schema.Struct({
     commit: BackendCommitSchema,
     committedAt: Schema.Finite,
 });
-const stableValue = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(stableValue);
+// Only used to reproduce the key ordering of historical JSON fingerprints.
+const legacyStableValue = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(legacyStableValue);
     if (value !== null && typeof value === "object")
         return Object.fromEntries(
             Object.entries(value)
                 .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-                .map(([key, entry]) => [key, stableValue(entry)])
+                .map(([key, entry]) => [key, legacyStableValue(entry)])
         );
     return value;
 };
@@ -476,23 +474,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
         if (!invocation.id)
             return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
         const schema = Schema.toEncoded(parameterSchema);
-        const encodedParameters = yield* Schema.encodeEffect(Schema.toCodecJson(schema))(
-            invocation.parameters
-        ).pipe(
-            // An action's JSON parameters are a record. A canonical string occupies a
-            // disjoint identity space, including for explicit undefined and typed dates.
-            Effect.catch((jsonError) =>
-                options.allowPortableParameters
-                    ? Schema.encodeEffect(schema)(invocation.parameters).pipe(
-                          Effect.flatMap((value) =>
-                              Effect.try({
-                                  try: () => portableIdentity.encode(value),
-                                  catch: () => jsonError,
-                              })
-                          )
-                      )
-                    : Effect.fail(jsonError)
-            ),
+        const parameters = yield* Schema.encodeEffect(schema)(invocation.parameters).pipe(
             Effect.mapError(
                 (error) =>
                     new BackendError({
@@ -519,28 +501,50 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                 )
             )
         );
-        // A preflight avoids staging duplicate uploads on ordinary receipt retries. The
-        // write transaction below rechecks identity to resolve concurrent invocations.
-        const identity = JSON.stringify(
-            stableValue([invocation.name, encodedParameters, attachmentIdentity, invocation.replay])
-        );
+        const identity = (value: unknown) => [invocation.name, value, attachmentIdentity, invocation.replay];
+        const fingerprint = yield* Effect.try({
+            try: () => portableIdentity.encode(identity(parameters)),
+            catch: (cause) =>
+                new BackendError({
+                    operation: "applyAction",
+                    kind: "ValidationFailed",
+                    message: "Action inputs must be portable values.",
+                    retryable: false,
+                    actionOutcome: "not-committed",
+                    cause: Redacted.make(cause),
+                }),
+        });
         const key = receiptKey(invocation.id, authorization?.scope);
         const legacyKey = receiptKey(invocation.id, authorization?.scope, true);
-        return {
-            invocation,
-            identity,
-            receiptKey: key,
-            legacyReceiptKey: key === legacyKey ? undefined : legacyKey,
-        };
+        const readReceipt = Effect.fnUntraced(function* (forUpdate: boolean) {
+            // Both addresses include the exact authenticated scope, including on older shared owners.
+            const prior =
+                (yield* tables.get(receipts, key, { forUpdate })) ??
+                (legacyKey === key ? undefined : yield* tables.get(receipts, legacyKey, { forUpdate }));
+            if (!prior || prior.completedAt <= (yield* Clock.currentTimeMillis) - resultRetentionMs) return;
+            if (prior.fingerprint === fingerprint) return prior.receipt;
+            // Legacy fingerprints were JSON arrays. Only reconstruct one for a retained legacy receipt.
+            if (prior.fingerprint.startsWith("[")) {
+                const legacyParameters = yield* Schema.encodeEffect(Schema.toCodecJson(schema))(
+                    invocation.parameters
+                ).pipe(
+                    // Earlier pin receipts put a portable string in the array for non-JSON parameters.
+                    Effect.orElseSucceed(() => portableIdentity.encode(parameters))
+                );
+                if (prior.fingerprint === JSON.stringify(legacyStableValue(identity(legacyParameters))))
+                    return prior.receipt;
+            }
+            return yield* fault(
+                "applyAction",
+                "Conflict",
+                "An invocation ID was reused with different parameters."
+            );
+        });
+        return { invocation, fingerprint, receiptKey: key, readReceipt };
     });
     const invokeIn = Effect.fnUntraced(function* (
         native: StorageTransaction,
-        prepared: {
-            invocation: ActionRequest;
-            identity: string;
-            receiptKey: string;
-            legacyReceiptKey?: string;
-        },
+        prepared: Effect.Success<ReturnType<typeof prepare>>,
         commitUploads: Effect.Effect<void, BackendError>
     ) {
         const { invocation } = prepared;
@@ -554,21 +558,9 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             );
         if (!invocation.id)
             return yield* fault("applyAction", "InvalidRequest", "Actions require a stable invocation ID.");
-        const fingerprint = prepared.identity;
-        const previous =
-            (yield* tables.get(receipts, prepared.receiptKey, { forUpdate: true })) ??
-            (prepared.legacyReceiptKey
-                ? yield* tables.get(receipts, prepared.legacyReceiptKey, { forUpdate: true })
-                : undefined);
-        if (previous && previous.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
-            if (previous.fingerprint !== fingerprint)
-                return yield* fault(
-                    "applyAction",
-                    "Conflict",
-                    "An invocation ID was reused with different parameters."
-                );
-            return { receipt: previous.receipt, changed: false };
-        }
+        // A concurrent invocation may have committed while we staged uploads.
+        const previous = yield* boundary(prepared.readReceipt(true));
+        if (previous) return { receipt: previous, changed: false };
         const authorize = yield* CurrentActionAuthorization;
         const authorization = authorize ? yield* authorize.apply(read(native), invocation) : undefined;
         const permittedRead = authorization?.read ?? read(native);
@@ -631,7 +623,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             cursor: yield* append(native, changes, invocation.id),
         };
         yield* tables.put(receipts, prepared.receiptKey, {
-            fingerprint,
+            fingerprint: prepared.fingerprint,
             receipt,
             completedAt: yield* Clock.currentTimeMillis,
         });
@@ -802,27 +794,9 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             ),
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
             const prepared = yield* prepare(invocation);
-            // Keep retrying retained receipts from older shared owners idempotent.
-            // Both addresses include the exact authenticated scope; never probe another principal.
-            const prior = yield* boundary(
-                Effect.gen(function* () {
-                    return (
-                        (yield* tables.get(receipts, prepared.receiptKey)) ??
-                        (prepared.legacyReceiptKey
-                            ? yield* tables.get(receipts, prepared.legacyReceiptKey)
-                            : undefined)
-                    );
-                })
-            );
-            if (prior && prior.completedAt > (yield* Clock.currentTimeMillis) - resultRetentionMs) {
-                if (prior.fingerprint !== prepared.identity)
-                    return yield* fault(
-                        "applyAction",
-                        "Conflict",
-                        "An invocation ID was reused with different parameters."
-                    );
-                return prior.receipt;
-            }
+            // Avoid staging duplicate uploads for ordinary retries.
+            const prior = yield* boundary(prepared.readReceipt(false));
+            if (prior) return prior;
             const commitUploads = invocation.attachmentUploads?.length
                 ? options.prepareUploads
                     ? yield* options.prepareUploads(invocation)
