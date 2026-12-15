@@ -796,7 +796,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         Effect.map((native) => ({
             ...native,
             // A direct Foundry read. Partial projections never establish replica coverage.
-            readSnapshotPage: makeSnapshotPageReader(opts, codec),
+            readSnapshotPage: makeSnapshotPageReader(opts, codec, native.sourceId),
             validateAction: (
                 name: string,
                 parameters: Record<string, unknown>,

@@ -1,7 +1,7 @@
 export * from "./makeFoundryOntologyBackend.js";
 export * from "./foundryCodec.js";
 export type {
-    FoundrySnapshotCursor,
     FoundrySnapshotPage,
     FoundrySnapshotPageRequest,
+    FoundrySnapshotReader,
 } from "./foundryObjectPage.js";

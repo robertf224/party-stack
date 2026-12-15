@@ -13,6 +13,8 @@ import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-s
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 
 type FoundryObjectRecord = Record<string, unknown>;
+// Built once: constructing a schema for every property dominates decoding an object.
+const isKey = Schema.is(Schema.Union([Schema.String, Schema.Finite]));
 export interface FoundryCodec {
     decodeObject: (objectType: string, object: OntologyObjectV2 | FoundryObjectRecord) => FoundryObjectRecord;
     decodeEditObject: (objectType: string, object: FoundryObjectRecord) => FoundryObjectRecord;
@@ -152,7 +154,7 @@ export function createFoundryCodec(
                         ? decodeValue(property.type, value, {
                               editHistory,
                               optional: false,
-                              source: Schema.is(Schema.Union([Schema.String, Schema.Finite]))(primaryKey)
+                              source: isKey(primaryKey)
                                   ? {
                                         objectType: objectType.name,
                                         primaryKey,
