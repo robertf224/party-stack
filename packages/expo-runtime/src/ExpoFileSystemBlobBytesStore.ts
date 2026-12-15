@@ -20,13 +20,16 @@ function fileSource(file: File): ByteSource {
     const size = file.size;
     return {
         size: Number.isSafeInteger(size) && size >= 0 ? size : undefined,
-        type: file.type,
-        name: file.name,
+        // Expo derives the type from the extension. Hashed filenames have none, and native then
+        // returns null despite the declared string. The filename itself is a storage detail:
+        // reporting it as the name would give unnamed attachments one they never had.
+        type: file.type || "application/octet-stream",
         stream: Stream.unwrap(
             Effect.gen(function* () {
                 const handle = yield* Effect.acquireRelease(
                     Effect.try(() => file.open(FileMode.ReadOnly)),
-                    (open) => Effect.sync(() => open.close())
+                    // A failed close loses no bytes, so it must not replace the read's own result.
+                    (open) => Effect.try(() => open.close()).pipe(Effect.ignore)
                 );
                 return Stream.fromEffectRepeat(
                     Effect.flatMap(
@@ -48,7 +51,8 @@ export class ExpoFileSystemBlobBytesStore implements BlobBytesService {
             const file = await this.#read(id);
             return file && fileSource(file);
         });
-    /** A native consumer may use the file in place while storage retains this key. */
+    /** The file for a storage key, for native readers that use it in place. It takes no lease:
+     * the URI is only good while storage retains this key, which the caller must check. */
     readonly localUri = (id: string) => Effect.tryPromise(async () => (await this.#read(id))?.uri);
     readonly delete = (id: string) => Effect.tryPromise(() => this.#delete(id));
     readonly clear = () => Effect.tryPromise(() => this.#clear());
@@ -87,13 +91,10 @@ export class ExpoFileSystemBlobBytesStore implements BlobBytesService {
         });
     }
 
-    #directory(): Directory {
-        const directory = new Directory(Paths.document, this.#directoryName);
-        directory.create({ idempotent: true, intermediates: true });
-        return directory;
-    }
-
+    /** Only `#write` creates the directory, through `intermediates`. Lookups leave it missing. */
     #file(id: string): Promise<File> {
-        return hashStorageName(id).then((name) => new File(this.#directory(), name));
+        return hashStorageName(id).then(
+            (name) => new File(new Directory(Paths.document, this.#directoryName), name)
+        );
     }
 }

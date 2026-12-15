@@ -40,7 +40,11 @@ The polyfill replaces global `Blob` with Expo Blob and global `File` with a comp
 
 Attachment storage requires blobs with `arrayBuffer()`, as provided by Expo Blob and Expo File. Blobs returned by other native libraries may still use React Native's older Blob implementation; convert those to compatible blobs before passing them to the runtime.
 
-The persistent runtime streams cached attachments in 64 KiB chunks. Each playback opens its own read-only handle and closes it on completion, failure, or cancellation. The file store also supports looking up a local URI for native readers without opening a stream. A URI does not keep the file alive. Consumers should handle a missing file if the attachment is released.
+The persistent runtime streams cached attachments in 64 KiB chunks. Each playback opens its own read-only handle and closes it on completion, failure, or cancellation.
+
+The file store's `localUri(key)` takes the storage key of one stored copy and returns its `file://` URI or `undefined` if the file is missing. It opens no stream and creates nothing on disk. A lookup does not keep the file alive. Storage can delete it when the attachment is released, evicted or replaced, or its partition is destroyed. Look up the URI for each use, treat the file as read-only, and handle a file that disappears before or during a read.
+
+[#333](https://github.com/robertf224/party-stack/pull/333) adds this optional lookup to `BlobBytesService`. Applications use the higher-level `BlobStorageService.localUri(attachmentId)` from that change. It checks that the bytes are retained before resolving their storage key.
 
 ## Effect lifetime
 
