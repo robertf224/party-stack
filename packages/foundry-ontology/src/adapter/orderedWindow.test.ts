@@ -1,3 +1,4 @@
+import { createLiveOntology } from "@party-stack/ontology";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import {
@@ -159,7 +160,9 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
             });
             return {
                 data: page.map((row) =>
-                    Object.fromEntries(Object.entries(row).filter(([name]) => body.select.includes(name)))
+                    Object.fromEntries(
+                        Object.entries({ tags: [], ...row }).filter(([name]) => body.select.includes(name))
+                    )
                 ),
                 nextPageToken: start + page.length < found.length ? String(start + page.length) : undefined,
             };
@@ -192,6 +195,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                     : { ...row },
         }));
     return {
+        backend,
         requests,
         replace: (next: readonly Stored[]) => {
             data = next.map((row) => ({ ...row }));
@@ -538,3 +542,38 @@ test("a load returns the query's rows under Foundry's ordering, and is bounded",
     // 1,500 generated windows take about 300 ms alone, and far longer on a CI runner busy with
     // the rest of the workspace: Vitest's 5 second default made the release flaky.
 }, 60_000);
+
+test("a live page seeks past the last displayed title in one bounded Foundry read", async () => {
+    const rows = tasks(200);
+    const f = foundry(rows);
+    const ontology = await createLiveOntology({ ir, backend: f.backend });
+    const anchor = rows[150]!;
+    const next = ontology.page({
+        objectType: "Task",
+        orderBy: "title",
+        after: { key: anchor.id as string, value: anchor.title },
+        limit: 50,
+    })!;
+    const controller = new AbortController();
+    try {
+        const keys = await new Promise<readonly (string | number)[]>((resolve, reject) => {
+            next.subscribe({
+                signal: controller.signal,
+                next(page) {
+                    if (page.settled) resolve(page.rows.map((row) => row.key));
+                },
+                error: reject,
+            });
+        });
+        expect(keys).toEqual(
+            rows
+                .slice(100, 150)
+                .reverse()
+                .map((row) => row.id)
+        );
+        expect(f.requests.map((request) => request.pageSize)).toEqual([58]);
+    } finally {
+        controller.abort();
+        await ontology.cleanup();
+    }
+});

@@ -1,4 +1,4 @@
-import { and, eq, gt, IR, isNull, isUndefined, makeComparator, or } from "@tanstack/db";
+import { and, eq, gt, IR, isUndefined, makeComparator, or } from "@tanstack/db";
 import type { LiveOntologyObjects } from "../live/LiveOntology.js";
 import type { OntologyIR, OntologyObject } from "@party-stack/ontology-spec";
 import type { Collection, LoadSubsetOptions } from "@tanstack/db";
@@ -49,7 +49,9 @@ function seek(primaryKey: string, field: string, cursor: OrderedPageCursor) {
     const later = gt(new IR.PropRef<Key>([primaryKey]), cursor.key);
     if (field === primaryKey) return later;
     const column = new IR.PropRef([field]);
-    const missing = or(isUndefined(column), isNull(column));
+    // Optional properties decode to undefined. Testing for a second null
+    // representation prevents providers from applying the full cursor.
+    const missing = isUndefined(column);
     if (cursor.value == null) return and(missing, later);
     return or(gt(column, cursor.value), and(eq(column, cursor.value), later), missing);
 }
