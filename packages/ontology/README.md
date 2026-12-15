@@ -39,7 +39,8 @@ with `useListFragment`.
 
 Preparing a page checks whether the live collection can serve the exact filter
 and order. If it returns `undefined`, no subscription was opened. The caller
-can choose a different query. For local-only reads, use `cachedObjects`.
+can choose a different query. This check bounds the requested window. Providers
+may scan more rows to satisfy the request. For local-only reads, use `cachedObjects`.
 
 ```ts
 import { eq, IR } from "@tanstack/db";
@@ -70,7 +71,9 @@ onClose(() => stop?.());
 
 Each subscription emits cached rows while loading, then reports `settled: true`
 when the source resolves. Offline readers can show provisional rows immediately.
-An empty or short provisional page cannot establish that there are no more rows.
+Provisional rows can have gaps, so `next` is available only after settlement.
+A local edit that moves the page past its known boundary can trigger another
+bounded read. Keep rendering provisional rows while waiting for the new cursor.
 Use `current()` to inspect the in-memory page without starting a read. This
 snapshot always has `settled: false`. Unsubscribe or pass an `AbortSignal` as
 `signal` to `subscribe` when changing filters or leaving the view.

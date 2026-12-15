@@ -1,9 +1,11 @@
-import { and, eq, gt, IR, isNull, isUndefined, or } from "@tanstack/db";
+import { and, eq, gt, IR, isNull, isUndefined, makeComparator, or } from "@tanstack/db";
 import type { LiveOntologyObjects } from "../live/LiveOntology.js";
 import type { OntologyIR, OntologyObject } from "@party-stack/ontology-spec";
 import type { Collection, LoadSubsetOptions } from "@tanstack/db";
 
 type Key = string | number;
+const compareOptions = { direction: "asc", nulls: "last", stringSort: "lexical" } as const;
+const compare = makeComparator(compareOptions);
 
 /** A position in the same filter and ordering. Missing sort values come last. */
 export interface OrderedPageCursor {
@@ -28,7 +30,7 @@ export interface OrderedPageSnapshot<Row> {
     readonly rows: readonly { readonly key: Key; readonly value: Row }[];
     /** False while the source is loading. Cached rows alone cannot prove that a page is complete. */
     readonly settled: boolean;
-    /** Present only when another matching row is visible beyond this page. */
+    /** Only a settled page with a matching row beyond it can supply a cursor. */
     readonly next?: OrderedPageCursor;
 }
 
@@ -54,8 +56,9 @@ function seek(primaryKey: string, field: string, cursor: OrderedPageCursor) {
 
 /**
  * Prepare an ascending page with a stable primary-key tie breaker. Returns undefined
- * when the source cannot guarantee an exact bounded window. No unbounded fallback
- * is started. Pass a snapshot's next cursor to a new page for forward navigation.
+ * when the collection cannot express an exact ordered window.
+ * The provider determines how many rows it must scan to satisfy that window.
+ * Pass a settled snapshot's next cursor to a new page for forward navigation.
  */
 export function orderedPage<Types extends Record<string, OntologyObject>, Name extends keyof Types & string>(
     ontology: { readonly ir: OntologyIR; readonly objects: LiveOntologyObjects<Types> },
@@ -74,7 +77,7 @@ export function orderedPage<Types extends Record<string, OntologyObject>, Name e
         where: where && boundary ? and(where, boundary) : (where ?? boundary),
         orderBy: (field === primaryKey ? [primaryKey] : [field, primaryKey]).map((name) => ({
             expression: new IR.PropRef([name]),
-            compareOptions: { direction: "asc", nulls: "last", stringSort: "lexical" } as const,
+            compareOptions,
         })),
         limit: limit + 1,
     };
@@ -94,7 +97,9 @@ function pageSource<Row extends OntologyObject>(
         const rows = changes.slice(0, window.limit - 1).map(({ key, value }) => ({ key, value }));
         const last = rows.at(-1);
         const next =
-            last && changes.length >= window.limit ? { key: last.key, value: last.value[field] } : undefined;
+            settled && last && changes.length >= window.limit
+                ? { key: last.key, value: last.value[field] }
+                : undefined;
         return { rows, settled, next };
     };
     return {
@@ -109,6 +114,23 @@ function samePage<Row>(a: OrderedPageSnapshot<Row>, b: OrderedPageSnapshot<Row>)
         !!a.next === !!b.next &&
         a.rows.length === b.rows.length &&
         a.rows.every(({ key, value }, i) => b.rows[i]!.key === key && b.rows[i]!.value === value)
+    );
+}
+
+// A local write can hide one row from the requested prefix. A distant cached
+// page can fill the gap, so counting visible rows alone cannot prove coverage.
+function needsRefill<Row>(
+    previous: OrderedPageSnapshot<Row> | undefined,
+    page: OrderedPageSnapshot<Row>,
+    overlayGrew: boolean
+) {
+    if (!previous?.settled) return overlayGrew;
+    if (!previous.next) return false;
+    if (!page.next) return true;
+    // Unrelated edits and rows moving earlier need no more of the source.
+    return (
+        overlayGrew &&
+        (compare(page.next.value, previous.next.value) || compare(page.next.key, previous.next.key)) > 0
     );
 }
 
@@ -136,16 +158,15 @@ function observe<Row extends OntologyObject>(
         error(cause);
     };
 
-    function emit(settled: boolean) {
+    function emit(settled: boolean, allowance: number) {
         let page;
         try {
             page = read(settled);
         } catch (cause) {
             return fail(cause);
         }
-        // An optimistic deletion can hide the lookahead. Reacquire the same
-        // finite window with fresh overlay headroom before retiring this one.
-        if (settled && previous?.settled && previous.next && !page.next) {
+        if (settled && needsRefill(previous, page, collection._optimisticOverlaySize() > allowance)) {
+            // Acquire the larger prefix before releasing the previous one.
             previous = undefined;
             const prior = current;
             start();
@@ -159,6 +180,7 @@ function observe<Row extends OntologyObject>(
 
     function start() {
         let settled = false;
+        let allowance = 0;
         let queued = false;
         let subscription: typeof current;
         const reject = (cause: unknown) => {
@@ -169,7 +191,7 @@ function observe<Row extends OntologyObject>(
             queued = true;
             queueMicrotask(() => {
                 queued = false;
-                if (active && current === subscription) emit(settled);
+                if (active && current === subscription) emit(settled, allowance);
             });
         };
         try {
@@ -182,7 +204,9 @@ function observe<Row extends OntologyObject>(
                 orderBy: window.orderBy,
                 limit: window.limit,
                 boundedPrefix: true,
-                onLoadSubsetResult: (result) => {
+                onLoadSubsetResult: (result, request) => {
+                    // TanStack adds the current optimistic overlay size to the requested limit.
+                    allowance = (request.limit ?? window.limit) - window.limit;
                     void Promise.resolve(result).then(() => {
                         settled = true;
                         publish();

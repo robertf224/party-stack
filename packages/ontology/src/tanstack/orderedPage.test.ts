@@ -178,7 +178,108 @@ test("tracks live edits and replenishes lost lookahead after an optimistic remov
     }
 });
 
-function pendingSource() {
+test("does not expose a cursor for a sparse cache before the first read settles", async () => {
+    const { host, collection, pending } = pendingSource([1, 5, 6]);
+    const source = orderedPage(host, { objectType: "Task", limit: 2 })!;
+    const pages: OrderedPageSnapshot<Task>[] = [];
+    const stop = source.subscribe({
+        next: (page) => pages.push(page),
+        error: (cause) => {
+            throw cause;
+        },
+    });
+    try {
+        await vi.waitFor(() => expect(pages.at(-1)?.rows.map(({ key }) => key)).toEqual([1, 5]));
+        expect(source.current().next).toBeUndefined();
+        expect(pages.at(-1)).toMatchObject({ settled: false, next: undefined });
+        pending.resolve();
+        await vi.waitFor(() => expect(pages.at(-1)).toMatchObject({ settled: true, next: { key: 5 } }));
+    } finally {
+        stop();
+        await collection.cleanup();
+    }
+});
+
+test("edits during a pending read refresh the prefix before publishing a cursor", async () => {
+    const { host, collection, pending, loads, release } = pendingSource([0, 1, 2, 3, 4]);
+    const tx = createTransaction({ autoCommit: false, mutationFn: async () => {} });
+    const replacement = deferred<void>();
+    const pages: OrderedPageSnapshot<Task>[] = [];
+    const error = vi.fn();
+    const stop = orderedPage(host, { objectType: "Task", limit: 2 })!.subscribe({
+        next: (page) => pages.push(page),
+        error,
+    });
+    try {
+        await vi.waitFor(() => expect(pages.at(-1)?.rows[0]?.key).toBe(0));
+        loads.mockImplementationOnce(() => replacement.promise);
+        tx.mutate(() => collection.delete(0));
+        pending.resolve();
+        await vi.waitFor(() => expect(loads).toHaveBeenCalledTimes(2));
+        tx.mutate(() => collection.delete(1));
+        replacement.resolve();
+        await vi.waitFor(() => expect(pages.at(-1)).toMatchObject({ settled: true, next: { key: 3 } }));
+        expect(pages.slice(0, -1).every((page) => !page.settled && !page.next)).toBe(true);
+        expect(loads.mock.calls.map(([request]) => request.limit)).toEqual([3, 4, 5]);
+        expect(release).toHaveBeenCalledTimes(2);
+        expect(error).not.toHaveBeenCalled();
+    } finally {
+        stop();
+        tx.rollback();
+        await collection.cleanup();
+    }
+    expect(release).toHaveBeenCalledTimes(3);
+});
+
+test("a distant live page cannot fill a gap left by optimistic deletes", async () => {
+    const { host, reads } = await live(Array.from({ length: 64 }, (_, id) => ({ id, done: false })));
+    const collection = host.objects.Task;
+    const tx = createTransaction({ autoCommit: false, mutationFn: async () => {} });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const open = (after?: { key: number }) => {
+        const ready = deferred<void>();
+        const pages: OrderedPageSnapshot<Task>[] = [];
+        host.page({ objectType: "Task", limit: 2, after })!.subscribe({
+            signal,
+            next(page) {
+                pages.push(page);
+                if (page.settled) ready.resolve();
+            },
+            error: ready.reject,
+        });
+        return ready.promise.then(() => pages);
+    };
+    try {
+        const distant = await open({ key: 39 });
+        const first = await open();
+        const keys = () => first.at(-1)!.rows.map(({ key }) => key);
+        expect(keys()).toEqual([0, 1]);
+        tx.mutate(() =>
+            collection.update(40, (row) => {
+                row.done = true;
+            })
+        );
+        await vi.waitFor(() => expect(distant.at(-1)?.rows[0]?.value.done).toBe(true));
+        expect(reads).toHaveLength(2);
+        // Only 0..6 and 40..46 are cached. A row count alone would accept [6, 40].
+        tx.mutate(() => collection.delete([0, 1, 2, 3, 4, 5]));
+        await vi.waitFor(() => expect(first.at(-1)).toMatchObject({ settled: true, next: { key: 7 } }));
+        expect(keys()).toEqual([6, 7]);
+        expect(first.filter((page) => page.settled).map((page) => page.next?.key)).toEqual([1, 7]);
+        expect(first.filter((page) => !page.settled).every((page) => !page.next)).toBe(true);
+        expect(getCollectionDemands(collection)).toHaveLength(2);
+        tx.rollback();
+        await vi.waitFor(() => expect(keys()).toEqual([0, 1]));
+        expect(reads.map(({ limit }) => limit)).toEqual([7, 7, 14]);
+    } finally {
+        controller.abort();
+        if (tx.state === "pending") tx.rollback();
+        await host.cleanup();
+    }
+});
+
+function pendingSource(ids = [30]) {
     const pending = deferred<void>();
     const release = vi.fn();
     const loads = vi.fn((_request: LoadSubsetOptions) => pending.promise);
@@ -189,7 +290,7 @@ function pendingSource() {
             supportsOrderedWindow: () => true,
             sync({ begin, write, commit, markReady }) {
                 begin();
-                write({ type: "insert", value: tasks[0]! });
+                for (const id of ids) write({ type: "insert", value: { id, done: false } });
                 void commit();
                 markReady();
                 return { loadSubset: loads, unloadSubset: release };
