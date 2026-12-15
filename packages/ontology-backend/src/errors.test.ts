@@ -10,6 +10,26 @@ import {
 } from "./errors.js";
 
 describe("normalized failures", () => {
+    it("retains the exact grouping fallback code across RPC without provider details", () => {
+        const project = (operation: string) =>
+            projectBackendError(
+                new BackendError({
+                    operation,
+                    kind: "InvalidResponse",
+                    message: "private response",
+                    issues: [
+                        { code: "query.inexactAggregate", message: "private details", path: ["hidden"] },
+                        { code: "other", message: "private details" },
+                    ],
+                    retryable: false,
+                })
+            );
+        const shown = project("query");
+        expect(shown.issues).toEqual([{ code: "query.inexactAggregate", message: shown.message }]);
+        expect(projectBackendError(shown).issues).toEqual(shown.issues);
+        expect(project("loadSubset").issues).toBeUndefined();
+    });
+
     it("preserves attachment recovery categories through storage and backend boundaries", () => {
         for (const [kind, expected, retryable] of [
             ["NotFound", "NotFound", false],
