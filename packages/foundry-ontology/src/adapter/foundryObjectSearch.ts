@@ -7,11 +7,12 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 
 const Page = Schema.Struct({
     data: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
-    nextPageToken: Schema.optional(Schema.String),
+    nextPageToken: Schema.optional(Schema.NonEmptyString),
 });
-const invalidResponse = (cause: unknown) =>
+const decodePage = Schema.decodeUnknownSync(Page);
+const invalidResponse = (cause: unknown, operation = "foundry.loadSubset") =>
     new BackendError({
-        operation: "foundry.loadSubset",
+        operation,
         kind: "InvalidResponse",
         message: "Foundry returned an invalid object page.",
         retryable: false,
@@ -21,6 +22,50 @@ const invalidResponse = (cause: unknown) =>
 /** One object type's objects, filtered: the object set the object-set endpoints load and aggregate. */
 export const filteredObjectSet = (objectType: string, where?: SearchJsonQueryV2): ObjectSet =>
     where ? { type: "filter", objectSet: { type: "base", objectType }, where } : { type: "base", objectType };
+
+/** Shared provider request for collecting searches and resumable object pages. */
+export async function fetchObjectPage(
+    client: OntologyClient,
+    objectType: string,
+    select: string[],
+    options: {
+        readonly where?: SearchJsonQueryV2;
+        readonly orderBy?: SearchOrderByV2;
+        readonly pageSize: number;
+        readonly pageToken?: string;
+        readonly signal?: AbortSignal;
+    },
+    operation: string
+) {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    const requestClient = signal
+        ? {
+              ...client,
+              fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+                  client.fetch(input, {
+                      ...init,
+                      signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+                  }),
+          }
+        : client;
+    const result = await OntologyObjectSets.load(requestClient, client.ontologyRid, {
+        objectSet: filteredObjectSet(objectType, options.where),
+        snapshot: true,
+        excludeRid: true,
+        select,
+        selectV2: [],
+        pageSize: options.pageSize,
+        pageToken: options.pageToken,
+        ...(options.orderBy ? { orderBy: options.orderBy } : {}),
+    });
+    signal?.throwIfAborted();
+    try {
+        return decodePage(result);
+    } catch (cause) {
+        throw invalidResponse(cause, operation);
+    }
+}
 
 /**
  * Shared HTTP/pagination path. Callers translate their query syntax before searching. Reads the
@@ -44,35 +89,16 @@ export async function searchFoundryObjects(
     const offset = Math.max(0, Math.trunc(options.offset ?? 0));
     const limit = options.limit === undefined ? undefined : Math.max(0, Math.trunc(options.limit));
     if (limit === 0 || (options.where?.type === "in" && options.where.value.length === 0)) return [];
-    const requestClient = options.signal
-        ? {
-              ...client,
-              fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-                  client.fetch(input, {
-                      ...init,
-                      signal: init?.signal ? AbortSignal.any([options.signal!, init.signal]) : options.signal,
-                  }),
-          }
-        : client;
     const results = await AsyncIterable.toArray(
         AsyncIterable.fromPagination(
-            async (pageSize, pageToken: string | undefined) => {
-                const result = await OntologyObjectSets.load(requestClient, client.ontologyRid, {
-                    objectSet: filteredObjectSet(objectType, options.where),
-                    snapshot: true,
-                    excludeRid: true,
-                    select: selectedProperties,
-                    selectV2: [],
-                    pageSize,
-                    pageToken,
-                    ...(options.orderBy ? { orderBy: options.orderBy } : {}),
-                });
-                try {
-                    return Schema.decodeUnknownSync(Page)(result);
-                } catch (cause) {
-                    throw invalidResponse(cause);
-                }
-            },
+            (pageSize, pageToken: string | undefined) =>
+                fetchObjectPage(
+                    client,
+                    objectType,
+                    selectedProperties,
+                    { ...options, pageSize, pageToken },
+                    "foundry.loadSubset"
+                ),
             (page) => page.nextPageToken,
             (page) => page.data,
             10_000,

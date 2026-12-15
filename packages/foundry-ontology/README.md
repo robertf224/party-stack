@@ -2,6 +2,31 @@
 
 Native Foundry data, metadata, and account-connection capabilities.
 
+## Resumable object pages
+
+`makeFoundryObjectPageReader(client, ir)` reads one page of a Foundry snapshot through
+an authenticated ontology client. It always selects the primary key and decodes only
+the requested columns. Store these partial rows separately from complete replica objects.
+
+```ts
+import { makeFoundryObjectPageReader } from "@party-stack/foundry-ontology";
+import { Effect } from "effect";
+
+const readPage = makeFoundryObjectPageReader(client, ir);
+const query = { objectType: "Task", select: ["label"] };
+const page = await Effect.runPromise(readPage({ ...query, pageSize: 500 }), { signal });
+```
+
+Commit `page.rows`, `page.nextPageToken` and `page.pageSize` together. For the next
+read, pass the token as `pageToken` and reuse the returned page size, selection and
+any Foundry `where` or `orderBy` clauses. Continue while a token exists, even after
+a short or empty page. If Foundry rejects the initial size with `InvalidPageSize`,
+an optional smaller `fallbackPageSize` enables one retry before the snapshot starts.
+
+A rejected or non-advancing continuation fails with `BackendError` kind
+`ResultExpired`. Start a fresh snapshot in that case. The reader leaves storage,
+retry timing and refresh policy to the caller.
+
 ## Metadata queries
 
 Open a native metadata backend with selected Connect egress:
