@@ -152,6 +152,22 @@ test("LiveOntology.query runs a grouped query once through its server, without s
             });
             const query = queryBuilder<TasksOntology>();
             const { from } = query;
+            const choices = query({ inputs: { state: o.string({}) } })
+                .from({ task: "Task" })
+                .where(({ task, $inputs }) => eq(task.status, $inputs.state))
+                .limit(1)
+                .distinct(({ task }) => task.points);
+            const points = await live.query(choices, { inputs: { state: "open" } });
+            expect(points).toEqual({ status: "exact", values: [1], complete: false });
+            if (points.status === "exact")
+                expectTypeOf(points.values).toEqualTypeOf<readonly (number | undefined)[]>();
+            // @ts-expect-error A distinct read still requires the inputs declared by the filter.
+            await expect(live.query(choices)).rejects.toMatchObject({ kind: "InvalidRequest" });
+            expect(await live.query(from({ task: "Task" }).distinct(({ task }) => task.status))).toEqual({
+                status: "exact",
+                values: ["done", "open"],
+                complete: true,
+            });
             const totals = await live.query({
                 totals: from({ task: "Task" }).aggregate(({ task }) => ({
                     count: count(),

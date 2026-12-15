@@ -32,33 +32,33 @@ local caching, authority key ownership, and Foundry response-identity limitation
 
 ## Live ordered pages
 
-Use `orderedPage` for a finite list from one object type. Preparing a page checks
-whether the collection can serve the exact filter and order. If it returns
+Use `watchPage` on a live object collection for a finite list. Preparing a page
+checks whether the collection can serve the exact filter and order. If it returns
 `undefined`, no subscription was opened. The caller can choose a different query.
+Only live collections expose this method. Reading `cachedObjects` stays local.
 
 ```ts
-import { orderedPage } from "@party-stack/ontology";
 import { eq, IR } from "@tanstack/db";
+import type { OrderedPageCursor } from "@party-stack/ontology";
 
-const tasks = {
-    objectType: "Task",
-    orderBy: "name",
-    where: eq(new IR.PropRef<boolean>(["done"]), false),
-    limit: 50,
-} as const;
-
-const first = orderedPage(ontology, tasks);
-if (first) {
-    const stop = first.subscribe({
+function openPage(after?: OrderedPageCursor) {
+    const page = ontology.objects.Task.watchPage({
+        orderBy: "name",
+        where: eq(new IR.PropRef<boolean>(["done"]), false),
+        limit: 50,
+        after,
+    });
+    if (!page) return useAlternativeQuery();
+    const stop = page.subscribe({
         next(page) {
             renderRows(page.rows, page.settled);
-            const after = page.next;
-            setShowMore(after ? () => openPage(orderedPage(ontology, { ...tasks, after })) : undefined);
+            setShowMore(page.next ? () => openPage(page.next) : undefined);
         },
         error: showError,
     });
     onClose(stop);
 }
+openPage();
 ```
 
 Each subscription emits cached rows while loading, then reports `settled: true`
@@ -77,30 +77,32 @@ boundary can require reopening the following page with the new cursor.
 
 ## Distinct property values
 
-Use `distinctValues` for a one-time list of string, number or boolean choices.
-The predicate is a Query IR expression over the `object` binding. It runs
-before grouping.
+End a typed query with `.distinct(...)` for a one-time list of choices from a
+string, number or boolean property. Run it on its own with `ontology.query`.
+It uses the same exact grouping as `groupBy` and `select`, with the predicate
+applied before grouping. Use the generated `query` for your ontology.
 
 ```ts
-import { distinctValues } from "@party-stack/ontology";
-import { eq, field, literal } from "@party-stack/ontology/query/ir";
+import { eq } from "@party-stack/ontology/query";
+import { query } from "./generated/query.js";
 
-const result = await distinctValues(ontology, {
-    objectType: "Task",
-    property: "status",
-    where: eq(field("object", "done"), literal(false)),
-    limit: 50,
-    signal,
-});
+const statuses = query
+    .from({ task: "Task" })
+    .where(({ task }) => eq(task.done, false))
+    .limit(50)
+    .distinct(({ task }) => task.status);
+
+const result = await ontology.query(statuses, { signal });
 if (result.status === "exact") showOptions(result.values, result.complete);
 else useAlternativeQuery(result.reason);
 ```
 
 Values default to ascending order, with missing values represented by
-`undefined` and placed last. Set `direction` or `nulls` to change the order.
-Omit `limit` for all groups. A limit bounds the returned vocabulary and uses
-one extra group to determine completeness. Providers may still need to
-aggregate the entire matching set.
+`undefined` and placed last. Pass `{ direction: "desc", nulls: "first" }` as
+the second argument of `.distinct()` to change the order. Use `.groupBy()`
+for more complex ordering or offsets. Omit `.limit()` for all groups. A
+limit bounds the returned choices and uses one extra group to determine
+completeness. Providers may still need to aggregate the entire matching set.
 
 Unsupported grouping and inexact provider answers return `status: "unsupported"`.
 The helper never substitutes sampled objects for an exact result. Authentication,

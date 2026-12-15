@@ -1,6 +1,6 @@
 import { and, eq, gt, IR, isNull, isUndefined, or } from "@tanstack/db";
-import type { LiveOntologyObjects } from "../live/LiveOntology.js";
-import type { OntologyIR, OntologyObject } from "@party-stack/ontology-spec";
+import type { LiveOntologyCollection } from "../live/objects/types.js";
+import type { OntologyObject } from "@party-stack/ontology-spec";
 import type { Collection, LoadSubsetOptions } from "@tanstack/db";
 
 type Key = string | number;
@@ -9,6 +9,15 @@ type Key = string | number;
 export interface OrderedPageCursor {
     readonly key: Key;
     readonly value?: unknown;
+}
+
+export interface OrderedPageOptions<Row extends OntologyObject = OntologyObject> {
+    /** Defaults to the primary key. Missing values sort last. */
+    readonly orderBy?: keyof Row & string;
+    readonly where?: IR.BasicExpression<boolean>;
+    readonly limit: number;
+    /** Use the preceding page's next cursor with the same filter and ordering. */
+    readonly after?: OrderedPageCursor;
 }
 
 export interface OrderedPageSnapshot<Row> {
@@ -39,29 +48,24 @@ function seek(primaryKey: string, field: string, cursor: OrderedPageCursor) {
     return or(gt(column, cursor.value), and(eq(column, cursor.value), later), missing);
 }
 
-/**
- * Prepare an ascending page with a stable primary-key tie breaker. Returns undefined
- * when the source cannot guarantee an exact bounded window. No unbounded fallback
- * is started. Pass a snapshot's next cursor to a new page for forward navigation.
- */
-export function orderedPage<Types extends Record<string, OntologyObject>, Name extends keyof Types & string>(
-    ontology: { readonly ir: OntologyIR; readonly objects: LiveOntologyObjects<Types> },
-    options: {
-        readonly objectType: Name;
-        readonly orderBy?: keyof Types[Name] & string;
-        readonly where?: IR.BasicExpression<boolean>;
-        readonly limit: number;
-        readonly after?: OrderedPageCursor;
-    }
-): OrderedPage<Types[Name]> | undefined {
-    const { objectType, where, limit, after } = options;
+/** Preserve the client-owned TanStack collection's identity and subscription lifetime. */
+export function withOrderedPages<Row extends OntologyObject>(
+    collection: Collection<Row, Key>,
+    primaryKey: string
+): LiveOntologyCollection<Row> {
+    return Object.assign(collection, {
+        watchPage: (options: OrderedPageOptions<Row>) => orderedPage(collection, primaryKey, options),
+    });
+}
+
+function orderedPage<Row extends OntologyObject>(
+    collection: Collection<Row, Key>,
+    primaryKey: string,
+    { orderBy, where, limit, after }: OrderedPageOptions<Row>
+): OrderedPage<Row> | undefined {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit >= Number.MAX_SAFE_INTEGER)
         throw new RangeError("An ordered page needs a positive integer limit with room for one extra row.");
-    const definition = ontology.ir.objectTypes.find((type) => type.name === objectType);
-    if (!definition) return;
-    const collection = ontology.objects[objectType];
-    const { primaryKey } = definition;
-    const field = options.orderBy ?? primaryKey;
+    const field = orderBy ?? primaryKey;
     const boundary = after && seek(primaryKey, field, after);
     const window = {
         where: where && boundary ? and(where, boundary) : (where ?? boundary),
@@ -71,8 +75,8 @@ export function orderedPage<Types extends Record<string, OntologyObject>, Name e
         })),
         limit: limit + 1,
     };
-    if (!collection?.config.sync.supportsOrderedWindow?.(window)) return;
-    return pageSource<Types[Name]>(collection, field, window);
+    if (!collection.config.sync.supportsOrderedWindow?.(window)) return;
+    return pageSource(collection, field, window);
 }
 
 type Window = Required<Pick<LoadSubsetOptions, "limit" | "orderBy">> & Pick<LoadSubsetOptions, "where">;

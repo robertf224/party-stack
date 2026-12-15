@@ -16,7 +16,7 @@ import { makeOntologyResource } from "../runtime/resource.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
-import type { OntologyCollection } from "./objects/types.js";
+import type { LiveOntologyCollection, OntologyCollection } from "./objects/types.js";
 import type { OntologyOutbox } from "./outbox/types.js";
 import type { OntologyPins, OntologySystem } from "./pins.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
@@ -24,12 +24,17 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
-import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
+import type {
+    AnyTypedQuery,
+    DistinctQuery,
+    QueryInputs,
+    QueryResult,
+} from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
 export type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
-export type { OntologyCollection } from "./objects/types.js";
+export type { LiveOntologyCollection, OntologyCollection } from "./objects/types.js";
 
 export type LiveOntologyWriteVisibility = "confirmed" | "optimistic";
 
@@ -55,6 +60,12 @@ export type LiveOntologyFunction<
 > = (parameters: Parameters) => Promise<Return>;
 
 export type LiveOntologyObjects<
+    ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
+> = {
+    readonly [ObjectTypeName in keyof ObjectTypes]: LiveOntologyCollection<ObjectTypes[ObjectTypeName]>;
+};
+
+export type CachedOntologyObjects<
     ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
 > = {
     readonly [ObjectTypeName in keyof ObjectTypes]: OntologyCollection<ObjectTypes[ObjectTypeName]>;
@@ -131,7 +142,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     /** Lazy typed collections. Consuming queries acquire upstream subset demand. */
     readonly objects: LiveOntologyObjects<Ontology["objectTypes"]>;
     /** Lazy cache inspection. These collections retain/observe local visible rows without upstream demand. */
-    readonly cachedObjects: LiveOntologyObjects<Ontology["objectTypes"]>;
+    readonly cachedObjects: CachedOntologyObjects<Ontology["objectTypes"]>;
     traces?: TraceStore;
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
@@ -144,10 +155,11 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
      *
      * Pass a typed query from the generated `query`, or a record of them to run together, and it
      * resolves to their result type, requiring the inputs they read. A Query IR document resolves
-     * to its selected values.
+     * to its selected values. A standalone `.distinct(...)` read reports exact scalar choices
+     * and whether the requested limit left more choices, or why exact grouping was unavailable.
      */
     query: {
-        <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+        <const Q extends DistinctQuery | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
             query: Q,
             ...options: LiveOntologyTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;

@@ -1,12 +1,12 @@
 import { BackendError, projectBackendError } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { o } from "@party-stack/ontology-spec";
-import { eq, field, literal } from "@party-stack/ontology-spec/query/ir";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
+import { field } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
-import { distinctValues } from "./distinctValues.js";
-import type { LiveOntology, LiveOntologyQueryOptions } from "./live/LiveOntology.js";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import { makeLiveQuery } from "./runtime/query.js";
+import type { OntologyIR, OntologyDefinition, QueryDocument } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
     objectTypes: [
@@ -29,10 +29,13 @@ const ir: OntologyIR = {
     actionTypes: [],
     functions: [],
 };
-const options = { objectType: "Task", property: "status" } as const;
-const live = (
-    query: (document: QueryDocument, options?: LiveOntologyQueryOptions) => Promise<Record<string, unknown>>
-) => ({ ir, query }) as LiveOntology;
+const { from } = queryBuilder<{
+    objectTypes: { Task: { status: string; points?: number; open: boolean; tags: string[] } };
+    actionTypes: {};
+    functions: {};
+}>();
+const tasks = from({ task: "Task" });
+const statuses = tasks.distinct(({ task }) => task.status);
 
 test("requests exact groups once and distinguishes a lookahead group from a provider estimate", async () => {
     const loadSubset = vi.fn(() => Effect.die("unexpected object load"));
@@ -54,14 +57,13 @@ test("requests exact groups once and distinguishes a lookahead group from a prov
                 )
             ).value
     );
-    const source = live(query);
-    const request = {
-        ...options,
-        direction: "desc" as const,
-        where: eq(field("object", "open"), literal(true)),
-        limit: 2,
-    };
-    expect(await distinctValues(source, request)).toEqual({
+    const run = makeLiveQuery(ir, query);
+    const request = (limit: number) =>
+        tasks
+            .where(({ task }) => eq(task.open, true))
+            .limit(limit)
+            .distinct(({ task }) => task.status, { direction: "desc" });
+    expect(await run(request(2))).toEqual({
         status: "exact",
         values: ["open", "done"],
         complete: false,
@@ -76,7 +78,7 @@ test("requests exact groups once and distinguishes a lookahead group from a prov
             keys: [{ name: "value", expression: field("row", "status") }],
         })
     );
-    expect(await distinctValues(source, { ...request, limit: 3 })).toEqual({
+    expect(await run(request(3))).toEqual({
         status: "exact",
         values: ["open", "done", "active"],
         complete: true,
@@ -84,31 +86,27 @@ test("requests exact groups once and distinguishes a lookahead group from a prov
 });
 
 test("maps null and omitted scalar groups to a single missing key, preserving zero and false", async () => {
-    const source = live(async () => ({ groups: [{ value: 0 }, { value: null }, {}] }));
-    expect(await distinctValues(source, { ...options, property: "points" })).toEqual({
+    const read = makeLiveQuery(ir, async () => ({ groups: [{ value: 0 }, { value: null }, {}] }));
+    const result = await read(tasks.distinct(({ task }) => task.points));
+    expect(result).toEqual({
         status: "exact",
         values: [0, undefined],
         complete: true,
     });
-    expect(
-        await distinctValues(
-            live(async () => ({ groups: [{ value: false }] })),
-            { ...options, property: "open" }
-        )
-    ).toEqual({ status: "exact", values: [false], complete: true });
-    type Tasks = LiveOntology<{
-        objectTypes: { Task: { status: string; points?: number } };
-        actionTypes: {};
-        functions: {};
-    }>;
-    const read = (tasks: Tasks) => distinctValues(tasks, { ...options, property: "points" });
-    type Exact = Extract<Awaited<ReturnType<typeof read>>, { status: "exact" }>;
-    expectTypeOf<Exact["values"][number]>().toEqualTypeOf<number | undefined>();
+    if (result.status === "exact")
+        expectTypeOf<(typeof result.values)[number]>().toEqualTypeOf<number | undefined>();
+    const flags = makeLiveQuery(ir, async () => ({ groups: [{ value: false }] }));
+    expect(await flags(tasks.distinct(({ task }) => task.open))).toEqual({
+        status: "exact",
+        values: [false],
+        complete: true,
+    });
 });
 
 test("never returns values from incomplete provider results, including after error projection", async () => {
     for (const approximate of [true, false]) {
-        const source = live(
+        const read = makeLiveQuery(
+            ir,
             async (document) =>
                 (
                     await Effect.runPromise(
@@ -127,20 +125,21 @@ test("never returns values from incomplete provider results, including after err
                     )
                 ).value
         );
-        expect(await distinctValues(source, options)).toEqual({ status: "unsupported", reason: "inexact" });
+        expect(await read(statuses)).toEqual({ status: "unsupported", reason: "inexact" });
     }
 });
 
 test("distinguishes unsupported operations from invalid requests, auth and availability failures", async () => {
     const query = vi.fn(async () => ({ groups: [] }));
-    const source = live(query);
-    expect(await distinctValues(source, { ...options, property: "tags" })).toMatchObject({
-        status: "unsupported",
-    });
-    for (const request of [{ property: "unknown" }, { objectType: "Unknown" }, { limit: 0 }, { limit: 1.1 }])
-        await expect(distinctValues(source, { ...options, ...request })).rejects.toMatchObject({
-            kind: "InvalidRequest",
-        });
+    const read = makeLiveQuery(ir, query);
+    // A dynamic ontology doesn't know the column type until execution.
+    const dynamic = (type: string, property: string) =>
+        queryBuilder<OntologyDefinition>()
+            .from({ row: type })
+            .distinct(({ row }) => row[property]!);
+    expect(await read(dynamic("Task", "tags"))).toMatchObject({ status: "unsupported" });
+    for (const request of [dynamic("Task", "unknown"), dynamic("Unknown", "status")])
+        await expect(read(request)).rejects.toMatchObject({ kind: "InvalidRequest" });
     expect(query).not.toHaveBeenCalled();
     for (const kind of [
         "InvalidRequest",
@@ -156,7 +155,7 @@ test("distinguishes unsupported operations from invalid requests, auth and avail
             retryable: false,
         });
         query.mockRejectedValueOnce(failure);
-        await expect(distinctValues(source, options)).rejects.toBe(failure);
+        await expect(read(statuses)).rejects.toBe(failure);
     }
     for (const [operation, kind] of [
         ["query", "NotImplemented"],
@@ -165,31 +164,27 @@ test("distinguishes unsupported operations from invalid requests, auth and avail
         query.mockRejectedValueOnce(
             new BackendError({ operation, kind, message: "provider error", retryable: false })
         );
-        expect(await distinctValues(source, options)).toMatchObject({ status: "unsupported" });
+        expect(await read(statuses)).toMatchObject({ status: "unsupported" });
     }
 });
 
 test("rejects malformed groups without interpreting them as a missing choice", async () => {
     for (const groups of [null, [null], [{ unexpected: "x" }], [{ value: 42 }], [{ value: [] }]]) {
-        await expect(
-            distinctValues(
-                live(async () => ({ groups })),
-                options
-            )
-        ).rejects.toMatchObject({ kind: "InvalidResponse" });
+        const read = makeLiveQuery(ir, async () => ({ groups }));
+        await expect(read(statuses)).rejects.toMatchObject({ kind: "InvalidResponse" });
     }
 });
 
 test("forwards cancellation and drops a response from a superseded request", async () => {
     const controller = new AbortController();
     const { signal } = controller;
-    const query = vi.fn(async (_: QueryDocument, settings?: LiveOntologyQueryOptions) => {
+    const query = vi.fn(async (_: QueryDocument, settings?: { signal?: AbortSignal }) => {
         expect(settings?.signal).toBe(signal);
         controller.abort(new Error("cancelled"));
         return { groups: [] };
     });
-    const source = live(query);
-    await expect(distinctValues(source, { ...options, signal })).rejects.toThrow("cancelled");
-    await expect(distinctValues(source, { ...options, signal })).rejects.toThrow("cancelled");
+    const read = makeLiveQuery(ir, query);
+    await expect(read(statuses, { signal })).rejects.toThrow("cancelled");
+    await expect(read(statuses, { signal })).rejects.toThrow("cancelled");
     expect(query).toHaveBeenCalledTimes(1);
 });

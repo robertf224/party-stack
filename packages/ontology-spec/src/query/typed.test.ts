@@ -107,6 +107,39 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("lowers distinct values to an exact grouped read, preserving filters, inputs and lookahead", () => {
+        const tasks = query({ inputs: { projectId: o.string({}) } })
+            .from({ task: "Task" })
+            .where(({ task, $inputs }) => eq(task.projectId, $inputs.projectId));
+        const statuses = tasks
+            .limit(2)
+            .distinct(({ task }) => task.status, { direction: "desc", nulls: "first" });
+        expectTypeOf<QueryInputs<typeof statuses>>().toEqualTypeOf<{ projectId: string }>();
+        type Exact = Extract<QueryResult<typeof statuses>, { status: "exact" }>;
+        expectTypeOf<Exact["values"][number]>().toEqualTypeOf<string | undefined>();
+        const { document } = compileQuery(statuses.groups);
+        valid(document);
+        expect(document).toEqual(
+            compileQuery(
+                tasks
+                    .groupBy(({ task }) => ({ value: task.status }))
+                    .orderBy(({ value }) => value, "desc", "first")
+                    .limit(3)
+                    .select(({ value }) => ({ value }))
+            ).document
+        );
+        const unbounded = from({ value: "Task" }).distinct(({ value }) => value.estimate);
+        valid(compileQuery(unbounded.groups).document);
+        expect(unbounded.limit).toBeUndefined();
+        expect(() => tasks.limit(0).distinct(({ task }) => task.status)).toThrow(RangeError);
+        expect(() => tasks.offset(1).distinct(({ task }) => task.status)).toThrow("Offsets");
+        expect(() => tasks.orderBy(({ task }) => task.id).distinct(({ task }) => task.status)).toThrow(
+            "direction"
+        );
+        // @ts-expect-error Lists are not scalar group keys.
+        tasks.distinct(({ task }) => task.labels);
+    });
+
     it("compile to the same IR as the low-level builders, with bindings named by their aliases", () => {
         const byStatus = from({ task: "Task" })
             .where(({ task }) => ne(task.status, "Archived"))
@@ -641,7 +674,7 @@ describe("typed queries", () => {
                 expectTypeOf(item.project).toEqualTypeOf<undefined>();
             }
         };
-        void narrow;
+        narrow;
         valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({

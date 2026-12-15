@@ -481,6 +481,22 @@ export interface TypedQuery<R, I = never> {
 }
 /** Any typed query, whatever its result and inputs. */
 export type AnyTypedQuery = TypedQuery<unknown, unknown>;
+
+type Scalar = string | number | boolean;
+export type DistinctValuesResult<Value extends Scalar = Scalar> =
+    | {
+          readonly status: "exact";
+          readonly values: readonly (Value | undefined)[];
+          readonly complete: boolean;
+      }
+    | { readonly status: "unsupported"; readonly reason: "unsupported" | "inexact" };
+
+/** A standalone read. Its groups are an ordinary typed query, with one extra key for bounded reads. */
+export interface DistinctQuery<Value extends Scalar = Scalar, I = unknown> {
+    readonly kind: "distinct";
+    readonly groups: TypedQuery<{ value: Value | undefined }[], I>;
+    readonly limit?: number;
+}
 /** A plain value in a selection: a literal. Other plain objects are structs. */
 type Plain = string | number | boolean | null | timestamp | date;
 const isPlain = (value: unknown): boolean => {
@@ -611,14 +627,18 @@ type Rows<R, C extends Cardinality, Approximate extends boolean> = Approximate e
 /** The result of a query, of a record of queries run together, or of a function returning either. */
 export type QueryResult<Q> = Q extends (...args: never[]) => infer Returned
     ? QueryResult<Returned>
-    : Q extends TypedQuery<infer R, unknown>
-      ? R
-      : { -readonly [K in keyof Q]: QueryResult<Q[K]> };
+    : Q extends DistinctQuery<infer Value, unknown>
+      ? DistinctValuesResult<Value>
+      : Q extends TypedQuery<infer R, unknown>
+        ? R
+        : { -readonly [K in keyof Q]: QueryResult<Q[K]> };
 type InputUnion<Q> = Q extends (...args: never[]) => infer Returned
     ? InputUnion<Returned>
-    : Q extends TypedQuery<unknown, infer I>
+    : Q extends DistinctQuery<Scalar, infer I>
       ? I
-      : { [K in keyof Q]-?: InputUnion<Q[K]> }[keyof Q];
+      : Q extends TypedQuery<unknown, infer I>
+        ? I
+        : { [K in keyof Q]-?: InputUnion<Q[K]> }[keyof Q];
 type Intersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void
     ? I
     : never;
@@ -827,6 +847,17 @@ export interface From<
     ): From<O, A, N, I | InputsOf<B>, E>;
     limit(limit: number): From<O, A, N, I, E>;
     offset(offset: number): From<O, A, N, I, E>;
+    /** Read distinct scalar values once with ontology.query. A limit applies to groups after filtering. */
+    distinct<
+        const K extends Expr<
+            string extends keyof O["objectTypes"][N] ? unknown : Scalar | Nullish,
+            "row",
+            unknown
+        >,
+    >(
+        key: (refs: RowRefs<O, A, N, E>) => K,
+        options?: { readonly direction?: "asc" | "desc"; readonly nulls?: "first" | "last" }
+    ): DistinctQuery<ValueOf<K> & Scalar, I | InputsOf<K>>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N, E>) => Sel
@@ -920,6 +951,30 @@ class Builder {
     }
     offset(offset: number) {
         return this.with({ offset });
+    }
+    distinct(
+        key: Callback<Expr<Scalar | Nullish, "row">>,
+        { direction = "asc", nulls = "last" }: { direction?: "asc" | "desc"; nulls?: "first" | "last" } = {}
+    ) {
+        const { limit, offset, orderBy, alias } = this.state;
+        if (orderBy.length || offset !== undefined)
+            throw new Error(
+                "Order distinct values with distinct's direction and nulls options. Offsets are unsupported."
+            );
+        if (
+            limit !== undefined &&
+            (!Number.isSafeInteger(limit) || limit < 1 || limit === Number.MAX_SAFE_INTEGER)
+        )
+            throw new RangeError("Distinct limits must be positive integers with room for lookahead.");
+        const name = alias === "value" ? "key" : "value";
+        const read = (refs: Record<string, Expr<Scalar, "group">>) => refs[name]!;
+        let groups = this.groupBy((refs) => ({ [name]: key(refs) })).orderBy(read, direction, nulls);
+        if (limit !== undefined) groups = groups.limit(limit + 1);
+        return {
+            kind: "distinct" as const,
+            groups: groups.select((refs) => ({ value: read(refs) })),
+            limit,
+        };
     }
     groupBy(keys: NonNullable<State["groupBy"]>["keys"]) {
         return this.with({ groupBy: { keys } });

@@ -1,7 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
@@ -14,14 +13,15 @@ import {
     persistedCollectionOptions,
     scopedCollection,
 } from "../tanstack/index.js";
+import { withOrderedPages } from "../tanstack/orderedPage.js";
+import { makeLiveQuery } from "./query.js";
 import type { OntologyApplyActionResult } from "../live/actions/types.js";
 import type { LiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
-import type { LiveOntology, LiveOntologyQueryOptions, LiveOntologyWrites } from "../live/LiveOntology.js";
+import type { LiveOntology, LiveOntologyWrites } from "../live/LiveOntology.js";
 import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from "../live/outbox/types.js";
 import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
-import type { OntologyIR, OntologyObject, QueryDocument } from "@party-stack/ontology-spec";
-import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
+import type { OntologyIR, OntologyObject } from "@party-stack/ontology-spec";
 import type { TraceStore } from "@party-stack/runtime/tracing";
 import type { Collection } from "@tanstack/db";
 const toEntry = (entry: PendingAction, forwarding = false): OntologyOutboxEntry => ({
@@ -179,10 +179,12 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     const descriptors = ontologyCollections(
         Object.fromEntries(ir.objectTypes.map((type) => [type.name, type.primaryKey]))
     );
-    const objectCollections = (localOnly: boolean) => {
-        const collections: Record<string, Collection<OntologyObject>> = {};
+    const objectCollections = <T extends Collection<OntologyObject>>(
+        open: (name: string, primaryKey: string) => T
+    ) => {
+        const collections: Record<string, T> = {};
         for (const object of ir.objectTypes) {
-            let collection: Collection<OntologyObject> | undefined;
+            let collection: T | undefined;
             Object.defineProperty(collections, object.name, {
                 enumerable: true,
                 get: () => {
@@ -195,17 +197,17 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                             message: "Ontology view is closed.",
                         });
                     // Descriptors and SDK getters share the same client-owned instance.
-                    collection = dbClient.collection(
-                        (localOnly ? descriptors.cachedObjects : descriptors.objects)[object.name]!
-                    );
+                    collection = open(object.name, object.primaryKey);
                     return collection;
                 },
             });
         }
         return collections;
     };
-    const objects = objectCollections(false);
-    const cachedObjects = objectCollections(true);
+    const objects = objectCollections((name, primaryKey) =>
+        withOrderedPages(dbClient.collection(descriptors.objects[name]!), primaryKey)
+    );
+    const cachedObjects = objectCollections((name) => dbClient.collection(descriptors.cachedObjects[name]!));
     const enqueue = async (
         request: Omit<OntologyActionRequest, "idempotencyKey"> & { idempotencyKey?: string },
         visibility?: "confirmed" | "optimistic"
@@ -342,19 +344,9 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
-        query: (async (
-            query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,
-            settings?: LiveOntologyQueryOptions
-        ) => {
-            const typed = isTypedQuery(query) ? compileQuery(query) : undefined;
-            const result = await run(
-                replica.query(typed ? typed.document : (query as QueryDocument), {
-                    inputs: settings?.inputs,
-                }),
-                settings?.signal
-            );
-            return typed ? typed.unwrap(result) : result;
-        }) as LiveOntology["query"],
+        query: makeLiveQuery(ir, (document, settings) =>
+            run(replica.query(document, { inputs: settings?.inputs }), settings?.signal)
+        ),
         functions: Object.fromEntries(
             ir.functions.map((query) => [
                 query.name,

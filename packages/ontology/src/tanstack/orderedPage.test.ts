@@ -6,8 +6,9 @@ import { createCollection, createTransaction, eq, IR, type LoadSubsetOptions } f
 import { Effect } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { createLiveOntology } from "../live/LiveOntology.js";
+import { ontologyCollections } from "./descriptors.js";
 import { getCollectionDemands } from "./diagnostics.js";
-import { orderedPage, type OrderedPageSnapshot } from "./orderedPage.js";
+import { withOrderedPages, type OrderedPageSnapshot } from "./orderedPage.js";
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -40,6 +41,7 @@ const ir: OntologyIR = {
 };
 
 type Task = { id: number; name?: string; done: boolean };
+type Tasks = { objectTypes: { Task: Task }; actionTypes: {}; functions: {} };
 const tasks: Task[] = [
     { id: 30, name: "a", done: false },
     { id: 2, name: "a", done: false },
@@ -71,15 +73,38 @@ async function live(data: Task[] = tasks) {
         applyAction: () => Effect.die("unexpected action"),
         executeFunction: () => Effect.die("unexpected function"),
     });
-    const host = await createLiveOntology({ ir, backend });
+    const host = await createLiveOntology<Tasks>({ ir, backend });
     return { host, reads };
 }
+
+test("watchPage shares the live collection and leaves cached collections local", async () => {
+    const { host, reads } = await live();
+    try {
+        const descriptors = ontologyCollections<Tasks>({ Task: "id" });
+        const resolved = host.dbClient.collection(descriptors.objects.Task);
+        const collection = host.objects.Task;
+        expect(collection).toBe(resolved);
+        expect(collection).toBe(host.objects.Task);
+        expect(host.cachedObjects.Task).not.toHaveProperty("watchPage");
+        expectTypeOf(host.cachedObjects.Task).not.toHaveProperty("watchPage");
+        expectTypeOf(collection.watchPage)
+            .parameter(0)
+            .toHaveProperty("orderBy")
+            .toEqualTypeOf<keyof Task | undefined>();
+        const page = collection.watchPage({ orderBy: "name", limit: 2 })!;
+        expectTypeOf(page.current()).toEqualTypeOf<OrderedPageSnapshot<Task>>();
+        expect(page.current()).toMatchObject({ rows: [], settled: false });
+        expect(getCollectionDemands(collection)).toEqual([]);
+        expect(reads).toEqual([]);
+    } finally {
+        await host.cleanup();
+    }
+});
 
 test("seeks past ties and missing values, preserving the predicate and a single row of lookahead", async () => {
     const { host, reads } = await live();
     const options = {
-        objectType: "Task",
-        orderBy: "name",
+        orderBy: "name" as const,
         limit: 2,
         where: eq(new IR.PropRef<boolean>(["done"]), false),
     };
@@ -88,9 +113,9 @@ test("seeks past ties and missing values, preserving the predicate and a single 
     try {
         let after;
         do {
-            const source = orderedPage(host, { ...options, after });
+            const source = host.objects.Task.watchPage({ ...options, after });
             expect(source).toBeDefined();
-            const ready = deferred<OrderedPageSnapshot<Record<string, unknown>>>();
+            const ready = deferred<OrderedPageSnapshot<Task>>();
             const stop = source!.subscribe({
                 signal: controller.signal,
                 next: (page) => {
@@ -101,7 +126,7 @@ test("seeks past ties and missing values, preserving the predicate and a single 
             const page = await ready.promise;
             seen.push(...page.rows.map(({ value }) => value.id));
             expect(seen.length).toBeLessThanOrEqual(tasks.length);
-            expect(getCollectionDemands(host.objects.Task!)).toMatchObject([
+            expect(getCollectionDemands(host.objects.Task)).toMatchObject([
                 { exact: true, query: { limit: 3 } },
             ]);
             after = page.next;
@@ -123,8 +148,8 @@ test("tracks live edits and replenishes lost lookahead after an optimistic remov
     const { host, reads } = await live(
         Array.from({ length: 50 }, (_, id) => ({ id, name: "task", done: false }))
     );
-    const source = orderedPage(host, { objectType: "Task", orderBy: "name", limit: 2 })!;
-    const collection = host.objects.Task!;
+    const collection = host.objects.Task;
+    const source = collection.watchPage({ orderBy: "name", limit: 2 })!;
     const tx = createTransaction({ autoCommit: false, mutationFn: async () => {} });
     const errors = vi.fn();
     const pages: unknown[][] = [];
@@ -137,8 +162,8 @@ test("tracks live edits and replenishes lost lookahead after an optimistic remov
     try {
         await vi.waitFor(() => expect(pages.at(-1)).toEqual([0, 1]));
         tx.mutate(() => {
-            collection.delete([0, 1, 2, 3, 4].map((id) => collection.getKeyFromItem({ id })));
-            collection.update(collection.getKeyFromItem({ id: 6 }), (row) => {
+            collection.delete([0, 1, 2, 3, 4]);
+            collection.update(6, (row) => {
                 row.name = "A";
             });
         });
@@ -172,13 +197,12 @@ function pendingSource() {
             },
         },
     });
-    const host = { ir, objects: { Task: collection } };
-    return { host, collection, loads, release, pending };
+    return { collection: withOrderedPages(collection, "id"), loads, release, pending };
 }
 
 test("publishes provisional rows offline and reports settlement even if the rows did not change", async () => {
-    const { host, collection, loads, release, pending } = pendingSource();
-    const page = orderedPage(host, { objectType: "Task", limit: 5 })!;
+    const { collection, loads, release, pending } = pendingSource();
+    const page = collection.watchPage({ limit: 5 })!;
     expect(loads).not.toHaveBeenCalled();
     expectTypeOf<ReturnType<typeof page.current>["rows"][number]["value"]>().toEqualTypeOf<Task>();
     const next = vi.fn();
@@ -205,8 +229,8 @@ test("publishes provisional rows offline and reports settlement even if the rows
 });
 
 test("a cancelled reader releases its own demand and ignores late responses", async () => {
-    const { host, collection, loads, release, pending } = pendingSource();
-    const page = orderedPage(host, { objectType: "Task", limit: 1 })!;
+    const { collection, loads, release, pending } = pendingSource();
+    const page = collection.watchPage({ limit: 1 })!;
     const controller = new AbortController();
     const stale = vi.fn();
     const current = vi.fn();
@@ -233,9 +257,9 @@ test("a cancelled reader releases its own demand and ignores late responses", as
 });
 
 test("reports a rejected receipt once and releases the subscription", async () => {
-    const { host, collection, release, pending } = pendingSource();
+    const { collection, release, pending } = pendingSource();
     const error = vi.fn();
-    const stop = orderedPage(host, { objectType: "Task", limit: 1 })!.subscribe({ next: vi.fn(), error });
+    const stop = collection.watchPage({ limit: 1 })!.subscribe({ next: vi.fn(), error });
     try {
         const failure = new Error("page failed");
         pending.reject(failure);
@@ -248,12 +272,12 @@ test("reports a rejected receipt once and releases the subscription", async () =
 });
 
 test("declines unsupported windows without starting an unbounded read", async () => {
-    const { host, collection, loads } = pendingSource();
+    const { collection, loads } = pendingSource();
     try {
         collection.config.sync.supportsOrderedWindow = () => false;
-        expect(orderedPage(host, { objectType: "Task", limit: 5 })).toBeUndefined();
+        expect(collection.watchPage({ limit: 5 })).toBeUndefined();
         for (const limit of [0, -1, 1.2, Infinity, Number.MAX_SAFE_INTEGER]) {
-            expect(() => orderedPage(host, { objectType: "Task", limit })).toThrow(RangeError);
+            expect(() => collection.watchPage({ limit })).toThrow(RangeError);
         }
         expect(loads).not.toHaveBeenCalled();
     } finally {
@@ -262,8 +286,8 @@ test("declines unsupported windows without starting an unbounded read", async ()
 });
 
 test("an early source exception closes demand, including a synchronous failure", async () => {
-    const { host, collection, loads } = pendingSource();
-    const source = orderedPage(host, { objectType: "Task", limit: 5 })!;
+    const { collection, loads } = pendingSource();
+    const source = collection.watchPage({ limit: 5 })!;
     const error = vi.fn();
     const next = vi.fn();
     const failure = new Error("start failed");
@@ -283,8 +307,8 @@ test("an early source exception closes demand, including a synchronous failure",
 
 test("a primary key cursor fetches the next bounded page without its prefix", async () => {
     const { host, reads } = await live(Array.from({ length: 1000 }, (_, id) => ({ id, done: false })));
-    const source = orderedPage(host, { objectType: "Task", limit: 50, after: { key: 910 } })!;
-    const result = deferred<OrderedPageSnapshot<Record<string, unknown>>>();
+    const source = host.objects.Task.watchPage({ limit: 50, after: { key: 910 } })!;
+    const result = deferred<OrderedPageSnapshot<Task>>();
     const stop = source.subscribe({
         next: (page) => {
             if (page.settled) result.resolve(page);
