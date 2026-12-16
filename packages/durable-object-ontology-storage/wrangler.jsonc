@@ -11,6 +11,7 @@
                 "class_name": "DurableObjectOntologyTest",
             },
             { "name": "ALCHEMY_ONTOLOGY", "class_name": "AlchemyOntologyTest" },
+            { "name": "RUNTIME_ALARM", "class_name": "RuntimeAlarmTest" },
         ],
     },
     "r2_buckets": [
@@ -23,6 +24,10 @@
         {
             "tag": "v1",
             "new_sqlite_classes": ["DurableObjectOntologyTest", "AlchemyOntologyTest"],
+        },
+        {
+            "tag": "v2",
+            "new_sqlite_classes": ["RuntimeAlarmTest"],
         },
     ],
 }

@@ -1,4 +1,5 @@
 import { createLiveOntology, makeStorageOntologyBackend } from "@party-stack/ontology";
+import { beforeCommit, Table } from "@party-stack/ontology-storage/tables";
 import {
     runSQLiteOntologyConformanceCase,
     sqliteOntologyConformanceIR,
@@ -7,7 +8,7 @@ import {
 import { makeSQLiteTestBackend } from "@party-stack/ontology/testing/sqliteBackend";
 import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
-import { Effect } from "effect";
+import { Clock, Effect, Scope } from "effect";
 import {
     makeDurableObjectOntologyStorage,
     makeR2Bytes,
@@ -15,7 +16,9 @@ import {
     destroyDurableObjectOntologyStorage,
     type DurableObjectSQLiteDatabase,
 } from "../src/index.js";
+import { NativeAlarm } from "../src/nativeAlarm.js";
 import { r2Prefix } from "../src/r2Keys.js";
+import { makeDurableObjectRuntime, type DurableObjectRuntimeService } from "../src/runtime.js";
 import { testBucket, withTestRuntime } from "./bindings.js";
 import { runProxyScenario } from "./proxy.js";
 
@@ -197,3 +200,84 @@ export default {
 };
 
 export { AlchemyOntologyTest } from "./alchemy.js";
+
+const deadlines = Table.make<{ at: number }>({ name: "test:deadlines" });
+
+export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
+    readonly scope = Effect.runSync(Scope.make());
+    readonly host: Promise<DurableObjectRuntimeService>;
+    runs = 0;
+
+    constructor(state: DurableObjectState, environment: TestEnvironment) {
+        super(state, environment);
+        const count = () => {
+            this.runs++;
+        };
+        this.host = state.blockConcurrencyWhile(() =>
+            Effect.runPromise(
+                Effect.gen(function* () {
+                    const host = yield* makeDurableObjectRuntime({
+                        storage: state.storage,
+                        owner: state.id.toString(),
+                        namespace: "runtime-alarm",
+                    });
+                    const { tables, scheduler } = host.runtime;
+                    const next = Effect.map(tables.get(deadlines, "task"), (row) => row?.at ?? null);
+                    yield* scheduler.register("task", {
+                        next,
+                        runDue: tables.withTransaction(
+                            Effect.gen(function* () {
+                                const at = yield* next;
+                                const now = yield* Clock.currentTimeMillis;
+                                if (at === null || at > now) return;
+                                yield* tables.put(deadlines, "task", { at: now + 60_000 });
+                                yield* scheduler.refresh;
+                                count();
+                            })
+                        ),
+                    });
+                    yield* scheduler.start;
+                    return host;
+                }).pipe(Scope.provide(this.scope))
+            )
+        );
+    }
+
+    async edit(at: number | null, rollback = false) {
+        const { tables, scheduler } = (await this.host).runtime;
+        let staged: number | null | undefined;
+        const result = await Effect.runPromise(
+            Effect.result(
+                tables.withTransaction(
+                    Effect.gen(function* () {
+                        if (at === null) yield* tables.delete(deadlines, "task");
+                        else yield* tables.put(deadlines, "task", { at });
+                        yield* scheduler.refresh;
+                        // This runs after the scheduler prepared its write. Observe the native
+                        // slot inside the transaction before deliberately aborting the attempt.
+                        if (rollback)
+                            yield* beforeCommit(
+                                tables,
+                                Effect.gen(function* () {
+                                    const active = yield* NativeAlarm;
+                                    if (active) staged = yield* Effect.promise(() => active.txn.getAlarm());
+                                    return yield* Effect.fail("rollback");
+                                })
+                            );
+                    })
+                )
+            )
+        );
+        return { result: result._tag, staged, ...(await this.state()) };
+    }
+
+    async state() {
+        const { tables } = (await this.host).runtime;
+        const row = await Effect.runPromise(tables.get(deadlines, "task"));
+        return { runs: this.runs, alarm: await this.ctx.storage.getAlarm(), at: row?.at ?? null };
+    }
+
+    override async alarm() {
+        await Effect.runPromise((await this.host).alarm);
+    }
+}

@@ -2,13 +2,12 @@ import { ReadWriteBucket } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 import { ReadWriteBucketBinding } from "@alchemy.run/cloudflare/R2/ReadWriteBucketBinding";
 import { ReadSecret, ReadSecretBinding, Secret, Store } from "@alchemy.run/cloudflare/SecretsStore";
 import { DurableObject } from "@alchemy.run/cloudflare/Workers/DurableObject";
-import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { Random } from "alchemy/Random";
 import { Stack } from "alchemy/Stack";
 import { Redacted } from "effect";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { makeAlchemyOntology } from "./backend.js";
 import type { AlchemyOntologyOptions } from "./backend.js";
@@ -38,14 +37,6 @@ export interface OntologyDurableObjectOptions extends Omit<AlchemyOntologyOption
     readonly dangerouslyAllowInternalAccess?: OntologyInternalAccess;
     /** Supply existing versioned secrets instead of provisioning the default key. Mutually exclusive with encryptionKeyring. */
     readonly encryptionKeys?: AlchemyEncryptionKeys;
-    /** Defaults to an hourly bounded pass with the shared one-hour orphan grace. */
-    readonly gc?:
-        | false
-        | {
-              readonly intervalMs?: number;
-              readonly orphanGraceMs?: number;
-              readonly limit?: number;
-          };
 }
 const PositiveInteger = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
 const GC = Schema.Struct({
@@ -67,7 +58,6 @@ export function OntologyDurableObject(
             const options = yield* Effect.isEffect(input) ? input : Effect.succeed(input);
             const gc = options.gc === false ? false : Schema.decodeUnknownSync(GC)(options.gc ?? {});
             const bucket = yield* ReadWriteBucket(options.bucket);
-            const state = yield* DurableObjectState;
             if (options.encryptionKeyring && options.encryptionKeys)
                 return yield* Effect.die(new Error("Supply encryptionKeys or encryptionKeyring, not both."));
             const configured = options.encryptionKeys;
@@ -126,8 +116,9 @@ export function OntologyDurableObject(
                     active: Effect.succeed({ id: active, key: keys.get(active)! }),
                     get: (id) => Effect.succeed(keys.get(id)),
                 };
-                const { backend } = yield* makeAlchemyOntology({
+                const { backend, runtime, alarm } = yield* makeAlchemyOntology({
                     ...options,
+                    gc,
                     encryptionKeyring,
                     bucket,
                     ontologyId: options.ontologyId ?? name,
@@ -141,16 +132,7 @@ export function OntologyDurableObject(
                     dangerouslyAllowInternalAccess: options.dangerouslyAllowInternalAccess,
                 }).pipe(Effect.orDie);
                 const handleRequest = yield* makeOntologyHttpHandler(server);
-                const schedule =
-                    gc === false
-                        ? Effect.void
-                        : Effect.gen(function* () {
-                              yield* state.storage.setAlarm(
-                                  (yield* Clock.currentTimeMillis) + (gc.intervalMs ?? 60 * 60_000)
-                              );
-                          });
-                // Preserve an earlier alarm when waking/reconstructing the instance.
-                if (gc !== false && (yield* state.storage.getAlarm()) === null) yield* schedule;
+                yield* runtime.scheduler.start.pipe(Effect.orDie);
                 return {
                     fetch: Effect.gen(function* () {
                         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -159,12 +141,7 @@ export function OntologyDurableObject(
                             yield* Effect.promise(() => handleRequest(webRequest))
                         );
                     }),
-                    alarm: () =>
-                        gc === false
-                            ? Effect.void
-                            : backend
-                                  .collectGarbage({ orphanGraceMs: gc.orphanGraceMs, limit: gc.limit })
-                                  .pipe(Effect.andThen(schedule), Effect.orDie),
+                    alarm: () => alarm.pipe(Effect.orDie),
                 };
             });
         }).pipe(Effect.provide(ReadWriteBucketBinding), Effect.provide(ReadSecretBinding))

@@ -16,6 +16,7 @@ import { Stack } from "alchemy/Stack";
 import { Redacted } from "effect";
 import { ConfigProvider, Context, Effect, Result, type Scope } from "effect";
 import { FetchHttpClient, HttpEffect } from "effect/http";
+import { TestClock } from "effect/testing";
 import { OntologyDurableObject } from "../src/alchemy/index.js";
 import { withTestRuntime } from "./bindings.js";
 import type { OntologyDurableObjectOptions } from "../src/alchemy/index.js";
@@ -152,8 +153,8 @@ export const runOntologyResource: (
     const schemaBefore = state.storage.sql
         .exec("SELECT name FROM sqlite_master WHERE name = 'party_tables_rows'")
         .toArray();
-    const earlier = Date.now() + 30_000;
-    if (!disabled) yield* Effect.promise(() => state.storage.setAlarm(earlier));
+    const stale = Date.now() + 30 * 60_000;
+    yield* Effect.promise(() => state.storage.setAlarm(stale));
     // Construction failures are test failures; Alchemy 2.0.0-beta.87 types them as unknown.
     const construct = definition.exported.constructor.pipe(
         Effect.provideService(DurableObjectState, fromDurableObjectState(state)),
@@ -212,7 +213,14 @@ export const runOntologyResource: (
         name: "createAsset",
         parameters: { id: "asset", attachment: retained.attachment },
     });
-    if (shape.alarm) yield* withTestRuntime(shape.alarm(), bucket).pipe(Effect.orDie);
+    if (shape.alarm) {
+        // Deliver at the stored deadline without sleeping or relying on wall-clock timing.
+        yield* TestClock.setTime(firstAlarm ?? Date.now()).pipe(
+            Effect.andThen(withTestRuntime(shape.alarm(), bucket)),
+            Effect.provide(TestClock.layer()),
+            Effect.orDie
+        );
+    }
     const afterAlarm = yield* Effect.promise(() => state.storage.getAlarm());
     const readOrphan = yield* Effect.result(client.operations.attachments.blob(orphan.attachment));
     const blob = yield* client.operations.attachments.blob(retained.attachment);
@@ -252,8 +260,8 @@ export const runOntologyResource: (
         ),
         schemaDeferred: schemaBefore.length === 0,
         denied: Result.isFailure(denied) && denied.failure.kind === "Unauthenticated",
-        firstAlarm: disabled ? firstAlarm === null : firstAlarm === earlier,
-        scheduled: disabled ? afterAlarm === null : afterAlarm !== null && afterAlarm >= earlier,
+        firstAlarm: disabled ? firstAlarm === null : firstAlarm !== null && firstAlarm < stale,
+        scheduled: disabled ? afterAlarm === null : firstAlarm !== null && afterAlarm === firstAlarm + 60_000,
         preservedAlarm: secondAlarm === afterAlarm,
         orphanCollected: Result.isFailure(readOrphan),
         content,

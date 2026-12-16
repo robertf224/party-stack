@@ -3,7 +3,7 @@ import {
     type BlobBytesService,
     type BlobStorageOptions,
 } from "@party-stack/ontology-storage/blobs";
-import { Effect, Exit, Layer, Semaphore, Stream, Scheduler } from "effect";
+import { Context, Effect, Exit, Layer, Semaphore, Stream, Scheduler } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { classifySqliteError, SqlError } from "effect/sql/SqlError";
@@ -21,8 +21,8 @@ export interface SQLiteStatement {
 export interface SQLiteDatabase {
     prepare(sql: string): SQLiteStatement;
     exec(sql: string): unknown;
-    /** Platform-native asynchronous transaction, e.g. DurableObjectStorage.transaction. */
-    transactionAsync?<A>(body: () => Promise<A>): Promise<A>;
+    /** A native transaction can bind platform services for this body only. */
+    transactionAsync?<A>(body: (services?: Context.Context<never>) => Promise<A>): Promise<A>;
 }
 class NativeTransactionFailure {
     constructor(readonly cause: Cause.Cause<unknown>) {}
@@ -88,8 +88,9 @@ export const makeClient = Effect.fnUntraced(function* (database: SQLiteDatabase)
                 Effect.flatMap(Effect.context<R>(), (context) =>
                     Effect.callback<A, E | SqlError>((resume) => {
                         const controller = new AbortController();
-                        const pending = transactionAsync(async () => {
-                            const exit = await Effect.runPromiseExitWith(context)(
+                        const pending = transactionAsync(async (services) => {
+                            const active = services ? Context.merge(context, services) : context;
+                            const exit = await Effect.runPromiseExitWith(active)(
                                 effect.pipe(
                                     Effect.provideService(client.transactionService, [connection, 0]),
                                     Effect.provideService(Scheduler.Scheduler, transactionScheduler)

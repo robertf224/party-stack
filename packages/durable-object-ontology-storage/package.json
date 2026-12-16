@@ -16,6 +16,10 @@
             "types": "./lib/index.d.ts",
             "default": "./lib/index.js"
         },
+        "./runtime": {
+            "types": "./lib/runtime.d.ts",
+            "default": "./lib/runtime.js"
+        },
         "./alchemy": {
             "types": "./lib/alchemy/index.d.ts",
             "default": "./lib/alchemy/index.js"

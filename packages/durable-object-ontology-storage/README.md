@@ -51,6 +51,60 @@ layers can also be composed independently; attachment metadata always belongs to
 the same Tables service as application rows. One Durable Object hosts one ontology.
 This package targets `alchemy@2.0.0-beta.87` with `@alchemy.run/cloudflare`, and Effect 4.1.
 
+## Hosting a runtime
+
+Acquire one runtime for the lifetime of a SQLite-backed object. Use its scheduler
+for every subsystem that needs the object's alarm. The constructor must install
+the complete set of sources before starting the scheduler. The following example
+assumes an application definition named `ir`.
+
+```ts
+import { makeDurableObjectRuntime } from "@party-stack/durable-object-ontology-storage/runtime";
+import { makeRuntimeBackend } from "@party-stack/ontology-backend/owned";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
+import { Runtime } from "@party-stack/runtime";
+import { DurableObject } from "cloudflare:workers";
+import { Effect, Scope } from "effect";
+
+const open = (state: DurableObjectState) =>
+    Effect.gen(function* () {
+        const host = yield* makeDurableObjectRuntime({
+            storage: state.storage,
+            owner: state.id.toString(),
+            namespace: "notes",
+        });
+        const backend = yield* makeRuntimeBackend({
+            ir,
+            ownerLiveness: exclusiveOwnerLiveness(state.storage),
+        }).pipe(Effect.provideService(Runtime, host.runtime));
+        yield* host.runtime.scheduler.start;
+        return { ...host, backend };
+    });
+
+export class Notes extends DurableObject {
+    private readonly scope = Effect.runSync(Scope.make());
+    private readonly host = this.ctx.blockConcurrencyWhile(() =>
+        Effect.runPromise(open(this.ctx).pipe(Scope.provide(this.scope)))
+    );
+
+    override async alarm() {
+        await Effect.runPromise((await this.host).alarm);
+    }
+}
+```
+
+A write that moves a deadline calls `yield* runtime.scheduler.refresh` inside
+`runtime.tables.withTransaction(...)`. The SQL bridge binds the object's native
+transaction to the Effect context. The scheduler reads and stages the new alarm
+in that same transaction. Rollback restores both the rows and the previous alarm.
+Startup reconciles the slot against registered sources, replacing stale alarms.
+Keep deadline reads local to those Tables. External IO such as R2 writes stays
+outside the transaction. Make a pass safe to repeat.
+
+The default byte store is inline SQLite. Supply `bytes` to use R2, and supply
+`encryptionKeyring` for encrypted properties. The host owns the whole alarm slot.
+Closing its scope detaches delivery and preserves any pending native wake.
+
 ## Alchemy construction
 
 `@party-stack/durable-object-ontology-storage/alchemy` provides a DO resource factory:
@@ -94,13 +148,17 @@ Do not replace/delete it while retaining ciphertext without a key-rotation plan.
 There is no automatic rotation yet. The runtime imports it with WebCrypto as a
 non-extractable AES-GCM key.
 
-The default orphan grace is one hour. Reconstruction preserves an existing alarm.
+The default orphan grace is one hour. Reconstruction uses persisted GC progress.
+The first activation after migration starts the new interval if there is no progress
+row yet. Disabling GC removes a stale wake when no other sources need it.
 
 The [complete Alchemy example](./examples/alchemy/alchemy.run.ts) adds a forwarding
 Worker and Stack. It is an owned server. For custom handlers or replica-server
 composition, `makeAlchemyOntology({ ir, ontologyId, bucket, context, mutators })`
 remains available: acquire it in an Alchemy DO's inner constructor to get the shared
-`backend`, `blobs` and `collectGarbage` Effect. Both entrypoints use the same services.
+`backend`, `blobs` and `collectGarbage` Effect. Custom hosts also receive `runtime` and
+`alarm`. Start `runtime.scheduler` after registration and await `alarm` from the
+object's handler to enable scheduled GC. The resource factory wires both automatically.
 Declaring the resource does not deploy it; deployment remains an Alchemy operation.
 
 Rows, attachment references, ID mappings, receipts, and journal entries share SQL
