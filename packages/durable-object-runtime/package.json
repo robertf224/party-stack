@@ -1,6 +1,6 @@
 {
     "name": "@party-stack/durable-object-runtime",
-    "version": "0.6.4",
+    "version": "0.6.6",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",

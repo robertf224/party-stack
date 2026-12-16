@@ -1,9 +1,9 @@
-import { configureNativeSha256 } from "@party-stack/ontology-storage/blobs";
+import { byteChunks, byteSource, configureNativeSha256 } from "@party-stack/ontology-storage/blobs";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
 import { Runtime, RuntimeError, RuntimePartition, makeKeyMaterialStoreKeyring } from "@party-stack/runtime";
 import { Runtimes, MemoryBlobBytesStore, type KeyMaterialStore } from "@party-stack/runtime";
 import * as SqlTables from "@party-stack/sql-ontology-storage/tables";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { Paths } from "expo-file-system";
@@ -20,6 +20,24 @@ import type { Geolocation } from "@party-stack/runtime";
 // Content digests use the platform SHA-256; portable JavaScript hashing costs
 // hundreds of milliseconds per MiB on Hermes. Bounded inputs only; see digestBytes.
 configureNativeSha256((bytes) => digest(CryptoDigestAlgorithm.SHA256, bytes));
+
+class ExpoMemoryBlobBytesStore extends MemoryBlobBytesStore {
+    override readonly read = (id: string) =>
+        Effect.sync(() => {
+            const blob = this.blobs.get(id);
+            if (blob === undefined) return;
+            // Expo Blob.stream() enqueues views of one buffer. On Hermes the streams
+            // polyfill can clone that whole buffer per view. Read it once per playback
+            // and copy only the bounded chunks the consumer pulls.
+            return {
+                ...byteSource(blob),
+                stream: byteChunks({
+                    type: blob.type,
+                    stream: Stream.fromEffect(Effect.tryPromise(() => blob.bytes())),
+                }),
+            };
+        });
+}
 
 export interface ExpoRuntimeOptions {
     /** Persistent SQLite/filesystem storage by default; memory keeps native platform capabilities. */
@@ -51,7 +69,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
         };
         return yield* Runtime.make({
             tables: yield* MemoryTables.make(),
-            blobBytes: new MemoryBlobBytesStore(),
+            blobBytes: new ExpoMemoryBlobBytesStore(),
             encryptionKeyring: yield* makeKeyMaterialStoreKeyring(secrets, nativeKeyCodec),
             browserAuthentication: createExpoBrowserAuthentication(),
             geolocation: geolocationOf(options),
