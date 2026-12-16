@@ -1,4 +1,5 @@
-import { createLiveOntology, makeStorageOntologyBackend } from "@party-stack/ontology";
+import { createLiveOntology } from "@party-stack/ontology";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import {
     runSQLiteOntologyConformanceCase,
     sqliteOntologyConformanceIR,
@@ -85,7 +86,7 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                                 namespace: "ontology",
                             })
                         );
-                        const backend = yield* makeStorageOntologyBackend({
+                        const backend = yield* makeOwnedBackend({
                             ir: sqliteOntologyConformanceIR,
                             namespace: "ontology",
                             blobs: storage.blobs,

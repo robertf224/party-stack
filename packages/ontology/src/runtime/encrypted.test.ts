@@ -1,5 +1,6 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
@@ -17,7 +18,6 @@ import { makeReplicaDecryption } from "../../../ontology-replica/lib/decrypt.js"
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../../ontology-replica/lib/service.js";
 import { createLiveOntology } from "../live/LiveOntology.js";
-import { makeStorageOntologyBackend } from "../live/storageBackend.js";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 const ir: OntologyIR = {
     types: [],
@@ -336,9 +336,7 @@ test("owned storage decrypts with deployment keys and proves an immutable handle
                     tables: Effect.succeed(tables),
                     encryptionKeyring: Effect.succeed(keys),
                 });
-                const owned = yield* makeStorageOntologyBackend({ ir }).pipe(
-                    Effect.provideService(Runtime, runtime)
-                );
+                const owned = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
                 const values = makeEncryptedValues(namespace, keys);
                 const schema = Schema.Struct({ token: Schema.String, at: TemporalTimestamp });
                 const encrypted = yield* values.encrypt(schema, decoded);

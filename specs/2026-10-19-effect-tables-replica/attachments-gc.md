@@ -119,8 +119,9 @@ with a known length; the Blob read boundary currently materializes the response.
 ## Platform composition and transfers
 
 The legacy SQLite attachment coordinator and `sqlite-ontology` package are removed.
-`sql-ontology-storage/sqlite` supplies SQL Tables and replaceable byte IO; ontology's
-`makeStorageOntologyBackend` supplies the common authoritative action/query helpers.
+`sql-ontology-storage/sqlite` supplies SQL Tables and replaceable byte IO.
+`makeOwnedBackend` supplies authoritative actions and queries. Use `adaptSdkHandlers`
+for SDK callbacks.
 `durable-object-ontology-storage` supplies native DO SQL and Alchemy R2 bridges.
 Its `/alchemy` constructor composes those same services; the example declares the
 actual Alchemy resources, authenticated endpoint and GC alarm.

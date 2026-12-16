@@ -1,12 +1,12 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { Effect } from "effect";
 import { executeTransactionMutator, withTransactionCollections } from "../runtime/transactions.js";
 import { createReadTx } from "./mutators/createReadTx.js";
 import type { OntologyMutatorRegistry, OntologyFunctionRegistry } from "./mutators/types.js";
 import type { OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
-export interface StorageOntologyBackendOptions extends Omit<OwnedBackendOptions, "mutators" | "functions"> {
+export interface SdkHandlers {
+    readonly ir: OwnedBackendOptions["ir"];
     readonly mutators?: OntologyMutatorRegistry;
     readonly functions?: OntologyFunctionRegistry;
 }
@@ -24,15 +24,16 @@ const promise = <A>(body: () => Promise<A>) =>
                       cause,
                   }),
     });
-/** SDK authoring adapter only; authoritative bytes, encryption and storage stay native. */
-export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(function* (
-    options: StorageOntologyBackendOptions
-) {
-    return yield* makeOwnedBackend({
-        ...options,
+/** Translate SDK callbacks into owned transaction handlers. Declarative-only
+ * actions keep the backend's default implementation. For a mixed action the
+ * shared executor runs its declarative steps and SDK callback in one transaction. */
+export function adaptSdkHandlers(
+    options: SdkHandlers
+): Required<Pick<OwnedBackendOptions, "mutators" | "functions">> {
+    return {
         mutators: Object.fromEntries(
             options.ir.actionTypes
-                .filter((action) => action.logic.length || options.mutators?.[action.name])
+                .filter((action) => Object.hasOwn(options.mutators ?? {}, action.name))
                 .map((action) => [
                     action.name,
                     (tx, invocation) =>
@@ -44,7 +45,7 @@ export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(func
                                 parameters: invocation.parameters,
                                 operationId: invocation.id,
                                 replay: invocation.replay,
-                                context: context ?? options.context,
+                                context,
                                 mutators: options.mutators,
                             })
                         ),
@@ -60,12 +61,12 @@ export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(func
                                 handler({
                                     tx: createReadTx(objects, ensureLoaded),
                                     args: parameters,
-                                    context: context ?? options.context ?? {},
+                                    context: context ?? {},
                                 })
                             )
                         )
                     ),
             ])
         ),
-    });
-});
+    };
+}

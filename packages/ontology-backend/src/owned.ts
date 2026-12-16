@@ -101,6 +101,8 @@ export interface OwnedStorageService {
 }
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    /** The execution context when a caller supplies none, such as a single-user owner's. */
+    readonly context?: Record<string, unknown>;
     readonly namespace: string;
     readonly ir: OntologyIR;
     readonly tables: TablesService;
@@ -195,6 +197,15 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const model = yield* boundary(
         makeStorageModel({ namespace: options.namespace, ir: options.ir, schemas: objectSchemas })
     );
+    // The backend owns the default context. An authenticated request always wins.
+    const withHandlerContext = <A, E>(effect: Effect.Effect<A, E>) =>
+        options.context
+            ? Effect.flatMap(CurrentExecutionContext, (current) =>
+                  current === undefined
+                      ? Effect.provideService(effect, CurrentExecutionContext, options.context)
+                      : effect
+              )
+            : effect;
     const storage = makeOntologyStorage(model, options.tables, { blobs: options.blobs });
     const tables = options.tables;
     const deliveries = yield* makeDeliveryManager({ tables, namespace: options.namespace });
@@ -593,7 +604,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 issues,
             });
         const { tx, changes } = mutation(native);
-        const returned = yield* mutator({ ...tx, ...permittedRead }, { ...invocation, parameters });
+        const returned = yield* withHandlerContext(
+            mutator({ ...tx, ...permittedRead }, { ...invocation, parameters })
+        );
         const resultSchema = schemas.actionReturnSchemas[invocation.name];
         const result = resultSchema
             ? yield* Schema.encodeEffect(Schema.toCodecJson(resultSchema))(returned).pipe(
@@ -908,7 +921,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         const permittedRead = authorize
                             ? yield* authorize(read(native), name, parsed)
                             : read(native);
-                        const result = yield* handler(permittedRead, parsed);
+                        const result = yield* withHandlerContext(handler(permittedRead, parsed));
                         return yield* Schema.decodeUnknownEffect(
                             Schema.toEncoded(schemas.functionReturnSchemas[name]!)
                         )(result).pipe(
@@ -971,8 +984,6 @@ export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators" |
     readonly ownerLiveness?: Pick<BlobStorageOptions, "registerOwner" | "isOwnerAlive">;
     /** Code for actions; actions with declarative logic run without one. */
     readonly mutators?: OwnedCoreOptions["mutators"];
-    /** The execution context when a caller supplies none, such as a single-user owner's. */
-    readonly context?: Record<string, unknown>;
     /**
      * Periodic maintenance, every 60 seconds by default: journal, receipts and delivery state,
      * and, with `blobs`, unreferenced attachment bytes (at most `limit` per pass, after
@@ -1126,6 +1137,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
     });
     const core: OwnedCoreService = yield* makeOwnedCore({
         namespace,
+        context: options.context,
         delivery: options.delivery,
         history: options.history,
         resultRetentionMs: options.resultRetentionMs,
@@ -1167,7 +1179,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                                     ir: options.ir,
                                     tx,
                                     request: invocation,
-                                    context: context ?? options.context,
+                                    context,
                                 }).pipe(Effect.map((execution) => execution.result))
                             ),
                     ])
