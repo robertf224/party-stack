@@ -4,8 +4,9 @@ import {
     DurableObjectState,
     fromDurableObjectState,
 } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
-import { o, makeStorageOntologyBackend } from "@party-stack/ontology";
+import { o } from "@party-stack/ontology";
 import { BackendError } from "@party-stack/ontology-backend";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { collectByteBlob, byteChunks } from "@party-stack/ontology-storage/blobs";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
 import { Runtime, RuntimePartition } from "@party-stack/runtime";
@@ -126,7 +127,7 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                         }).pipe(
                             Effect.provideService(RuntimePartition, { owner: "fixture", namespace: "crash" })
                         );
-                        yield* makeStorageOntologyBackend({
+                        yield* makeOwnedBackend({
                             ir: sqliteOntologyConformanceIR,
                             namespace: "crash",
                             blobs: storage.blobs,

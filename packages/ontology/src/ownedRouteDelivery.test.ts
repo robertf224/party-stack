@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -11,7 +12,6 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
-import { makeStorageOntologyBackend } from "./live/storageBackend.js";
 import { workerClient } from "./worker.js";
 
 const record = (name: string) => ({
@@ -64,9 +64,7 @@ const openServer = (storage: Effect.Effect<Storage, unknown, Scope.Scope>, seed:
         const runtime = yield* Runtime.make({ tables, blobBytes: bytes }).pipe(
             Effect.provideService(RuntimePartition, { owner: "test", namespace: "local" })
         );
-        const backend = yield* makeStorageOntologyBackend({ ir, blobs }).pipe(
-            Effect.provideService(Runtime, runtime)
-        );
+        const backend = yield* makeOwnedBackend({ ir, blobs }).pipe(Effect.provideService(Runtime, runtime));
         yield* runtime.scheduler.start;
         if (seed)
             yield* backend.storage.transaction((tx) => tx.put("Preference", { id: "theme", label: "dark" }));

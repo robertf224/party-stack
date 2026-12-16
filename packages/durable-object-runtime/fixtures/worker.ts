@@ -1,4 +1,5 @@
-import { createLiveOntology, makeStorageOntologyBackend } from "@party-stack/ontology";
+import { createLiveOntology } from "@party-stack/ontology";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
 import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
@@ -40,7 +41,7 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                                 namespace: ontologyId,
                             })
                         );
-                        const backend = yield* makeStorageOntologyBackend({
+                        const backend = yield* makeOwnedBackend({
                             ir: sqliteOntologyConformanceIR,
                             namespace: ontologyId,
                             context: { user: request.headers.get("x-user-id") ?? "local-user" },

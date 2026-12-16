@@ -294,7 +294,7 @@ ports are complete.
 ## Native SQLite/DO consolidation and streamed transfers — October 22
 
 Removed `sqlite-ontology` and its attachment coordinator. The shared
-`makeStorageOntologyBackend` executes actions/queries over native Tables and
+`makeOwnedBackend` now executes actions/queries over Runtime Tables and
 BlobStorage. SQLite supplies inline byte IO; custom byte services remain composable.
 Both example apps use this composition. Existing conformance cases moved with the
 shared implementation, without production-specific database migrations.
