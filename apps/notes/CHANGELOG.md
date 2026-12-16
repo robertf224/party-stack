@@ -1,5 +1,43 @@
 # @party-stack/remote-notes
 
+## 0.2.46
+
+### Patch Changes
+
+- Updated dependencies [549dba5]
+- Updated dependencies [549dba5]
+    - @party-stack/ontology-storage@0.6.1
+    - @party-stack/ontology-spec@0.10.1
+    - @party-stack/node-runtime@0.4.17
+    - @party-stack/ontology@0.29.2
+    - @party-stack/ontology-backend@0.10.6
+    - @party-stack/ontology-server@0.16.8
+    - @party-stack/runtime@0.7.11
+    - @party-stack/sql-ontology-storage@0.4.6
+    - @party-stack/web-runtime@0.6.11
+    - @party-stack/ontology-devtools@0.10.2
+    - @party-stack/ontology-react@0.5.2
+
+## 0.2.45
+
+### Patch Changes
+
+- Updated dependencies [a61a310]
+- Updated dependencies [9a54842]
+- Updated dependencies [d92dccf]
+- Updated dependencies [9a54842]
+    - @party-stack/ontology-storage@0.6.0
+    - @party-stack/ontology-spec@0.10.0
+    - @party-stack/sql-ontology-storage@0.4.5
+    - @party-stack/ontology-devtools@0.10.1
+    - @party-stack/ontology-backend@0.10.5
+    - @party-stack/ontology@0.29.1
+    - @party-stack/ontology-server@0.16.7
+    - @party-stack/web-runtime@0.6.10
+    - @party-stack/node-runtime@0.4.16
+    - @party-stack/runtime@0.7.10
+    - @party-stack/ontology-react@0.5.1
+
 ## 0.2.44
 
 ### Patch Changes

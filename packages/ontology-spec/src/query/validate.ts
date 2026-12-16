@@ -40,12 +40,21 @@ export function selectedProperty(expression: Expression): { binding: string; pro
         : undefined;
 }
 
+/** Declarations shared only by expressions belonging to a single action. */
+export interface ActionInputs {
+    readonly fields: readonly FieldDef[];
+    readonly inputTypes: ReadonlyMap<string, TypeDef>;
+    readonly valueTypes: ReadonlyMap<string, TypeDef>;
+    readonly expanded: Map<ObjectTypeDef, TypeDef>;
+}
+
 /** Shared semantic analysis; action validation additionally permits clock/random
  * expressions. Kept internal to spec; public query validation stays query-only. */
 export function analyzeQueryDocument(
     ir: OntologyIR,
     document: QueryDocument,
-    options: QueryValidationOptions & { execution?: "action" } = {}
+    options: QueryValidationOptions & { execution?: "action" } = {},
+    actionInputs?: ActionInputs
 ) {
     const issues: ValidationIssue[] = [];
     const expressionTypes = new WeakMap<Expression, TypeDef>();
@@ -62,7 +71,7 @@ export function analyzeQueryDocument(
         }
         return true;
     };
-    const types = new Map(ir.types.map((t) => [t.name, t.type]));
+    const types = actionInputs?.valueTypes ?? new Map(ir.types.map((t) => [t.name, t.type]));
     const unknown = o.unknown({});
     const boolean = o.boolean({});
     const resolve = (type: TypeDef, seen = new Set<string>()): TypeDef => {
@@ -92,11 +101,16 @@ export function analyzeQueryDocument(
                 });
             return t;
         };
-        const value = o.struct({ fields: object.properties.map((f) => ({ ...f, type: expand(f.type) })) });
+        const expanded = source === ir ? actionInputs?.expanded : undefined;
+        const value =
+            expanded?.get(object) ??
+            o.struct({ fields: object.properties.map((f) => ({ ...f, type: expand(f.type) })) });
+        expanded?.set(object, value);
         entities.set(value, { object, ir: source });
         return value;
     };
-    const inputs = new Map((options.inputs ?? document.inputs ?? []).map((f) => [f.name, f.type]));
+    const fields = actionInputs?.fields ?? options.inputs ?? document.inputs ?? [];
+    const inputs = actionInputs?.inputTypes ?? new Map(fields.map((f) => [f.name, f.type]));
     // MAP bindings over input/context reference lists, as runtime LOOKUP resolves them.
     const lookupScopes = new WeakMap<Scope, LookupScope>();
     const at = (type: TypeDef, path: readonly string[]): TypeDef | undefined => {
@@ -202,14 +216,7 @@ export function analyzeQueryDocument(
                     issue("Object lookup requires an object reference.", path);
                     return unknown;
                 }
-                if (
-                    !resolveLookupReference(
-                        ir,
-                        e.value.reference,
-                        options.inputs ?? document.inputs,
-                        lookupScopes.get(scope)
-                    )
-                )
+                if (!resolveLookupReference(ir, e.value.reference, fields, lookupScopes.get(scope)))
                     issue(
                         "Lookup requires an input/context object-reference path or a MAP binding over one; use related for row relationships.",
                         path
@@ -257,10 +264,7 @@ export function analyzeQueryDocument(
                     ...scope,
                     [e.value.binding, source.kind === "list" ? source.value.elementType : unknown],
                 ]);
-                lookupScopes.set(
-                    body,
-                    bindLookupScope(ir, e.value, options.inputs ?? document.inputs, lookupScopes.get(scope))
-                );
+                lookupScopes.set(body, bindLookupScope(ir, e.value, fields, lookupScopes.get(scope)));
                 return o.list({ elementType: expression(e.value.body, body, [...path, "value", "body"]) });
             }
             case "uuid":
@@ -591,11 +595,7 @@ export function analyzeQueryDocument(
         if (previous) querySources.set(value.from.binding, previous);
         else querySources.delete(value.from.binding);
     }
-    if (
-        new Set((options.inputs ?? document.inputs ?? []).map((f) => f.name)).size !==
-        (options.inputs ?? document.inputs ?? []).length
-    )
-        issue("Duplicate query input name.", ["inputs"]);
+    if (inputs.size !== fields.length) issue("Duplicate query input name.", ["inputs"]);
     selections(document.select, new Map(), ["select"]);
     return { issues, expressionTypes };
 }
