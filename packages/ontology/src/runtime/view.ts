@@ -84,6 +84,9 @@ export interface ReplicaViewOptions {
     readonly diagnosticLabel?: string;
 }
 
+/** A query subscription belongs to this view even when the replica outlives it. */
+export const viewScopeDependency = "@party-stack/ontology/viewScope";
+
 /** Materialize a scoped UI view over an existing replica; engine ownership is independent. */
 export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     options: ReplicaViewOptions
@@ -104,6 +107,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         Effect.sync(
             () =>
                 new DbClient({
+                    [viewScopeDependency]: owner,
                     [ontologyCollectionDependency]: (id: string, objectType: string, localOnly: boolean) => {
                         if (owner.state._tag === "Closed")
                             throw new BackendError({

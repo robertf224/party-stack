@@ -1241,3 +1241,69 @@ test("downloads that share rows of a reset type regain shared ownership, across 
         )
     );
 });
+
+it.effect("a relationship pin retains its witnesses, rechecks new keys and reopens offline", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        f.data.Project = Array.from({ length: 512 }, (_, n) => ({ id: "p" + n }));
+        f.data.Issue = [
+            { id: "one", project: "p49" },
+            { id: "other", project: "absent" },
+        ];
+        let groups = 0;
+        const backend: OntologyBackendService = {
+            ...f.backend,
+            query: () =>
+                Effect.sync(() => {
+                    groups++;
+                    return { groups: [{ key: "p49" }, { key: "absent" }] };
+                }),
+        };
+        const query: QueryDocument = {
+            select: [
+                q.sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: q.exists({
+                        from: { source: q.related(q.local("i"), "project"), binding: "p" },
+                        select: [],
+                    }),
+                    select: [],
+                }),
+            ],
+        };
+        const options = { ...f, backend, namespace: "relationship-pin", ir, live: false };
+        const scope = yield* Scope.make();
+        const replica = yield* Scope.provide(makeReplica(options), scope);
+        yield* replica.demand.pins.set({ name: "linked", query });
+        const [first] = yield* replica.demand.pins.list;
+        expect(first).toMatchObject({ ready: true, query });
+        expect(groups).toBe(1);
+        expect(
+            f.loads.filter((s) => s.objectType === "Project").every((s) => (s.query?.limit ?? Infinity) < 64)
+        ).toBe(true);
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Project", "p49")).toBeDefined();
+        expect(yield* replica.get("Project", "p500")).toBeUndefined();
+        expect(yield* replica.get("Issue", "one")).toBeDefined();
+        expect(yield* replica.get("Issue", "other")).toBeUndefined();
+
+        f.data.Issue.push({ id: "two", project: "p500" });
+        yield* replica.revalidate;
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Issue", "two")).toBeDefined();
+        expect(yield* replica.get("Project", "p500")).toBeDefined();
+        expect(yield* replica.demand.pins.list).toMatchObject([
+            { ready: true, generation: first!.generation },
+        ]);
+        yield* Scope.close(scope, Exit.void);
+        yield* f.network.set(false);
+        const before = groups;
+        const reopened = yield* makeReplica(options);
+        expect(yield* reopened.demand.pins.list).toMatchObject([
+            { ready: true, generation: first!.generation },
+        ]);
+        expect(yield* reopened.get("Issue", "two")).toBeDefined();
+        expect(yield* reopened.get("Project", "p500")).toBeDefined();
+        expect(groups).toBe(before);
+    })
+);

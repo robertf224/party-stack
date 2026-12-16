@@ -1,5 +1,6 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { executeAction, resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
+import { referenceKeyHints } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -503,6 +504,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         Scope.provide(
             makeSystemControl({
                 ...options,
+                hints: options.backend && referenceKeyHints(options.backend.query),
                 engine,
                 live: options.live !== false,
                 attachments: remoteAttachments,

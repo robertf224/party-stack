@@ -3,17 +3,20 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { o } from "../ir/index.js";
 import * as raw from "./ir.js";
 import {
+    and,
     caseWhen,
     compileQuery,
     concat,
     count,
     eq,
+    exists,
     gt,
     isTypedQuery,
     lt,
     map,
     max,
     ne,
+    not,
     percentile,
     queryBuilder,
     related,
@@ -223,6 +226,162 @@ describe("typed queries", () => {
         expectTypeOf<QueryResult<typeof tasks>>().toEqualTypeOf<
             { project: { title: string | undefined } | undefined }[]
         >();
+    });
+
+    it("filter by whether related or correlated rows exist", () => {
+        const linked = from({ task: "Task" }).where(({ task }) =>
+            exists(
+                from({ project: related(task, "project") }).where(({ project }) =>
+                    eq(project.title, "Launch")
+                )
+            )
+        );
+        const correlated = from({ task: "Task" }).where(({ task }) =>
+            exists(from({ project: "Project" }).where(({ project }) => eq(project.id, task.projectId)))
+        );
+        const { document } = compileQuery({ linked, correlated });
+        // Only the outer query returns whole rows; EXISTS selects nothing.
+        const tasks = (where: raw.Query["where"]): raw.Query => ({
+            from: { source: { objectType: "Task" }, binding: "task" },
+            where,
+            select: [raw.selectField("~row", raw.local("task"))],
+        });
+        expect(document).toEqual({
+            select: [
+                raw.sub(
+                    "linked",
+                    tasks(
+                        raw.exists({
+                            from: { source: raw.related(raw.local("task"), "project"), binding: "project" },
+                            where: raw.eq(raw.field("project", "title"), raw.literal("Launch")),
+                            select: [],
+                        })
+                    )
+                ),
+                raw.sub(
+                    "correlated",
+                    tasks(
+                        raw.exists({
+                            from: { source: { objectType: "Project" }, binding: "project" },
+                            where: raw.eq(raw.field("project", "id"), raw.field("task", "projectId")),
+                            select: [],
+                        })
+                    )
+                ),
+            ],
+        });
+        valid(document);
+        expectTypeOf<QueryResult<typeof linked>>().toEqualTypeOf<TrackerOntology["objectTypes"]["Task"][]>();
+        expectTypeOf<QueryInputs<typeof linked>>().toBeNever();
+
+        // It is a boolean wherever a row is read, at any depth, and composes with other conditions.
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            open: not(
+                exists(
+                    from({ task: related(project, "tasks") }).where(({ task }) =>
+                        and(
+                            eq(task.status, "Done"),
+                            exists(
+                                from({ other: "Task" }).where(({ other }) =>
+                                    and(eq(other.projectId, project.id), ne(other.id, task.id))
+                                )
+                            )
+                        )
+                    )
+                )
+            ),
+        }));
+        const counts = from({ task: "Task" })
+            .groupBy(({ task }) => ({
+                assigned: exists(from({ project: related(task, "project") })),
+            }))
+            .select(({ assigned, task }) => ({
+                assigned,
+                titled: count({
+                    where: exists(
+                        from({ project: related(task, "project") }).where(({ project }) =>
+                            ne(project.title, undefined)
+                        )
+                    ),
+                }),
+            }));
+        valid(compileQuery({ projects, counts }).document);
+        expectTypeOf<QueryResult<{ projects: typeof projects; counts: typeof counts }>>().toEqualTypeOf<{
+            projects: { id: string; open: boolean }[];
+            counts: { assigned: boolean; titled: number }[];
+        }>();
+    });
+
+    it("require the inputs an exists query reads", () => {
+        const projects = query({ inputs: { title: o.string({}) } });
+        const tasks = query({ inputs: { status: o.string({}) } })
+            .from({ task: "Task" })
+            .where(({ task, $inputs }) =>
+                and(
+                    eq(task.status, $inputs.status),
+                    exists(
+                        projects
+                            .from({ project: related(task, "project") })
+                            .where(({ project, $inputs }) => eq(project.title, $inputs.title))
+                    )
+                )
+            );
+        expectTypeOf<QueryInputs<typeof tasks>>().toEqualTypeOf<{ status: string; title: string }>();
+        const { document } = compileQuery(tasks);
+        expect(document.inputs?.map(({ name }) => name)).toEqual(["status", "title"]);
+        valid(document);
+        const clash = query({ inputs: { title: o.double({}) } })
+            .from({ task: "Task" })
+            .where(({ task }) => exists(projects.from({ project: related(task, "project") })));
+        expect(() => compileQuery(clash)).toThrow('Input "title" is declared with two different types.');
+    });
+
+    it("compile exists in an entity document, as pins and policy grants read", () => {
+        const tasks = from({ task: "Task" }).where(({ task }) =>
+            exists(from({ project: related(task, "project") }))
+        );
+        const issues = (document: raw.QueryDocument) =>
+            raw.validateQueryDocument(ir, document, { mode: "entity" }).map((issue) => issue.message);
+        expect(issues(compileQuery(tasks, { entityMode: true }).document)).toEqual([]);
+        // A query that selects an object's own properties is the same document in both modes.
+        const selected = tasks.select(({ task }) => ({ id: task.id }));
+        const { document } = compileQuery(selected);
+        expect(document).toEqual(compileQuery(selected, { entityMode: true }).document);
+        expect(issues(document)).toEqual([]);
+        // An unselected query's projection document returns whole rows, so it names no entity.
+        expect(issues(compileQuery(tasks).document)).toEqual([
+            "Entity selections must preserve the source property name and binding.",
+        ]);
+    });
+
+    it("reject exists over results, outside a row, and under an enclosing row's name", () => {
+        const tasks = from({ task: "Task" });
+        const groups = tasks.groupBy(({ task }) => ({ status: task.status }));
+        const invalid = [
+            // @ts-expect-error Groups are not rows.
+            () => exists(groups),
+            // @ts-expect-error An aggregate always has one row.
+            () => exists(tasks.aggregate(() => ({ count: count() }))),
+            // @ts-expect-error Existence takes a row query before projection.
+            () => exists(tasks.select(({ task }) => ({ id: task.id }))),
+            // @ts-expect-error A selected first row is a result.
+            () => exists(tasks.first()),
+            // @ts-expect-error A string is an object type name.
+            () => exists("Task"),
+        ];
+        for (const predicate of invalid) expect(predicate).toThrow("Pass a row query to exists");
+        // @ts-expect-error It reads the row around it, which a group's value can't.
+        groups.select(({ task }) => ({ assigned: exists(from({ p: related(task, "project") })) }));
+        // @ts-expect-error It is a boolean.
+        tasks.where(({ task }) => eq(exists(from({ p: related(task, "project") })), "yes"));
+        // Expressions don't know the query around them, so validation rejects a reused name.
+        const reused = tasks.where(({ task }) =>
+            exists(from({ task: "Task" }).where(({ task: other }) => eq(other.projectId, task.projectId)))
+        );
+        expect(
+            raw.validateQueryDocument(ir, compileQuery(reused).document).map((issue) => issue.message)
+        ).toEqual(["Query binding is empty or shadows an ancestor binding."]);
     });
 
     it("read struct fields through references, map lists, and build structs from objects", () => {
@@ -641,7 +800,7 @@ describe("typed queries", () => {
                 expectTypeOf(item.project).toEqualTypeOf<undefined>();
             }
         };
-        void narrow;
+        narrow;
         valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({

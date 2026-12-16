@@ -353,6 +353,70 @@ type IssueStats = QueryResult<typeof issueStats>;
 Results are a snapshot: run the query again when its data changes. Reads outside
 their scope fail to compile, such as a row read outside an aggregate.
 
+### Filter through a link
+
+Use `exists` when a related row decides whether to include a result. For example,
+these issues belong to projects in the West region. Each issue appears once and
+the limit applies to the matching issues across all projects.
+
+```ts
+import { definePin, observeQuery } from "@party-stack/ontology";
+import { eq, exists, related } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
+
+const issues = query
+    .from({ issue: "Issue" })
+    .where(({ issue }) =>
+        exists(
+            query
+                .from({ project: related(issue, "project") })
+                .where(({ project }) => eq(project.region, "West"))
+        )
+    )
+    .orderBy(({ issue }) => issue.title)
+    .limit(50);
+
+const page = await ontology.query(issues);
+const stop = observeQuery(ontology, issues, {
+    onData: (rows) => console.log(rows),
+    onError: (error) => console.error(error),
+});
+// When the view closes, call stop() to release its reads.
+
+const download = definePin("westIssues", { query: issues });
+await ontology.pins(download).set();
+```
+
+Use the generated query builder for this predicate. A link name identifies a
+relationship. A property path such as `issue.details.region` reads a field stored
+on the issue. A [collection join](#join-local-collections) still runs locally and
+can return several rows per issue.
+
+The planner can check a selected project by ID or use a small set of matching
+project IDs to filter issues directly. For a broad filter it can ask for distinct
+project IDs referenced by issues, verify that no new references fall outside
+that set, then check just those projects. The project must still exist, be
+visible and pass its filter. Neither cached keys nor a partial grouping can
+establish which issues match.
+
+If grouping is unavailable, slow or too large, the planner tries a larger
+bounded project lookup. If that also fills up, it checks the projects on each
+ordered issue page until the window is full or the source runs out. Sparse
+matches can require many pages. A provider that cannot push down a filter
+or order may read more rows. This optimization applies to
+positive predicates on direct foreign keys to a primary key. Other expressions
+such as a negated `exists` use ordinary query evaluation.
+
+An observer follows changes on both sides, including a first reference to a
+project. It waits for the requested rows before publishing a result. During
+continuous edits you may see intermediate results while the reads catch up.
+An error ends the subscription. Call `observeQuery` again to retry.
+Use `localOnly: true` to read just the replica's available rows and to evaluate
+grouped queries locally. Remote grouping is available through `ontology.query`.
+A [pin](/docs/offline) keeps the original query and its inputs as its identity.
+Remove the limit to download all matching issues. To download attachments from
+the projects too, select the projects in a nested query.
+
 ### Conditions
 
 `caseWhen` picks a value, like SQL's `CASE WHEN`. `selectCase` includes fields by

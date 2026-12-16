@@ -1,5 +1,7 @@
 export * from "@party-stack/ontology-spec";
 export * from "./live/index.js";
+export { observeQuery } from "./live/observeQuery.js";
+export type { ObserveQueryOptions, ObserveTypedQueryOptions } from "./live/observeQuery.js";
 export * from "./OntologyPullConfig.js";
 export type { OntologyObject } from "@party-stack/ontology-spec";
 export * from "./meta/pull.js";

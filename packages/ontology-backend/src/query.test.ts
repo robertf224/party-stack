@@ -20,14 +20,17 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, field as scanField, fieldExpression, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Schema } from "effect";
+import { Effect, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect } from "vitest";
+import { BackendError } from "./errors.js";
 import { makeOwnedBackend } from "./owned.js";
 import { authorizeAction, policyView } from "./policy.js";
-import { executeQuery, queryExecutor, makeOntologyBackend } from "./query.js";
+import { executeQuery, queryExecutor, makeOntologyBackend, referenceKeyHints } from "./query.js";
 import { compileObjectSubset } from "./subset.js";
 import type { QueryReader } from "./query.js";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument, Expression } from "@party-stack/ontology-spec";
+import type { QueryPage } from "@party-stack/ontology-spec/query/ir";
 import type { Query as Scan } from "@party-stack/ontology-storage";
 
 const text = o.string({});
@@ -923,4 +926,303 @@ it("Query IR aliases retain attachment/encrypted provenance without selecting th
             )
         )
     ).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
+});
+
+describe("filtering an ordered window through a link", () => {
+    const project = (where?: Expression) =>
+        exists({ from: { source: related(local("i"), "project"), binding: "p" }, where, select: [] });
+    const matching = project(eq(field("p", "title"), literal("West")));
+    const issues = (where = matching, page?: QueryPage): QueryDocument => ({
+        select: [
+            sub("issues", {
+                from: { source: { objectType: "Issue" }, binding: "i" },
+                where,
+                page,
+                orderBy: [{ expression: field("i", "rank"), direction: "desc" }],
+                select: [selectField("id", field("i", "id"))],
+            }),
+        ],
+    });
+    const directory = Array.from({ length: 2048 }, (_, n) => ({
+        id: String(n),
+        title: n === 3 ? "East" : "West",
+        admins: [],
+    }));
+    const issue = (n: number, projectId: string, rank = n) => ({
+        id: String(n).padStart(4, "0"),
+        projectId,
+        rank,
+        title: "Open",
+        secret: "",
+    });
+
+    it.effect("a selected parent restricts the root and still has to exist and match", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: [issue(1, "2"), issue(2, "3"), issue(3, "hidden")],
+            });
+            const query = (id: string) =>
+                issues(and(eq(field("i", "projectId"), literal(id)), matching), { limit: 5 });
+            for (const id of ["hidden", "3", "2"]) {
+                const answer = yield* executeQuery(query(id), { reader: source });
+                expect(answer.value).toEqual({ issues: id === "2" ? [{ id: "0001" }] : [] });
+            }
+            expect(calls.map(({ objectType, query }) => [objectType, query?.limit])).toEqual([
+                ["Project", 1],
+                ["Project", 1],
+                ["Project", 1],
+                ["Issue", 5],
+            ]);
+            calls.length = 0;
+            const answer = yield* executeQuery(issues(project(eq(field("p", "id"), literal("2")))), {
+                reader: source,
+            });
+            expect(answer.value).toEqual({ issues: [{ id: "0001" }] });
+            expect(calls[1]?.query?.where).toMatchObject({
+                kind: "eq",
+                value: { left: { value: { path: ["projectId"] } }, right: literal("2") },
+            });
+        })
+    );
+
+    it.effect("uses distinct references for a wide predicate, without a full source read", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: [issue(1, "3"), issue(2, "806"), issue(3, "806"), issue(4, "3")],
+            });
+            let grouped = 0;
+            let truncated = false;
+            const backend = makeOntologyBackend({
+                ir,
+                name: "example",
+                sourceId: "example",
+                supportsIdempotency: false,
+                applyAction: () => Effect.die("unused"),
+                executeFunction: () => Effect.die("unused"),
+                aggregateSubset: (subset) => {
+                    grouped++;
+                    expect(subset).toMatchObject({
+                        from: { source: { objectType: "Issue" } },
+                        accuracy: "exact",
+                        keys: [{ name: "key", expression: field("row", "projectId") }],
+                    });
+                    return Effect.succeed({
+                        rows: [{ key: "3" }, { key: "806" }],
+                        approximate: false,
+                        truncated,
+                    });
+                },
+                loadSubset: (request) =>
+                    compileObjectSubset(ir, request).pipe(
+                        Effect.flatMap((subset) => source.loadSubset(subset.objectType, subset.query)),
+                        Effect.map((rows) => ({ rows, complete: true }))
+                    ),
+            });
+            const answer = yield* backend.query(issues(matching, { limit: 1 }));
+            expect(answer).toEqual({ issues: [{ id: "0003" }] });
+            expect(grouped).toBe(1);
+            expect(calls.map(({ objectType, query }) => [objectType, query?.limit])).toEqual([
+                ["Project", 17],
+                ["Issue", 1],
+                ["Project", 2],
+                ["Issue", 1],
+            ]);
+            expect(calls.at(-1)?.query).toMatchObject({
+                orderBy: [{ direction: "desc" }],
+                where: { kind: "eq", value: { right: literal("806") } },
+            });
+            calls.length = 0;
+            truncated = true;
+            expect(yield* backend.query(issues(matching, { limit: 1 }))).toEqual(answer);
+            expect(calls.map((c) => c.query?.limit)).toEqual([17, 257, 256, 2]);
+        })
+    );
+
+    it.effect("only reuses hints in their owner and never hides denied reads", () =>
+        Effect.gen(function* () {
+            let loads = 0;
+            const read = () =>
+                Effect.sync(() => {
+                    loads++;
+                    return { groups: [{ key: 0 }, { key: "0" }, {}, { key: null }] };
+                });
+            const hints = referenceKeyHints(read);
+            expect(yield* hints.cached.referenceKeys!("Task", "projectId", 4)).toBeUndefined();
+            expect(yield* hints.referenceKeys("Task", "projectId", 4)).toEqual([0, "0"]);
+            expect(yield* hints.referenceKeys("Task", "projectId", 4)).toEqual([0, "0"]);
+            expect(yield* hints.cached.referenceKeys!("Task", "projectId", 4)).toEqual([0, "0"]);
+            expect(loads).toBe(1);
+            expect(yield* referenceKeyHints(read).referenceKeys("Task", "projectId", 1)).toBeUndefined();
+            expect(loads).toBe(2);
+            const rejected = (kind: "Forbidden" | "NotImplemented") =>
+                referenceKeyHints(() =>
+                    Effect.fail(
+                        new BackendError({ kind, operation: "query", message: "declined", retryable: false })
+                    )
+                ).referenceKeys("Task", "projectId", 4);
+            expect(yield* rejected("NotImplemented")).toBeUndefined();
+            expect(yield* Effect.result(rejected("Forbidden"))).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "Forbidden" },
+            });
+        })
+    );
+
+    it.effect("a slow grouping yields to a bounded parent read before any ordered scan", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory.slice(0, 80),
+                Issue: [issue(1, "3"), issue(2, "21")],
+            });
+            let cancelled = false;
+            const hints = referenceKeyHints(() =>
+                Effect.never.pipe(
+                    Effect.onInterrupt(() =>
+                        Effect.sync(() => {
+                            cancelled = true;
+                        })
+                    )
+                )
+            );
+            const pending = yield* Effect.forkChild(
+                executeQuery(issues(matching, { limit: 1 }), { reader: { ...source, ...hints } })
+            );
+            yield* TestClock.adjust("13 seconds");
+            const answer = yield* Fiber.join(pending);
+            expect(cancelled).toBe(true);
+            expect(answer.value).toEqual({ issues: [{ id: "0002" }] });
+            expect(calls.map((c) => c.query?.limit)).toEqual([17, 257, 1]);
+            // The same observer should not wait another twelve seconds on each change.
+            expect(yield* hints.referenceKeys("Issue", "projectId", 256)).toBeUndefined();
+        })
+    );
+
+    it.effect("stale, empty, oversized or absent hints page past nonmatching roots and stop early", () =>
+        Effect.gen(function* () {
+            const data = {
+                Project: directory,
+                Issue: Array.from({ length: 800 }, (_, i) => issue(i, i < 270 ? "3" : "21", 1)),
+            };
+            for (const ids of [[], ["obsolete"], directory.map((p) => p.id), undefined]) {
+                const { source, calls } = reader(data);
+                const answer = yield* executeQuery(
+                    issues(matching, { limit: 2, after: { values: [1], key: "0004" } }),
+                    {
+                        reader: { ...source, referenceKeys: () => Effect.succeed(ids) },
+                    }
+                );
+                expect(answer.value).toEqual({ issues: [{ id: "0270" }, { id: "0271" }] });
+                const pages = calls.filter((c) => c.objectType === "Issue" && c.query?.limit === 256);
+                expect(pages.map((p) => p.query?.after)).toEqual([
+                    { values: [1], key: "0004" },
+                    { values: [1], key: "0260" },
+                ]);
+                expect(calls.filter((c) => c.objectType === "Project").map((c) => c.query?.limit)).toEqual([
+                    17, 257, 1, 2,
+                ]);
+            }
+        })
+    );
+
+    it.effect("checks one newly referenced key without scanning and rechecks both target filters", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: [issue(1, "3"), issue(2, "2"), issue(3, "2")],
+            });
+            const explicit = exists({
+                from: { source: { objectType: "Project" }, binding: "p" },
+                where: and(
+                    eq(field("i", "projectId"), field("p", "id")),
+                    eq(field("p", "title"), literal("West"))
+                ),
+                select: [],
+            });
+            const result = yield* executeQuery(
+                issues(and(explicit, project(eq(field("p", "id"), literal("2")))), { offset: 1, limit: 1 }),
+                {
+                    reader: { ...source, referenceKeys: () => Effect.succeed(["3"]) },
+                }
+            );
+            expect(result.value).toEqual({ issues: [{ id: "0002" }] });
+            expect(calls.filter((c) => c.objectType === "Issue").map((c) => c.query?.limit)).toEqual([
+                1, 1, 1,
+            ]);
+        })
+    );
+    it.effect("refuses a reader that keeps returning the same page", () =>
+        Effect.gen(function* () {
+            const { source } = reader({
+                Project: directory,
+                Issue: Array.from({ length: 256 }, (_, i) => issue(i, "3")),
+            });
+            let pages = 0;
+            const result = yield* Effect.result(
+                executeQuery(issues(), {
+                    reader: {
+                        ...source,
+                        loadSubset: (type, scan) => {
+                            if (type !== "Issue") return source.loadSubset(type, scan);
+                            if (++pages > 2) return Effect.die("cursor loop");
+                            return source.loadSubset(type, { ...scan, after: undefined });
+                        },
+                    },
+                })
+            );
+            expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse" } });
+        })
+    );
+
+    it.effect("does not shift filters through disjunctions or authorize a hidden property", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({ Project: directory, Issue: [issue(1, "3"), issue(2, "2")] });
+            const answer = yield* executeQuery(issues(or(matching, eq(field("i", "id"), literal("0001")))), {
+                reader: source,
+            });
+            expect(answer.value).toEqual({ issues: [{ id: "0002" }, { id: "0001" }] });
+            expect(calls[0]?.objectType).toBe("Issue");
+            const denied = yield* Effect.result(
+                executeQuery(issues(), { reader: source, canReadProperty: (_, name) => name !== "projectId" })
+            );
+            expect(denied).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
+        })
+    );
+
+    const smallInteger = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 }));
+    it.effect.prop(
+        "matches a direct join and the reference interpreter across ties, filters and windows",
+        [
+            Schema.Array(Schema.Struct({ id: smallInteger, rank: smallInteger })),
+            smallInteger,
+            smallInteger,
+            Schema.Boolean,
+            Schema.Boolean,
+        ],
+        ([values, offset, limit, broad, stale]) =>
+            Effect.gen(function* () {
+                const Project = directory.slice(0, broad ? 22 : 6);
+                const Issue = values.map(({ id, rank }, i) =>
+                    issue(i, id === 6 ? "missing" : String(id), rank)
+                );
+                const { source } = reader({ Project, Issue });
+                const query = issues(and(gt(field("i", "rank"), literal(1)), matching), { offset, limit });
+                const expected = Issue.filter(
+                    (row) => row.rank > 1 && Project.some((p) => p.id === row.projectId && p.title === "West")
+                )
+                    .sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id))
+                    .slice(offset, offset + limit)
+                    .map(({ id }) => ({ id }));
+                const keys = [...new Set(Issue.map((row) => row.projectId))];
+                const result = yield* executeQuery(query, {
+                    reader: { ...source, referenceKeys: () => Effect.succeed(stale ? keys.slice(1) : keys) },
+                });
+                expect(result.value).toEqual({ issues: expected });
+                expect(result.value).toEqual(
+                    (yield* executeQuery(query, { reader: source, strategy: "reference" })).value
+                );
+            }),
+        { arbitrary: { runs: 150 } }
+    );
 });

@@ -953,6 +953,31 @@ class Builder {
     }
 }
 
+/**
+ * True when the inner query has at least one row. Its filters can refer to the
+ * enclosing row. Pass a query before selecting or grouping its results.
+ *
+ * ```ts
+ * query.from({ task: "Task" }).where(({ task }) =>
+ *     exists(
+ *         query
+ *             .from({ project: related(task, "project") })
+ *             .where(({ project }) => eq(project.region, "West"))
+ *     )
+ * );
+ * ```
+ */
+export const exists = <O extends OntologyDefinition, A extends string, N extends string, I, E>(
+    rows: From<O, A, N, I, E>
+): Expr<boolean, "row", I> => {
+    if (!(rows instanceof Builder) || rows.selection || rows.state.groupBy || rows.cardinality !== "many")
+        throw new TypeError("Pass a row query to exists before selecting or grouping results.");
+    // An empty projection keeps the same predicate valid for entity reads such as pins.
+    const builder: Builder = rows;
+    const { query, inputs } = builder.select(() => ({})).compile();
+    return new TypedExpr(o.Expression.exists({ query }), inputs) as never;
+};
+
 /** Whether a value is a typed query, or a record of them, rather than a plain `QueryDocument`. */
 export const isTypedQuery = (value: unknown): value is AnyTypedQuery | Record<string, AnyTypedQuery> =>
     value instanceof Builder ||
