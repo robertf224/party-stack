@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -38,7 +38,7 @@ const value = {
 const plaintext = "2026-10-23T12:00:00Z";
 const setup = Effect.fnUntraced(function* () {
     const decrypt = vi.fn(() => Effect.succeed({ value: plaintext, ciphertext: value.ciphertext }));
-    const owned = yield* makeOwnedBackend({
+    const owned = yield* ownedFixture({
         ir,
         namespace: "encrypted",
         tables: yield* Memory.make(),

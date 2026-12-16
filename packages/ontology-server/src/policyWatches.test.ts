@@ -1,6 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -71,7 +71,7 @@ test("a projected Form watch notices Project access changes and releases all dep
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-watches",
                     ir,
                     tables: yield* Memory.make(),
@@ -141,7 +141,7 @@ test("a global journal hint is sufficient and missing dependency watches use pro
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-watch-fallback",
                     ir,
                     tables: yield* Memory.make(),
@@ -180,7 +180,7 @@ test("lookup predicates conservatively watch all local target types", async () =
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-watch-lookup",
                     ir,
                     tables: yield* Memory.make(),
@@ -241,7 +241,7 @@ test("related expression dependencies include both ends of the referenced link",
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-watch-related",
                     ir,
                     tables: yield* Memory.make(),
@@ -302,7 +302,7 @@ test("policy watch readiness waits for every dependency and preserves early depe
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-all-ready",
                     ir,
                     tables: yield* Memory.make(),
@@ -357,7 +357,7 @@ test("cancelling policy acquisition releases dependencies which became ready fir
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-cancel-ready",
                     ir,
                     tables: yield* Memory.make(),
@@ -403,7 +403,7 @@ test("a projected watch validates its initial read only after every policy depen
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "policy-read-after-ready",
                     ir,
                     tables: yield* Memory.make(),
@@ -468,7 +468,7 @@ test.each(["dependency", "preflight"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: `policy-failed-${phase}`,
                         ir,
                         tables: yield* Memory.make(),

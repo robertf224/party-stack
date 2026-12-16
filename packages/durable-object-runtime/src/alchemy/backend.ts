@@ -1,12 +1,12 @@
 import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeRuntimeBackend, type RuntimeBackendOptions } from "@party-stack/ontology-backend/owned";
+import { makeOwnedBackend, type OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { claimDurableObjectOntology } from "../index.js";
 import { makeR2Bytes } from "../r2.js";
 import { makeDurableObjectRuntime } from "../runtime.js";
+import { claimDurableObjectOntology } from "../storage.js";
 import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
@@ -20,10 +20,10 @@ export interface AlchemyOntologyOptions {
     /** Authority-owned key service; can use Workers secrets or an external key-management service. */
     readonly encryptionKeyring?: EncryptionKeyringService;
     /** Hourly by default once the host starts the runtime scheduler. */
-    readonly gc?: RuntimeBackendOptions["maintenance"];
+    readonly gc?: OwnedBackendOptions["maintenance"];
     readonly context?: Record<string, unknown>;
-    readonly mutators?: RuntimeBackendOptions["mutators"];
-    readonly functions?: RuntimeBackendOptions["functions"];
+    readonly mutators?: OwnedBackendOptions["mutators"];
+    readonly functions?: OwnedBackendOptions["functions"];
 }
 const failure = (cause: unknown) =>
     cause instanceof BackendError
@@ -57,7 +57,7 @@ export const makeAlchemyOntology = Effect.fn("AlchemyOntology.make")(function* (
         })
     );
     yield* boundary(claimDurableObjectOntology(runtime.tables, options.ontologyId));
-    const backend = yield* makeRuntimeBackend({
+    const backend = yield* makeOwnedBackend({
         ir: options.ir,
         context: options.context,
         mutators: options.mutators,

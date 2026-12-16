@@ -1,5 +1,5 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -26,7 +26,7 @@ test("the SDK HTTP client retains fetch configuration for requests after acquisi
                         },
                     ],
                 };
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "http-sdk",
                     mutators: {},
                     ir,

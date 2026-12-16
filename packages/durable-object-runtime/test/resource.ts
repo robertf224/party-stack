@@ -17,9 +17,9 @@ import { Redacted } from "effect";
 import { ConfigProvider, Context, Effect, Result, type Scope } from "effect";
 import { FetchHttpClient, HttpEffect } from "effect/http";
 import { TestClock } from "effect/testing";
-import { OntologyDurableObject } from "../src/alchemy/index.js";
+import { OwnedOntologyDurableObject } from "../src/alchemy/index.js";
 import { withTestRuntime } from "./bindings.js";
-import type { OntologyDurableObjectOptions } from "../src/alchemy/index.js";
+import type { OwnedOntologyDurableObjectOptions } from "../src/alchemy/index.js";
 
 // Alchemy's namespace Effect uses Worker as its requirement identifier while
 // resolving the host through the resource's Self key at runtime.
@@ -28,7 +28,7 @@ class TestWorker extends Context.Service<Worker, Effect.Success<typeof Worker>>(
 /** Exercise Alchemy's actual binding/export registration, deferring IO to its instance constructor.
  * The fake host captures declarations only; SQL, R2, alarm storage and RPC run in real workerd.
  */
-const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OntologyDurableObjectOptions["gc"]) {
+const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OwnedOntologyDurableObjectOptions["gc"]) {
     const runtime = makeWorkerRuntimeContext("resource-test");
     const bindings: Array<{ bindings: readonly { type: string; name: string; className?: string }[] }> = [];
     const host = {
@@ -47,7 +47,7 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OntologyDurab
         bindings: {},
         actions: {},
     };
-    const resource = OntologyDurableObject("ResourceNotes", {
+    const resource = OwnedOntologyDurableObject("ResourceNotes", {
         ir: sqliteOntologyConformanceIR,
         bucket: Bucket.ref("BLOBS"),
         gc,

@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import Database from "better-sqlite3";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
@@ -19,11 +20,15 @@ const acquirePersistence = Effect.gen(function* () {
         namespace,
         attachmentBytesRetentionMode: "authoritative",
     });
-    const backend = yield* makeStorageBackend({
+    const runtime = yield* Runtime.make({ tables: native.tables, blobBytes: native.bytes }).pipe(
+        Effect.provideService(RuntimePartition, { owner: "server", namespace })
+    );
+    const backend = yield* makeOwnedBackend({
         namespace,
         ir: serverOntology,
-        ...native,
-    });
+        blobs: native.blobs,
+    }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start;
     const adapter = yield* makeBetterAuthStorage({ storage: backend.storage, models: authModels });
     return { adapter, storage: backend.storage, backend, namespace, native };
 });

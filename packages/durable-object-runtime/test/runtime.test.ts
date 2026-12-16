@@ -1,6 +1,9 @@
+import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
+import { makeNativeAlarm, NativeAlarm } from "../src/nativeAlarm.js";
 import type { RuntimeAlarmTest } from "./worker.js";
 
 interface TestEnvironment {
@@ -33,4 +36,36 @@ it("awaits a due pass from a platform event and rearms the next deadline", async
     expect(next.runs).toBe(1);
     expect(next.at).toBeGreaterThanOrEqual(before + 60_000);
     expect(next.alarm).toBe(next.at);
+});
+
+it("leaves an unchanged native slot alone and rejects a different object's transaction", async () => {
+    const storage = {};
+    const writes: (number | null)[] = [];
+    let at: number | null = null;
+    const txn = {
+        getAlarm: async () => at,
+        setAlarm: async (value: number) => {
+            writes.push(value);
+            at = value;
+        },
+        deleteAlarm: async () => {
+            writes.push(null);
+            at = null;
+        },
+    };
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const alarm = yield* makeNativeAlarm(storage).bind(Effect.void, yield* Memory.make());
+                const foreign = yield* Effect.result(
+                    alarm.set(1).pipe(Effect.provideService(NativeAlarm, { storage: {}, txn }))
+                );
+                expect(foreign._tag).toBe("Failure");
+                for (const deadline of [null, 100, 100, 200, null, null]) {
+                    yield* alarm.set(deadline).pipe(Effect.provideService(NativeAlarm, { storage, txn }));
+                }
+                expect(writes).toEqual([100, 200, null]);
+            })
+        )
+    );
 });

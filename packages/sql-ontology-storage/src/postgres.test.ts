@@ -1,6 +1,6 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import {
     Table,
@@ -17,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { expect, inject, test } from "vitest";
 import { make } from "./tables.js";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { Scope } from "effect";
 
 const url = inject("postgresUrl");
@@ -247,7 +248,7 @@ test("owned journal follows publication order, supports snapshot catch-up, and d
             const started = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
             let parallelAttempts = 0;
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "owned",
                 tables,
                 ir,
@@ -443,7 +444,7 @@ test("journal compaction preserves the head after all entries expire", async () 
     await run(
         Effect.gen(function* () {
             const tables = yield* make({ prefix: prefix() });
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "expiring",
                 ir,
                 tables,

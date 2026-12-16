@@ -1,9 +1,10 @@
 import { createLiveOntology, makeStorageOntologyBackend } from "@party-stack/ontology";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Effect } from "effect";
-import { makeDurableObjectOntologyStorage } from "../src/index.js";
+import { makeDurableObjectOntologyStorage } from "../src/storage.js";
 
 interface FixtureEnvironment {
     BLOBS: R2Bucket;
@@ -30,12 +31,22 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                             storage: this.ctx.storage,
                             ontologyId,
                         });
+                        const runtime = yield* Runtime.make({
+                            tables: storage.tables,
+                            blobBytes: storage.bytes,
+                        }).pipe(
+                            Effect.provideService(RuntimePartition, {
+                                owner: "fixture",
+                                namespace: ontologyId,
+                            })
+                        );
                         const backend = yield* makeStorageOntologyBackend({
                             ir: sqliteOntologyConformanceIR,
                             namespace: ontologyId,
                             context: { user: request.headers.get("x-user-id") ?? "local-user" },
-                            ...storage,
-                        });
+                            blobs: storage.blobs,
+                            maintenance: false,
+                        }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.promise(() =>
                             createLiveOntology({
                                 ir: sqliteOntologyConformanceIR,

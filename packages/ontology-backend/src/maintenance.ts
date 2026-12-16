@@ -1,7 +1,7 @@
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
-import { makeScheduler, type SchedulerService } from "@party-stack/runtime";
 import { Clock, Effect } from "effect";
 import { BackendError, classifyBackendFailure } from "./index.js";
+import type { SchedulerService } from "@party-stack/runtime";
 
 export const maintenanceInterval = Effect.fnUntraced(function* (
     policy: false | { readonly intervalMs?: number } | undefined
@@ -23,13 +23,12 @@ export const maintenanceInterval = Effect.fnUntraced(function* (
 const progress = Table.make<{ at: number }>({ name: "party-stack:backend:maintenance" });
 
 export const scheduleMaintenance = Effect.fnUntraced(function* (
-    options: { tables: TablesService; namespace: string; scheduler?: SchedulerService },
+    options: { tables: TablesService; namespace: string; scheduler: SchedulerService },
     maintenance: Effect.Effect<void, BackendError>,
     interval: number | false
 ) {
     if (interval === false) return;
-    const { tables, namespace } = options;
-    const scheduler = options.scheduler ?? (yield* makeScheduler(tables));
+    const { tables, namespace, scheduler } = options;
     const next = Effect.map(tables.get(progress, namespace), (row) => (row ? row.at + interval : null));
     const advance = Effect.gen(function* () {
         yield* tables.put(progress, namespace, { at: yield* Clock.currentTimeMillis });
@@ -52,7 +51,6 @@ export const scheduleMaintenance = Effect.fnUntraced(function* (
                 yield* tables.withTransaction(advance);
             }),
         });
-        if (!options.scheduler) yield* scheduler.start;
     });
     yield* install.pipe(Effect.mapError((cause) => classifyBackendFailure("maintenance", cause)));
 });

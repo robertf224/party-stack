@@ -62,9 +62,9 @@ const install = Effect.gen(function* () {
   immediately. A pass may run more than once. The source owns concurrency checks,
   idempotency and durable retry policy.
 - Call `refresh` after edits that can change the deadline, including cancellation.
-  Within a write on the runtime's Tables it runs once before commit for a
-  transactional alarm, or after the driver releases locks for other alarms. Outside one it runs immediately. Wake delivery always
-  recomputes the next deadline after dispatch.
+  Inside a Tables write it reconciles once before commit, using the final
+  state. An alarm error aborts the write. Outside a transaction it reconciles
+  immediately. Wake delivery recomputes the deadline after dispatch.
 - Closing a registration stops future dispatch to that source. Already running
   work may finish. Detaching leaves the alarm alone so shutdown preserves a
   durable wake. A stale wake simply checks the currently registered sources.
@@ -88,17 +88,25 @@ The platform reports wake delivery as `while-running`, `best-effort` or
 `at-least-once`. This is independent of the persistence of source data.
 A failed read, invalid deadline or failed pass backs off that source for a
 second while peers continue. Alarm failures propagate on start and delivery.
-A failed post-commit alarm update retries while the host is alive.
+A failed refresh outside a write retries while the host is alive.
 
-Set `transactional: true` only when the slot participates in the same transaction
-as the Tables writes. The adapter must serialize updates, including concurrent
-read/compute/write operations, for example by locking the slot in `get`.
-Deadline reads must use ambient operations such as `tables.get` and `tables.query`.
-Opening another transaction or doing network I/O in `next` is unsupported.
-An alarm failure inside a write aborts the write. Call start before accepting
-writes. The application does not need to inspect the adapter capability.
+## Adapter contract
 
-For a nontransactional alarm, a crash between committing an earlier deadline and setting the alarm can delay
-work until the next startup or wake. A host requiring autonomous recovery
-needs an independent recovery wake or a platform-specific atomic handoff.
-The portable after-commit notification alone cannot provide that guarantee.
+The runtime calls `bind(wake, tables)` once. Start the scheduler before serving
+writes. All adapters receive `set(at)` in a Tables write, including startup and
+wake reconciliation. A rollback must preserve the previous alarm. The same
+deadline can be requested repeatedly. The adapter owns deduplication and any
+physical wake mechanism. `get` reports the slot visible to the adapter.
+
+- A native adapter can enlist the platform alarm directly in its transaction.
+  A database-backed adapter could store a deadline that an independent worker
+  scans. Ensure concurrent read/compute/write attempts serialize or retry.
+- The process adapter uses `afterCommit` to install the timer. It discards
+  notifications from rolled-back attempts and ignores late notifications
+  superseded by a newer commit. A process timer cannot restart a stopped host.
+  The next startup reconstructs deadlines from the sources.
+
+Deadline reads must use ambient operations such as `tables.get` and
+`tables.query`. Opening another transaction or doing network IO in `next` is
+unsupported. A host promising autonomous recovery needs a durable handoff.
+A callback after commit alone cannot provide that guarantee.

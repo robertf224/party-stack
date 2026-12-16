@@ -1,5 +1,5 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
@@ -13,10 +13,10 @@ import { createLiveOntology, makeLiveOntology } from "../live/LiveOntology.js";
 import { makeReplicaHost } from "./host.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
-const openOwnedBackend = (options: Parameters<typeof makeOwnedBackend>[0]) => {
+const openOwnedBackend = (options: Parameters<typeof ownedFixture>[0]) => {
     const owner = Effect.runSync(Scope.make());
     onTestFinished(() => Effect.runPromise(Scope.close(owner, Exit.void)));
-    return Effect.runPromise(Scope.provide(makeOwnedBackend(options), owner));
+    return Effect.runPromise(Scope.provide(ownedFixture(options), owner));
 };
 
 const ir: OntologyIR = {

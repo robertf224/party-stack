@@ -1,15 +1,15 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { makeReplica } from "@party-stack/ontology-replica";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { makeReplica } from "../../ontology-replica/lib/service.js";
-import { makeDurableObjectOntologyStorage } from "../src/index.js";
-import type { DurableObjectSQLiteStorage } from "../src/index.js";
+import { makeDurableObjectRuntime, type DurableObjectRuntimeStorage } from "../src/index.js";
 
 const ir: OntologyIR = {
     types: [],
@@ -32,10 +32,10 @@ const ir: OntologyIR = {
 
 /** Actual DO SQL and the normal HTTP protocol; no speculative server or accepted-write outbox. */
 export const runProxyScenario = Effect.fnUntraced(function* (
-    storage: DurableObjectSQLiteStorage,
+    storage: DurableObjectRuntimeStorage,
     kind: "proxy" | "cached-proxy"
 ) {
-    const { tables } = yield* makeDurableObjectOntologyStorage({ storage, ontologyId: "proxy-test" });
+    const { runtime } = yield* makeDurableObjectRuntime({ storage, owner: "proxy-test", namespace: "cache" });
     let executions = 0,
         loads = 0,
         forwards = 0;
@@ -43,7 +43,6 @@ export const runProxyScenario = Effect.fnUntraced(function* (
     const upstream = yield* makeOwnedBackend({
         namespace: "upstream",
         ir,
-        tables,
         mutators: {
             increment: (tx) =>
                 Effect.gen(function* () {
@@ -52,7 +51,8 @@ export const runProxyScenario = Effect.fnUntraced(function* (
                     executions++;
                 }),
         },
-    });
+    }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start;
     yield* upstream.storage.transaction((tx) => tx.put("Item", { id: "one", count: 0 }));
     const backend = {
         ...upstream,
@@ -81,14 +81,12 @@ export const runProxyScenario = Effect.fnUntraced(function* (
         const cache =
             kind === "cached-proxy"
                 ? yield* makeReplica({
-                      ir,
-                      tables,
-                      namespace: "cache",
+                      definition: { kind: "static", ir },
                       backend,
                       live: false,
                       cache: { objects: false },
                       demand: { idleRetentionMs: 60_000 },
-                  })
+                  }).pipe(Effect.provideService(Runtime, runtime))
                 : undefined;
         const server = yield* makeOntologyServer({
             enableRealtime: true,

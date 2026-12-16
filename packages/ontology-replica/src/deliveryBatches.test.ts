@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Stream } from "effect";
@@ -25,7 +25,7 @@ test("delivery installs distinct base rows and their metadata in bounded storage
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const authority = yield* makeOwnedBackend({
+                const authority = yield* ownedFixture({
                     namespace: "delivery-batch-authority",
                     ir,
                     tables: yield* Memory.make(),

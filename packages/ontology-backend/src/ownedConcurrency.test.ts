@@ -2,8 +2,8 @@ import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test, vi } from "vitest";
-import { makeOwnedBackend } from "./owned.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const faults = vi.hoisted(() => ({ readBack: false }));
@@ -68,7 +68,7 @@ const ir: OntologyIR = {
 test("async reads cannot make parallel patches overwrite each other's fields or journal stale values", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "async-patches",
                 ir,
                 tables: yield* Memory.make(),
@@ -97,7 +97,7 @@ test("async reads cannot make parallel patches overwrite each other's fields or 
 test("a caught read-back failure cannot leave committed object changes missing from the journal", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "read-back",
                 ir,
                 tables: yield* Memory.make(),

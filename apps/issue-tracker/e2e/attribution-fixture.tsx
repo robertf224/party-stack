@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 
 import { createLiveOntology, o, type OntologyIR } from "@party-stack/ontology";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -35,7 +35,7 @@ const ir: OntologyIR = {
 type Definition = { objectTypes: { Note: { id: string } }; actionTypes: {}; functions: {} };
 const backendScope = Effect.runSync(Scope.make());
 const backend = await Effect.runPromise(
-    makeOwnedBackend({
+    ownedFixture({
         namespace: "fixture",
         ir,
         tables: await Effect.runPromise(Memory.make()),

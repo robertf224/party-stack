@@ -1,5 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { byteIO, byteSource, type ByteInput } from "@party-stack/ontology-storage/blobs";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import { Effect } from "effect";
 import { makeStorageOntologyBackend, type StorageOntologyBackendOptions } from "../live/storageBackend.js";
@@ -38,7 +39,16 @@ export const makeSQLiteTestBackend = Effect.fnUntraced(
                   }
                 : undefined,
         });
-        return yield* makeStorageOntologyBackend({ ...options, ...storage, namespace });
+        const runtime = yield* Runtime.make({ tables: storage.tables, blobBytes: storage.bytes }).pipe(
+            Effect.provideService(RuntimePartition, { owner: "test", namespace })
+        );
+        const backend = yield* makeStorageOntologyBackend({
+            ...options,
+            blobs: storage.blobs,
+            namespace,
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        return backend;
     },
     Effect.mapError((cause) =>
         cause instanceof BackendError

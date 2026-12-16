@@ -7,9 +7,10 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Result, Deferred, Fiber, Scope, Exit, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
-import { makeOwnedBackend, type OwnedTransaction } from "./owned.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 import { BackendError } from "./index.js";
+import type { OwnedTransaction } from "./owned.js";
 
 const ir: OntologyIR = {
     types: [],
@@ -49,7 +50,7 @@ test("closing an owned backend releases watches opened by independent request sc
             Effect.gen(function* () {
                 const owner = yield* Scope.make();
                 const backend = yield* Scope.provide(
-                    makeOwnedBackend({
+                    ownedFixture({
                         namespace: "watch-owner",
                         ir,
                         tables: yield* Memory.make(),
@@ -101,14 +102,14 @@ test("owned commits atomically persist rows, receipts, and ordered source-scoped
                         }),
                 },
             };
-            const backend = yield* makeOwnedBackend(options);
+            const backend = yield* ownedFixture(options);
             const invocation = { id: "one", name: "increment", parameters: { id: "counter", amount: 1 } };
             const receipt = yield* backend.applyAction(invocation);
             expect(receipt.outcome).toBe("committed");
             expect(
                 yield* backend.applyAction({ ...invocation, parameters: { amount: 1, id: "counter" } })
             ).toEqual(receipt);
-            const reopened = yield* makeOwnedBackend(options);
+            const reopened = yield* ownedFixture(options);
             expect(yield* reopened.applyAction(invocation)).toEqual(receipt);
             expect(Result.isFailure(yield* Effect.result(escaped!.get("Counter", "counter")))).toBe(true);
             const conflict = yield* Effect.result(
@@ -152,7 +153,7 @@ test("concurrent actions read their transaction state and journal pagination nev
     await Effect.runPromise(
         Effect.gen(function* () {
             const tables = yield* Memory.make();
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "concurrent",
                 ir,
                 tables,
@@ -249,7 +250,7 @@ test("owned action transactions reject uploads collected before commit and retai
                 };
                 const uploaded = yield* Deferred.make<void>();
                 const finish = yield* Deferred.make<void>();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "owned-uploads",
                     ir: definition,
                     tables,
@@ -309,7 +310,7 @@ test("trusted integrations share the action journal and preserve callback errors
     await Effect.runPromise(
         Effect.gen(function* () {
             const tables = yield* Memory.make();
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "trusted-integration",
                 ir,
                 tables,
@@ -382,7 +383,7 @@ test("a failed journal append rolls back the integration's object writes", async
                         ? Effect.die(new Error("journal unavailable"))
                         : raw.insert(table, key, value)) as typeof raw.insert,
             };
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "journal-failure",
                 ir,
                 tables,
@@ -407,7 +408,7 @@ test("a failed journal append rolls back the integration's object writes", async
 test("unknown names are invalid requests, while declared capabilities without handlers are not implemented", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "owned-names",
                 tables: yield* Memory.make(),
                 ir: {
@@ -492,12 +493,12 @@ test("action results commit with edits and survive receipt recovery without reex
                 };
                 const request = { id: "result-1", name: "result", parameters: {} };
                 const scope = yield* Scope.make();
-                const first = yield* Scope.provide(makeOwnedBackend(options), scope);
+                const first = yield* Scope.provide(ownedFixture(options), scope);
                 const receipt = yield* first.applyAction(request);
                 expect(receipt.result).toBe("2026-11-03T12:00:00Z");
                 expect((yield* first.changes!.pull({})).commits[0]).not.toHaveProperty("result");
                 yield* Scope.close(scope, Exit.void);
-                const reopened = yield* makeOwnedBackend(options);
+                const reopened = yield* ownedFixture(options);
                 expect(yield* reopened.applyAction(request)).toEqual(receipt);
                 expect(executions).toBe(1);
                 const failed = yield* Effect.result(
@@ -519,7 +520,7 @@ test("acquired owned watches buffer commits before stream consumption", async ()
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "eager-watch",
                     ir,
                     tables: yield* Memory.make(),

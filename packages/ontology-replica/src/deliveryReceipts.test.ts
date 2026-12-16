@@ -1,4 +1,4 @@
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table, type TablesService } from "@party-stack/ontology-storage/tables";
@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { ActionReceipt } from "@party-stack/ontology-backend";
 import type { DeliveryRecord } from "@party-stack/ontology-backend/delivery";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { PendingAction } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
@@ -72,7 +73,7 @@ const fixture = Effect.fnUntraced(function* () {
         ir,
         startSync: false,
         execute,
-        backend: yield* makeOwnedBackend({
+        backend: yield* ownedFixture({
             namespace: "receipt-authority",
             ir,
             tables: yield* Memory.make(),

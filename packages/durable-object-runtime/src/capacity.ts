@@ -1,5 +1,5 @@
 import { cloudflareCapacity } from "@party-stack/runtime";
-import type { DurableObjectSQLiteStorage } from "./index.js";
+import type { DurableObjectSQLiteStorage } from "./sqlite.js";
 
 export const durableObjectCapacity = ({ sql }: DurableObjectSQLiteStorage, storageLimitBytes?: number) =>
     cloudflareCapacity({

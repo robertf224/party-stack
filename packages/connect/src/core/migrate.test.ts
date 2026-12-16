@@ -1,7 +1,8 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
@@ -79,8 +80,13 @@ test("opening the version 3 schema keeps saved credentials, and a status reason 
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const tables = yield* Memory.make();
-                const previous = yield* makeOwnedBackend({
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const tables = runtime.tables;
+                const previous = yield* ownedFixture({
                     tables,
                     namespace: JSON.stringify(["saved", "connect", 3]),
                     ir: withoutStatusReason,
@@ -114,7 +120,11 @@ test("opening the version 3 schema keeps saved credentials, and a status reason 
                         });
                     })
                 );
-                const upgraded = yield* makeConnectPersistence({ tables, namespace: "saved" });
+                const upgraded = yield* makeConnectPersistence({
+                    runtime,
+                    maintenance: false,
+                    namespace: "saved",
+                });
                 const connection = (yield* upgraded.store.get("OAuthConnection", "alice"))!;
                 expect(connection).toMatchObject({
                     status: "active",
@@ -129,7 +139,11 @@ test("opening the version 3 schema keeps saved credentials, and a status reason 
                     status: "needs-auth",
                     statusReason: "The provider rejected the saved credentials (invalid_grant).",
                 });
-                const reopened = yield* makeConnectPersistence({ tables, namespace: "saved" });
+                const reopened = yield* makeConnectPersistence({
+                    runtime,
+                    maintenance: false,
+                    namespace: "saved",
+                });
                 expect(yield* reopened.store.get("OAuthConnection", "alice")).toMatchObject({
                     statusReason: "The provider rejected the saved credentials (invalid_grant).",
                     refreshToken: credential,
@@ -143,7 +157,12 @@ test("opening the pre-scopes service schema preserves saved credentials and auth
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const tables = yield* Memory.make();
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const tables = runtime.tables;
                 const previousIR = {
                     ...withoutStatusReason,
                     objectTypes: withoutStatusReason.objectTypes.map((type) =>
@@ -157,7 +176,7 @@ test("opening the pre-scopes service schema preserves saved credentials and auth
                             : type
                     ),
                 };
-                const previous = yield* makeOwnedBackend({
+                const previous = yield* ownedFixture({
                     tables,
                     namespace: JSON.stringify(["saved", "connect", 2]),
                     ir: previousIR,
@@ -216,7 +235,11 @@ test("opening the pre-scopes service schema preserves saved credentials and auth
                         });
                     })
                 );
-                const upgraded = yield* makeConnectPersistence({ tables, namespace: "saved" });
+                const upgraded = yield* makeConnectPersistence({
+                    runtime,
+                    maintenance: false,
+                    namespace: "saved",
+                });
                 expect(yield* upgraded.store.get("OAuthConnection", "alice")).toMatchObject({
                     userId: "alice",
                     accessToken: credential,
@@ -234,7 +257,11 @@ test("opening the pre-scopes service schema preserves saved credentials and auth
                 });
                 const application = (yield* upgraded.store.get("OAuthApplication", "app"))!;
                 yield* upgraded.store.put("OAuthApplication", { ...application, scopes: ["read"] });
-                const reopened = yield* makeConnectPersistence({ tables, namespace: "saved" });
+                const reopened = yield* makeConnectPersistence({
+                    runtime,
+                    maintenance: false,
+                    namespace: "saved",
+                });
                 expect(yield* reopened.store.get("OAuthApplication", "app")).toMatchObject({
                     scopes: ["read"],
                 });
@@ -250,7 +277,12 @@ test("credential migration preserves ciphertext, identity and times and cannot r
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const tables = yield* Memory.make();
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
+                const tables = runtime.tables;
                 const key = yield* Effect.promise(() =>
                     crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
                 );
@@ -260,7 +292,7 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                 });
                 const token = yield* values.encrypt(Schema.String, "old-access");
                 const expiresAt = Temporal.Instant.fromEpochMilliseconds(2_000_000_000_000);
-                const legacy = yield* makeOwnedBackend({
+                const legacy = yield* ownedFixture({
                     tables,
                     namespace: "legacy",
                     ir: legacyConnectOntology,
@@ -292,7 +324,11 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                         });
                     })
                 );
-                const { store } = yield* makeConnectPersistence({ tables, namespace: "legacy" });
+                const { store } = yield* makeConnectPersistence({
+                    runtime,
+                    maintenance: false,
+                    namespace: "legacy",
+                });
                 const imported = (yield* store.get("OAuthConnection", "alice"))!;
                 expect(imported).toMatchObject({
                     id: "alice",
@@ -315,7 +351,11 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                         accessToken: token,
                     })
                 );
-                const reopened = yield* makeConnectPersistence({ tables, namespace: "legacy" });
+                const reopened = yield* makeConnectPersistence({
+                    runtime,
+                    maintenance: false,
+                    namespace: "legacy",
+                });
                 expect((yield* reopened.store.get("OAuthConnection", "alice"))?.accessToken).toEqual(
                     replacement
                 );

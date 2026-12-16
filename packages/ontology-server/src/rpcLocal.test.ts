@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -45,7 +45,7 @@ const ir: OntologyIR = {
 const edit = (tx: OwnedTransaction, { parameters }: ActionRequest) =>
     tx.patch("Item", parameters.item as string, [{ path: ["title"], value: parameters.title }]);
 const owned = Effect.fnUntraced(function* (definition = ir) {
-    const backend = yield* makeOwnedBackend({
+    const backend = yield* ownedFixture({
         namespace: "local-rpc-owned",
         ir: definition,
         tables: yield* Memory.make(),

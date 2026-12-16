@@ -1,6 +1,6 @@
 import { o, type OntologyIR } from "@party-stack/ontology";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import {
     makeOntologyProtocolClient,
     ontologyRpcHandlers,
@@ -67,7 +67,7 @@ test("framework composition retains platform/transport after acquisition, confir
                 type: o.struct({ fields: [{ name: "user", displayName: "User", type: o.string({}) }] }),
             },
         };
-        const backend = yield* makeOwnedBackend({
+        const backend = yield* ownedFixture({
             ir: definition,
             namespace: "client-parent",
             tables: yield* Memory.make(),

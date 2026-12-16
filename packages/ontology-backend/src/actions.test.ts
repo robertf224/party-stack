@@ -4,8 +4,8 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Cause, Fiber } from "effect";
 import { describe, expect, it, vi, test } from "vite-plus/test";
 import { executeAction } from "./actions.js";
-import { makeOwnedBackend } from "./owned.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 
 describe("executeAction", () => {
     it("assigns stable temporary string keys to optimistic creates", async () => {
@@ -110,7 +110,7 @@ test.each(["defect", "interrupt"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const backend = yield* makeOwnedBackend({
+                    const backend = yield* ownedFixture({
                         ir,
                         namespace: "native-errors",
                         tables: yield* Memory.make(),
@@ -177,7 +177,7 @@ test("native mutators query their transaction through Query IR and see preceding
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "native-query",
                     tables: yield* Memory.make(),

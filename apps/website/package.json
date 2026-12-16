@@ -13,6 +13,7 @@
         "@party-stack/ontology-react": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
         "@party-stack/web-runtime": "workspace:*",
         "@tanstack/db": "1.0.0-rc.1.8",
         "@tanstack/react-db": "1.0.0-rc.1.8",

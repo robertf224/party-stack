@@ -7,9 +7,9 @@ import { Arbitrary, Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 import { actionExpressions, executeAction, resolveReadActionParameters } from "./actions.js";
 import { BackendError } from "./errors.js";
-import { makeOwnedBackend } from "./owned.js";
 import { executeQuery } from "./query.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 import type { OwnedTransaction } from "./owned.js";
 import type { Expression, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
@@ -591,7 +591,7 @@ test("scalar failures roll back earlier action writes; a valid branch commits no
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "scalar-rollback",
@@ -771,7 +771,7 @@ test("an executing action reads its own earlier writes through the transaction",
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "own-writes",

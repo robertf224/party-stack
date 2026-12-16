@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, fieldExpression, inArray, inValues } from "@party-stack/ontology-storage";
@@ -11,6 +11,7 @@ import { expect, test } from "vitest";
 import { replicaStateSource as publicSource } from "./infrastructure.js";
 import { makeReplica as makePublicReplica } from "./service.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
 const ir: OntologyIR = {
     types: [],
@@ -86,7 +87,7 @@ const until = (condition: Effect.Effect<boolean, BackendError>) =>
         while (!(yield* condition)) yield* Effect.sleep(2);
     }).pipe(Effect.timeout("3 seconds"));
 const setup = Effect.fnUntraced(function* () {
-    return yield* makeOwnedBackend({
+    return yield* ownedFixture({
         namespace: "authority",
         ir,
         tables: yield* Memory.make(),
@@ -1196,7 +1197,7 @@ test("covered demand does not wait for an unrelated replacement selection", asyn
                     ...ir,
                     objectTypes: [...ir.objectTypes, { ...ir.objectTypes[0]!, name: "Other" }],
                 };
-                const authority = yield* makeOwnedBackend({
+                const authority = yield* ownedFixture({
                     namespace: "unrelated-authority",
                     ir: definition,
                     tables: yield* Memory.make(),

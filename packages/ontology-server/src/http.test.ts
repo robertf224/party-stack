@@ -1,6 +1,6 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { make } from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
@@ -41,7 +41,7 @@ test.each([false, true])(
                         closed++;
                     })
                 );
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "web-layer",
                     ir,
                     tables: yield* make(),
@@ -200,7 +200,7 @@ test.each(["predicate", "flag"] as const)(
             OntologyHttpServer.layer(
                 Effect.gen(function* () {
                     opened++;
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: "authenticated-http",
                         ir,
                         tables: yield* make(),
@@ -387,7 +387,7 @@ test("disposing the HTTP owner cancels authentication still waiting before respo
     const server = toWebHandler(
         OntologyHttpServer.layer(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "auth-owner-close",
                     ir: {
                         types: [],
@@ -449,7 +449,7 @@ test.each(["missing-context", "async-internal-access", "auth-defect"] as const)(
                         context: { type: o.struct({ fields: [] }) },
                         policy: { objects: { select: [] } },
                     };
-                    const backend = yield* makeOwnedBackend({
+                    const backend = yield* ownedFixture({
                         namespace: failure,
                         ir,
                         tables: yield* make(),

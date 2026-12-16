@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, like } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -31,7 +31,7 @@ for (const shape of ["equality", "ordered prefix window"] as const)
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: "upstream",
                         ir,
                         tables: yield* Memory.make(),

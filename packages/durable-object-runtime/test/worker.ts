@@ -6,19 +6,20 @@ import {
     type SQLiteOntologyConformanceCaseId,
 } from "@party-stack/ontology/testing/sqlite";
 import { makeSQLiteTestBackend } from "@party-stack/ontology/testing/sqliteBackend";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Clock, Effect, Scope } from "effect";
+import { makeDurableObjectRuntime, type DurableObjectRuntimeService } from "../src/index.js";
+import { NativeAlarm } from "../src/nativeAlarm.js";
+import { r2Prefix } from "../src/r2Keys.js";
 import {
     makeDurableObjectOntologyStorage,
     makeR2Bytes,
     createDurableObjectSQLiteDatabase,
     destroyDurableObjectOntologyStorage,
     type DurableObjectSQLiteDatabase,
-} from "../src/index.js";
-import { NativeAlarm } from "../src/nativeAlarm.js";
-import { r2Prefix } from "../src/r2Keys.js";
-import { makeDurableObjectRuntime, type DurableObjectRuntimeService } from "../src/runtime.js";
+} from "../src/storage.js";
 import { testBucket, withTestRuntime } from "./bindings.js";
 import { runProxyScenario } from "./proxy.js";
 
@@ -78,11 +79,21 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                                       ontologyId: "ontology",
                                   }),
                         });
+                        const runtime = yield* Runtime.make({
+                            tables: storage.tables,
+                            blobBytes: storage.bytes,
+                        }).pipe(
+                            Effect.provideService(RuntimePartition, {
+                                owner: "fixture",
+                                namespace: "ontology",
+                            })
+                        );
                         const backend = yield* makeStorageOntologyBackend({
                             ir: sqliteOntologyConformanceIR,
                             namespace: "ontology",
-                            ...storage,
-                        });
+                            blobs: storage.blobs,
+                            maintenance: false,
+                        }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.acquireRelease(
                             Effect.promise(() =>
                                 createLiveOntology({

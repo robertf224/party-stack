@@ -146,7 +146,7 @@ const makeStorageFromClient = Effect.fn("SQLiteStorage.make")(function* (options
         bytes,
         ...options.ownerLiveness,
     });
-    return { namespace: options.namespace, tables, blobs };
+    return { namespace: options.namespace, tables, blobs, bytes };
 });
 
 /** Compose storage using an Effect SQL SQLite client, or adapt an existing platform database. */
@@ -169,6 +169,6 @@ export function makeStorage(
         Effect.flatMap((sql) =>
             makeStorageFromClient(options).pipe(Effect.provideService(SqlClient.SqlClient, sql))
         ),
-        Effect.map(({ tables, blobs }) => ({ tables, blobs }))
+        Effect.map(({ tables, blobs, bytes }) => ({ tables, blobs, bytes }))
     );
 }

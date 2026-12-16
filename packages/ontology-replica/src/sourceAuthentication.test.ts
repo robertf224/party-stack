@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Clock, Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
@@ -36,7 +36,7 @@ for (const mode of ["delivery", "snapshot"] as const)
     it.effect(`${mode} opens cached data while initially signed out and resumes only on authentication`, () =>
         Effect.scoped(
             Effect.gen(function* () {
-                const authority = yield* makeOwnedBackend({
+                const authority = yield* ownedFixture({
                     ir,
                     namespace: `source-auth-authority-${mode}`,
                     tables: yield* Memory.make(),

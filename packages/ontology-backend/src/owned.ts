@@ -19,7 +19,7 @@ import {
 } from "@party-stack/ontology-storage/blobs";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { Table, gt } from "@party-stack/ontology-storage/tables";
-import { Runtime, type SchedulerService } from "@party-stack/runtime";
+import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
@@ -56,7 +56,6 @@ import type {
     StorageTransaction,
 } from "@party-stack/ontology-storage";
 import type { BlobStorageOptions, BlobStorageService, ByteInput } from "@party-stack/ontology-storage/blobs";
-import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
@@ -105,7 +104,8 @@ interface OwnedCoreOptions {
     readonly namespace: string;
     readonly ir: OntologyIR;
     readonly tables: TablesService;
-    readonly blobs?: import("@party-stack/ontology-storage/blobs").BlobStorageService;
+    /** Reuse an existing authoritative store for this namespace when supplied. */
+    readonly blobs?: BlobStorageService;
     /** Explicit authority scope; otherwise use the authenticated partition, or system for trusted unbound calls. */
     readonly actionScope?: string;
     readonly delivery?: DeliveryPolicy;
@@ -179,7 +179,7 @@ interface ChangeTarget {
 
 /**
  * The authoritative core: atomic mutation batches, durable receipts and a pull journal over
- * tables. It schedules nothing; `makeOwnedBackend` registers its maintenance.
+ * tables. The outer constructor registers its maintenance once.
  */
 const makeOwnedCore = Effect.fnUntraced(function* (
     options: OwnedCoreOptions
@@ -964,13 +964,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     };
 });
 
-export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators"> {
-    /** Share the host scheduler. Standalone Tables callers get a scoped process alarm. */
-    readonly scheduler?: SchedulerService;
+export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators" | "namespace" | "tables"> {
+    /** Defaults to the runtime partition's namespace. */
+    readonly namespace?: string;
+    /** Only supply when the host can distinguish live byte owners from dead ones. */
+    readonly ownerLiveness?: Pick<BlobStorageOptions, "registerOwner" | "isOwnerAlive">;
     /** Code for actions; actions with declarative logic run without one. */
     readonly mutators?: OwnedCoreOptions["mutators"];
-    /** Decrypts encrypted properties for callers the policy lets read them. */
-    readonly encryptionKeyring?: EncryptionKeyringService;
     /** The execution context when a caller supplies none, such as a single-user owner's. */
     readonly context?: Record<string, unknown>;
     /**
@@ -984,8 +984,7 @@ export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators"> 
 }
 
 export interface OwnedBackendService extends OwnedCoreService {
-    /** Attachment storage, when the backend was given one. */
-    readonly blobs?: BlobStorageService;
+    readonly blobs: BlobStorageService;
     readonly resolveActionParameters: NonNullable<OntologyBackendService["resolveActionParameters"]>;
     /** One maintenance pass now: rows, receipts, delivery state and attachment bytes. Returns
      * how many attachments it collected. */
@@ -998,13 +997,23 @@ export interface OwnedBackendService extends OwnedCoreService {
 const ownedFailure = (cause: unknown) => classifyBackendFailure("owned-backend", cause);
 const ownedBoundary = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.mapError(ownedFailure));
 
-/**
- * Authoritative backend over tables: atomic mutation batches, durable receipts and a pull
- * journal. With `blobs` it stores attachment bytes, with `encryptionKeyring` it decrypts
- * encrypted properties, and actions with declarative logic run without code.
- */
+/** Acquire the authority in the host's scope. Start its shared scheduler after
+ * installing all backends and other deadline sources. */
 export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (options: OwnedBackendOptions) {
-    const { tables, blobs } = options;
+    const runtime = yield* Runtime;
+    const { tables, encryptionKeyring, scheduler } = runtime;
+    const namespace = options.namespace ?? runtime.namespace;
+    const blobs =
+        options.blobs ??
+        (yield* ownedBoundary(
+            makeBlobStorage({
+                namespace,
+                tables,
+                bytes: runtime.bytes,
+                ...options.ownerLiveness,
+                attachmentBytesRetentionMode: "authoritative",
+            })
+        ));
     const maintenancePolicy = options.maintenance;
     const interval = yield* maintenanceInterval(maintenancePolicy);
     const actionScope = yield* Effect.try({
@@ -1020,7 +1029,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                 cause: Redacted.make(cause),
             }),
     });
-    if (blobs) yield* ownedBoundary(blobs.recover);
+    yield* ownedBoundary(blobs.recover);
     const stage = Effect.fn("OwnedBackend.stageAttachment")(function* (
         blobStorage: BlobStorageService,
         attachment: attachment,
@@ -1116,7 +1125,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
             ),
     });
     const core: OwnedCoreService = yield* makeOwnedCore({
-        namespace: options.namespace,
+        namespace,
         delivery: options.delivery,
         history: options.history,
         resultRetentionMs: options.resultRetentionMs,
@@ -1125,12 +1134,12 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
         blobs,
         encrypted:
             options.encrypted ??
-            (options.encryptionKeyring
+            (encryptionKeyring
                 ? makePropertyDecryption({
                       ir: options.ir,
                       get: (type, key) => core.storage.read((tx) => tx.get(type, key)),
                       decrypt: (handle) =>
-                          makeEncryptedValues(options.namespace, options.encryptionKeyring!)
+                          makeEncryptedValues(namespace, encryptionKeyring)
                               .decrypt(Schema.Unknown, handle)
                               .pipe(
                                   Effect.mapError(
@@ -1168,40 +1177,34 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
         functions: options.functions,
         prepareUploads:
             options.prepareUploads ??
-            (blobs
-                ? Effect.fn("OwnedBackend.prepareUploads")((invocation) =>
-                      Effect.succeed(
-                          ownedBoundary(
-                              Effect.forEach(
-                                  invocation.attachmentUploads ?? [],
-                                  (upload) =>
-                                      blobs
-                                          .in(tables)
-                                          .bindRemoteId(upload.attachment.id, upload.attachment.id),
-                                  { discard: true }
-                              )
-                          )
-                      )
-                  )
-                : undefined),
-        attachments: options.attachments ?? (blobs ? attachments(blobs) : undefined),
+            Effect.fn("OwnedBackend.prepareUploads")((invocation) =>
+                Effect.succeed(
+                    ownedBoundary(
+                        Effect.forEach(
+                            invocation.attachmentUploads ?? [],
+                            (upload) =>
+                                blobs.in(tables).bindRemoteId(upload.attachment.id, upload.attachment.id),
+                            { discard: true }
+                        )
+                    )
+                )
+            ),
+        attachments: options.attachments ?? attachments(blobs),
     });
 
     const bounds = maintenancePolicy === false ? {} : maintenancePolicy;
     const collectAttachments = (pass?: { readonly orphanGraceMs?: number; readonly limit?: number }) =>
-        blobs
-            ? ownedBoundary(
-                  blobs.collectGarbage({
-                      olderThanMs: 0,
-                      orphanGraceMs: pass?.orphanGraceMs ?? bounds?.orphanGraceMs,
-                      limit: pass?.limit ?? bounds?.limit,
-                  })
-              )
-            : Effect.succeed(0);
+        ownedBoundary(
+            blobs.collectGarbage({
+                olderThanMs: 0,
+                orphanGraceMs: pass?.orphanGraceMs ?? bounds?.orphanGraceMs,
+                limit: pass?.limit ?? bounds?.limit,
+            })
+        );
     const collectGarbage: OwnedBackendService["collectGarbage"] = (pass) =>
         core.maintenance!.pipe(Effect.andThen(collectAttachments(pass)));
     const maintenance = Effect.asVoid(collectGarbage());
-    yield* scheduleMaintenance(options, maintenance, interval);
+    yield* scheduleMaintenance({ tables, namespace, scheduler }, maintenance, interval);
     const service: OwnedBackendService = {
         ...core,
         maintenance,
@@ -1214,7 +1217,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
         // Incoming HTTP sources may be one-shot. Owned storage accepts bytes into its final
         // byte store first; fingerprinting and retries reopen that store.
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
-            if (!blobs || options.prepareUploads || !invocation.attachmentUploads?.length)
+            if (options.prepareUploads || !invocation.attachmentUploads?.length)
                 return yield* core.applyAction(invocation);
             const uploads: AttachmentUpload[] = [];
             for (const upload of invocation.attachmentUploads) {
@@ -1232,47 +1235,8 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
                 resolveReadActionParameters({ ir: options.ir, read, name, parameters, context })
             );
         }),
-        ...(blobs ? { blobs } : {}),
+        blobs,
         collectGarbage,
     };
     return service;
-});
-
-export interface RuntimeBackendOptions extends Omit<
-    OwnedBackendOptions,
-    "tables" | "blobs" | "encryptionKeyring" | "namespace" | "scheduler"
-> {
-    /** Only hosts with a reliable owner-liveness check can reclaim abandoned byte IO. */
-    readonly ownerLiveness?: Pick<BlobStorageOptions, "registerOwner" | "isOwnerAlive">;
-    /** Defaults to the runtime's namespace. */
-    readonly namespace?: string;
-}
-
-/**
- * An owned backend on the host's `Runtime`: its tables, its bytes for attachments and its
- * encryption keyring. Start the runtime scheduler after installing all backends.
- */
-export const makeRuntimeBackend = Effect.fn("OwnedBackend.fromRuntime")(function* (
-    options: RuntimeBackendOptions
-) {
-    const runtime = yield* Runtime;
-    const namespace = options.namespace ?? runtime.namespace;
-    const blobs = yield* ownedBoundary(
-        makeBlobStorage({
-            namespace,
-            tables: runtime.tables,
-            bytes: runtime.bytes,
-            ...options.ownerLiveness,
-            attachmentBytesRetentionMode: "authoritative",
-        })
-    );
-    const backend = yield* makeOwnedBackend({
-        ...options,
-        namespace,
-        tables: runtime.tables,
-        scheduler: runtime.scheduler,
-        blobs,
-        encryptionKeyring: runtime.encryptionKeyring,
-    });
-    return { ...backend, blobs };
 });

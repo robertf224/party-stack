@@ -1,9 +1,8 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
-import { makeBlobStorage } from "@party-stack/ontology-storage/blobs";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -332,23 +331,14 @@ test("owned storage decrypts with deployment keys and proves an immutable handle
                 const tables = yield* Memory.make();
                 const keys = yield* Effect.promise(keyring);
                 const namespace = "authority";
-                const blobs = yield* makeBlobStorage({
-                    namespace,
-                    tables,
-                    attachmentBytesRetentionMode: "authoritative",
-                    bytes: {
-                        read: () => Effect.succeed(undefined),
-                        write: () => Effect.void,
-                        delete: () => Effect.void,
-                    },
+                const runtime = yield* makeTestRuntime({
+                    ...memoryRuntimeFixture("test", namespace),
+                    tables: Effect.succeed(tables),
+                    encryptionKeyring: Effect.succeed(keys),
                 });
-                const owned = yield* makeStorageOntologyBackend({
-                    ir,
-                    namespace,
-                    tables,
-                    blobs,
-                    encryptionKeyring: keys,
-                });
+                const owned = yield* makeStorageOntologyBackend({ ir }).pipe(
+                    Effect.provideService(Runtime, runtime)
+                );
                 const values = makeEncryptedValues(namespace, keys);
                 const schema = Schema.Struct({ token: Schema.String, at: TemporalTimestamp });
                 const encrypted = yield* values.encrypt(schema, decoded);
@@ -386,7 +376,7 @@ test("journal refresh preserves the device copy only while the authoritative cip
                         },
                     ],
                 };
-                const server = yield* makeOwnedBackend({
+                const server = yield* ownedFixture({
                     namespace: "authority",
                     ir: definition,
                     tables: yield* Memory.make(),

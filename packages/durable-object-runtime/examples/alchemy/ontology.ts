@@ -1,10 +1,10 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { Config, Effect, Redacted } from "effect";
-import { OntologyDurableObject } from "../../src/alchemy/index.js";
+import { OwnedOntologyDurableObject } from "../../src/alchemy/index.js";
 import { Attachments } from "./bucket.js";
 import { ir } from "./definition.js";
 
-export const Ontology = OntologyDurableObject(
+export const Ontology = OwnedOntologyDurableObject(
     "Ontology",
     Effect.gen(function* () {
         const token = yield* Config.Redacted("ONTOLOGY_TOKEN").pipe(Effect.orDie);

@@ -9,7 +9,7 @@ objects, action receipts, and attachment storage.
 ## Install
 
 ```sh
-pnpm add @party-stack/ontology-spec @party-stack/ontology-backend @party-stack/ontology-server @party-stack/sql-ontology-storage @effect/sql-sqlite-node effect
+pnpm add @party-stack/ontology-spec @party-stack/ontology-backend @party-stack/ontology-server @party-stack/runtime @party-stack/sql-ontology-storage @effect/sql-sqlite-node effect
 ```
 
 ## Define objects and an action
@@ -71,7 +71,8 @@ predict the same change locally.
 
 ```ts title="src/server/ontology-server.ts"
 import { layer as sqliteLayer } from "@effect/sql-sqlite-node/SqliteClient";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { makeOntologyServer, OntologyHttpServer, toWebHandler } from "@party-stack/ontology-server/http";
 import { makeStorage } from "@party-stack/sql-ontology-storage/sqlite";
 import { Effect, Layer } from "effect";
@@ -83,7 +84,13 @@ const serverLayer = OntologyHttpServer.layer(
             namespace: "issues",
             attachmentBytesRetentionMode: "authoritative",
         });
-        const backend = yield* makeStorageBackend({ ir, ...storage });
+        const host = yield* Runtime.make({ tables: storage.tables, blobBytes: storage.bytes }).pipe(
+            Effect.provideService(RuntimePartition, { owner: "server", namespace: storage.namespace })
+        );
+        const backend = yield* makeOwnedBackend({ ir, blobs: storage.blobs }).pipe(
+            Effect.provideService(Runtime, host)
+        );
+        yield* host.scheduler.start;
         return yield* makeOntologyServer({
             enableRealtime: true,
             kind: "owned",
@@ -160,7 +167,8 @@ then replace `dangerouslyAllowInternalAccess: true` with an authentication hook:
 
 ```ts title="src/server/ontology-server.ts"
 import { classifyBackendFailure, unauthenticated } from "@party-stack/ontology-backend";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { makeOntologyServer } from "@party-stack/ontology-server/http";
 import { makeStorage } from "@party-stack/sql-ontology-storage/sqlite";
 import { Effect } from "effect";
@@ -174,7 +182,13 @@ const openServer = Effect.gen(function* () {
         namespace: "issues",
         attachmentBytesRetentionMode: "authoritative",
     });
-    const backend = yield* makeStorageBackend({ ir, ...storage });
+    const host = yield* Runtime.make({ tables: storage.tables, blobBytes: storage.bytes }).pipe(
+        Effect.provideService(RuntimePartition, { owner: "server", namespace: storage.namespace })
+    );
+    const backend = yield* makeOwnedBackend({ ir, blobs: storage.blobs }).pipe(
+        Effect.provideService(Runtime, host)
+    );
+    yield* host.scheduler.start;
     return yield* makeOntologyServer({
         enableRealtime: true,
         kind: "owned",

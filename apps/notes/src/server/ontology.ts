@@ -1,12 +1,12 @@
 import { make as makeNodeRuntime } from "@party-stack/node-runtime";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { makeBlobStorage, exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { RuntimePartition } from "@party-stack/runtime";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { defaultNotebookId } from "../ontology/folders";
@@ -20,29 +20,21 @@ const open = Effect.gen(function* () {
     const runtime = yield* makeNodeRuntime({ dataDirectory: "temp/notes" }).pipe(
         Effect.provideService(RuntimePartition, { owner: "notes-server", namespace })
     );
-    const blobs = yield* makeBlobStorage({
-        tables: runtime.tables,
-        bytes: runtime.bytes,
-        namespace,
-        ...exclusiveOwnerLiveness(runtime.tables),
-        attachmentBytesRetentionMode: "authoritative",
-    });
     const values = makeEncryptedValues(namespace, runtime.encryptionKeyring!);
     yield* migrateNotesStorage(runtime.tables, namespace);
-    const backend = yield* makeStorageBackend({
+    const backend = yield* makeOwnedBackend({
         namespace,
         ir: notesOntology,
         mutators: notesMutators,
-        tables: runtime.tables,
-        blobs,
-        encryptionKeyring: runtime.encryptionKeyring,
+        ownerLiveness: exclusiveOwnerLiveness(runtime.tables),
         functions: {
             sealSecret: (_tx, parameters) =>
                 values
                     .encrypt(Schema.String, parameters.value as string)
                     .pipe(Effect.mapError((cause) => classifyBackendFailure("notes.encrypt", cause))),
         },
-    });
+    }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start;
     const appMigrations = Table.make<boolean>({ name: "notes:app-migrations" });
     if (!(yield* runtime.tables.get(appMigrations, "single-device-v1"))) {
         yield* backend.storage.transaction((tx) =>

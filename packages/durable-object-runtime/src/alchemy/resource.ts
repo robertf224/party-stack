@@ -26,7 +26,10 @@ export interface AlchemyEncryptionKeys {
     readonly secrets: Readonly<Record<string, Secret | Effect.Effect<Secret, never, PlatformServices>>>;
 }
 
-export interface OntologyDurableObjectOptions extends Omit<AlchemyOntologyOptions, "bucket" | "ontologyId"> {
+export interface OwnedOntologyDurableObjectOptions extends Omit<
+    AlchemyOntologyOptions,
+    "bucket" | "ontologyId"
+> {
     readonly bucket: Bucket | Effect.Effect<Bucket, never, PlatformServices>;
     /** Defaults to the resource name. Instances remain isolated by their DO IDs. */
     readonly ontologyId?: string;
@@ -48,9 +51,11 @@ const GC = Schema.Struct({
 });
 
 /** An Alchemy DO resource with native storage, authenticated Effect RPC and a bounded GC alarm. */
-export function OntologyDurableObject(
+export function OwnedOntologyDurableObject(
     name: string,
-    input: OntologyDurableObjectOptions | Effect.Effect<OntologyDurableObjectOptions, never, PlatformServices>
+    input:
+        | OwnedOntologyDurableObjectOptions
+        | Effect.Effect<OwnedOntologyDurableObjectOptions, never, PlatformServices>
 ): Effect.Effect<DurableObject<DurableObjectShape>, never, Worker> {
     return DurableObject<DurableObjectShape>()(
         name,

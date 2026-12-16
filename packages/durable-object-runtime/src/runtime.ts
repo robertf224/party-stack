@@ -5,7 +5,7 @@ import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { durableObjectCapacity } from "./capacity.js";
 import { makeNativeAlarm } from "./nativeAlarm.js";
-import { sqlLayer, type DurableObjectSQLiteStorage } from "./index.js";
+import { sqlLayer, type DurableObjectSQLiteStorage } from "./sqlite.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 

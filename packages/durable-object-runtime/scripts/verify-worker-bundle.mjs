@@ -4,6 +4,26 @@ import { build } from "esbuild";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+// The package root must be usable by a runtime-only host without loading
+// ontology serving, authorization or Alchemy deployment code.
+const runtime = await build({
+    entryPoints: ["lib/index.js"],
+    absWorkingDir: packageRoot,
+    bundle: true,
+    packages: "external",
+    format: "esm",
+    platform: "browser",
+    write: false,
+    metafile: true,
+});
+const forbidden = Object.values(runtime.metafile.outputs)
+    .flatMap((output) => output.imports)
+    .filter(({ path }) =>
+        /^(?:@party-stack\/ontology-(?:backend|server)|alchemy|@alchemy\.run)(?:\/|$)/.test(path)
+    );
+if (forbidden.length)
+    throw new Error("Unexpected runtime dependencies: " + forbidden.map(({ path }) => path).join(", "));
+
 const result = await build({
     entryPoints: ["fixtures/worker.ts"],
     absWorkingDir: packageRoot,

@@ -1,10 +1,10 @@
 {
-    "name": "@party-stack/durable-object-ontology-storage",
+    "name": "@party-stack/durable-object-runtime",
     "version": "0.6.4",
     "repository": {
         "type": "git",
         "url": "git+https://github.com/robertf224/party-stack.git",
-        "directory": "packages/durable-object-ontology-storage"
+        "directory": "packages/durable-object-runtime"
     },
     "files": [
         "lib"
@@ -16,9 +16,9 @@
             "types": "./lib/index.d.ts",
             "default": "./lib/index.js"
         },
-        "./runtime": {
-            "types": "./lib/runtime.d.ts",
-            "default": "./lib/runtime.js"
+        "./storage": {
+            "types": "./lib/storage.d.ts",
+            "default": "./lib/storage.js"
         },
         "./alchemy": {
             "types": "./lib/alchemy/index.d.ts",
@@ -26,7 +26,7 @@
         }
     },
     "scripts": {
-        "dev:fixture": "WRANGLER_WRITE_LOGS=0 wrangler dev --config wrangler.fixture.jsonc --local --persist-to ../../temp/durable-object-ontology-storage-fixture"
+        "dev:fixture": "WRANGLER_WRITE_LOGS=0 wrangler dev --config wrangler.fixture.jsonc --local --persist-to ../../temp/durable-object-runtime-fixture"
     },
     "dependencies": {
         "@party-stack/ontology-backend": "workspace:*",

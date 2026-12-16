@@ -22,10 +22,10 @@ import { evaluateQuery, field as scanField, fieldExpression, inValues } from "@p
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Schema } from "effect";
 import { describe, expect } from "vitest";
-import { makeOwnedBackend } from "./owned.js";
 import { authorizeAction, policyView } from "./policy.js";
 import { executeQuery, queryExecutor, makeOntologyBackend } from "./query.js";
 import { compileObjectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 import type { QueryReader } from "./query.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Query as Scan } from "@party-stack/ontology-storage";
@@ -216,7 +216,7 @@ it("owned hierarchical queries share one read transaction, and provider-native q
             Effect.gen(function* () {
                 const tables = yield* Memory.make();
                 let snapshots = 0;
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir,
                     namespace: "native-query",
                     mutators: {},

@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -234,7 +234,7 @@ it.effect(
                     namespace: "visible-fence",
                     tables: yield* Memory.make(),
                     live: false,
-                    backend: yield* makeOwnedBackend({
+                    backend: yield* ownedFixture({
                         ir,
                         namespace: "visible-authority",
                         tables: yield* Memory.make(),
@@ -282,7 +282,7 @@ it.effect(
                     namespace,
                     tables: yield* Memory.make(),
                     live: false,
-                    backend: yield* makeOwnedBackend({
+                    backend: yield* ownedFixture({
                         ir,
                         namespace: "visible-insert-authority",
                         tables: yield* Memory.make(),

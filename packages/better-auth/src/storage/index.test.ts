@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Tables } from "@party-stack/ontology-storage/tables";
@@ -169,7 +169,7 @@ async function setup(sqlite: boolean, namespace = crypto.randomUUID()) {
     closers.push(() => Effect.runPromise(Scope.close(owner, Exit.void)));
     const tables = await runtime.runPromise(Tables);
     const backend = await runtime.runPromise(
-        Scope.provide(makeOwnedBackend({ tables, namespace, ir, mutators: {} }), owner)
+        Scope.provide(ownedFixture({ tables, namespace, ir, mutators: {} }), owner)
     );
     const factory = await runtime.runPromise(
         Scope.provide(makeBetterAuthStorage({ storage: backend.storage, models }), owner)
@@ -282,7 +282,7 @@ for (const sqlite of [false, true])
                 await tx.create({ model: "membership", data: { owner: id, role: "admin" } });
             });
             const reopened = await runtime.runPromise(
-                Scope.provide(makeOwnedBackend({ tables, namespace, ir, mutators: {} }), owner)
+                Scope.provide(ownedFixture({ tables, namespace, ir, mutators: {} }), owner)
             );
             const page = await runtime.runPromise(reopened.changes!.pull({ cursor: before.cursor }));
             expect(page.commits).toHaveLength(1);

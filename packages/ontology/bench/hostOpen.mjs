@@ -4,7 +4,7 @@
 // UI opens a memory view through localClient, and a second server instance over
 // the same storage models an app restart.
 import { readFileSync } from "node:fs";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
@@ -53,7 +53,7 @@ await Effect.runPromise(
 const backendScope = Effect.runSync(Scope.make());
 const backend = await Effect.runPromise(
     Effect.gen(function* () {
-        return yield* makeOwnedBackend({
+        return yield* ownedFixture({
             namespace: "bench",
             ir,
             tables: yield* Memory.make(),

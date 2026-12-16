@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -38,7 +38,7 @@ test("registry shares scoped replicas and can forget a stored partition after cr
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "owned",
@@ -97,7 +97,7 @@ test("registry rejects two simultaneous replica owners for the same persistent p
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "owned",
@@ -139,7 +139,7 @@ test("default registry preserves existing data namespaces and leaves legacy cata
                 const cached = yield* runtimes.acquire(stored.partition);
                 const marker = Table.make<string>({ name: "existing-data" });
                 yield* cached.tables.put(marker, "saved", "preserved");
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "owned",
@@ -182,7 +182,7 @@ test("explicit scopes isolate catalog and default or overridden data namespaces"
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "owned",
@@ -261,7 +261,7 @@ test("catalog retains a portable accepted bootstrap before the next replica open
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "owned",
@@ -331,7 +331,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
         Effect.scoped(
             Effect.gen(function* () {
                 const boundIR = { ...ir, types: [{ name: "Value", type: o.string({}) }] };
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir: boundIR,
                     tables: yield* Memory.make(),
                     namespace: "owned",

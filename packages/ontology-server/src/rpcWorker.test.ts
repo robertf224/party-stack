@@ -1,8 +1,8 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
@@ -72,7 +72,7 @@ test("multipart worker delivery carries a rejection after successful actions fro
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "rejection-authority",
                     ir,
                     tables: yield* Memory.make(),
@@ -165,7 +165,7 @@ test("worker composition serves during delayed acquisition and releases its open
                         channel.port2.close();
                     })
                 );
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "composed-worker-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -262,7 +262,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                         actions: [{ actionType: "increment", check: literal(false) }],
                     },
                 };
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "policy-worker-backend",
                     ir: policyIr,
                     tables: yield* Memory.make(),
@@ -378,7 +378,7 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "worker-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -438,7 +438,7 @@ test("closing one port releases its demands without closing the shared source", 
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "worker-leases",
                     ir,
                     tables: yield* Memory.make(),
@@ -537,7 +537,7 @@ test("bootstrap failures reach the worker handshake as typed errors", async () =
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "bootstrap-failure",
                     ir,
                     tables: yield* Memory.make(),
@@ -583,7 +583,7 @@ test("a ready worker can initialize its ontology beyond the transport handshake 
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "slow-bootstrap",
                     ir,
                     tables: yield* Memory.make(),
@@ -620,7 +620,7 @@ test("streams attachment transfers over MessagePorts into a source-only backend"
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "bytes-port",
                     ir,
                     tables: yield* Memory.make(),

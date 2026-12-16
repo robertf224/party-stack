@@ -1,7 +1,7 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
@@ -50,7 +50,7 @@ const ir: OntologyIR = {
     actionTypes: [{ name: "increment", displayName: "Increment", logic: [], parameters: [] }],
 };
 const setup = Effect.fnUntraced(function* () {
-    return yield* makeOwnedBackend({
+    return yield* ownedFixture({
         namespace: "rpc",
         ir,
         tables: yield* Memory.make(),

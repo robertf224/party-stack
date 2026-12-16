@@ -15,7 +15,7 @@ export const NativeAlarm = Context.Reference<
           txn: DurableObjectAlarmStorage;
       }
     | undefined
->("@party-stack/durable-object-ontology-storage/NativeAlarm", { defaultValue: () => undefined });
+>("@party-stack/durable-object-runtime/NativeAlarm", { defaultValue: () => undefined });
 
 export function makeNativeAlarm(storage: object) {
     let handler: Parameters<MakeAlarm>[0] | undefined;
@@ -33,16 +33,22 @@ export function makeNativeAlarm(storage: object) {
                       })
                   )
         );
+    const get = call("alarm.get", (tx) => tx.getAlarm());
     const bind: MakeAlarm = (wake) =>
         Effect.acquireRelease(
             Effect.sync(() => {
                 handler = wake;
                 return {
                     guarantee: "at-least-once" as const,
-                    transactional: true,
-                    get: call("alarm.get", (tx) => tx.getAlarm()),
+                    get,
                     set: (at: number | null) =>
-                        call("alarm.set", (tx) => (at === null ? tx.deleteAlarm() : tx.setAlarm(at))),
+                        Effect.flatMap(get, (current) =>
+                            current === at
+                                ? Effect.void
+                                : call("alarm.set", (tx) =>
+                                      at === null ? tx.deleteAlarm() : tx.setAlarm(at)
+                                  )
+                        ),
                 };
             }),
             () =>

@@ -26,11 +26,11 @@ const platform = () => {
                 wake = callback;
                 state.binds++;
                 return {
-                    transactional: false,
                     guarantee: "at-least-once" as const,
                     get: Effect.sync(() => state.at),
                     set: (at: number | null) =>
                         Effect.gen(function* () {
+                            if (state.at === at) return;
                             if (state.fail)
                                 return yield* new RuntimeError({ operation: "alarm.set", cause: "offline" });
                             state.at = at;
@@ -211,7 +211,7 @@ test("refresh sees only committed ontology edits, coalesces inside a transaction
         })
     ));
 
-test("an alarm outage retries notification without replaying the transaction", () =>
+test("refresh outside a write retries an outage without replaying committed work", () =>
     run(
         Effect.gen(function* () {
             const tables = yield* Memory.make();
@@ -220,20 +220,14 @@ test("an alarm outage retries notification without replaying the transaction", (
             yield* scheduler.register("expiry", { next: read(tables), runDue: Effect.void });
             yield* scheduler.start;
             state.fail = true;
-            let writes = 0;
-            yield* tables.withTransaction(
-                Effect.gen(function* () {
-                    writes++;
-                    yield* tables.put(pending, "item", 5000);
-                    yield* scheduler.refresh;
-                })
-            );
+            yield* tables.put(pending, "item", 5000);
+            yield* scheduler.refresh;
             expect(state.at).toBeNull();
             expect(yield* read(tables)).toBe(5000);
             state.fail = false;
             yield* advance(1000);
             expect(state.at).toBe(5000);
-            expect(writes).toBe(1);
+            expect(state.writes).toBe(1);
         })
     ));
 
@@ -389,7 +383,7 @@ test("a missed rearm reaches the platform and retry rechecks committed progress"
         })
     ));
 
-test("transactional alarm uses final state and a failed alarm rolls back the writer", () =>
+test("alarm uses final state and a failed alarm rolls back the writer", () =>
     run(
         Effect.gen(function* () {
             const tables = yield* Memory.make();
@@ -399,7 +393,6 @@ test("transactional alarm uses final state and a failed alarm rolls back the wri
             let reads = 0;
             const { scheduler } = yield* make(tables, () =>
                 Effect.succeed({
-                    transactional: true,
                     guarantee: "at-least-once",
                     get: tables.get(slot, "at").pipe(
                         Effect.map((at) => at ?? null),
