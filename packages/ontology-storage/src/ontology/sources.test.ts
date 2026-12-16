@@ -1,4 +1,5 @@
 import { o } from "@party-stack/ontology-spec";
+import { metaOntology } from "@party-stack/ontology-spec/meta";
 import { expect, test } from "vite-plus/test";
 import { withObjectSources } from "./sources.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -78,4 +79,58 @@ test("encrypted sources use entity keys, remain opaque, and omit private device 
         },
     });
     expect(cached.localCache).toEqual({ ciphertext: "device" });
+});
+
+const action = metaOntology.objectTypes.find((type) => type.name === "ActionType")!;
+
+test("detaches nested metadata without interpreting type descriptions as actual handles", () => {
+    const row = {
+        id: "edit",
+        name: "edit",
+        displayName: "Edit",
+        parameters: [
+            { name: "file", displayName: "File", type: o.attachment({}) },
+            { name: "text", displayName: "Text", type: o.encrypted({ type: o.string({}) }) },
+        ],
+        logic: [],
+        meta: { options: { labels: ["initial"] }, updated: new Date(0), optional: undefined },
+    };
+    const copy = withObjectSources({
+        ir: metaOntology,
+        objectType: action,
+        object: row,
+    }) as typeof row;
+    expect(copy).toStrictEqual(row);
+    copy.parameters[0]!.name = "other";
+    copy.meta.options.labels.push("changed");
+    copy.meta.updated.setTime(1);
+    expect(row.parameters[0]!.name).toBe("file");
+    expect(row.meta.options.labels).toEqual(["initial"]);
+    expect(row.meta.updated.getTime()).toBe(0);
+});
+
+test("still assigns file sources and strips private encryption metadata on lookalike schemas", () => {
+    const objectType = {
+        ...action,
+        properties: [
+            { name: "name", displayName: "Name", type: o.string({}) },
+            { name: "files", displayName: "Files", type: o.list({ elementType: o.attachment({}) }) },
+            { name: "secret", displayName: "Secret", type: o.encrypted({ type: o.string({}) }) },
+        ],
+    };
+    const object = {
+        name: "item",
+        files: [{ id: "file" }],
+        secret: { ciphertext: "cipher", privateMetadata: "private" },
+    };
+    const source = { objectType: "ActionType", primaryKey: "item" };
+    for (const ir of [metaOntology, { ...metaOntology, objectTypes: [objectType] }]) {
+        expect(withObjectSources({ ir, objectType, object })).toStrictEqual({
+            name: "item",
+            files: [{ id: "file", source: { ...source, property: "files" } }],
+            secret: { ciphertext: "cipher", source: { ...source, property: "secret" } },
+        });
+    }
+    expect(object.files[0]).not.toHaveProperty("source");
+    expect(object.secret.privateMetadata).toBe("private");
 });

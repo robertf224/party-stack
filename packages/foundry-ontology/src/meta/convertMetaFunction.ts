@@ -46,6 +46,11 @@ function convertQueryDataType(type: QueryDataType): TypeDef {
         case "string":
         case "long":
         case "entrySet":
+        case "geoshape":
+        case "marking":
+        case "principal":
+        case "user":
+        case "group":
             return stringType();
         case "integer":
             return integerType();
@@ -68,6 +73,8 @@ function convertQueryDataType(type: QueryDataType): TypeDef {
         case "array":
         case "set":
             return { kind: "list", value: { elementType: convertQueryDataType(type.subType) } };
+        case "vector":
+            return { kind: "list", value: { elementType: doubleType() } };
         case "struct":
             return {
                 kind: "struct",
@@ -107,6 +114,8 @@ function convertQueryDataType(type: QueryDataType): TypeDef {
         case "objectSet":
         case "interfaceObject":
         case "interfaceObjectSet":
+        case "range":
+        case "binary":
         case "unsupported":
             return { kind: "unknown", value: {} };
     }

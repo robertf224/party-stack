@@ -12,7 +12,7 @@ import { foundryContext } from "../context.js";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
 import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
-import { loadActionTypesFullMetadata } from "./loadActions.js";
+import { loadActionTypesByRid, loadActionTypesFullMetadata } from "./loadActions.js";
 import { loadActionTypeOmsMetadata } from "./loadActionTypeOmsMetadata.js";
 import {
     loadFoundryMetaLinkTypes,
@@ -93,8 +93,16 @@ export function makeFoundryMetadataBackend(options: {
                                     "action type searches will load every match."
                             );
                         }
+                        const where = subset.query?.where;
+                        const ids =
+                            !request.page &&
+                            !request.orderBy?.length &&
+                            (where?.kind === "eq" || where?.kind === "in")
+                                ? planMetaLookup(where, { id: "id" })?.values
+                                : undefined;
                         const actions =
                             windowed?.actions ??
+                            (ids ? await loadActionTypesByRid(client, ids, signal) : undefined) ??
                             (await AsyncIterable.toArray(
                                 AsyncIterable.fromPagination(
                                     (pageSize, pageToken: string | undefined) =>
@@ -114,11 +122,14 @@ export function makeFoundryMetadataBackend(options: {
                                     100
                                 )
                             ));
-                        const metadata = await loadActionTypesFullMetadata(client, actions);
-                        const oms = await loadActionTypeOmsMetadata(
-                            client,
-                            metadata.map((value) => value.actionType.rid)
-                        );
+                        // Both reads depend only on the action IDs and API names already returned.
+                        const [metadata, oms] = await Promise.all([
+                            loadActionTypesFullMetadata(client, actions),
+                            loadActionTypeOmsMetadata(
+                                client,
+                                actions.map((action) => action.rid)
+                            ),
+                        ]);
                         return {
                             values: metadata.map((value) =>
                                 convertFoundryMetaActionType(value, oms.get(value.actionType.rid))

@@ -1,5 +1,5 @@
 import { validatePolicy } from "../query/policy.js";
-import { analyzeQueryDocument } from "../query/validate.js";
+import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
 import { ImageMediaTypeOptions } from "./generated/constants.js";
 import { linkTypeId } from "./ids.js";
@@ -324,23 +324,19 @@ interface ActionScope {
 
 /** Actions and queries share one expression checker. Only execution-context
  * capabilities differ; provider compilation has its own target limitations. */
-function analyzeActionExpression(
-    expression: Expression,
-    parameters: ReadonlyMap<string, ActionParameterDef>,
-    scope: ActionScope
-) {
+function analyzeActionExpression(expression: Expression, inputs: ActionInputs, scope: ActionScope) {
     const analysis = analyzeQueryDocument(
         scope.ir,
         {
             select: [{ kind: "field", value: { name: "expression", expression } }],
         },
         {
-            inputs: [...parameters.values()],
             execution: "action",
             untypedContext: !scope.contextType,
             // The analyzed object types are `[...objectTypes.values()]`, so the map finds the same ones.
             objectTypes: scope.objectTypes,
-        }
+        },
+        inputs
     );
     return { type: analysis.expressionTypes.get(expression), issues: analysis.issues };
 }
@@ -453,7 +449,7 @@ function validateActionObjectReference(
 function validateActionPropertyAssignment(
     assignment: PropertyAssignment,
     target: ObjectTypeDef,
-    parameters: ReadonlyMap<string, ActionParameterDef>,
+    inputs: ActionInputs,
     path: (string | number)[],
     scope: ActionScope
 ): ValidationIssue[] {
@@ -476,7 +472,7 @@ function validateActionPropertyAssignment(
     }
 
     const resolved = resolveFieldType(property.type, rest, valueTypes);
-    const analysis = analyzeActionExpression(assignment.value, parameters, scope);
+    const analysis = analyzeActionExpression(assignment.value, inputs, scope);
     const errors: ValidationIssue[] = analysis.issues.map((issue) => ({
         ...issue,
         path: [...path, "value", ...(issue.path?.slice(4) ?? [])],
@@ -527,6 +523,15 @@ function validateAction(
     const { valueTypes, objectTypes } = scope;
     const errors: ValidationIssue[] = [];
     const parameters = new Map(action.parameters.map((parameter) => [parameter.name, parameter]));
+    // Rebuilding the input map for each assignment is quadratic for wide actions.
+    // Each expression still has its own lexical scopes, diagnostics and node budget.
+    const fields = [...parameters.values()];
+    const inputs: ActionInputs = {
+        fields,
+        inputTypes: new Map(fields.map((field) => [field.name, field.type])),
+        valueTypes,
+        expanded: new Map(),
+    };
     const seenParameters = new Set<string>();
 
     for (let index = 0; index < action.parameters.length; index++) {
@@ -551,7 +556,7 @@ function validateAction(
         );
 
         if (parameter.defaultValue) {
-            const analysis = analyzeActionExpression(parameter.defaultValue, parameters, scope);
+            const analysis = analyzeActionExpression(parameter.defaultValue, inputs, scope);
             errors.push(
                 ...analysis.issues.map((issue) => ({
                     ...issue,
@@ -588,7 +593,7 @@ function validateAction(
                         ...validateActionPropertyAssignment(
                             step.value.values[valueIndex]!,
                             objectType,
-                            parameters,
+                            inputs,
                             [...stepPath, "value", "values", valueIndex],
                             scope
                         )
@@ -613,7 +618,7 @@ function validateAction(
                         ...validateActionPropertyAssignment(
                             step.value.values[valueIndex]!,
                             target.objectType,
-                            parameters,
+                            inputs,
                             [...stepPath, "value", "values", valueIndex],
                             scope
                         )
