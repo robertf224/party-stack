@@ -143,13 +143,34 @@ Result retention is measured from completion, independent of journal retention a
 replication delivery expiry. Infinity is supported for results and journal bounds;
 retaining an audit history intentionally consumes storage. Bounded indexed
 `maintenance` expires results, journal history and retained delivery bookkeeping.
-Acquisition requires an Effect Scope. The owned backend starts one periodic sweep
-in that scope (every 60 seconds by default); HTTP and worker bindings add no timers.
-Set `maintenance: false` when an external owner schedules cleanup, then call the
-service's `maintenance` effect from that lifecycle/alarm. The Alchemy DO constructor
-does this automatically through its alarm and composed `collectGarbage` operation.
-`makeStorageBackend` schedules that composed operation, including orphan attachment
-cleanup with the normal grace period; it does not start a second journal timer.
+Acquire a backend in an Effect Scope. A runtime host installs its backends first,
+then starts the shared scheduler. One deadline per backend covers receipts, the
+journal, delivery bookkeeping and orphan attachment bytes.
+
+```ts
+import { makeRuntimeBackend } from "@party-stack/ontology-backend/owned";
+import { Runtime } from "@party-stack/runtime";
+import { Effect } from "effect";
+
+const open = Effect.gen(function* () {
+    const runtime = yield* Runtime;
+    const backend = yield* makeRuntimeBackend({ ir, maintenance: { intervalMs: 60_000 } });
+    yield* runtime.scheduler.start;
+    return backend;
+});
+```
+
+The runtime supplies Tables, attachment bytes, namespace, keyring and scheduler.
+For recovery of interrupted byte IO, supply `ownerLiveness` only when the host
+can distinguish a dead process from another active owner of the same store.
+GC persists the time of installation or the last successful pass in Tables so
+reopening a backend cannot keep pushing its deadline forward. A late wake runs
+one pass. Interrupted collection can repeat. Set `maintenance: false` for manual
+collection with `backend.collectGarbage()`.
+
+For explicit storage, `makeOwnedBackend` accepts Tables, optional blobs and an
+optional scheduler. Without a scheduler it starts a scoped process alarm.
+`makeStorageBackend` is a compatibility entry point for callers supplying blobs.
 Pending outbox work is not expired by result cleanup.
 
 Idempotency is finite when result retention is finite. Reusing an operation ID after

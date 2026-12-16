@@ -64,6 +64,7 @@
     "dependencies": {
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {
