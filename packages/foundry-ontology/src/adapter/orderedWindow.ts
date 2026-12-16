@@ -46,6 +46,8 @@ import type { Cursor, Filter, Key, Order, Query } from "@party-stack/ontology-st
  * against a character in U+E000 to U+FFFF (measured with crafted values). Its string range
  * filters compare by code point instead, so a cursor bound holding a character at U+D800 or
  * later is not sent (`subsetFilter.ts`); the window is then read as for a superset filter.
+ *
+ * `boundedWindow.ts` reads a window under `requireBoundedWindows`, where none of that is allowed.
  */
 
 /** Property types whose decoded values storage orders the way Foundry does. */
@@ -68,15 +70,21 @@ export interface WindowPlan {
     readonly after?: Cursor;
 }
 
+/** Why Foundry cannot serve a limited query's order, and what to change. */
+export interface UnplannedOrder {
+    readonly reason: string;
+}
+
 /** The window to ask Foundry for, or why this query has none. */
 export function planWindow(
     ir: OntologyIR,
     definition: ObjectTypeDef,
     query: Query | undefined
-): WindowPlan | "unlimited" | "order" {
+): WindowPlan | "unlimited" | UnplannedOrder {
     if (query?.limit === undefined) return "unlimited";
     // An offset counted from a cursor is not a prefix Foundry can be asked for.
-    if (query.after !== undefined && query.offset) return "order";
+    if (query.after !== undefined && query.offset)
+        return { reason: "It counts an offset from a cursor. Use one or the other." };
     const order = query.orderBy ?? [];
     const fields: SearchOrderByV2["fields"][number][] = [];
     let split: WindowPlan["split"];
@@ -86,15 +94,26 @@ export function planWindow(
         if (keyed) break;
         const name = term.field.path.length === 1 ? term.field.path[0]! : undefined;
         const property = definition.properties.find((candidate) => candidate.name === name);
-        if (!name || !property) return "order";
+        if (!name || !property)
+            return {
+                reason: `It sorts by "${term.field.path.join(".")}". Foundry sorts only by top-level properties.`,
+            };
         let type = resolveType(ir, property.type);
         const optional = type.kind === "optional";
         if (type.kind === "optional") type = resolveType(ir, type.value.type);
-        if (!sortable.has(type.kind)) return "order";
+        if (!sortable.has(type.kind))
+            return {
+                reason: `It sorts by "${name}" (${type.kind}). Sort by a string, number, date or timestamp.`,
+            };
         const descending = term.direction === "desc";
         const missingFirst = (term.nulls ?? (descending ? "last" : "first")) === "first";
         if (optional && name !== definition.primaryKey && missingFirst !== foundryMissingFirst(descending)) {
-            if (index > 0) return "order";
+            if (index > 0) {
+                const place = missingFirst ? "last" : "first";
+                return {
+                    reason: `It places rows missing "${name}" ${missingFirst ? "first" : "last"}, which Foundry can do only for the first sort. Use nulls: "${place}" for it.`,
+                };
+            }
             split = { name, missingFirst };
         }
         fields.push({ field: name, direction: descending ? "desc" : "asc" });
@@ -125,53 +144,67 @@ export interface WindowResult {
     readonly scannedThrough?: Cursor;
 }
 
+/** What the filter translation knows about an object type's properties. */
+export interface WindowProperties {
+    readonly arrays: ArrayProperties;
+    readonly nullFree: ReadonlySet<string>;
+    readonly structs?: StructFields;
+}
+
+/** The filters that are given, combined. */
+export const all = (...filters: (Filter | undefined)[]) => {
+    const present = filters.filter((filter): filter is Filter => filter !== undefined);
+    return present.length > 1 ? and(...present) : present[0];
+};
+/** The rows after a cursor, as a filter. */
+export const startAfter = (plan: WindowPlan, definition: ObjectTypeDef, after: Cursor | undefined) =>
+    after ? not(throughCursor(plan.order, after, field(definition.primaryKey))) : undefined;
+
+/** The filtered and ordered searches that hold a window's rows, in the query's order. */
+export function windowSegments(
+    plan: WindowPlan,
+    definition: ObjectTypeDef,
+    where: Filter | undefined
+): readonly { readonly where: Filter | undefined; readonly fields: SearchOrderByV2["fields"] }[] {
+    const start = startAfter(plan, definition, plan.after);
+    // No missing value can match: the present rows are the whole window.
+    if (!plan.split || requiresPresent(where, plan.split.name))
+        return [{ where: all(where, start), fields: plan.fields }];
+    const missing = isUndefined(field(plan.split.name));
+    const absent = { where: all(where, start, missing), fields: plan.fields.slice(1) };
+    const present = { where: all(where, start, not(missing)), fields: plan.fields };
+    return plan.split.missingFirst ? [absent, present] : [present, absent];
+}
+/** A filter for Foundry, and whether it returns exactly the rows that match. */
+export const translateFilter = (where: Filter | undefined, properties: WindowProperties) => {
+    const translated =
+        where && analyzeSubsetFilter(where, properties.arrays, properties.nullFree, properties.structs);
+    return {
+        query: translated?.query,
+        exact: !translated || translated.predicates.every((predicate) => predicate.execution === "source"),
+    };
+};
+
 /** Asks Foundry for a window, one request per segment. Search failures are the caller's to classify. */
 export async function loadWindow(
     plan: WindowPlan,
     definition: ObjectTypeDef,
     where: Filter | undefined,
-    properties: {
-        readonly arrays: ArrayProperties;
-        readonly nullFree: ReadonlySet<string>;
-        readonly structs?: StructFields;
-        readonly requireExact?: boolean;
-    },
+    properties: WindowProperties,
     search: WindowSearch
-): Promise<WindowResult | { declined: "filter"; requests: number }> {
+): Promise<WindowResult> {
     let requests = 0;
     if (plan.limit === 0) return { rows: [], requests };
-    const all = (...filters: (Filter | undefined)[]) => {
-        const present = filters.filter((filter): filter is Filter => filter !== undefined);
-        return present.length > 1 ? and(...present) : present[0];
-    };
     const key = definition.primaryKey;
-    const start = plan.after ? not(throughCursor(plan.order, plan.after, field(key))) : undefined;
-    const segments: { readonly where: Filter | undefined; readonly fields: SearchOrderByV2["fields"] }[] = [];
-    if (plan.split && requiresPresent(where, plan.split.name)) {
-        // No missing value can match: the present rows are the whole window.
-        segments.push({ where: all(where, start), fields: plan.fields });
-    } else if (plan.split) {
-        const missing = isUndefined(field(plan.split.name));
-        const absent = { where: all(where, start, missing), fields: plan.fields.slice(1) };
-        const present = { where: all(where, start, not(missing)), fields: plan.fields };
-        segments.push(...(plan.split.missingFirst ? [absent, present] : [present, absent]));
-    } else segments.push({ where: all(where, start), fields: plan.fields });
     const rows: Record<string, unknown>[] = [];
     let matched = 0;
-    for (const segment of segments) {
+    for (const segment of windowSegments(plan, definition, where)) {
         if (matched >= plan.limit) break;
-        const translated = segment.where
-            ? analyzeSubsetFilter(segment.where, properties.arrays, properties.nullFree, properties.structs)
-            : undefined;
-        const exact =
-            !translated || translated.predicates.every((predicate) => predicate.execution === "source");
-        // Even a bounded page of candidates can force the consumer to read every subsequent
-        // page to fill the window. Check the whole segment, including its cursor, before search.
-        if (!exact && properties.requireExact) return { declined: "filter", requests };
+        const { query, exact } = translateFilter(segment.where, properties);
         const wanted = plan.limit - matched;
         requests++;
         const batch = await search({
-            where: translated?.query,
+            where: query,
             orderBy: { fields: segment.fields },
             limit: wanted,
         });

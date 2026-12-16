@@ -88,18 +88,8 @@ Object, metadata, and Admin Users reads use the native backend's Effect-valued
 confirmation reads, and optimistic state; TanStack collections materialize that
 state for applications. Provider collection-option helpers are no longer exported.
 
-Set `requireBoundedWindows: true` on `makeFoundryBackend` or
-`makeFoundryOntologyBackend` to cap each limited object read at `offset + limit`
-rows, including reads ordered implicitly by primary key. The adapter can sort
-a primary-key lookup locally when all distinct keys fit that prefix. Larger
-key sets require the same source ordering and pagination as other filters.
-
-With this option, an unsupported order, a sort rejected by Foundry, or a filter
-or cursor that would require scanning extra candidates fails with a
-non-retryable `NotImplemented` error. Limited reads through a users integration
-also fail because the integration cannot guarantee this bound. The default
-keeps local sorting and candidate scans available. Reads without a limit are
-unchanged in either mode.
+See [bounded windows](#bounded-windows) for failing limited reads that Foundry cannot answer
+without extra rows.
 
 The Foundry backend uses the scoped Effect object-set watcher. Watch messages are
 invalidation hints; Replica refreshes the affected demand. They do not establish a
@@ -111,3 +101,49 @@ identity verification, and authenticated HTTP/WebSocket egress. Credentials rema
 beside the backend. Interactive OAuth uses the ordinary Connect actions and the
 tab runtime's browser presentation capability. Opening a saved connection does
 not start interactive authentication.
+
+## Bounded windows
+
+Set `requireBoundedWindows: true` on `makeFoundryBackend` or `makeFoundryOntologyBackend` to
+read at most `offset + limit` rows for each limited object read. A read that needs more fails
+with a non-retryable `NotImplemented` error that says what to change. When the query alone shows
+that, it fails before any request. A server that projects its errors replaces the message.
+
+Live views of the backend then also fail limited queries whose limit they cannot pass on, unless
+the view overrides this setting. If TanStack DB removes a limit before the collection sees
+it, use [`"all-reads"` on that view](../ontology/bounded-windows.md). The backend setting
+alone leaves unlimited reads unchanged. Bounds apply per request, including any spare rows
+the replica requests. They do not cap the total work of a compound query or policy evaluation.
+
+| Limited read                                                     | Result                                      |
+| ---------------------------------------------------------------- | ------------------------------------------- |
+| A limit of 0                                                     | Empty, without a request                    |
+| A filter that names no more primary keys than `offset + limit`   | Those rows, sorted and filtered locally     |
+| An exact filter and cursor, sorted by strings, numbers or dates  | Bounded pages in the requested order        |
+| Users looked up by no more IDs than `offset + limit`             | Those users                                 |
+| Other user reads                                                 | Refused: Foundry's user search has no limit |
+| A sort Foundry cannot serve, or rejects                          | Refused, naming the property                |
+| A filter Foundry can only approximate, such as `ilike`           | Refused, naming the condition               |
+| `offset + limit` over 10,000                                     | Refused except for bounded ID lookups       |
+| A cursor on a string with an emoji or a character from U+D800 up | Refused, naming the property                |
+
+For an ordered live list, keep `offset + limit` at 9,968 or less to leave room for up to
+32 spare rows. To go deeper, seek from the last displayed row with a supported cursor.
+
+Foundry can ignore the page size on continuation requests. After a short, nonempty ordered
+page, the adapter starts a fresh search after the last row and requests only the remaining
+rows. Empty pages can continue by token. A repeated token fails with `InvalidResponse`.
+Each fresh search can see newer data. If a row moves between the two and comes back twice, the read fails with a
+retryable `Unavailable` error. A page larger than requested is an `InvalidResponse`.
+
+Foundry sorts strings by UTF-16 code unit and filters ranges by code point. The two disagree
+about characters from U+D800 up, so a page that starts after such a value could skip or repeat
+rows. Read from the start instead, with a limit that counts the rows before the cursor, and drop
+those rows. By default the adapter reads them again itself and logs a warning.
+
+Whether a string struct field can be compared exactly depends on its Selectable render hint. If
+the hint lookup fails temporarily, the next read retries it. A confirmed absence of the
+hint requires changing the field or query.
+
+A custom users integration is trusted with a limit only when its `maxRows` says how many users a
+query fetches. `createFoundryUsersIntegration` provides it.

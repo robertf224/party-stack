@@ -19,6 +19,7 @@ export function useViewOptions({
     label,
     parent,
     onDefinitionChange,
+    requireBoundedWindows,
 }: OntologyViewOptions) {
     return useMemo(() => {
         const values = {
@@ -34,6 +35,7 @@ export function useViewOptions({
             label,
             parent,
             onDefinitionChange,
+            requireBoundedWindows,
         } satisfies Record<keyof OntologyViewOptions, unknown>;
         return Object.fromEntries(
             Object.entries(values).filter(([, value]) => value !== undefined)
@@ -51,5 +53,6 @@ export function useViewOptions({
         label,
         parent,
         onDefinitionChange,
+        requireBoundedWindows,
     ]);
 }

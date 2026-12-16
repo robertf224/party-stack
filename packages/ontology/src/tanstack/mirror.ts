@@ -2,6 +2,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { BasicIndex, whenSyncAccepted, IR } from "@tanstack/db";
 import { Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { registerCollectionDemands, type CollectionDemandDiagnostic } from "./diagnostics.js";
+import type { BoundedRead } from "./boundedWindows.js";
 import type { Key } from "@party-stack/ontology-storage";
 import type { CollectionConfig, LoadSubsetOptions } from "@tanstack/db";
 
@@ -37,10 +38,15 @@ export interface MirrorSource<A extends object> {
      * demand's rows once it has applied this revision. */
     readonly revision: Effect.Effect<number, unknown>;
     /** Holds the replica demand for `subset` for the scope, and returns once it is ready. */
-    readonly acquire: (subset: LoadSubsetOptions) => Effect.Effect<void, unknown, Scope.Scope>;
+    readonly acquire: (
+        subset: LoadSubsetOptions,
+        read: BoundedRead
+    ) => Effect.Effect<void, unknown, Scope.Scope>;
     /** Whether a held demand's coverage also proves `requested`. */
     readonly covers?: (requested: LoadSubsetOptions, held: LoadSubsetOptions) => boolean;
     readonly supportsOrderedWindow?: (subset: LoadSubsetOptions) => boolean;
+    /** How to load `subset`, decided before any demand. Absent: every subset as it is. */
+    readonly plan?: (subset: LoadSubsetOptions) => BoundedRead;
     readonly describeSubset?: (subset: LoadSubsetOptions) => Omit<CollectionDemandDiagnostic, "subscription">;
 }
 
@@ -204,6 +210,11 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
                 return {
                     loadSubset: (subset) => {
                         if (subset.signal?.aborted || !alive) return true;
+                        // Before any demand or cached answer: a refused query fails alone, and
+                        // leaves the collection and its other queries running.
+                        const read = source.plan?.(subset) ?? { kind: "load" };
+                        if (read.kind === "refuse") return Promise.reject(read.error);
+                        if (read.kind === "nothing") return true;
                         // Each acquisition has its own options, signal and matching unload.
                         let demand = demands.get(subset);
                         const created = !demand;
@@ -228,17 +239,20 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
                         // Displayable without waiting: rows a held, ready demand already proves,
                         // or a point read's rows already present. The demand is still acquired.
                         const keys = lookupKeys(subset, source.primaryKey);
+                        // A read that can still be refused waits for that answer.
                         const cached =
-                            [...demands.values()].some(
+                            read.kind !== "at-most" &&
+                            ([...demands.values()].some(
                                 (other) =>
                                     other !== current &&
                                     other.settled &&
                                     source.covers?.(subset, other.subset)
-                            ) || Boolean(keys?.every((key) => collection.has(key)));
+                            ) ||
+                                Boolean(keys?.every((key) => collection.has(key))));
                         if (!created) return current.settled || cached ? true : waitFor(current);
                         const ready = Effect.runPromiseWith(context)(
                             Effect.gen(function* () {
-                                yield* Scope.provide(source.acquire(subset), current.scope);
+                                yield* Scope.provide(source.acquire(subset, read), current.scope);
                                 return yield* source.revision;
                             }).pipe(
                                 Effect.forkIn(current.scope, { startImmediately: true }),

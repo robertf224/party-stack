@@ -275,6 +275,12 @@ export interface OntologyBackendService {
      * its replicas sync whatever the device's links report.
      */
     readonly networks?: readonly string[];
+    /**
+     * Whether this source fails a limited read it cannot bound, instead of reading every row the
+     * filter matches. A live view asks the same of its own queries by default, so that a limit it
+     * cannot pass on fails there rather than reaching the source as an unlimited read.
+     */
+    readonly requireBoundedWindows?: boolean;
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
     /** Return the request or explicitly describe the region actually fulfilled.

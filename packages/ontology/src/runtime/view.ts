@@ -8,6 +8,7 @@ import { Schema } from "effect";
 import { Effect, Scope, Fiber, Stream } from "effect";
 import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
 import { makeOntologyPins } from "../live/pins.js";
+import { boundedWindowPolicy, type BoundedWindowPolicies } from "../tanstack/boundedWindows.js";
 import { ontologyCollections, ontologyCollectionDependency } from "../tanstack/descriptors.js";
 import {
     replicatedCollectionOptions,
@@ -82,6 +83,9 @@ export interface ReplicaViewOptions {
     readonly traces?: TraceStore;
     readonly parentDiagnostics?: LiveOntology["diagnostics"];
     readonly diagnosticLabel?: string;
+    readonly requireBoundedWindows?: BoundedWindowPolicies;
+    /** What the source requires, for object types `requireBoundedWindows` does not set. */
+    readonly sourceRequiresBoundedWindows?: boolean;
 }
 
 /** Materialize a scoped UI view over an existing replica; engine ownership is independent. */
@@ -127,6 +131,11 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                                     replica,
                                     objectType,
                                     localOnly,
+                                    requireBoundedWindows: boundedWindowPolicy(
+                                        options.requireBoundedWindows,
+                                        objectType,
+                                        options.sourceRequiresBoundedWindows
+                                    ),
                                     getKey: (row: OntologyObject) =>
                                         row[object.primaryKey] as string | number,
                                 }),

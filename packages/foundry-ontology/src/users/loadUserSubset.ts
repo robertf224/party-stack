@@ -122,6 +122,13 @@ function placements(
     return result;
 }
 
+/** The most users `loadUserSubset` fetches when it looks them up by ID. Undefined when it lists or
+ * searches them, which Foundry always answers in full. */
+export function maxUserRows(lens: Lens, query: Query): number | undefined {
+    const selection = query.where ? select(query.where, lens) : undefined;
+    return selection?.type === "getBatch" ? new Set(selection.ids).size : undefined;
+}
+
 export async function loadUserSubset(
     client: Client,
     objectType: string,

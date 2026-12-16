@@ -22,6 +22,9 @@ demand and materialize views. Action replay and persisted object inspection use
 local transactional data. The old collection-based backend/outbox executor has
 been removed.
 
+See [bounded windows](./bounded-windows.md) for failing a limited live query that would
+load every matching row.
+
 See [native actions and backend construction](../../specs/2026-10-19-effect-tables-replica/native-actions.md)
 for action acceptance/confirmation, retries, ambiguous-outcome recovery and
 attachment receipt ordering, and [migration status](../../specs/2026-10-19-effect-tables-replica/migration-status.md)

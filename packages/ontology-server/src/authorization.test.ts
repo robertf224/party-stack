@@ -815,3 +815,45 @@ test.each([
         "Public summary computed from private data"
     );
 });
+
+test("a projected backend still says that its source fails reads it cannot bound", async () => {
+    const ir: OntologyIR = {
+        types: [],
+        linkTypes: [],
+        functions: [],
+        actionTypes: [],
+        objectTypes: [
+            {
+                name: "Task",
+                displayName: "Task",
+                pluralDisplayName: "Tasks",
+                primaryKey: "id",
+                properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            },
+        ],
+        policy: {
+            objects: {
+                select: [
+                    sub("tasks", {
+                        from: { source: { objectType: "Task" }, binding: "t" },
+                        select: [selectField("id", expressionField("t", "id"))],
+                    }),
+                ],
+            },
+        },
+    };
+    for (const requireBoundedWindows of [true, undefined]) {
+        const backend = makeOntologyBackend({
+            ir,
+            name: "bounded",
+            sourceId: "bounded",
+            supportsIdempotency: false,
+            requireBoundedWindows,
+            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+            applyAction: () => Effect.die("unused"),
+            executeFunction: () => Effect.die("unused"),
+        });
+        const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: {} }));
+        expect(view.backend.requireBoundedWindows).toBe(requireBoundedWindows);
+    }
+});

@@ -13,6 +13,7 @@ export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
+import type { BoundedWindowPolicies } from "../tanstack/boundedWindows.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
@@ -30,6 +31,7 @@ import type { Runtime } from "@party-stack/runtime";
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
 export type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 export type { OntologyCollection } from "./objects/types.js";
+export type { BoundedWindowPolicies, BoundedWindowPolicy } from "../tanstack/boundedWindows.js";
 
 export type LiveOntologyWriteVisibility = "confirmed" | "optimistic";
 
@@ -185,6 +187,12 @@ interface LiveOntologySettings<Context extends Record<string, unknown>> {
      * reopened view clears only the types that changed, and `"error"` otherwise.
      */
     onDefinitionChange?: "reset" | "error";
+    /**
+     * Fail live queries on `objects` whose limit cannot be passed to the source, such as a locale
+     * sort or a computed filter, instead of loading every matching row. Pass a record to set it by
+     * object type. Defaults to the source's own `requireBoundedWindows`, over RPC too.
+     */
+    requireBoundedWindows?: BoundedWindowPolicies;
     /** Attach parent diagnostics, including for committed-only clients.
      * The endpoint must permit internal diagnostics for this caller.
      */

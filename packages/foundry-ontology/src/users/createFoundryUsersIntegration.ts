@@ -1,7 +1,7 @@
 import { Users } from "@osdk/foundry.admin";
 import { readableByteSource } from "@party-stack/ontology-storage/blobs";
 import { decodeFoundryUserProfilePictureAttachment } from "./foundryUser.js";
-import { loadUserSubset } from "./loadUserSubset.js";
+import { loadUserSubset, maxUserRows } from "./loadUserSubset.js";
 import type { FoundryUsersIntegration } from "../adapter/makeFoundryOntologyBackend.js";
 import type { Lens } from "@party-stack/ontology-spec";
 
@@ -13,6 +13,7 @@ export function createFoundryUsersIntegration(options: {
         objectType: options.objectType,
         loadSubset: (client, query, signal) =>
             loadUserSubset(client, options.objectType, options.lens, query, signal),
+        maxRows: (query) => maxUserRows(options.lens, query),
         async getAttachmentContent(client, attachment) {
             const userId = decodeFoundryUserProfilePictureAttachment(attachment.id);
             if (!userId) return;

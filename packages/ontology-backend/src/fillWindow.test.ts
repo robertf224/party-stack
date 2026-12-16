@@ -98,3 +98,50 @@ test("a source that runs out ends the window with every match it has", async () 
     expect(resolved.snapshot.rows).toHaveLength(100);
     expect(requests.at(-1)?.after).toBeDefined();
 });
+
+test("a cursor the source cannot apply still starts the window after it, however early reading begins", async () => {
+    const orderBy = [{ field: field("id") }];
+    const requests: Query[] = [];
+    // Reads from the start of the order for one cursor, as for an emoji in Foundry, and answers
+    // every other page exactly, without saying that more rows follow.
+    const unusable = "t0500";
+    const backend = makeOntologyBackend({
+        ir,
+        name: "cursor",
+        sourceId: "cursor",
+        supportsIdempotency: false,
+        loadSubset: (request) =>
+            compileObjectSubset(ir, request).pipe(
+                Effect.map(({ query = {} }) => {
+                    requests.push(query);
+                    const loose = query.after?.key === unusable;
+                    const page = evaluateQuery(rows, loose ? { ...query, after: undefined } : query);
+                    return {
+                        rows: page,
+                        complete: true,
+                        ...(loose ? { scannedThrough: cursorOf(page.at(-1)!, { orderBy }) } : {}),
+                    };
+                })
+            ),
+        applyAction: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
+    });
+    const load = async (query: Query) => {
+        requests.length = 0;
+        const request = objectSubset("Task", query);
+        const resolved = await Effect.runPromise(
+            backend
+                .loadSubset(request)
+                .pipe(Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot)))
+        );
+        return resolved.snapshot.rows.map((row) => row.key);
+    };
+    for (const where of [undefined, eq(field("rank"), 3)])
+        for (const limit of [1, 20, 600]) {
+            const query = { where, orderBy, after: { values: [unusable], key: unusable }, limit };
+            expect(await load(query)).toEqual(evaluateQuery(rows, query).map((row) => row.key));
+        }
+    // A cursor the source can apply is still one request.
+    await load({ orderBy, after: { values: ["t0400"], key: "t0400" }, limit: 20 });
+    expect(requests).toHaveLength(1);
+});

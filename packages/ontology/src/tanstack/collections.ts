@@ -4,6 +4,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createCollection, collectionOptions, whenSyncAccepted, IR } from "@tanstack/db";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream, Queue } from "effect";
+import { makeBoundedReads, type BoundedWindowPolicy } from "./boundedWindows.js";
 import { registerCollectionDemands, type CollectionDemandDiagnostic } from "./diagnostics.js";
 import { mirroredCollectionOptions } from "./mirror.js";
 import { analyzeOntologySubset, analyzeStorageSubset, storageSubset, ontologySubset } from "./subset.js";
@@ -630,9 +631,14 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
     readonly id: string;
     /** Observe and retain local cache only; never acquire upstream demand. */
     readonly localOnly?: boolean;
+    /** Fail reads that would load every matching row. Default `false`. A second collection over the
+     * same replica can use another policy, for one query that should differ. */
+    readonly requireBoundedWindows?: BoundedWindowPolicy;
 }) {
     const { replica, objectType } = options;
     const ir = replica.ir;
+    // A local-only collection reads the cache and never loads from the source.
+    const policy = options.localOnly ? false : (options.requireBoundedWindows ?? false);
     const subset = (requested: LoadSubsetOptions) => ontologySubset(requested, ir, objectType);
     const revision = readVisibleRevision(replica);
     return yield* mirroredCollectionOptions<A>({
@@ -648,13 +654,20 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
         ),
         // Without the replica's kernel, wait for nothing: readiness then relies on the demand.
         revision: revision ?? Effect.succeed(-1),
-        acquire: (requested) =>
-            options.localOnly
-                ? replica.demand.acquire(subset(requested), { localOnly: true })
-                : replica.demand.acquire(subset(requested)),
+        plan: makeBoundedReads({ ir, objectType, policy }),
+        acquire: (requested, read) => {
+            if (options.localOnly) return replica.demand.acquire(subset(requested), { localOnly: true });
+            if (read.kind !== "at-most") return replica.demand.acquire(subset(requested));
+            // A window that comes back short holds every row its filter matches.
+            const window = { ...subset(requested), page: { limit: read.rows + 1 } };
+            return replica.demand.acquire(window).pipe(
+                Effect.andThen(replica.readSubset(window)),
+                Effect.flatMap((rows) => (rows.length > read.rows ? Effect.fail(read.error) : Effect.void))
+            );
+        },
         supportsOrderedWindow: (requested) => {
             const analysis = analyzeOntologySubset(requested, ir, objectType);
-            if (!analysis.orderedWindowExact && requested.limit !== undefined)
+            if (!analysis.orderedWindowExact && requested.limit !== undefined && !policy)
                 warnUnboundedList(objectType, analysis);
             return analysis.orderedWindowExact;
         },

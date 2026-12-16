@@ -116,6 +116,10 @@ that can omit valid rows. String and timestamp ordering must match the requested
 semantics. Unsupported computations should fail with `NotImplemented`, rather
 than silently return a different result.
 
+A source too large to read in full can set `requireBoundedWindows: true` and fail
+limited reads that need more rows than their window. Live views of it then fail
+limited queries whose limit they cannot pass on, such as a locale sort.
+
 ## Tell replicas when data changes
 
 `watchSubset(subset)` is optional. It returns a **scoped Effect acquiring a change

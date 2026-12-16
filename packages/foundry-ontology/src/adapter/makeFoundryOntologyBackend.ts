@@ -74,6 +74,9 @@ export function isFoundryNotFoundError(error: unknown): boolean {
 export interface FoundryUsersIntegration {
     objectType: string;
     loadSubset(client: OntologyClient, query: Query, signal: AbortSignal): Promise<BackendSnapshot>;
+    /** The most users `loadSubset` fetches for a query, when the query itself proves it by naming
+     * user IDs. `requireBoundedWindows` fails a limited read without this proof. */
+    maxRows?(query: Query): number | undefined;
     getAttachmentContent?(client: OntologyClient, attachment: attachment): Promise<ByteInput | undefined>;
     getAttachmentMetadata?(
         client: OntologyClient,
@@ -203,7 +206,8 @@ export interface FoundryOntologyBackendOptions {
     ir: OntologyIR;
     users?: FoundryUsersIntegration;
     watch?: boolean;
-    /** Fail limited object reads that could fetch more than offset + limit rows. */
+    /** Fail limited object reads that could fetch more than offset + limit rows. Live views of this
+     * backend then fail limited queries whose limit they cannot pass on, unless told otherwise. */
     requireBoundedWindows?: boolean;
     context?: Record<string, unknown>;
 }
@@ -722,6 +726,7 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
         users: opts.users && {
             objectType: opts.users.objectType,
+            maxRows: (query) => opts.users!.maxRows?.(query),
             loadSubset: (query, signal) => opts.users!.loadSubset(opts.client, query, signal),
         },
         submitAction: (invocation) =>

@@ -1,4 +1,4 @@
-import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
+import { cursorOf, evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "./errors.js";
@@ -98,8 +98,21 @@ const fillWindow = (
         const query = compiled.query ?? {};
         const wanted = (query.offset ?? 0) + (query.limit ?? Infinity);
         const rows = new Map(first.rows.map((row) => [row.key, row]));
+        // A source that cannot apply the request's cursor reads from the start of the order, so
+        // rows before the cursor do not count towards its window.
         const matching = () =>
-            evaluateQuery([...rows.values()], { where: query.where, orderBy: query.orderBy }).length;
+            evaluateQuery([...rows.values()], {
+                where: query.where,
+                orderBy: query.orderBy,
+                after: query.after,
+            }).length;
+        // A page after `through` no longer carries the request's own cursor. A source that could
+        // not apply that one can answer this page exactly, and a full page is then not the last.
+        const reached = (page: BackendSnapshot, size: number) => {
+            const whole = page.fulfilledSubset && !page.fulfilledSubset.page;
+            if (!query.after || whole || page.rows.length < size) return undefined;
+            return cursorOf(evaluateQuery(page.rows, { orderBy: query.orderBy }).at(-1)!, query);
+        };
         let through = first.scannedThrough;
         let size = Math.max(1, first.rows.length);
         let fetched = first.fetchedRows ?? first.rows.length;
@@ -112,7 +125,7 @@ const fillWindow = (
             });
             for (const row of next.rows) rows.set(row.key, row);
             fetched += next.fetchedRows ?? next.rows.length;
-            through = next.scannedThrough;
+            through = next.scannedThrough ?? reached(next, size);
             pages++;
         }
         yield* Effect.annotateCurrentSpan({ windowPages: pages, windowFetchedRows: fetched });

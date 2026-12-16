@@ -55,6 +55,7 @@ export function makeRpcBackend(
         name: "protocol",
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
+        requireBoundedWindows: description.requireBoundedWindows,
         query: (document, settings) => operations.query(document, settings?.inputs),
         resolveActionParameters: description.actionParameterResolution
             ? operations.resolveActionParameters
