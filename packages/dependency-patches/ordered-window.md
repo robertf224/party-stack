@@ -61,12 +61,19 @@ For admitted plans, the existing loader:
 4. Reuses its existing bounded repair, optimistic refill, receipt, retry and release paths.
 
 Growing the limit still requests a logical prefix from the collection. The
-replica can satisfy that request by extending a fresh confirmed prefix. An
-explicit `.after([sortValue, key])` adds a strict tuple predicate, including
+replica can satisfy that request by extending a fresh confirmed prefix. If the
+extension comes back short, it reads the requested prefix again as one window, since
+only a single read can show where a list ends.
+
+An explicit `.after([sortValue, key])` adds a strict tuple predicate, including
 each field's direction and missing-value order. A matching source order
 ending in the primary key lets the adapter use an exclusive storage cursor.
 Other predicates remain filters. The query compiler evaluates the same
 comparison locally, including ties and missing values.
+
+Core cannot check that the last value is a unique key, or that a value has its
+field's type. Party Stack's adapter knows the schema, so it rejects a seek without
+the primary key, and one by a date or timestamp.
 
 If a cached row moves during the first load, the loader requests a bounded
 repair. A short exact prefix can settle without an unbounded retry. A negative

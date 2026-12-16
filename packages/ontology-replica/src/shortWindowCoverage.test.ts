@@ -169,7 +169,15 @@ it.effect("a wider window over a watched full window fetches", () =>
             const { fetches, read, expected } = yield* fixture(items("aaaaa"), { watch: true });
             yield* read(window("a", 3));
             expect(yield* read(window("a", 10))).toEqual(expected(window("a", 10).query!));
-            expect(fetches).toHaveLength(2);
+            // The rows past the full window came back short. The watch may not have reported yet a row
+            // that moved out of them, so the wider window is read once more, whole.
+            expect(fetches.map(({ after, limit }) => [after?.key, limit])).toEqual([
+                [undefined, 3],
+                ["i1", 7],
+                [undefined, 10],
+            ]);
+            yield* read(window("a", 20));
+            expect(fetches).toHaveLength(3);
         })
     )
 );

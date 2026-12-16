@@ -1,12 +1,15 @@
+import { it } from "@effect/vitest";
 import { BackendError, projectBackendError } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { o } from "@party-stack/ontology-spec";
 import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { field } from "@party-stack/ontology-spec/query/ir";
-import { Effect } from "effect";
+import { evaluateQuery, type Query } from "@party-stack/ontology-storage";
+import { Effect, Schema } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { makeLiveQuery } from "./runtime/query.js";
 import type { OntologyIR, OntologyDefinition, QueryDocument } from "@party-stack/ontology-spec";
+import type { DistinctValues } from "@party-stack/ontology-spec/query";
 
 const ir: OntologyIR = {
     objectTypes: [
@@ -30,7 +33,7 @@ const ir: OntologyIR = {
     functions: [],
 };
 const { from } = queryBuilder<{
-    objectTypes: { Task: { status: string; points?: number; open: boolean; tags: string[] } };
+    objectTypes: { Task: { id: string; status: string; points?: number; open: boolean; tags: string[] } };
     actionTypes: {};
     functions: {};
 }>();
@@ -68,7 +71,7 @@ test("requests exact groups once and distinguishes a lookahead group from a prov
         values: ["open", "done"],
         complete: false,
     });
-    expect(query.mock.calls[0]![0]).toMatchObject({ select: [{ value: { query: { page: { limit: 3 } } } }] });
+    expect(query.mock.calls[0]![0]).toMatchObject({ select: [{ value: { query: { page: { limit: 4 } } } }] });
     expect(loadSubset).not.toHaveBeenCalled();
     expect(aggregateSubset).toHaveBeenCalledExactlyOnceWith(
         "Task",
@@ -84,6 +87,88 @@ test("requests exact groups once and distinguishes a lookahead group from a prov
         complete: true,
     });
 });
+
+const Choices = Schema.Struct({
+    tasks: Schema.Array(
+        Schema.Struct({
+            status: Schema.Literals(["todo", "done"]),
+            points: Schema.Literals([0, 1, 2, "null", "missing"]),
+        })
+    ).check(Schema.isMaxLength(8)),
+    limit: Schema.Literals([1, 2, 3, 4, "all"]),
+    direction: Schema.Literals(["asc", "desc"]),
+    nulls: Schema.Literals(["first", "last"]),
+    pushdown: Schema.Boolean,
+    /** Whether results cross a transport, which drops undefined fields. */
+    encoded: Schema.Boolean,
+});
+it.effect.prop(
+    "reports completeness over the values shown, whether the source or the replica groups them",
+    [Choices],
+    ([{ tasks: generated, limit, direction, nulls, pushdown, encoded }]) =>
+        Effect.gen(function* () {
+            const rows = generated.map((row, index) => {
+                const id = `t${index}`;
+                const points =
+                    row.points === "null" ? null : row.points === "missing" ? undefined : row.points;
+                return { key: id, value: { ...row, id, points, open: true, tags: [] } };
+            });
+            const loadSubset = (_type: string, scan?: Query) =>
+                Effect.succeed(evaluateQuery(rows, scan ?? {}));
+            // Native grouping keeps a missing value apart from null, as storage does.
+            const aggregateSubset = (_type: string, { where }: Pick<Query, "where">) =>
+                Effect.succeed({
+                    rows: [...new Set(evaluateQuery(rows, { where }).map((row) => row.value.points))].map(
+                        (value) => ({ value })
+                    ),
+                    approximate: false,
+                    truncated: false,
+                });
+            const read = makeLiveQuery(ir, async (document) => {
+                const { value } = await Effect.runPromise(
+                    executeQuery(document, {
+                        reader: { ir, loadSubset, ...(pushdown ? { aggregateSubset } : {}) },
+                        aggregation: pushdown ? "pushdown" : "evaluate",
+                    })
+                );
+                return encoded ? (JSON.parse(JSON.stringify(value)) as typeof value) : value;
+            });
+            const choices = (source = tasks) =>
+                (limit === "all" ? source : source.limit(limit)).distinct(({ task }) => task.points, {
+                    direction,
+                    nulls,
+                });
+            const expected = (matching: typeof rows): DistinctValues<number> => {
+                const present = [0, 1, 2].filter((n) => matching.some((row) => row.value.points === n));
+                if (direction === "desc") present.reverse();
+                const missing = matching.some((row) => row.value.points == null) ? [undefined] : [];
+                const values = nulls === "first" ? [...missing, ...present] : [...present, ...missing];
+                const shown = limit === "all" ? values : values.slice(0, limit);
+                return { status: "exact", values: shown, complete: shown.length === values.length };
+            };
+            expect(yield* Effect.promise(() => read(choices()))).toEqual(expected(rows));
+            const both = yield* Effect.promise(() =>
+                read({
+                    choices: choices(),
+                    parents: from({ parent: "Task" }).select(({ parent }) => ({
+                        id: parent.id,
+                        choices: choices(tasks.where(({ task }) => eq(task.status, parent.status))),
+                    })),
+                })
+            );
+            // Neither needs a status check: a read that cannot give exact values rejects.
+            expectTypeOf(both.choices).toEqualTypeOf<DistinctValues<number>>();
+            expectTypeOf<(typeof both.parents)[number]["choices"]>().toEqualTypeOf<DistinctValues<number>>();
+            expect(both).toEqual({
+                choices: expected(rows),
+                parents: rows.map(({ value: { id, status } }) => ({
+                    id,
+                    choices: expected(rows.filter((row) => row.value.status === status)),
+                })),
+            });
+        }),
+    { arbitrary: { runs: 300, seed: "distinct-completeness-v1" } }
+);
 
 test("maps null and omitted scalar groups to a single missing key, preserving zero and false", async () => {
     const read = makeLiveQuery(ir, async () => ({ result: [{ value: 0 }, { value: null }, {}] }));

@@ -52,32 +52,58 @@ const next = tasks.after([last.name, last.id]).limit(50);
 ```
 
 For an existing live collection, `await list.utils.setWindow({ offset: 0, limit: 100 })`
-also grows the window. The replica reuses a fresh, complete prefix for the same
+grows the same list. To show just the next 50 rows, use
+`await list.utils.setWindow({ offset: 50, limit: 50 })`. The replica can reuse
+the confirmed prefix in both cases. A cursor lets a deep page start at the
+previous boundary without requesting the earlier rows.
+
+The replica reuses a fresh, complete prefix for the same
 filter, order and starting cursor. It requests the remaining rows plus headroom
 for edits. A seek fully covered by a confirmed prefix can reuse it. Partial
 overlaps start at the requested cursor. The adapter may still have to read
 additional rows to answer an unsupported sort or filter.
 
-Use one scalar value per order term and finish with the unique primary key.
-Strings require lexical order. Keep the filter, direction and missing-value
-placement unchanged between pages. For a Show more button, request one extra
-row, display the first 50 and use the last displayed row for the next cursor.
-Wait for the live query to settle before advancing. Cached rows shown during
-loading can have gaps. Release subscriptions when switching queries.
+Use one scalar value per order term. Put the primary key last and supply its
+value from the last displayed row.
+`.after([last.rank])` alone would skip every other row with that rank, so a live
+query over an ontology collection rejects a cursor without the primary key. A
+query without a cursor can omit the key because the replica breaks ties by
+primary key.
+
+Cursor values are strings, numbers, booleans, and `null` or `undefined` for a
+missing value. Each must have its property's own type. Strings require lexical
+order. Date and timestamp properties hold `Temporal.PlainDate` and
+`Temporal.Instant` values, which a cursor does not support. Such a list can still be
+ordered by time and grown through its limit, in bounded reads, and can seek past
+rows that have no time. A present time in any form, including its ISO string, is
+rejected.
+
+Keep the filter, direction and missing-value placement unchanged between pages.
+For a Next button, request one extra row, display the first 50 and use the
+last displayed row for the next cursor. Wait for the live query to settle before
+advancing. Cached rows shown during loading can have gaps. Release subscriptions
+when switching queries.
 
 A cursor denotes a position in a live order. If an edit changes an earlier
 page's last row, derive the next cursor from the updated page. The replica
 checks confirmed edits against the known boundary and verifies the proof again
-before installing a suffix. If the proof changed it retries the requested bound.
-Growing the window preserves the original confirmation time. Changes that have
-not reached the replica can remain invisible until refresh.
+before installing a suffix. If an edit moved a row across that boundary, it reads the
+requested bound again. Edits elsewhere in the type do not.
+
+Growing the window preserves the original confirmation time. The kept rows and the
+new ones are read at different times, so a row that moves between them in the
+meantime can be missing until a watch reports it or the window refreshes. When
+the new rows come back short, the replica reads the whole requested window once
+more to confirm the end of the list. Reaching the end
+therefore costs one extra read of up to the limit plus headroom.
 
 ## Distinct property values
 
 End a typed query with `.distinct(...)` for a one-time list of choices from a
 string, number or boolean property on a named object type. Pass it to
 `ontology.query`, include it in a batch, or select it inside a parent query.
-For a `related(...)` source, use `.groupBy()` directly.
+It is not available after `.orderBy()` or `.offset()`, or on a `related(...)`
+source. Use `.groupBy()` directly there.
 It uses the same exact grouping as `groupBy` and `select`, with the predicate
 applied before grouping. Use the generated `query` for your ontology.
 
@@ -99,11 +125,16 @@ else useAlternativeQuery(result.reason);
 Values default to ascending order, with missing values represented by
 `undefined` and placed last. Pass `{ direction: "desc", nulls: "first" }` as
 the second argument of `.distinct()` to change the order. Use `.groupBy()`
-for more complex ordering or offsets. Omit `.limit()` for all groups. A
-limit bounds the returned choices and uses one extra group to determine
-completeness. Providers may still need to aggregate the entire matching set.
+for more complex ordering or offsets. Omit `.limit()` for all values.
+
+A limit bounds the returned values. `complete` is true when no other value
+exists, counting absent and `null` as one missing value. For example, `"A"`, an
+absent value and `null` are complete at a limit of two. The query asks for two groups
+past the limit to decide this, because those are separate groups to a source.
+Providers may still need to aggregate the entire matching set.
 
 For a standalone read, unsupported grouping and inexact answers return
-`status: "unsupported"`. An error in a batched or nested selection rejects
-the whole query. Invalid requests, authorization failures, cancellations and
-transport errors always propagate.
+`status: "unsupported"`. In a batch or a nested selection they reject the whole
+query, so its type has only the exact result and needs no status check. Invalid
+requests, authorization failures, cancellations and transport errors always
+propagate.

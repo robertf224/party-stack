@@ -124,9 +124,12 @@ export function authorizationPlans(
     const grant = plans.length === 1 ? plans[0]?.select[0] : undefined;
     if (!singleDocument || grant?.kind !== "sub") return plans;
     const { query, cardinality } = grant.value;
+    const { after, limit } = scan;
     const offset = scan.offset ?? 0;
     // The view unions grants and applies the caller's offset after masking. Only
-    // a single flat grant can supply that entire ordered prefix on its own.
+    // a single flat grant can supply that entire ordered range on its own: the rows
+    // right after the cursor, or from the start without one. Its cursor and bound count
+    // only rows the grant's filter accepts, and compare only fields the caller may order by.
     if (
         query.from.source.objectType !== objectType ||
         query.from.source.related ||
@@ -135,15 +138,13 @@ export function authorizationPlans(
         query.groupBy ||
         cardinality === "one" ||
         query.select.some((selection) => selection.kind !== "field") ||
-        scan.after ||
         !scan.orderBy?.length ||
         scan.orderBy.some((order) => order.field.path.length !== 1) ||
-        scan.limit === undefined ||
-        !Number.isSafeInteger(scan.limit) ||
-        scan.limit < 0 ||
+        (limit === undefined && !after) ||
+        (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) ||
         !Number.isSafeInteger(offset) ||
         offset < 0 ||
-        !Number.isSafeInteger(offset + scan.limit) ||
+        !Number.isSafeInteger(offset + (limit ?? 0)) ||
         (scan.where && !restriction(scan.where).exact)
     )
         return plans;
@@ -161,7 +162,14 @@ export function authorizationPlans(
                     ...grant,
                     value: {
                         ...grant.value,
-                        query: { ...query, orderBy, page: { limit: offset + scan.limit } },
+                        query: {
+                            ...query,
+                            orderBy,
+                            page: {
+                                ...(after ? { after: { values: [...after.values], key: after.key } } : {}),
+                                ...(limit !== undefined ? { limit: offset + limit } : {}),
+                            },
+                        },
                     },
                 },
             ],

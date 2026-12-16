@@ -305,11 +305,40 @@ export function analyzeOntologySubset(subset: LoadSubsetOptions, ir?: OntologyIR
     );
     if (ordered && orderBy.length && primaryKey && keyValue && !keyed)
         orderBy.push({ expression: field(primaryKey), direction: "asc", nulls: "first" });
-    // Lift a top-level seek only when its full tuple matches the requested
-    // order, including missing-value placement and the final primary key.
     const conjuncts = (expr: IR.BasicExpression): IR.BasicExpression[] =>
         expr.type === "func" && expr.name === "and" ? expr.args.flatMap(conjuncts) : [expr];
     const terms = subset.where ? conjuncts(subset.where) : [];
+    // `.after()` cannot see the object type, so a seek is checked here. Without the primary key, a
+    // cursor names every row that shares its values, and skips the ones not shown yet. A value of
+    // another type than its property is past no row.
+    for (const term of terms) {
+        if (term.type !== "func" || term.name !== "after" || !primaryKey) continue;
+        let unique = false;
+        for (let i = 1; i < term.args.length; i += 3) {
+            const [ref, literal] = term.args.slice(i, i + 2);
+            if (ref?.type !== "ref" || literal?.type !== "val") continue;
+            const path = IR.getPropRefPropertyPath(ref);
+            if (path.length === 1 && path[0] === primaryKey) {
+                if (literal.value == null)
+                    throw new TypeError(`after requires a value for ${objectType}.${primaryKey}.`);
+                unique = true;
+            }
+            const family = value(ref)?.family;
+            if (literal.value == null || !family || value(literal)?.family === family) continue;
+            const name = `${objectType}.${path.join(".")}`;
+            throw new TypeError(
+                family === "date" || family === "timestamp"
+                    ? `after cannot seek by ${name}, a ${family}. Grow the limit instead, or order by a string or number.`
+                    : `after requires a ${family} for ${name}.`
+            );
+        }
+        if (!unique)
+            throw new RangeError(
+                `To avoid skipping ties, end the order with ${objectType}.${primaryKey} and pass its value from the last displayed row to after().`
+            );
+    }
+    // Lift a top-level seek only when its full tuple matches the requested
+    // order, including missing-value placement and the final primary key.
     const seek = terms.find((term) => term.type === "func" && term.name === "after");
     const boundary = () => {
         if (

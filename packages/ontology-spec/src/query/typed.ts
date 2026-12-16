@@ -29,6 +29,7 @@ export declare const exprScope: unique symbol;
 export declare const exprInputType: unique symbol;
 export declare const queryResult: unique symbol;
 export declare const queryInputType: unique symbol;
+export declare const distinctValue: unique symbol;
 export declare const rowOf: unique symbol;
 
 /**
@@ -483,13 +484,35 @@ export interface TypedQuery<R, I = never> {
 export type AnyTypedQuery = TypedQuery<unknown, unknown>;
 
 type Scalar = string | number | boolean;
+/** Distinct values in order, with every missing value as one `undefined`. */
+export interface DistinctValues<Value extends Scalar = Scalar> {
+    readonly status: "exact";
+    readonly values: readonly (Value | undefined)[];
+    /** Whether `values` holds every distinct value, rather than only as many as the limit. */
+    readonly complete: boolean;
+}
+/** What `.distinct()` resolves to when it runs on its own: its values, or why the source can't give them exactly. */
 export type DistinctValuesResult<Value extends Scalar = Scalar> =
-    | {
-          readonly status: "exact";
-          readonly values: readonly (Value | undefined)[];
-          readonly complete: boolean;
-      }
+    | DistinctValues<Value>
     | { readonly status: "unsupported"; readonly reason: "unsupported" | "inexact" };
+/**
+ * A query for distinct values. Selected in another query, or run in a record of queries, it
+ * returns `DistinctValues`: a source that can't give them fails the whole read.
+ */
+export interface DistinctQuery<Value extends Scalar = Scalar, I = never> extends TypedQuery<
+    DistinctValuesResult<Value>,
+    I
+> {
+    readonly [distinctValue]?: [Value];
+}
+/** A query's result as part of a larger read. */
+type PartResult<Q> = typeof distinctValue extends keyof Q
+    ? Q extends { readonly [distinctValue]?: [infer Value extends Scalar] }
+        ? DistinctValues<Value>
+        : never
+    : Q extends TypedQuery<infer R, unknown>
+      ? R
+      : never;
 
 /** A plain value in a selection: a literal. Other plain objects are structs. */
 type Plain = string | number | boolean | null | timestamp | date;
@@ -512,8 +535,8 @@ type Simplify<T> = { [K in keyof T]: T[K] } & {};
 type ValueResult<V> =
     V extends Expr<infer T, ExprScope, unknown>
         ? T
-        : V extends TypedQuery<infer R, unknown>
-          ? R
+        : V extends AnyTypedQuery
+          ? PartResult<V>
           : V extends Plain | undefined
             ? V
             : ResultOf<V>;
@@ -563,8 +586,8 @@ type Exclusive<U, K extends PropertyKey = KeysOf<U>> = U extends unknown
 type Conditioned<Sel, S extends ExprScope, I> = { [K in keyof Sel]: ConditionedValue<Sel[K], S, I> };
 type ConditionedValue<V, S extends ExprScope, I> = V extends Expr<unknown, ExprScope, unknown> | Plain
     ? Expr<ValueOf<V>, ScopeOf<V> | S, InputsOf<V> | I>
-    : V extends TypedQuery<infer R, infer QI>
-      ? TypedQuery<R, QI | I>
+    : V extends TypedQuery<unknown, infer QI>
+      ? TypedQuery<PartResult<V>, QI | I>
       : V extends undefined
         ? V
         : Conditioned<V, S, I>;
@@ -623,7 +646,7 @@ export type QueryResult<Q> = Q extends (...args: never[]) => infer Returned
     ? QueryResult<Returned>
     : Q extends TypedQuery<infer R, unknown>
       ? R
-      : { -readonly [K in keyof Q]: QueryResult<Q[K]> };
+      : { -readonly [K in keyof Q]: Q[K] extends AnyTypedQuery ? PartResult<Q[K]> : QueryResult<Q[K]> };
 type InputUnion<Q> = Q extends (...args: never[]) => infer Returned
     ? InputUnion<Returned>
     : Q extends TypedQuery<unknown, infer I>
@@ -777,15 +800,14 @@ function projectRecord(projectors: Projectors, row: unknown, required = false) {
     return result;
 }
 
-function projectDistinct(limit?: number, decode?: (rows: unknown) => Groups) {
-    return (rows: unknown): DistinctValuesResult => {
+// Null and undefined are separate groups but one missing value, so one value past the limit
+// can take two more groups.
+const distinctLookahead = 2;
+function projectDistinct(limit = Number.POSITIVE_INFINITY, decode?: (rows: unknown) => Groups) {
+    return (rows: unknown): DistinctValues => {
         const groups = decode ? decode(rows) : (rows as Groups);
         const values = [...new Set(groups.map((group) => group.value ?? undefined))];
-        return {
-            status: "exact",
-            values: limit === undefined ? values : values.slice(0, limit),
-            complete: limit === undefined || groups.length <= limit,
-        };
+        return { status: "exact", values: values.slice(0, limit), complete: values.length <= limit };
     };
 }
 
@@ -926,17 +948,6 @@ export interface From<
     ): From<O, A, N, I | InputsOf<B>, E>;
     limit(limit: number): From<O, A, N, I, E>;
     offset(offset: number): From<O, A, N, I, E>;
-    /** Read distinct scalar values once with ontology.query. A limit applies to groups after filtering. */
-    distinct<
-        const K extends Expr<
-            string extends keyof O["objectTypes"][N] ? unknown : Scalar | Nullish,
-            "row",
-            unknown
-        >,
-    >(
-        key: (refs: RowRefs<O, A, N, E>) => K,
-        options?: { readonly direction?: "asc" | "desc"; readonly nulls?: "first" | "last" }
-    ): TypedQuery<DistinctValuesResult<ValueOf<K> & Scalar>, I | InputsOf<K>>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N, E>) => Sel
@@ -965,6 +976,34 @@ export interface From<
     aggregate<const Sel extends Selection<"group">>(
         select: (refs: RowRefs<O, A, N, E>) => Sel
     ): Selected<ResultOf<Sel>, "exactlyOne", false, I | SelectionInputs<Sel>>;
+}
+
+/**
+ * A query over a named object type's rows that is not ordered or offset yet, so it can still end
+ * in distinct values, which have their own order and no offset.
+ */
+export interface UnorderedFrom<
+    O extends OntologyDefinition,
+    A extends string,
+    N extends string,
+    I = never,
+    E = QueryEnv<O>,
+> extends From<O, A, N, I, E> {
+    where<const P extends Expr<boolean | Nullish, "row", unknown>>(
+        predicate: (refs: RowRefs<O, A, N, E>) => P
+    ): UnorderedFrom<O, A, N, I | InputsOf<P>, E>;
+    limit(limit: number): UnorderedFrom<O, A, N, I, E>;
+    /** Read distinct scalar values once with ontology.query. A limit applies to groups after filtering. */
+    distinct<
+        const K extends Expr<
+            string extends keyof O["objectTypes"][N] ? unknown : Scalar | Nullish,
+            "row",
+            unknown
+        >,
+    >(
+        key: (refs: RowRefs<O, A, N, E>) => K,
+        options?: { readonly direction?: "asc" | "desc"; readonly nulls?: "first" | "last" }
+    ): DistinctQuery<ValueOf<K> & Scalar, I | InputsOf<K>>;
 }
 
 /** A grouped query, before its result is selected. Rows are readable only inside aggregates. */
@@ -1042,13 +1081,13 @@ class Builder {
             );
         if (
             limit !== undefined &&
-            (!Number.isSafeInteger(limit) || limit < 1 || limit === Number.MAX_SAFE_INTEGER)
+            (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(limit + distinctLookahead))
         )
             throw new RangeError("Distinct limits must be positive integers with room for lookahead.");
         const name = alias === "value" ? "key" : "value";
         const read = (refs: Record<string, Expr<Scalar, "group">>) => refs[name]!;
         let groups = this.groupBy((refs) => ({ [name]: key(refs) })).orderBy(read, direction, nulls);
-        if (limit !== undefined) groups = groups.limit(limit + 1);
+        if (limit !== undefined) groups = groups.limit(limit + distinctLookahead);
         return groups.with({ distinct: { limit } }).select((refs) => ({ value: read(refs) }));
     }
     groupBy(keys: NonNullable<State["groupBy"]>["keys"]) {
@@ -1222,7 +1261,9 @@ export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEn
         },
     >(
         sources: Sources
-    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I, E>;
+    ) => Sources[keyof Sources] extends string
+        ? UnorderedFrom<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I, E>
+        : From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I, E>;
 }
 
 /**

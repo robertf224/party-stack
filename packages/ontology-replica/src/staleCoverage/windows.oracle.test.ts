@@ -28,7 +28,7 @@ const top = (limit: number, after?: number) => ({
 const fixture = Effect.fnUntraced(function* (settings: {
     serial?: boolean;
     headroom?: number;
-    latency?: number;
+    latency?: number | ((load: number) => number);
     watch?: boolean;
     age?: number;
     decline?: "unsupported" | "partial";
@@ -69,7 +69,11 @@ const fixture = Effect.fnUntraced(function* (settings: {
                     query
                 );
                 // Capture before the latency so a later watch event can overtake a load.
-                if (loads.length > 1 && settings.latency) yield* Effect.sleep(settings.latency);
+                const load = loads.length;
+                if (load > 1 && settings.latency)
+                    yield* Effect.sleep(
+                        typeof settings.latency === "number" ? settings.latency : settings.latency(load)
+                    );
                 return { complete: !query.after || settings.decline !== "partial", rows };
             }),
     });
@@ -100,7 +104,10 @@ const fixture = Effect.fnUntraced(function* (settings: {
         yield* PubSub.publish(events, { changes: [{ kind: "put", key: changed.id, value: changed }] });
         yield* TestClock.adjust(0);
     });
-    return { read, expected, loads, move, replica };
+    // A row the source drops without telling anyone.
+    const drop = (index: number) => void source.splice(index, 1);
+    const requests = () => loads.map(({ after, limit }) => [after?.key, limit]);
+    return { read, expected, loads, requests, move, drop, replica };
 });
 
 const same = (actual: unknown, expected: unknown) =>
@@ -128,16 +135,15 @@ for (const serial of [false, true])
                     yield* same(yield* f.read(2, 1), f.expected(2, 2));
                     yield* same(yield* f.read(limit), f.expected(limit));
                     yield* same(yield* f.read(40), f.expected(40));
-                    // A short final suffix proves the whole filter, including its prefix.
+                    // The short final suffix is read again as one window, which proves the whole filter.
                     yield* same(yield* f.read(50), f.expected(50));
-                    yield* same(
-                        f.loads.map(({ after, limit }) => [after?.key, limit]),
-                        [
-                            [undefined, initial + headroom],
-                            [key(initial + headroom - 1), extra],
-                            [key(limit + headroom - 1), 40 - limit],
-                        ]
-                    );
+                    yield* same(yield* f.read(5, 29), f.expected(5, 30));
+                    yield* same(f.requests(), [
+                        [undefined, initial + headroom],
+                        [key(initial + headroom - 1), extra],
+                        [key(limit + headroom - 1), 40 - limit],
+                        [undefined, 40 + headroom],
+                    ]);
                 })
             ),
         { arbitrary: { runs: 15, seed: "window-growth-v1" } }
@@ -177,20 +183,88 @@ it.effect.prop(
     { arbitrary: { runs: 12, seed: "window-edit-v1" } }
 );
 
+for (const { edit, index, to, restarts } of [
+    { edit: "past the window", index: 31, to: 50, restarts: false },
+    { edit: "to a retained row in place", index: 2, to: 0, restarts: false },
+    { edit: "to a fetched row in place", index: 12, to: 4, restarts: false },
+    { edit: "that enters the retained rows", index: 31, to: -1, restarts: true },
+    { edit: "that leaves the retained rows", index: 1, to: 99, restarts: true },
+])
+    it.effect(`an edit ${edit} ${restarts ? "restarts" : "keeps"} the suffix in flight`, () =>
+        Effect.gen(function* () {
+            const f = yield* fixture({ headroom: 3, latency: 40, watch: true });
+            yield* f.read(7);
+            const growing = yield* Effect.forkScoped(f.read(14));
+            yield* TestClock.adjust(10);
+            yield* f.move(index, to);
+            yield* TestClock.adjust(100);
+            if (!growing.pollUnsafe()) return yield* Effect.fail(new Error("Growing window stalled"));
+            yield* same(yield* Fiber.join(growing), f.expected(14));
+            yield* same(f.requests(), [[undefined, 10], [key(9), 7], ...(restarts ? [[undefined, 17]] : [])]);
+        })
+    );
+
+it.effect("edits that enter the fetched range join the suffix in flight", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture({ headroom: 3, latency: 40, watch: true });
+        yield* f.read(7);
+        const growing = yield* Effect.forkScoped(f.read(14));
+        yield* TestClock.adjust(10);
+        // Read back by key, as a cached row the suffix did not return.
+        yield* f.move(31, 4);
+        yield* TestClock.adjust(50);
+        // Lands during that read-back, so only its fetch stamp shows it is newer.
+        yield* f.move(30, 4);
+        yield* TestClock.adjust(100);
+        if (!growing.pollUnsafe()) return yield* Effect.fail(new Error("Growing window stalled"));
+        yield* same(yield* Fiber.join(growing), f.expected(14));
+        yield* same(f.requests(), [
+            [undefined, 10],
+            [key(9), 7],
+            [undefined, undefined],
+        ]);
+    })
+);
+
+it.effect("a row an older load installs inside the fetched range forces a restart", () =>
+    Effect.gen(function* () {
+        // The older page outlasts the suffix and its read-back, and then installs a stale row.
+        const f = yield* fixture({ latency: (load) => [0, 0, 100, 40, 80][load - 1] ?? 0 });
+        yield* f.read(4);
+        yield* f.read(2, 9);
+        const older = yield* Effect.forkScoped(f.read(2, 19));
+        yield* TestClock.adjust(1);
+        yield* f.move(10, 99);
+        yield* f.move(20, 99);
+        const growing = yield* Effect.forkScoped(f.read(30));
+        yield* TestClock.adjust(200);
+        if (!older.pollUnsafe() || !growing.pollUnsafe())
+            return yield* Effect.fail(new Error("Overlapping windows stalled"));
+        yield* same(yield* Fiber.join(growing), f.expected(30));
+        yield* same(f.requests().slice(2), [
+            [key(19), 2],
+            [key(3), 26],
+            [undefined, undefined],
+            [undefined, 30],
+            [undefined, undefined],
+        ]);
+    })
+);
+
 it.effect.prop(
     "growing reads finish while edits and invalidations overtake every fetch",
-    [growth],
-    ([{ initial, headroom, extra }]) =>
+    [growth, Schema.Struct({ toEnd: Schema.Boolean, invalidate: Schema.Boolean })],
+    ([{ initial, headroom, extra }, { toEnd, invalidate }]) =>
         Effect.scoped(
             Effect.gen(function* () {
                 const f = yield* fixture({ headroom, latency: 40, watch: true });
                 yield* f.read(initial);
-                const read = yield* Effect.forkScoped(f.read(initial + extra));
+                const read = yield* Effect.forkScoped(f.read(toEnd ? 40 : initial + extra));
                 yield* TestClock.adjust(10);
                 yield* same(f.loads[1]?.after?.key, key(initial + headroom - 1));
                 for (let tick = 0; tick < 16; tick++) {
                     yield* f.move(0, -tick - 1);
-                    yield* f.replica.invalidate(["Item"]);
+                    if (invalidate) yield* f.replica.invalidate(["Item"]);
                     yield* TestClock.adjust(10);
                 }
                 if (!read.pollUnsafe())
@@ -200,8 +274,71 @@ it.effect.prop(
                 if (f.loads.length > 4) return yield* Effect.fail(new Error("Too many retries"));
             })
         ),
-    { arbitrary: { runs: 10, seed: "window-progress-v1" } }
+    { arbitrary: { runs: 30, seed: "window-progress-v1" } }
 );
+
+for (const serial of [false, true]) {
+    const mode = serial ? "serial" : "detached";
+    it.effect(`reaching the end finds a row that moved before the cursor unseen (${mode})`, () =>
+        Effect.gen(function* () {
+            const f = yield* fixture({ serial, headroom: 4 });
+            yield* same(yield* f.read(10), f.expected(10));
+            // Neither the first window nor a suffix past its end holds this row.
+            yield* f.move(31, -1);
+            yield* same(yield* f.read(50), f.expected(50));
+            yield* same(f.requests(), [
+                [undefined, 14],
+                [key(13), 40],
+                [undefined, 54],
+            ]);
+            yield* same(yield* f.read(60), f.expected(60));
+            yield* same(yield* f.read(10), f.expected(10));
+            yield* same(yield* f.read(6, 29), f.expected(6, 31));
+            yield* same(f.loads.length, 3);
+        })
+    );
+    it.effect(`a growing seek that reaches the end also restarts from its own cursor (${mode})`, () =>
+        Effect.gen(function* () {
+            const f = yield* fixture({ serial });
+            yield* same(yield* f.read(4, 5), f.expected(4, 6));
+            yield* f.move(31, 1);
+            yield* same(yield* f.read(50, 5), f.expected(50, 6));
+            yield* same(f.requests(), [
+                [key(5), 4],
+                [key(9), 46],
+                [key(5), 50],
+            ]);
+        })
+    );
+    it.effect.prop(
+        `every later read agrees once a growing window reached the end over unseen edits (${mode})`,
+        [
+            growth,
+            Schema.Array(
+                Schema.Struct({
+                    index: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 27 })),
+                    to: Schema.Literals(["drop", -1, 1, 4, 6, 99]),
+                })
+            ).check(Schema.isMaxLength(4)),
+        ],
+        ([{ initial, headroom, extra }, edits]) =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const f = yield* fixture({ serial, headroom });
+                    yield* f.read(initial);
+                    for (const { index, to } of edits)
+                        if (to === "drop") f.drop(index);
+                        else yield* f.move(index, to);
+                    for (const limit of [40, 50, initial + extra, initial])
+                        yield* same(yield* f.read(limit), f.expected(limit));
+                    // Rows that left the window while cached are read back by key besides.
+                    yield* same(f.requests().filter(([, limit]) => limit !== undefined).length, 3);
+                    yield* same(f.requests()[2], [undefined, 40 + headroom]);
+                })
+            ),
+        { arbitrary: { runs: 40, seed: "window-end-v1" } }
+    );
+}
 
 it.effect("a short cursor page never repairs rows before the cursor or proves the whole filter", () =>
     Effect.gen(function* () {

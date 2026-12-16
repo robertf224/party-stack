@@ -2242,10 +2242,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 tables.read((tx) => planWindow(tx, backend, subset.objectType, prefix, headroom))
             );
             if (extension) {
+                const { keys: retained, tail } = extension;
                 // Install only new rows. Replaying the prefix would overwrite edits
                 // and renew timestamps for rows we did not fetch.
-                resolved = extension.tail
-                    ? yield* loadSubset(extension.tail, reason).pipe(
+                resolved = tail
+                    ? yield* loadSubset(tail, reason).pipe(
                           Effect.catch((error) =>
                               error.kind === "NotImplemented" ? Effect.succeed(undefined) : Effect.fail(error)
                           )
@@ -2256,14 +2257,26 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                           fulfilledRows: [],
                           snapshot: { complete: true, rows: [], fulfilledSubset: undefined },
                       };
-                const retained = new Set(extension.keys);
+                // The retained rows and the suffix were read at different times, and a source
+                // without a change journal names no position that ties them together. A row that
+                // moved from after the cursor to before it in between is in neither. A full suffix
+                // leaves such a change to the next refresh, as any change not yet seen. A short one
+                // would end the list, and prove its whole filter, without that row: read the
+                // original bound again, at one time.
+                const exhausted = tail && resolved && resolved.snapshot.rows.length < tail.query.limit;
+                const keys = new Set(retained);
                 if (
                     !resolved?.snapshot.complete ||
-                    resolved.snapshot.rows.some((row) => retained.has(row.key))
-                ) {
-                    extension = undefined;
-                    resolved = undefined;
-                }
+                    exhausted ||
+                    resolved.snapshot.rows.some((row) => keys.has(row.key))
+                )
+                    return Object.assign((_tx: Transaction) => Effect.succeed(retryWindow), {
+                        restart: true,
+                        provisional: () => {},
+                        settle: () => {
+                            for (const fetched of sequences) endFetch(fetched);
+                        },
+                    }) satisfies Settled;
             }
         }
         resolved ??= yield* loadSubset(request, reason);
@@ -2273,16 +2286,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         // row its filter matches. Store all of those rows, and next to the window's own
         // coverage record write one for the filter alone (no order or limit), so other
         // windows, cursors and narrower filters over it are answered locally.
-        // Only a short leading range proves the whole filter. A seek says
-        // nothing about rows before its cursor.
+        // An extended window is never short: its suffix came back full, or it restarted.
         const whole = extension
-            ? extension.tail
-                ? shortWindowFilter(
-                      request.query,
-                      snapshot.complete,
-                      extension.keys.length + snapshot.rows.length
-                  )
-                : false
+            ? false
             : shortWindowFilter(resolved.fulfilled.query, snapshot.complete, resolved.fulfilledRows.length);
         const broader: CompiledSubset | undefined =
             whole !== false
@@ -2291,11 +2297,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                   ? resolved.fulfilled
                   : undefined;
         const storedSubset = broader ?? subset;
-        const storedRows = broader && !extension ? resolved.fulfilledRows : snapshot.rows;
-        const rowKeys = (rows: readonly Row<ObjectValue>[]) => [
-            ...(extension?.keys ?? []),
-            ...rows.map((row) => row.key),
-        ];
+        const storedRows = broader ? resolved.fulfilledRows : snapshot.rows;
         const windowed = !backend.changes && snapshot.complete && !keys;
         const requestEnd = !windowed
             ? undefined
@@ -2303,12 +2305,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
               ? extension.after
               : windowEnd(subset.objectType, extension?.tail?.query ?? request.query, snapshot.rows);
         const storedWindow = extension?.tail?.query ?? retentionQuery(storedSubset.query);
-        const storedEnd =
-            !windowed || whole !== false
-                ? undefined
-                : broader
-                  ? windowEnd(subset.objectType, storedWindow, storedRows)
-                  : requestEnd;
+        const storedEnd = !windowed
+            ? undefined
+            : broader
+              ? windowEnd(subset.objectType, storedWindow, storedRows)
+              : requestEnd;
         yield* Effect.annotateCurrentSpan({
             rows: snapshot.rows.length,
             storedRows: storedRows.length,
@@ -2390,24 +2391,43 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* Effect.annotateCurrentSpan({ repairCandidates, repairRequests, repairRows });
         const now = yield* Clock.currentTimeMillis;
         const rows = rowWriter(subset.objectType);
+        // Another write to the type need not concern this window. The suffix still continues the
+        // retained rows when the same rows lead up to the cursor, and every other cached row in
+        // the window is one this load read or is newer than what it read.
+        const continues = Effect.fnUntraced(function* (
+            tx: Transaction,
+            retained: readonly Key[],
+            window: Query,
+            end: Cursor
+        ) {
+            const read = new Set([...snapshot.rows.map((row) => row.key), ...repaired.keys()]);
+            const cached = yield* rowsThrough(tx, v.base, window, end);
+            return (
+                cached.length >= retained.length &&
+                cached.every((row, index) =>
+                    index < retained.length
+                        ? row.key === retained[index]
+                        : read.has(row.key) || rows.superseded(row.key, sequence)
+                )
+            );
+        });
         const write = (tx: Transaction) =>
             Effect.gen(function* () {
                 const due = revalidateGenerations.get(subset.objectType) !== revalidation;
                 if (extension) {
-                    // Recheck before touching any rows. A watch, another install,
-                    // eviction or an expired proof forces one bounded restart.
-                    if (
-                        provisional ||
-                        due ||
-                        invalidated() ||
-                        windowVersions.get(subset.objectType) !== extension.version
-                    )
-                        return retryWindow;
+                    // Recheck before touching any rows. An invalidation, eviction, an expired
+                    // proof or a write inside the window forces one bounded restart.
+                    if (provisional || due || invalidated()) return retryWindow;
                     const value = yield* tx.get(coverage, extension.key);
                     if (
                         !value ||
                         value.updatedAt !== extension.updatedAt ||
                         !(yield* freshWindow(tx, backend, { key: extension.key, value }))
+                    )
+                        return retryWindow;
+                    if (
+                        windowVersions.get(subset.objectType) !== extension.version &&
+                        !(yield* continues(tx, extension.keys, prefix!, requestEnd!))
                     )
                         return retryWindow;
                 }
@@ -2432,7 +2452,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 });
                 const properties = encryptedProperties.get(subset.objectType)!;
                 // Only an unfiltered complete snapshot can prove arbitrary cached keys were removed.
-                if (!extension && snapshot.complete && isWholeCollection(storedSubset.query)) {
+                if (snapshot.complete && isWholeCollection(storedSubset.query)) {
                     const returned = new Set(storedRows.map((row) => row.key));
                     for (const [key, value] of repaired) if (value !== undefined) returned.add(key);
                     yield* scanDeliveryRows(tx, v.base, {}, (row) =>
@@ -2532,9 +2552,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         snapshotCursor: snapshot.cursor,
                         barrierCursor:
                             snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
-                        rowKeys: rowKeys(storedRows),
+                        rowKeys: storedRows.map((row) => row.key),
                         ...(storedEnd ? { windowEnd: storedEnd } : {}),
-                        updatedAt: extension?.updatedAt ?? now,
+                        updatedAt: now,
                         ...(due ? { revalidate: true } : {}),
                     });
                 if (!provisional)
@@ -2545,7 +2565,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         snapshotCursor: snapshot.cursor,
                         barrierCursor:
                             snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
-                        rowKeys: rowKeys(snapshot.rows),
+                        rowKeys: [...(extension?.keys ?? []), ...snapshot.rows.map((row) => row.key)],
                         ...(requestEnd ? { windowEnd: requestEnd } : {}),
                         updatedAt: extension?.updatedAt ?? now,
                         ...(due ? { revalidate: true } : {}),
@@ -2580,6 +2600,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             );
         let settled = false;
         return Object.assign(write, {
+            restart: false,
             provisional: () => {
                 provisional = true;
             },
@@ -3613,6 +3634,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 return yield* settled;
             const load = Effect.gen(function* () {
                 const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
+                    // Nothing to install, so nothing to wait for.
+                    if (write.restart) {
+                        write.settle(false);
+                        return Effect.succeed(retryWindow);
+                    }
                     task.phase = "installing";
                     return installUnlessUnsettled(write).pipe(
                         Effect.onExit((exit) =>

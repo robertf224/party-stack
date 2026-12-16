@@ -28,4 +28,4 @@ export type {
 } from "@party-stack/ontology-server/rpc";
 
 export type { BackendError } from "@party-stack/ontology-backend";
-export type { DistinctValuesResult } from "@party-stack/ontology-spec/query";
+export type { DistinctValues, DistinctValuesResult } from "@party-stack/ontology-spec/query";

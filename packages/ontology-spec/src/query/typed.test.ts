@@ -20,9 +20,12 @@ import {
     selectCase,
     sum,
     timeBucket,
+    type DistinctValues,
+    type DistinctValuesResult,
     type Expr,
     type QueryInputs,
     type QueryResult,
+    type TypedQuery,
 } from "./index.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { date, timestamp } from "../utils/values.js";
@@ -124,7 +127,8 @@ describe("typed queries", () => {
                 tasks
                     .groupBy(({ task }) => ({ value: task.status }))
                     .orderBy(({ value }) => value, "desc", "first")
-                    .limit(3)
+                    // Missing and null are two groups, so one more value can be the fourth.
+                    .limit(4)
                     .select(({ value }) => ({ value }))
             ).document
         );
@@ -136,12 +140,71 @@ describe("typed queries", () => {
             complete: true,
         });
         expect(() => tasks.limit(0).distinct(({ task }) => task.status)).toThrow(RangeError);
-        expect(() => tasks.offset(1).distinct(({ task }) => task.status)).toThrow("Offsets");
-        expect(() => tasks.orderBy(({ task }) => task.id).distinct(({ task }) => task.status)).toThrow(
-            "direction"
-        );
         // @ts-expect-error Lists are not scalar group keys.
         tasks.distinct(({ task }) => task.labels);
+        // An order, an offset or a followed link leaves nothing to call; plain JavaScript still can.
+        const offset = tasks.limit(5).offset(1);
+        const sorted = tasks.orderBy(({ task }) => task.id).where(({ task }) => eq(task.status, "open"));
+        expectTypeOf(offset).not.toHaveProperty("distinct");
+        expectTypeOf(sorted).not.toHaveProperty("distinct");
+        expectTypeOf(tasks.limit(5)).toHaveProperty("distinct");
+        expect(() => (offset as typeof tasks).distinct(({ task }) => task.status)).toThrow("Offsets");
+        expect(() => (sorted as typeof tasks).distinct(({ task }) => task.status)).toThrow("direction");
+        from({ project: "Project" }).select(({ project }) => {
+            const linked = from({ task: related(project, "tasks") });
+            expectTypeOf(linked).not.toHaveProperty("distinct");
+            return { id: project.id, linked };
+        });
+    });
+
+    it("counts missing and null as one value when it decides completeness", () => {
+        const choices = (limit: number) =>
+            from({ task: "Task" })
+                .limit(limit)
+                .distinct(({ task }) => task.status);
+        const [a, b, missing, nothing] = [{ value: "A" }, { value: "B" }, {}, { value: null }];
+        for (const [rows, limit, values, complete] of [
+            [[a, missing, nothing], 2, ["A", undefined], true],
+            [[a, nothing], 2, ["A", undefined], true],
+            [[a, b, missing, nothing], 2, ["A", "B"], false],
+            [[a, b, missing], 2, ["A", "B"], false],
+            [[missing, nothing, a], 1, [undefined], false],
+            [[missing, nothing], 1, [undefined], true],
+        ] as const) {
+            const expected = { status: "exact", values, complete };
+            const { document, unwrap } = compileQuery(choices(limit));
+            expect(document.select[0]).toMatchObject({ value: { query: { page: { limit: limit + 2 } } } });
+            expect(unwrap({ result: rows })).toEqual(expected);
+            expect(compileQuery({ choices: choices(limit) }).unwrap({ choices: rows })).toEqual({
+                choices: expected,
+            });
+            const projects = from({ project: "Project" }).select(() => ({ choices: choices(limit) }));
+            expect(compileQuery(projects).unwrap({ result: [{ choices: rows }] })).toEqual([
+                { choices: expected },
+            ]);
+        }
+    });
+
+    it("guarantees distinct values inside a larger read, which fails without them", () => {
+        const statuses = from({ task: "Task" }).distinct(({ task }) => task.status);
+        const task = from({ task: "Task" });
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            statuses,
+            ...selectCase({ when: eq(project.title, "Long"), then: { more: statuses } }),
+        }));
+        expectTypeOf<QueryResult<typeof statuses>>().toEqualTypeOf<DistinctValuesResult<string>>();
+        expectTypeOf<QueryResult<{ statuses: typeof statuses; task: typeof task }>>().toEqualTypeOf<{
+            statuses: DistinctValues<string>;
+            task: TrackerOntology["objectTypes"]["Task"][];
+        }>();
+        type Project = QueryResult<typeof projects>[number];
+        expectTypeOf<Project["statuses"]>().toEqualTypeOf<DistinctValues<string>>();
+        expectTypeOf<Project["more"]>().toEqualTypeOf<DistinctValues<string> | undefined>();
+        // Widening a query to its own result type keeps the case that only it can report.
+        const widened: TypedQuery<DistinctValuesResult<string>> = statuses;
+        // @ts-expect-error On its own the values are not guaranteed.
+        const guaranteed: TypedQuery<DistinctValues<string>> = statuses;
+        valid(compileQuery({ widened, guaranteed, projects }).document);
     });
 
     it("projects distinct values inside a selection while leaving grouped siblings intact", () => {
