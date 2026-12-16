@@ -360,7 +360,7 @@ these issues belong to projects in the West region. Each issue appears once and
 the limit applies to the matching issues across all projects.
 
 ```ts
-import { definePin, observeQuery } from "@party-stack/ontology";
+import { definePin } from "@party-stack/ontology";
 import { eq, exists, related } from "@party-stack/ontology/query";
 import { query } from "./ontology/generated/query";
 
@@ -377,11 +377,11 @@ const issues = query
     .limit(50);
 
 const page = await ontology.query(issues);
-const stop = observeQuery(ontology, issues, {
+const stop = ontology.observe(issues, {
     onData: (rows) => console.log(rows),
     onError: (error) => console.error(error),
 });
-// When the view closes, call stop() to release its reads.
+// Call stop() to unsubscribe early. Closing the ontology view also stops the subscription.
 
 const download = definePin("westIssues", { query: issues });
 await ontology.pins(download).set();
@@ -410,7 +410,7 @@ such as a negated `exists` use ordinary query evaluation.
 An observer follows changes on both sides, including a first reference to a
 project. It waits for the requested rows before publishing a result. During
 continuous edits you may see intermediate results while the reads catch up.
-An error ends the subscription. Call `observeQuery` again to retry.
+An error ends the subscription. Call `ontology.observe` again to retry.
 Use `localOnly: true` to read just the replica's available rows and to evaluate
 grouped queries locally. Remote grouping is available through `ontology.query`.
 A [pin](/docs/offline) keeps the original query and its inputs as its identity.

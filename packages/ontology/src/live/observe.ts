@@ -6,25 +6,13 @@ import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Exit, Fiber, Scope, Stream } from "effect";
-import { viewScopeDependency } from "../runtime/view.js";
-import type { LiveOntology } from "./LiveOntology.js";
+import type { LiveOntology, ObserveQueryOptions } from "./LiveOntology.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
+import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
-
-export interface ObserveQueryOptions<Result> {
-    /** Each new result, never before `observeQuery` returns nor after it is unsubscribed. */
-    readonly onData: (result: Result) => void;
-    /** A failure ends the subscription. Observe the query again to retry it. */
-    readonly onError: (error: BackendError) => void;
-    readonly inputs?: Record<string, unknown>;
-    /** Evaluate only rows already on this device, without acquiring upstream demand. */
-    readonly localOnly?: boolean;
-}
-/** A typed query's options: its inputs are required, and typed, when it reads any. */
-export type ObserveTypedQueryOptions<Q> = Omit<ObserveQueryOptions<QueryResult<Q>>, "inputs"> &
-    ([QueryInputs<Q>] extends [never] ? { readonly inputs?: never } : { readonly inputs: QueryInputs<Q> });
+import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
+import type { Context } from "effect";
 
 type Rows = Effect.Success<ReturnType<QueryReader["loadSubset"]>>;
 /** One subset the query reads, held and kept current for as long as it reads it. */
@@ -43,7 +31,7 @@ const subsets = Table.make<CompiledSubset>({ name: "observed-subset" });
 const patienceMs = 250;
 
 const observe = Effect.fnUntraced(function* (
-    replica: LiveOntology["replica"],
+    replica: ReplicaService,
     document: QueryDocument,
     options: Pick<ObserveQueryOptions<never>, "inputs" | "localOnly">,
     publish: (result: Record<string, unknown>) => void
@@ -212,60 +200,45 @@ const observe = Effect.fnUntraced(function* (
     }
 });
 
-/**
- * Keeps a query's result current: `onData` gets it once every row it reads has loaded, and again
- * whenever a change to those rows, local optimistic edits included, changes it. The query holds
- * upstream demand for exactly the subsets it reads, which follow the data: a new foreign key loads
- * the rows it names before they count as missing.
- *
- * Takes a typed query from the generated `query`, a record of them, or a Query IR document.
- * A grouped query fails with `NotImplemented` unless `localOnly` is set, rather than loading every
- * row it would group. Returns a function that unsubscribes; cleaning up the ontology also does.
- */
-export function observeQuery<const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
-    ontology: Pick<LiveOntology, "replica" | "dbClient">,
-    query: Q,
-    options: ObserveTypedQueryOptions<Q>
-): () => void;
-export function observeQuery(
-    ontology: Pick<LiveOntology, "replica" | "dbClient">,
-    document: QueryDocument,
-    options: ObserveQueryOptions<Record<string, unknown>>
-): () => void;
-export function observeQuery(
-    ontology: Pick<LiveOntology, "replica" | "dbClient">,
-    query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
-    options: ObserveQueryOptions<never>
-): () => void {
-    const view = ontology.dbClient.requireDependency<Scope.Scope>(viewScopeDependency);
-    let unsubscribed = false;
-    // A closing view cancels its replica's loads as if nobody wanted them. A result read after that
-    // could take rows that never arrived for missing ones.
-    const active = () => !unsubscribed && view.state._tag !== "Closed";
-    const fiber = Effect.yieldNow.pipe(
-        // Started after yielding, so a callback can use the returned function.
-        Effect.andThen(
-            Effect.suspend(() => {
-                const { document, unwrap } = isTypedQuery(query)
-                    ? compileQuery(query)
-                    : { document: query as QueryDocument, unwrap: (result: unknown) => result };
-                return observe(ontology.replica, document, options, (result) => {
-                    if (active()) options.onData(unwrap(result) as never);
-                });
-            })
-        ),
-        Effect.scoped,
-        Effect.catchCause((cause) =>
-            Effect.sync(() => {
-                if (active() && !Cause.hasInterruptsOnly(cause))
-                    options.onError(classifyBackendFailure("observeQuery", Cause.squash(cause)));
-            })
-        ),
-        Effect.runFork,
-        Fiber.runIn(view)
-    );
-    return () => {
-        unsubscribed = true;
-        fiber.interruptUnsafe();
+/** Each view owns its subscriptions, even when several views share one replica. */
+export function makeObserve(
+    replica: ReplicaService,
+    view: Scope.Scope,
+    context: Context.Context<never>
+): LiveOntology["observe"] {
+    return function subscribe<Result>(
+        query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
+        options: ObserveQueryOptions<Result>
+    ) {
+        let unsubscribed = false;
+        // A closing view cancels its replica's loads as if nobody wanted them. A result read after that
+        // could take rows that never arrived for missing ones.
+        const active = () => !unsubscribed && view.state._tag !== "Closed";
+        const fiber = Effect.yieldNow.pipe(
+            // Started after yielding, so a callback can use the returned function.
+            Effect.andThen(
+                Effect.suspend(() => {
+                    const { document, unwrap } = isTypedQuery(query)
+                        ? compileQuery(query)
+                        : { document: query as QueryDocument, unwrap: (result: unknown) => result };
+                    return observe(replica, document, options, (result) => {
+                        if (active()) options.onData(unwrap(result) as Result);
+                    });
+                })
+            ),
+            Effect.scoped,
+            Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                    if (active() && !Cause.hasInterruptsOnly(cause))
+                        options.onError(classifyBackendFailure("ontology.observe", Cause.squash(cause)));
+                })
+            ),
+            Effect.runForkWith(context),
+            Fiber.runIn(view)
+        );
+        return () => {
+            unsubscribed = true;
+            fiber.interruptUnsafe();
+        };
     };
 }

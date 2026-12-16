@@ -7,6 +7,7 @@ import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
 import { Effect, Scope, Fiber, Stream } from "effect";
 import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
+import { makeObserve } from "../live/observe.js";
 import { makeOntologyPins } from "../live/pins.js";
 import { ontologyCollections, ontologyCollectionDependency } from "../tanstack/descriptors.js";
 import {
@@ -84,9 +85,6 @@ export interface ReplicaViewOptions {
     readonly diagnosticLabel?: string;
 }
 
-/** A query subscription belongs to this view even when the replica outlives it. */
-export const viewScopeDependency = "@party-stack/ontology/viewScope";
-
 /** Materialize a scoped UI view over an existing replica; engine ownership is independent. */
 export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     options: ReplicaViewOptions
@@ -107,7 +105,6 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         Effect.sync(
             () =>
                 new DbClient({
-                    [viewScopeDependency]: owner,
                     [ontologyCollectionDependency]: (id: string, objectType: string, localOnly: boolean) => {
                         if (owner.state._tag === "Closed")
                             throw new BackendError({
@@ -343,6 +340,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         outbox,
         pins: system.pins,
         system: system.system,
+        observe: makeObserve(replica, owner, captured),
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,

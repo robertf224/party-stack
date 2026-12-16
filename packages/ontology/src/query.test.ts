@@ -10,7 +10,6 @@ import { Effect, Layer } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
-import { observeQuery } from "./live/observeQuery.js";
 import { definePin } from "./live/pins.js";
 import { localClient } from "./local.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -270,7 +269,7 @@ test("the same typed relationship filter runs at the source, in a view and as a 
             expect(once.map((row) => row.id)).toEqual(["b"]);
             const received = vi.fn();
             const error = vi.fn();
-            const stop = observeQuery(live, tasks, { inputs, onData: received, onError: error });
+            const stop = live.observe(tasks, { inputs, onData: received, onError: error });
             try {
                 await vi.waitFor(() => {
                     expect(error.mock.calls).toEqual([]);
