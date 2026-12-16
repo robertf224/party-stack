@@ -20,10 +20,12 @@ export interface DemandRefreshPolicy {
     readonly maxStaleAgeMs?: number;
 }
 
-/** Advisory counts for one generation. A refreshed graph can change the totals.
+/** Advisory counts for one generation of a pin. A refreshed graph can change the totals.
  * Check PinRecord.ready for durable availability. */
 export interface PinProgress {
-    /** The application's projection count, when countPinResults is configured. */
+    readonly id: string;
+    readonly generation: string;
+    /** The application's count, when countResults is configured. */
     readonly results?: number;
     /** Number of distinct files this graph requires. */
     readonly files: number;
@@ -33,30 +35,40 @@ export interface PinProgress {
     readonly installed: boolean;
 }
 
-export interface DemandPolicy {
+/** The files retained by one committed generation of a pin. */
+export interface PinInstallation {
+    readonly id: string;
+    readonly generation: string;
+    /** Attachment handles by ID. */
+    readonly files: ReadonlyMap<string, attachment>;
+    /** Find a retained file on this device. Undefined for files outside this installation,
+     * and where the byte store has no local files. */
+    readonly localUri: (attachmentId: string) => Effect.Effect<string | undefined, unknown>;
+}
+
+/** Options for the replica that owns the pins. Callbacks run synchronously and cannot undo
+ * an installation by throwing. Queue expensive work separately. */
+export interface PinPolicy {
     /** Remove saved pins whose names start with this nonempty prefix before resuming
      * downloads on open. Use only for retired names. Empty or absent keeps all pins. */
-    readonly retirePinPrefix?: string;
+    readonly retirePrefix?: string;
     /** Positive integer limiting simultaneous attachment downloads across all pins.
      * Omit to keep sequential transfers within each pin, without a shared limit. */
-    readonly pinAttachmentConcurrency?: number;
-    /** Optional synchronous result counter for the projected query value. A nested
-     * projection can have a different count from the set of retained entities. */
-    readonly countPinResults?: (value: Readonly<Record<string, unknown>>) => number | undefined;
-    /** Reports first acquisition progress and each completed installation. May
-     * restart on retry. Ignore events for generations you no longer observe. */
-    readonly onPinProgress?: (id: string, generation: string, stats: PinProgress) => void;
+    readonly attachmentConcurrency?: number;
+    /** Count the results in a pin's projected value for onProgress. A nested projection can
+     * have a different count from the set of retained entities. Runs before files download,
+     * so the value need not be kept until they finish. */
+    readonly countResults?: (value: Readonly<Record<string, unknown>>) => number | undefined;
+    /** Reports first acquisition progress, then each installation whose counts differ from
+     * the last. May restart on retry. Ignore generations you no longer observe. */
+    readonly onProgress?: (event: PinProgress) => void;
+    /** Reports the files of an attachments-enabled pin after it commits: once for each
+     * generation, again when the replica reopens, and when a refresh changes a file. */
+    readonly onInstalled?: (event: PinInstallation) => void;
+}
 
-    /** Runs synchronously after an attachments-enabled graph commits, including on refresh.
-     * The resolver is local to the owner and returns undefined for unknown or unavailable files.
-     * Queue expensive work separately. Throwing here cannot undo an installation. */
-    readonly onPinInstalled?: (
-        id: string,
-        generation: string,
-        files: ReadonlyMap<string, attachment>,
-        localUri: (attachmentId: string) => Effect.Effect<string | undefined, unknown>
-    ) => void;
-
+export interface DemandPolicy {
+    readonly pins?: PinPolicy;
     readonly refresh?: DemandRefreshPolicy;
     /** Keep an unused subset's upstream demand (its watch or polling, and any refresh in
      * flight) this long after its last consumer releases it, so a consumer that returns

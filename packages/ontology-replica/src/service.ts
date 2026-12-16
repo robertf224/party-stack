@@ -289,7 +289,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             retryable: false,
             message: "Completed action retention must be nonnegative or Infinity.",
         });
-    const transfers = options.demand?.pinAttachmentConcurrency;
+    const transfers = options.demand?.pins?.attachmentConcurrency;
     if (transfers !== undefined && (!Number.isSafeInteger(transfers) || transfers < 1))
         return yield* new BackendError({
             operation: "replica.configure",
@@ -500,7 +500,6 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     engine,
                     id: "head",
                     live: false,
-                    attachments: remoteAttachments,
                 }),
                 (legacy) => legacy.clearPin()
             )
@@ -513,7 +512,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 ...options,
                 engine,
                 live: options.live !== false,
-                attachments: remoteAttachments,
+                manager,
                 usage: Effect.suspend(() => usage),
             }),
             pinOwner

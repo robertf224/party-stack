@@ -110,6 +110,19 @@ retention setting. The other mode, `"cache"` (the default), allows locally cache
 bytes to be evicted and downloaded again. Both modes collect unreferenced attachments
 after their retention period. This setting does not change object-table behavior.
 
+### Upgrade servers that share storage
+
+Each receipt stores a fingerprint of its action, so a retried action returns the saved
+result instead of running again. A later version can change the fingerprint's format. It
+still recognizes receipts saved by earlier versions, but an earlier version cannot
+recognize receipts saved by a later one. It rejects the retry with `Conflict` and does not
+run the action again.
+
+Stop the earlier version before starting a later one on the same storage. If they overlap,
+or you roll back, a client retrying an action that already succeeded can see it blocked.
+Retrying the blocked action on the later version returns its saved result, until the
+receipt expires (seven days by default).
+
 ## Mount the HTTP handler
 
 ```ts title="src/routes/api.ontology.rpc.ts"

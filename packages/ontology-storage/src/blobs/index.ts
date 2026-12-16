@@ -24,16 +24,24 @@ export { exclusiveOwnerLiveness } from "./owners.js";
 export { collectAttachments, collectActionAttachments, collectObjectAttachments } from "./attachments.js";
 export type { AttachmentReference } from "./attachments.js";
 type Failure = BlobStorageError | OntologyStorageError;
+interface BlobRetentionOptions {
+    readonly bytes?: boolean;
+    readonly group?: string;
+    /** Skip identities another owner already retains at least as strongly.
+     * Passing the owner being updated has no effect. */
+    readonly unlessRetainedBy?: string;
+}
 export interface BlobRetentionTransaction {
     /** Requested owners with at least one root in the current transaction, including metadata-only roots. */
     readonly ownersWithRoots?: (
         owners: readonly string[]
     ) => Effect.Effect<ReadonlySet<string>, OntologyStorageError>;
-    /** Replace this owner's durable roots in the same transaction as its outbox entry. */
+    /** Replace this owner's durable roots in the same transaction as its outbox entry.
+     * Bytes may still be downloading, so use requireBytes where they must be present. */
     readonly retain: (
         owner: string,
         ids: readonly string[],
-        options?: { readonly bytes?: boolean; readonly group?: string }
+        options?: BlobRetentionOptions
     ) => Effect.Effect<void, Failure>;
     /** Validate transferred bytes in the transaction that accepts responsibility for them. */
     readonly requireBytes: (ids: readonly string[]) => Effect.Effect<void, Failure>;
@@ -135,7 +143,13 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         group?: string;
         process?: string;
     }>({ name: name("roots") });
-    const writes = Table.make<{ id: string; byteKey: string; owner: string }>({ name: name("writes") });
+    // `state` is absent on writes left by earlier versions. Treat those as staged uploads.
+    const writes = Table.make<{
+        id: string;
+        byteKey: string;
+        owner: string;
+        state?: "staged" | "cached";
+    }>({ name: name("writes") });
     const deletions = Table.make<{ byteKey: string }>({ name: name("deletions") });
     yield* tables.transaction((tx) =>
         Effect.gen(function* () {
@@ -156,6 +170,12 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
     });
     const rooted = (tx: ReadTransaction, id: string) =>
         Effect.map(tx.query(roots, { where: eq(field("blob"), id), limit: 1 }), (rows) => rows.length > 0);
+    /** An unfinished upload owns the only copy of its bytes, so nothing may refer to it yet.
+     * A download can be repeated: its identity is usable, and its bytes are merely missing. */
+    const uploading = Effect.fnUntraced(function* (tx: ReadTransaction, record: BlobRecord) {
+        if (!record.writing) return false;
+        return record.state === "staged" || (yield* tx.get(writes, record.writing))?.state !== "cached";
+    });
     const refreshRetention = Effect.fnUntraced(function* (tx: Transaction, id: string) {
         const record = yield* tx.get(records, id);
         if (!record) return;
@@ -181,15 +201,17 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         if (!record) return yield* blobFailure("NotFound", "Cannot bind a missing blob.");
         const remoteId = remote ?? record.remoteId ?? id;
         if (!remoteId) return yield* blobFailure("InvalidValue", "A remote blob handle needs an ID.");
-        if (record.writing) return yield* blobFailure("Busy", "Blob staging has not completed.");
+        if (yield* uploading(tx, record))
+            return yield* blobFailure("Busy", "Blob staging has not completed.");
         if (record.remoteId && record.remoteId !== remoteId)
             return yield* blobFailure("Conflict", "Blob ID is already bound to another remote ID.");
         const other = yield* find(tx, remoteId);
         if (other && other.id !== record.id) {
             // A concurrent read may have cached the remote identity before the receipt arrived.
             // Merge that placeholder, but never coalesce two independently staged identities.
-            if (other.id !== remoteId || other.state === "staged" || other.writing)
+            if (other.id !== remoteId || other.state === "staged" || (yield* uploading(tx, other)))
                 return yield* blobFailure("Conflict", "Remote blob ID is already bound.");
+            if (other.writing) return yield* blobFailure("Busy", "Remote cached bytes are being downloaded.");
             const inherited = yield* tx.query(roots, { where: eq(field("blob"), other.id) });
             if (record.byteKey && other.byteKey && inherited.some((row) => row.value.process !== undefined))
                 return yield* blobFailure("Busy", "Remote cached bytes are being read.");
@@ -258,7 +280,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         retain: Effect.fnUntraced(function* (
             rootOwner: string,
             ids: readonly string[],
-            settings?: { readonly bytes?: boolean; readonly group?: string }
+            settings?: BlobRetentionOptions
         ) {
             const selected = new Map<string, { record: BlobRecord; missing: boolean }>();
             const now = yield* Clock.currentTimeMillis;
@@ -268,11 +290,17 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                 const record = existing ?? empty(id, now);
                 if (options.attachmentBytesRetentionMode === "authoritative" && !record.byteKey)
                     return yield* blobFailure("NotFound", "Authoritative attachment bytes are unavailable.");
-                if (record.writing) return yield* blobFailure("Busy", "Blob staging has not completed.");
+                if (yield* uploading(tx, record))
+                    return yield* blobFailure("Busy", "Blob staging has not completed.");
                 if (record.state === "staged" && !record.byteKey)
                     return yield* blobFailure("NotFound", "Staged bytes are unavailable.");
                 selected.set(record.id, { record, missing: !existing });
             }
+            if (settings?.unlessRetainedBy !== undefined && settings.unlessRetainedBy !== rootOwner)
+                for (const { value } of yield* tx.query(roots, {
+                    where: eq(field("owner"), settings.unlessRetainedBy),
+                }))
+                    if (value.bytes || settings.bytes === false) selected.delete(value.blob);
             const previous = new Map(
                 (yield* tx.query(roots, { where: eq(field("owner"), rootOwner) })).map((row) => [
                     row.value.blob,
@@ -315,18 +343,15 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             yield* tables.delete(deletions, key);
         }
     });
-    const abandon = (token: string) =>
-        tables.transaction((tx) =>
-            Effect.gen(function* () {
-                const pending = yield* tx.get(writes, token);
-                if (!pending) return;
-                const record = yield* tx.get(records, pending.id);
-                if (record?.writing === token)
-                    yield* tx.put(records, record.id, { ...record, writing: undefined });
-                yield* tx.put(deletions, pending.byteKey, { byteKey: pending.byteKey });
-                yield* tx.delete(writes, token);
-            })
-        );
+    const abandonIn = Effect.fnUntraced(function* (tx: Transaction, token: string) {
+        const pending = yield* tx.get(writes, token);
+        if (!pending) return;
+        const record = yield* tx.get(records, pending.id);
+        if (record?.writing === token) yield* tx.put(records, record.id, { ...record, writing: undefined });
+        yield* tx.put(deletions, pending.byteKey, { byteKey: pending.byteKey });
+        yield* tx.delete(writes, token);
+    });
+    const abandon = (token: string) => tables.transaction((tx) => abandonIn(tx, token));
     const write = Effect.fn("BlobStorage.write")(function* (
         id: string,
         input: ByteInput,
@@ -395,7 +420,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                             state,
                         };
                         yield* tx.put(records, record.id, { ...record, writing: token });
-                        yield* tx.put(writes, token, { id: record.id, byteKey, owner });
+                        yield* tx.put(writes, token, { id: record.id, byteKey, owner, state });
                     })
                 );
                 yield* Effect.gen(function* () {
@@ -409,6 +434,9 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                             const record = pending ? yield* tx.get(records, pending.id) : undefined;
                             if (!record || record.writing !== token)
                                 return yield* blobFailure("Conflict", "Blob write was superseded.");
+                            // A reference taken during this download keeps the bytes it found.
+                            if (state === "cached" && record.byteKey && (yield* rooted(tx, record.id)))
+                                return yield* abandonIn(tx, token);
                             const now = yield* Clock.currentTimeMillis;
                             if (record.byteKey)
                                 yield* tx.put(deletions, record.byteKey, { byteKey: record.byteKey });
@@ -469,7 +497,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                     Effect.gen(function* () {
                         const record = yield* find(tx, id);
                         if (!record) return undefined;
-                        if (record.writing)
+                        if (yield* uploading(tx, record))
                             return yield* blobFailure("Busy", "Blob staging has not completed.");
                         const rootOwner = `reader:${owner}:${crypto.randomUUID()}`;
                         yield* tx.put(roots, JSON.stringify([rootOwner, record.id]), {

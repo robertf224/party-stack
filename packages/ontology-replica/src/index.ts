@@ -36,7 +36,13 @@ export {
 } from "./systemOntology.js";
 export type { PinWrite, PinRecord, PinError, PinUpdate, ReplicaStatusRecord } from "./systemOntology.js";
 export type { ReplicaPins } from "./systemControl.js";
-export type { DemandPolicy, DemandRefreshPolicy, PinProgress } from "./demandCache.js";
+export type {
+    DemandPolicy,
+    DemandRefreshPolicy,
+    PinInstallation,
+    PinPolicy,
+    PinProgress,
+} from "./demandCache.js";
 export { ReplicaUpstream } from "./upstream.js";
 export type { ReplicaUpstreamService } from "./upstream.js";
 export type {

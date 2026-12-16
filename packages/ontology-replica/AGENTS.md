@@ -123,6 +123,15 @@ the state involved. Each fact below cites where to verify it.
 - **`passGate`** serializes pass planning for detached loads. It is never held while a
   load fetches.
 - **`loadPermits`** caps concurrent fetches (`demand.maxConcurrentLoads`).
+- **One transfer per file** (`transferOf` in `attachments/manager.ts`), shared by foreground
+  reads and pin downloads. A foreground read holds it until its consumer finishes or closes,
+  so a wait can be long. `demand.pins.attachmentConcurrency` slots bound pin transfers only.
+  A download takes a slot, then only _tries_ for the file. Waiting for the file with a slot
+  would let a paused reader use up the limit, and waiting for a slot with the file would put a
+  foreground read behind unrelated transfers. A busy file is retried after the pin's others.
+- **Attachment retention** (`uploading` in `ontology-storage/src/blobs/index.ts`). Rows,
+  pins and actions can retain a file while it downloads. Unfinished uploads block retention.
+  A root alone cannot establish availability. A pin installs only after `requireBytes`.
 - **Effect's `Semaphore` is not FIFO.** `release` wakes waiters on a scheduled task, so a
   fiber that releases and immediately takes again keeps the permit. Releasing a lock in a
   loop does not by itself let a waiter in.

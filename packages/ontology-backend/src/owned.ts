@@ -524,6 +524,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             if (!prior || prior.completedAt <= (yield* Clock.currentTimeMillis) - resultRetentionMs) return;
             if (prior.fingerprint === fingerprint) return prior.receipt;
             // Legacy fingerprints were JSON arrays. Only reconstruct one for a retained legacy receipt.
+            // The reverse is not possible: earlier versions reject portable receipts as reused IDs.
             if (prior.fingerprint.startsWith("[")) {
                 const legacyParameters = yield* Schema.encodeEffect(Schema.toCodecJson(schema))(
                     invocation.parameters

@@ -20,7 +20,7 @@ import { replicaStateSource } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
-import type { DemandPolicy, PinProgress } from "./demandCache.js";
+import type { PinInstallation, PinProgress } from "./demandCache.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -333,7 +333,7 @@ it.effect("retiring a pin family releases its roots before restored demand can f
         f.loads.length = 0;
         const reopened = yield* makeReplica({
             ...options,
-            demand: { retirePinPrefix: "old/", refresh: { maxCoverageAgeMs: 0 } },
+            demand: { pins: { retirePrefix: "old/" }, refresh: { maxCoverageAgeMs: 0 } },
         });
         yield* reopened.revalidate;
         expect(yield* reopened.demand.pins.list).toMatchObject([{ id: pinRecordKey(kept), ready: true }]);
@@ -603,11 +603,11 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
                     Effect.succeed(bytes.blobs.has(key) ? "file:///cache/" + key : undefined),
             }),
         });
-        const installed: Parameters<NonNullable<DemandPolicy["onPinInstalled"]>>[] = [];
+        const installed: PinInstallation[] = [];
         const transfers: string[] = [];
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const progress: { id: string; generation: string; stats: PinProgress }[] = [];
+        const progress: PinProgress[] = [];
         let active = 0;
         let peak = 0;
         const {
@@ -618,16 +618,17 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
             namespace: "shared",
             blobs,
             demand: {
-                pinAttachmentConcurrency: 2,
-                onPinInstalled: (...args) => {
-                    installed.push(args);
-                    throw new Error("Preview observer disconnected");
-                },
-                countPinResults: (value) =>
-                    Array.isArray(value.projects) ? value.projects.length : undefined,
-                onPinProgress: (id, generation, stats) => {
-                    progress.push({ id, generation, stats });
-                    if (stats.downloaded === 0) throw new Error("observer disconnected");
+                pins: {
+                    attachmentConcurrency: 2,
+                    onInstalled: (event) => {
+                        installed.push(event);
+                        throw new Error("Preview observer disconnected");
+                    },
+                    countResults: ({ projects }) => (Array.isArray(projects) ? projects.length : undefined),
+                    onProgress: (event) => {
+                        progress.push(event);
+                        if (event.downloaded === 0) throw new Error("observer disconnected");
+                    },
                 },
             },
             attachments: {
@@ -668,20 +669,20 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
         expect(rows).toHaveLength(2);
         for (const { id, generation, ready, name } of rows) {
             expect(ready).toBe(true);
-            const event = installed.find(([pin, revision]) => pin === id && revision === generation);
-            expect(event).toBeDefined();
-            const [, , files, localUri] = event!;
+            const events = installed.filter((event) => event.id === id && event.generation === generation);
+            expect(events).toHaveLength(1);
+            const { files, localUri } = events[0]!;
             expect([...files.keys()].sort()).toEqual(name === "a" ? ["x", "y", "z"] : ["q", "r", "x"]);
             expect(files.get("x")).toMatchObject({ id: "x" });
             expect(yield* localUri("x")).toBe("file:///cache/" + (yield* blobs.metadata("x"))!.byteKey);
             expect(yield* localUri(name === "a" ? "q" : "y")).toBeUndefined();
-            const updates = progress
-                .filter((p) => p.id === id && p.generation === generation)
-                .map((p) => p.stats);
-            expect(updates[0]).toEqual({ results: 1, downloaded: 0, files: 3, installed: false });
-            expect(updates.at(-1)).toEqual({ results: 1, downloaded: 3, files: 3, installed: true });
+            const updates = progress.filter((event) => event.id === id && event.generation === generation);
+            const counts = { id, generation, results: 1, files: 3 };
+            expect(updates[0]).toEqual({ ...counts, downloaded: 0, installed: false });
+            expect(updates.at(-1)).toEqual({ ...counts, downloaded: 3, installed: true });
+            expect(updates.filter((event) => event.installed)).toHaveLength(1);
         }
-        expect(progress.some(({ stats }) => !stats.installed && stats.downloaded > 0)).toBe(true);
+        expect(progress.some((event) => !event.installed && event.downloaded > 0)).toBe(true);
         expect(peak).toBe(2);
         expect(transfers.sort()).toEqual(["q", "r", "x", "y", "z"]);
         expect(active).toBe(0);
@@ -690,8 +691,8 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
         yield* pins.update({ set: [cached, rowsOnly] });
         yield* readyCount(4);
         expect(transfers).toHaveLength(5);
-        expect(installed.some(([id]) => id === pinRecordKey(cached))).toBe(true);
-        expect(installed.some(([id]) => id === pinRecordKey(rowsOnly))).toBe(false);
+        expect(installed.some(({ id }) => id === pinRecordKey(cached))).toBe(true);
+        expect(installed.some(({ id }) => id === pinRecordKey(rowsOnly))).toBe(false);
     })
 );
 
@@ -717,9 +718,11 @@ test("cancelling a pin releases its transfer slot and lets a peer retain the sha
                     ir,
                     blobs,
                     demand: {
-                        pinAttachmentConcurrency: 1,
-                        onPinProgress: (id, _, stats) => {
-                            if (stats.installed) installed.push(id);
+                        pins: {
+                            attachmentConcurrency: 1,
+                            onProgress: (event) => {
+                                if (event.installed) installed.push(event.id);
+                            },
                         },
                     },
                     attachments: {
@@ -775,7 +778,7 @@ it.effect.each([
             namespace: "retry-files",
             blobs,
             live,
-            demand: { onPinInstalled: (id) => installed.push(id) },
+            demand: { pins: { onInstalled: ({ id }) => installed.push(id) } },
             attachments: {
                 read: () =>
                     unavailable
@@ -804,9 +807,11 @@ it.effect.each([
         if (!live || !retryable) return;
         unavailable = false;
         yield* TestClock.adjust(5000);
-        const [row] = yield* pins.list;
-        expect(row?.ready).toBe(true);
-        expect(row?.error).toBeUndefined();
+        const ready = yield* pins.changes.pipe(
+            Stream.filter((rows) => !!rows[0]?.ready),
+            Stream.runHead
+        );
+        expect(Option.getOrThrow(ready)[0]?.error).toBeUndefined();
         expect(installed).toEqual([pinRecordKey(write)]);
     })
 );
@@ -814,13 +819,13 @@ it.effect.each([
 it.effect("invalid pin attachment budgets fail before any demand starts", () =>
     Effect.gen(function* () {
         const f = yield* fixture();
-        for (const pinAttachmentConcurrency of [0, -1, 1.5, Infinity]) {
+        for (const attachmentConcurrency of [0, -1, 1.5, Infinity]) {
             const error = yield* Effect.flip(
                 makeReplica({
                     ...f,
                     ir,
                     namespace: "invalid",
-                    demand: { pinAttachmentConcurrency },
+                    demand: { pins: { attachmentConcurrency } },
                 })
             );
             expect(error.kind).toBe("InvalidConfiguration");

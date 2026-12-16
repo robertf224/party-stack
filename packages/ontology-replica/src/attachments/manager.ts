@@ -9,10 +9,16 @@ import {
     type ByteInput,
     type ByteSource,
 } from "@party-stack/ontology-storage/blobs";
-import { Effect, Exit, Fiber, RcMap, Scope, Semaphore, Stream, Queue } from "effect";
+import { Effect, Exit, Fiber, Option, RcMap, Scope, Semaphore, Stream, Queue } from "effect";
 import { measureBlobDimensions } from "./dimensions.js";
 import type { BlobReadOptions, BlobMetadataOptions, PartialBlobMetadata } from "./types.js";
 
+export interface BlobDownloadOptions extends BlobReadOptions {
+    /** Limits transfers across downloads. Held only while transferring. */
+    readonly slots?: Semaphore.Semaphore;
+    /** False returns undefined instead of waiting for another reader of this file. Default true. */
+    readonly wait?: boolean;
+}
 export interface BlobManagerService {
     readonly storage: BlobStorageService;
     readonly stage: (id: string, input: ByteInput) => Effect.Effect<void, BackendError>;
@@ -22,6 +28,12 @@ export interface BlobManagerService {
         options?: BlobReadOptions
     ) => Effect.Effect<ByteSource, BackendError, Scope.Scope>;
     readonly read: (id: string, options?: BlobReadOptions) => Effect.Effect<Blob, BackendError>;
+    /** Store a file's bytes without delivering them, and return the key of the stored copy.
+     * Shares one transfer per file with readers. Retain the file first to keep its bytes. */
+    readonly download: (
+        id: string,
+        options?: BlobDownloadOptions
+    ) => Effect.Effect<string | undefined, BackendError>;
     readonly metadata: (
         id: string,
         options?: BlobMetadataOptions
@@ -112,7 +124,10 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                           )
                         : Effect.acquireUseRelease(Effect.forkIn(work, owner), Fiber.join, Fiber.interrupt)
                 );
-            const reads = yield* RcMap.make({ lookup: () => Semaphore.make(1) });
+            const transfers = yield* RcMap.make({ lookup: () => Semaphore.make(1) });
+            // Binding an upload can change the record's own ID, but never a file's remote ID.
+            const transferOf = (id: string, record?: BlobRecord) =>
+                RcMap.get(transfers, record?.remoteId ?? id);
             const collect =
                 gcTime === Infinity && options.budget?.maxBytes === undefined
                     ? Effect.void
@@ -218,10 +233,14 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                             );
                             if (signal.aborted) return yield* Effect.interrupt;
                         }
-                        const lock = yield* RcMap.get(reads, record?.id ?? id);
-                        yield* Effect.acquireRelease(lock.take(1), () => lock.release(1));
+                        const transfer = yield* transferOf(id, record);
+                        const turn = yield* Scope.fork(scope);
+                        const take = Scope.provide(transfer.takeScoped(1), turn);
+                        yield* signal ? Effect.raceFirst(take, awaitAbort(signal)) : take;
                         const cached = yield* boundary(storage.readScoped(id));
                         if (cached) {
+                            // A slow consumer of local bytes must not hold up other readers.
+                            yield* Scope.close(turn, Exit.void);
                             const queue = yield* Stream.toQueue(byteChunks(cached), { capacity: 2 });
                             return {
                                 ...cached,
@@ -273,6 +292,38 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                 Effect.scoped(
                     Effect.flatMap(acquireSource(id, settings), (source) => boundary(collectByteBlob(source)))
                 );
+            const download = Effect.fnUntraced(function* (
+                id: string,
+                { slots, wait = true, ...settings }: BlobDownloadOptions = {}
+            ) {
+                for (;;) {
+                    const record = yield* boundary(storage.metadata(id));
+                    if (record?.byteKey) return record.byteKey;
+                    if (record?.state === "staged")
+                        return yield* new BackendError({
+                            operation: "attachment.read",
+                            kind: "NotFound",
+                            message: "Staged blob bytes are unavailable locally.",
+                            retryable: false,
+                        });
+                    const transfer = yield* transferOf(id, record);
+                    const attempt = transfer.withPermitsIfAvailable(1)(
+                        Effect.gen(function* () {
+                            // A peer may have stored it while this waited for a slot.
+                            const latest = yield* boundary(storage.metadata(id));
+                            if (latest?.byteKey) return;
+                            const remote = yield* options.remote.read(latest?.remoteId ?? id, settings);
+                            yield* boundary(storage.cache(latest?.id ?? id, remote));
+                        }).pipe(Effect.scoped)
+                    );
+                    // Take the slot first and only try for the file. Waiting for a reader must
+                    // not use up a slot, and a reader must not wait behind unrelated transfers.
+                    const started = yield* slots ? slots.withPermit(attempt) : attempt;
+                    if (Option.isSome(started)) continue;
+                    if (!wait) return undefined;
+                    yield* transfer.withPermit(Effect.void);
+                }
+            }, Effect.scoped);
             const metadata = Effect.fnUntraced(function* (id: string, settings: BlobMetadataOptions = {}) {
                 const select = settings.select ?? ["size", "type", "name"];
                 let record = yield* boundary(storage.metadata(id));
@@ -308,6 +359,7 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                 bindRemoteId: (id, remoteId) => owned(boundary(storage.bindRemoteId(id, remoteId))),
                 source: (id, settings) => owned(acquireSource(id, settings)),
                 read: (id, settings) => owned(read(id, settings)),
+                download: (id, settings) => owned(download(id, settings)),
                 metadata: (id, settings) => owned(metadata(id, settings)),
             } satisfies BlobManagerService;
         }),

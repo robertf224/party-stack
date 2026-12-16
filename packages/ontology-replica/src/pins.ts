@@ -4,12 +4,12 @@ import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Schema, Scope, Semaphore, Stream, PubSub, Cause, Tracer } from "effect";
 import { Fiber } from "effect";
-import { downloadPinFiles, pinFiles, pinProgress, type PinFilePool } from "./pinFiles.js";
+import { downloadPinFiles, pinFiles, pinInstallations, pinProgress } from "./pinFiles.js";
 import { retentionQuery } from "./retention.js";
 import { PinErrorSchema, type PinError } from "./systemOntology.js";
+import type { BlobManagerService } from "./attachments/manager.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService } from "./engine.js";
-import type { BackendAttachments } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
@@ -71,9 +71,11 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     readonly context?: Record<string, unknown>;
     readonly live: boolean;
     readonly demand?: DemandPolicy;
-    readonly pool?: PinFilePool;
+    /** Shared by every pin of the replica when attachmentConcurrency limits transfers. */
+    readonly slots?: Semaphore.Semaphore;
     readonly blobs?: BlobStorageService;
-    readonly attachments?: Pick<BackendAttachments, "read">;
+    /** Shares one transfer per file with the replica's foreground reads. */
+    readonly manager?: Pick<BlobManagerService, "download">;
     /** Independent acquisition within the owning replica's shared retention set. */
     readonly id?: string;
     readonly onStatusChanged?: Effect.Effect<void, BackendError>;
@@ -155,6 +157,8 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     let reconciled:
         | { generation: string; visibleRevision: number; subsets: readonly CompiledSubset[] }
         | undefined;
+    const report = pinProgress(options.demand?.pins, id);
+    const announce = pinInstallations(options.demand?.pins, id, options.blobs);
     yield* Effect.addFinalizer(() => (activeScope ? Scope.close(activeScope, Exit.void) : Effect.void));
     // A previous process cannot still own a candidate under exclusive store ownership.
     if (options.blobs)
@@ -269,7 +273,6 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                         context: options.context,
                         mode: "entity",
                     });
-                const report = pinProgress(options.demand, id, desired.generation);
                 const first = current.installed?.generation !== desired.generation;
                 const result = yield* Effect.result(
                     Effect.gen(function* () {
@@ -286,21 +289,24 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                     return {
                                         files,
                                         progress: first
-                                            ? report?.(value, files?.size ?? 0, false)
+                                            ? report?.(desired.generation, value, files?.size ?? 0, false)
                                             : undefined,
                                     };
                                 })
                             );
-                            if (files?.size)
-                                yield* downloadPinFiles({
-                                    files,
-                                    pendingOwner,
-                                    tables,
-                                    blobs: options.blobs,
-                                    attachments: options.attachments,
-                                    pool: options.pool,
-                                    progress,
-                                });
+                            const copies = files?.size
+                                ? yield* downloadPinFiles({
+                                      files,
+                                      owner,
+                                      pendingOwner,
+                                      tables,
+                                      blobs: options.blobs,
+                                      manager: options.manager,
+                                      concurrency: options.demand?.pins?.attachmentConcurrency,
+                                      slots: options.slots,
+                                      progress,
+                                  })
+                                : new Map<string, string>();
                             const missing = new Map<string, CompiledSubset>();
                             const dependencies = new Map<
                                 string,
@@ -349,8 +355,17 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                             (files && finalIds.some((key) => !files.has(key)))
                                         )
                                             return undefined;
-                                        if (finalIds.length)
-                                            yield* boundary(options.blobs!.in(tx).requireBytes(finalIds));
+                                        // Roots keep bytes but do not prove them: the store can lose a
+                                        // file after its download. Fetch it again before installing.
+                                        if (finalIds.length) {
+                                            const stored = yield* Effect.result(
+                                                boundary(options.blobs!.in(tx).requireBytes(finalIds))
+                                            );
+                                            if (stored._tag === "Failure") {
+                                                if (stored.failure.kind === "NotFound") return undefined;
+                                                return yield* stored.failure;
+                                            }
+                                        }
                                         for (const entity of evaluated.entities)
                                             dependencies.set(
                                                 JSON.stringify([entity.objectType, entity.key]),
@@ -404,24 +419,13 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                     visibleRevision: installed.visibleRevision,
                                     subsets: [...acquired.values()],
                                 };
-                                const { files: retainedFiles } = installed;
-                                report?.(installed.value, retainedFiles?.size ?? 0, true);
-                                if (retainedFiles && options.demand?.onPinInstalled) {
-                                    const localUri = options.blobs?.localUri;
-                                    try {
-                                        options.demand.onPinInstalled(
-                                            id,
-                                            desired.generation,
-                                            retainedFiles,
-                                            (key) =>
-                                                localUri && retainedFiles.has(key)
-                                                    ? localUri(key)
-                                                    : Effect.succeed(undefined)
-                                        );
-                                    } catch {
-                                        // An observer cannot veto a committed installation.
-                                    }
-                                }
+                                report?.(
+                                    desired.generation,
+                                    installed.value,
+                                    installed.files?.size ?? 0,
+                                    true
+                                );
+                                if (installed.files) announce?.(desired.generation, installed.files, copies);
                                 if (previous) yield* Scope.close(previous, Exit.void);
                                 return;
                             }

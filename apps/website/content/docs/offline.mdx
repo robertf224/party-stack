@@ -154,45 +154,53 @@ that timer. A one-shot replica (`live: false`) has no automatic retry. Older
 records may omit this flag. Use the pin's `ready` field to decide whether
 its data is available offline.
 
-Configure the owner's `demand` options to share a file transfer limit and
+Configure the owner's `demand.pins` options to share a file transfer limit and
 observe progress for projects in the query above.
 
 ```ts
 import type { DemandPolicy } from "@party-stack/ontology-replica";
 
 const demand: DemandPolicy = {
-    pinAttachmentConcurrency: 3,
-    countPinResults: ({ project }) => (Array.isArray(project) ? project.length : undefined),
-    onPinProgress(id, generation, { results, files, downloaded, installed }) {
-        console.log({ id, generation, results, files, downloaded, installed });
-    },
-    onPinInstalled(id, generation, files, localUri) {
-        for (const attachment of files.values()) {
-            // Queue the lookup Effect on the owner to run when a preview is needed.
-            enqueuePreview(id, generation, attachment, localUri(attachment.id));
-        }
+    pins: {
+        attachmentConcurrency: 3,
+        countResults: ({ project }) => (Array.isArray(project) ? project.length : undefined),
+        onProgress({ id, generation, results, files, downloaded, installed }) {
+            console.log({ id, generation, results, files, downloaded, installed });
+        },
+        onInstalled({ id, generation, files, localUri }) {
+            for (const attachment of files.values()) {
+                // Queue the lookup Effect on the owner to run when a preview is needed.
+                enqueuePreview(id, generation, attachment, localUri(attachment.id));
+            }
+        },
     },
 };
 ```
 
 The limit applies across pins. Without it each pin downloads its files sequentially.
-The counts include cache hits and count each attachment ID once per pin. Progress
-can restart on retry and totals can change on refresh. Match events by pin ID and
-generation.
+With or without a limit, pins and open screens share one transfer per file. A pin
+waits for a screen that is already downloading a file, without using up the limit,
+and fetches its other files first. Downloads on open screens do not count toward
+the limit.
 
-`onPinInstalled` runs after a pin with `attachments: "all"` commits, including
-when every file was cached. It can run again after a refresh. Keep callbacks
-synchronous and queue expensive work separately. A callback error cannot undo
-the installation.
+The counts include cache hits and count each attachment ID once per pin. Progress
+can restart on retry and totals can change on refresh. An installation is reported
+again only when its counts change. Match events by pin ID and generation.
+
+`onInstalled` runs after a pin with `attachments: "all"` commits, including when
+every file was cached. It runs once for each generation, again when the replica
+reopens, and when a refresh adds, removes or replaces a file. A refresh that
+changes only rows does not repeat it. Keep callbacks synchronous and queue
+expensive work separately. A callback error cannot undo the installation.
 
 An optional `BlobBytesService.localUri` method lets the owning process use
-a retained file in place. The callback's lookup Effect never downloads bytes.
+a retained file in place. The event's lookup Effect never downloads bytes.
 It returns `undefined` for unsupported stores, files outside this installation,
 or bytes no longer retained. A lookup does not extend retention. Handle a file
 disappearing before use and keep these paths local to the owner.
 
 To remove old downloads before the replica resumes them, set
-`demand.retirePinPrefix` to a nonempty prefix reserved for retired pin names.
+`demand.pins.retirePrefix` to a nonempty prefix reserved for retired pin names.
 This removes every matching revision and input set.
 
 ## Configure the owning replica
