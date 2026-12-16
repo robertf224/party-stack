@@ -62,8 +62,8 @@ const install = Effect.gen(function* () {
   immediately. A pass may run more than once. The source owns concurrency checks,
   idempotency and durable retry policy.
 - Call `refresh` after edits that can change the deadline, including cancellation.
-  Within a transaction on the runtime's Tables it runs once upon commit, after
-  locks are released. Outside one it runs immediately. Wake delivery always
+  Within a write on the runtime's Tables it runs once before commit for a
+  transactional alarm, or after the driver releases locks for other alarms. Outside one it runs immediately. Wake delivery always
   recomputes the next deadline after dispatch.
 - Closing a registration stops future dispatch to that source. Already running
   work may finish. Detaching leaves the alarm alone so shutdown preserves a
@@ -90,7 +90,15 @@ A failed read, invalid deadline or failed pass backs off that source for a
 second while peers continue. Alarm failures propagate on start and delivery.
 A failed post-commit alarm update retries while the host is alive.
 
-A crash between committing an earlier deadline and setting the alarm can delay
+Set `transactional: true` only when the slot participates in the same transaction
+as the Tables writes. The adapter must serialize updates, including concurrent
+read/compute/write operations, for example by locking the slot in `get`.
+Deadline reads must use ambient operations such as `tables.get` and `tables.query`.
+Opening another transaction or doing network I/O in `next` is unsupported.
+An alarm failure inside a write aborts the write. Call start before accepting
+writes. The application does not need to inspect the adapter capability.
+
+For a nontransactional alarm, a crash between committing an earlier deadline and setting the alarm can delay
 work until the next startup or wake. A host requiring autonomous recovery
 needs an independent recovery wake or a platform-specific atomic handoff.
 The portable after-commit notification alone cannot provide that guarantee.

@@ -7,6 +7,8 @@ export type WakeGuarantee = "while-running" | "best-effort" | "at-least-once";
 
 /** One replaceable platform wake, shared by the partition. */
 export interface Alarm {
+    /** get and set join this Runtime's Tables write and serialize with other alarm writers. */
+    readonly transactional: boolean;
     readonly guarantee: WakeGuarantee;
     /** Epoch milliseconds. Use null to explicitly clear the pending wake. */
     readonly set: (at: number | null) => Effect.Effect<void, RuntimeError>;
@@ -47,6 +49,7 @@ export const makeProcessAlarm = Effect.fnUntraced(function* (wake: Effect.Effect
             ).pipe(Effect.asVoid);
         });
     const alarm: Alarm = {
+        transactional: false,
         guarantee: "while-running",
         set: (at) =>
             setting.withPermits(1)(

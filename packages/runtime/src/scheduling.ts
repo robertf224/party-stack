@@ -1,4 +1,4 @@
-import { afterCommit } from "@party-stack/ontology-storage/tables";
+import { afterCommit, beforeCommit } from "@party-stack/ontology-storage/tables";
 import { Cause, Clock, Effect, Exit, FiberHandle, Schedule, Scope, Semaphore } from "effect";
 import { makeProcessAlarm, type Alarm, type MakeAlarm } from "./Alarm.js";
 import { RuntimeError } from "./RuntimeError.js";
@@ -48,15 +48,27 @@ export const makeScheduler = Effect.fnUntraced(function* (
 
     // Serialize the whole read/arm operation so an older read cannot win a race
     // against the notification for a newer commit.
-    const arm = Effect.gen(function* () {
+    const reconcile = Effect.gen(function* () {
         if (!alarm || closed) return;
+        // A transactional adapter serializes access to the slot before the
+        // source reads. This also covers startup, registration and delivery.
+        const current = yield* alarm.get;
         let earliest: number | null = null;
         for (const entry of sources.values()) {
             const at = yield* next(entry);
             if (at !== null && (earliest === null || at < earliest)) earliest = at;
         }
-        if ((yield* alarm.get) !== earliest) yield* alarm.set(earliest);
+        if (current !== earliest) yield* alarm.set(earliest);
     });
+    const arm = Effect.suspend(() =>
+        alarm?.transactional
+            ? tables
+                  .withTransaction(reconcile)
+                  .pipe(
+                      Effect.mapError((cause) => new RuntimeError({ operation: "alarm.transaction", cause }))
+                  )
+            : reconcile
+    );
     const update = control.withPermits(1)(arm);
     // The write has committed. Report failures to the host on start/wake, but
     // retry a missed notification without making the writer replay the commit.
@@ -76,7 +88,13 @@ export const makeScheduler = Effect.fnUntraced(function* (
             })
         )
     );
-    const refresh = afterCommit(tables, notify);
+    const refresh = Effect.gen(function* () {
+        // Inside a writer the storage transaction already owns serialization.
+        // Never await control here: an outside refresh may hold it while
+        // waiting to enter the same storage transaction.
+        if (alarm?.transactional && (yield* beforeCommit(tables, reconcile))) return;
+        yield* afterCommit(tables, notify);
+    });
 
     const wake = running.withPermits(1)(
         Effect.gen(function* () {

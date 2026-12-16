@@ -1151,6 +1151,22 @@ function transaction(
     };
 }
 /**
+ * Enlist local, rollback-safe work in the current write attempt. Return false
+ * when there is no writable transaction on this service. Repeated enrollment
+ * of the same Effect coalesces. A failure aborts the entire transaction.
+ */
+export const beforeCommit = (
+    tables: TablesService,
+    prepare: Effect.Effect<void, unknown>
+): Effect.Effect<boolean> =>
+    Effect.map(CurrentTransactions, (active) => {
+        const state = active.get(tables[TransactionIdentity] ?? tables);
+        if (!state?.writable) return false;
+        (state.beforeCommit ??= new Set()).add(prepare);
+        return true;
+    });
+
+/**
  * Run a notification after this service's active transaction commits, or immediately
  * outside a transaction. The same Effect is coalesced within a transaction attempt.
  * Only for repeatable notifications. Persist any required work in the transaction.
@@ -1185,7 +1201,7 @@ export function makeTables(driver: Driver): TablesService {
                     let open = true;
                     const tx = transaction(raw, mode === "readwrite", () => open, identity);
                     return provideTransaction(identity, tx, mode === "readwrite", (state) =>
-                        body(tx).pipe(Effect.map((value) => ({ value, notifications: state.afterCommit })))
+                        body(tx).pipe(Effect.map((value) => ({ value, state })))
                     ).pipe(
                         Effect.onExit(() =>
                             Effect.sync(() => {
@@ -1197,8 +1213,10 @@ export function makeTables(driver: Driver): TablesService {
             )
             .pipe(
                 Effect.onExit((exit) => {
-                    if (Exit.isFailure(exit) || !exit.value.notifications) return Effect.void;
-                    return Effect.forEach(exit.value.notifications, (notify) => notify, { discard: true });
+                    if (Exit.isFailure(exit) || !exit.value.state.afterCommit) return Effect.void;
+                    return Effect.forEach(exit.value.state.afterCommit, (notify) => notify, {
+                        discard: true,
+                    });
                 })
             );
         return committed.value;

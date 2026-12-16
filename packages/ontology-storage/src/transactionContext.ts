@@ -10,6 +10,8 @@ type Identity = symbol | TablesService;
 export interface TransactionState {
     readonly tx: Transaction;
     readonly writable: boolean;
+    /** Participants run inside the driver callback, after the application body. */
+    beforeCommit?: Set<Effect.Effect<void, unknown>>;
     /** Set lazily by services that need to reconcile committed state. */
     afterCommit?: Set<Effect.Effect<void>>;
     /** One wrapper per object-storage service touched in this physical transaction. */
@@ -63,7 +65,20 @@ export const provideTransaction = Effect.fnUntraced(function* <A, E, R>(
         complete: Effect.suspend(() => (failed ? Effect.failCause(failed) : Effect.void)),
     };
     return yield* body(state).pipe(
-        Effect.tap(() => state.complete),
+        Effect.tap(() =>
+            Effect.gen(function* () {
+                yield* state.complete;
+                if (!state.beforeCommit) return;
+                for (const prepare of state.beforeCommit) {
+                    yield* prepare.pipe(
+                        Effect.mapError((cause) =>
+                            transactionError("Backend", "A transaction participant failed.", cause)
+                        )
+                    );
+                    yield* state.complete;
+                }
+            })
+        ),
         Effect.provideService(CurrentTransactions, new Map([...active, [identity, state]]))
     );
 });

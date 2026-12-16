@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema } from "effect";
 import { expect, test } from "vitest";
 import { keyCode } from "../query/evaluate.js";
-import { Table, afterCommit, contains, eq, field, gte, ilike, type Key } from "../table-api.js";
+import { Table, afterCommit, beforeCommit, contains, eq, field, gte, ilike, type Key } from "../table-api.js";
 import * as Memory from "./tables.js";
 import type { Transaction } from "../tables.js";
 
@@ -342,3 +342,41 @@ test("commit notifications coalesce, read committed rows outside the transaction
         })
     );
 });
+
+test("commit participants see final writes, compose with notifications and abort together", () =>
+    Effect.runPromise(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const other = yield* Memory.make();
+            const rows = Table.make<number>({ name: "participants" });
+            const seen: number[] = [];
+            const prepare = Effect.gen(function* () {
+                const value = yield* tables.get(rows, "source");
+                yield* tables.put(rows, "copy", value!);
+                yield* afterCommit(
+                    tables,
+                    Effect.sync(() => {
+                        seen.push(value!);
+                    })
+                );
+            });
+            expect(yield* beforeCommit(tables, prepare)).toBe(false);
+            expect(yield* tables.read(() => beforeCommit(tables, prepare))).toBe(false);
+            const edit = (n: number) =>
+                Effect.gen(function* () {
+                    expect(yield* beforeCommit(other, prepare)).toBe(false);
+                    expect(yield* beforeCommit(tables, prepare)).toBe(true);
+                    yield* beforeCommit(tables, prepare);
+                    yield* tables.put(rows, "source", n);
+                });
+            yield* tables.withTransaction(edit(1));
+            yield* Effect.flip(
+                tables.withTransaction(
+                    edit(2).pipe(Effect.andThen(beforeCommit(tables, Effect.fail("stop"))))
+                )
+            );
+            expect(yield* tables.get(rows, "copy")).toEqual(1);
+            expect(yield* tables.get(rows, "source")).toEqual(1);
+            expect(seen).toEqual([1]);
+        })
+    ));

@@ -84,6 +84,12 @@ Effects, so uniqueness checks cannot race within that transaction. Keep callback
 short and confined to local work; run networking and other external side effects
 outside them. Only a successful database commit completes the returned Effect.
 
+Use `beforeCommit(tables, prepare)` to enlist local work in the active write
+transaction. It returns false outside a write on this service. Each attempt runs
+the same Effect once after the body and before commit. Failure rolls back the
+attempt. Only use operations participating in the same atomic commit. Keep
+participants independent and avoid editing another participant's inputs.
+
 Use `afterCommit(tables, notification)` from the tables entry point for a short,
 repeatable notification that reads committed state, such as reconciling a timer.
 It runs immediately outside a transaction. Inside one, the same Effect instance

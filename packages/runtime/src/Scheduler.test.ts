@@ -26,6 +26,7 @@ const platform = () => {
                 wake = callback;
                 state.binds++;
                 return {
+                    transactional: false,
                     guarantee: "at-least-once" as const,
                     get: Effect.sync(() => state.at),
                     set: (at: number | null) =>
@@ -385,5 +386,84 @@ test("a missed rearm reaches the platform and retry rechecks committed progress"
             yield* fire;
             expect(state.at).toBe(100);
             expect(calls).toBe(1);
+        })
+    ));
+
+test("transactional alarm uses final state and a failed alarm rolls back the writer", () =>
+    run(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const slot = Table.make<number>({ name: "native-slot" });
+            const failure = (cause: unknown) => new RuntimeError({ operation: "slot", cause });
+            let fail = false;
+            let reads = 0;
+            const { scheduler } = yield* make(tables, () =>
+                Effect.succeed({
+                    transactional: true,
+                    guarantee: "at-least-once",
+                    get: tables.get(slot, "at").pipe(
+                        Effect.map((at) => at ?? null),
+                        Effect.mapError(failure)
+                    ),
+                    set: (at) =>
+                        Effect.gen(function* () {
+                            if (at === null) yield* tables.delete(slot, "at").pipe(Effect.mapError(failure));
+                            else yield* tables.put(slot, "at", at).pipe(Effect.mapError(failure));
+                            if (fail) return yield* failure("rejected");
+                        }),
+                })
+            );
+            yield* scheduler.register("item", {
+                next: read(tables).pipe(
+                    Effect.tap(() =>
+                        Effect.sync(() => {
+                            reads++;
+                        })
+                    )
+                ),
+                runDue: Effect.void,
+            });
+            yield* scheduler.start;
+            const edit = (at: number) =>
+                tables.withTransaction(
+                    Effect.gen(function* () {
+                        yield* scheduler.refresh;
+                        yield* tables.put(pending, "item", at);
+                        yield* scheduler.refresh;
+                    })
+                );
+            yield* edit(20);
+            expect(reads).toBe(2);
+            expect(yield* tables.get(slot, "at")).toBe(20);
+            fail = true;
+            expect((yield* Effect.flip(edit(10))).reason._tag).toBe("TransactionError");
+            expect(yield* read(tables)).toBe(20);
+            expect(yield* tables.get(slot, "at")).toBe(20);
+            fail = false;
+            // An outside refresh can be waiting on this transaction with control held.
+            // The commit must still finish, then the waiting refresh sees the new state.
+            const entered = yield* Deferred.make<void>();
+            const resume = yield* Deferred.make<void>();
+            const writer = yield* tables
+                .withTransaction(
+                    Effect.gen(function* () {
+                        yield* tables.put(pending, "item", 5);
+                        yield* Deferred.succeed(entered, undefined);
+                        yield* Deferred.await(resume);
+                        yield* scheduler.refresh;
+                    })
+                )
+                .pipe(Effect.forkChild);
+            yield* Deferred.await(entered);
+            const waiting = yield* scheduler.refresh.pipe(Effect.forkChild);
+            yield* settle;
+            yield* Deferred.succeed(resume, undefined);
+            yield* Fiber.join(writer);
+            yield* Fiber.join(waiting);
+            expect(yield* tables.get(slot, "at")).toBe(5);
+            yield* tables.withTransaction(
+                tables.delete(pending, "item").pipe(Effect.andThen(scheduler.refresh))
+            );
+            expect(yield* tables.get(slot, "at")).toBeUndefined();
         })
     ));
