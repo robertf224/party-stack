@@ -1,12 +1,13 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { makeReplica } from "./testing.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
 const ir: OntologyIR = {
     types: [],
@@ -36,7 +37,7 @@ test("the ordinary memory Replica connects directly to owned storage and preserv
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "source",
                     tables: yield* Memory.make(),
                     ir,
@@ -74,7 +75,7 @@ test("lost owned-source replies recover from committed state without repeating t
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "source",
                     tables: yield* Memory.make(),
                     ir,

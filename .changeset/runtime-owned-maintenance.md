@@ -1,6 +1,11 @@
 ---
 "@party-stack/ontology-backend": minor
-"@party-stack/runtime": minor
+"@party-stack/ontology": minor
+"@party-stack/connect": minor
+"@party-stack/ontology-replica": patch
+"@party-stack/sql-ontology-storage": minor
 ---
 
-Acquire an owned backend with makeRuntimeBackend to share the runtime's alarm, Tables, attachment bytes and encryption keyring. Start the scheduler after installing all sources. GC keeps its progress across restarts. Explicit storage constructors still support manual collection and scoped process scheduling. Export makeScheduler for standalone Tables hosts.
+Use makeOwnedBackend from /owned with a Runtime in scope. This replaces the storage constructor and removes the /storage entry point. The SDK mutator adapter also requires Runtime. Start the scheduler once after installing all sources. Owned GC keeps its progress across restarts.
+
+SQLite storage now exposes its byte service for runtime construction. Supply a runtime to low-level Connect store and backend constructors in place of Tables.

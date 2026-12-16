@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { serveOntologyWorker } from "@party-stack/ontology/worker";
 import { Effect } from "effect";
@@ -11,7 +11,7 @@ serveOntologyWorker({
     ir,
     runtime: webRuntime(),
     backend: Effect.gen(function* () {
-        return yield* makeOwnedBackend({
+        return yield* ownedFixture({
             namespace: "authority",
             ir,
             tables: yield* Memory.make(),

@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit } from "effect";
@@ -74,7 +74,7 @@ test("whole-document migration preserves plain titles, Markdown and vault labels
         Effect.scoped(
             Effect.gen(function* () {
                 const tables = yield* memoryTables();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "documents",
                     tables,
                     ir: current,
@@ -135,14 +135,14 @@ test("adding Preferences reopens existing object storage without replacing its d
                 const tables = yield* memoryTables();
                 const options = { namespace: "notes-v1", tables, maintenance: false as const, mutators: {} };
                 const folder = { id: "device:work", ownerId: "device", name: "Work", color: "#829bbc" };
-                const original = yield* makeOwnedBackend({ ...options, ir: previous });
+                const original = yield* ownedFixture({ ...options, ir: previous });
                 yield* original.storage.transaction((tx) => tx.put("Notebook", folder));
                 const head = yield* tables.get(
                     Table.make({ name: JSON.stringify(["backend", options.namespace, "metadata"]) }),
                     "head"
                 );
                 yield* migrateNotesStorage(tables, options.namespace);
-                const updated = yield* makeOwnedBackend({ ...options, ir: current });
+                const updated = yield* ownedFixture({ ...options, ir: current });
                 expect(yield* updated.storage.read((tx) => tx.get("Notebook", folder.id))).toEqual(folder);
                 yield* updated.storage.transaction((tx) =>
                     tx.put("Preferences", {

@@ -100,7 +100,7 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
         // This is an adapter over a multi-transaction workflow, not an owned mutator.
         // Do not expose `storage`: server projection must check/bind inputs before IO,
         // rather than relying on the owned backend's transaction authorization hook.
-        const { storage: _storage, ...reads } = persistence;
+        const { storage: _storage, blobs: _blobs, attachments: _attachments, ...reads } = persistence;
         const backend: OntologyBackendService = {
             ...reads,
             name: "connect",

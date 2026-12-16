@@ -1,9 +1,8 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import {
     and,
@@ -157,7 +156,7 @@ test.each(["inline", "named"] as const)(
                     ir.actionTypes[0]!.returnType =
                         kind === "named" ? o.ref({ name: "SaveResult" }) : resultType;
                     const result = { message: "saved" };
-                    const backend = yield* makeOwnedBackend({
+                    const backend = yield* ownedFixture({
                         ir,
                         namespace: "projected-result",
                         tables: yield* Memory.make(),
@@ -199,7 +198,7 @@ test("draft checks preserve unknown parameters without permitting an unknown act
             Effect.gen(function* () {
                 const ir = definition();
                 let applied = 0;
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir,
                     namespace: "draft-policy",
                     tables: yield* Memory.make(),
@@ -264,7 +263,7 @@ test("schema projection includes grants from repeated types and ancestor selecti
                         ],
                     },
                 };
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir,
                     namespace: "nested-policy",
                     tables: yield* Memory.make(),
@@ -298,7 +297,7 @@ test("owned checks share the mutation snapshot and handlers only receive their g
         Effect.gen(function* () {
             const ir = definition();
             let observed: unknown = "not-run";
-            const owned = yield* makeOwnedBackend({
+            const owned = yield* ownedFixture({
                 ir,
                 namespace: "atomic-policy",
                 tables: yield* Memory.make(),
@@ -418,7 +417,7 @@ test("generated action updates preserve unread properties and untouched nested f
                     ],
                 }),
             ];
-            const owned = yield* makeOwnedBackend({
+            const owned = yield* ownedFixture({
                 ir,
                 namespace: "private-field-updates",
                 tables: yield* Memory.make(),
@@ -493,7 +492,7 @@ test("a shared native backend uses each invocation's trusted context without ret
                     delete: () => Effect.void,
                 },
             });
-            const owned = yield* makeStorageBackend({
+            const owned = yield* ownedFixture({
                 ir,
                 namespace: "shared-context",
                 tables,
@@ -537,7 +536,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
         Effect.scoped(
             Effect.gen(function* () {
                 const ir = definition();
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir,
                     namespace: "policy-description",
                     tables: yield* Memory.make(),
@@ -637,7 +636,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
         Effect.scoped(
             Effect.gen(function* () {
                 const ir = definition();
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir,
                     namespace: "cached-policy-source",
                     tables: yield* Memory.make(),
@@ -772,7 +771,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     ],
                 };
                 const received: Record<string, unknown>[] = [];
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir: sourceIR,
                     namespace: "token-gateway-source",
                     tables: yield* Memory.make(),

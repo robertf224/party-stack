@@ -1,8 +1,8 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -133,7 +133,7 @@ test("cached proxy shares demand, forwards writes, and never enqueues them local
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "authority",
                     ir,
                     tables: yield* Memory.make(),

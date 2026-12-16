@@ -2,8 +2,8 @@ import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunn
 import * as BrowserIndexedDb from "@effect/platform-browser/IndexedDb";
 import * as IndexedDb from "@party-stack/indexeddb-ontology-storage/tables";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { eq, field } from "@party-stack/ontology-storage/tables";
@@ -29,7 +29,7 @@ Effect.runFork(
     Scope.provide(
         Effect.gen(function* () {
             const setupAt = performance.now();
-            const authority = yield* makeOwnedBackend({
+            const authority = yield* ownedFixture({
                 namespace: "query-path-authority",
                 ir,
                 tables: yield* Memory.make(),

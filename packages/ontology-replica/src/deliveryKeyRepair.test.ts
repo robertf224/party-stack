@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import {
     eq,
@@ -74,7 +74,7 @@ test.each(["committed", "speculative"] as const)(
                         { key: "own-matches", value: { id: "own-matches", scope: "b", rank: 0 } },
                     ];
                     let server: Row<Record<string, unknown>>[] = [...installed, ...wider];
-                    const backend = yield* makeOwnedBackend({
+                    const backend = yield* ownedFixture({
                         ir,
                         namespace: `key-repair-authority-${kind}`,
                         tables: yield* Memory.make(),

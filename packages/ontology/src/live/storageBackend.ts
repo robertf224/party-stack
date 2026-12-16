@@ -1,12 +1,12 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
 import { Effect } from "effect";
 import { executeTransactionMutator, withTransactionCollections } from "../runtime/transactions.js";
 import { createReadTx } from "./mutators/createReadTx.js";
 import type { OntologyMutatorRegistry, OntologyFunctionRegistry } from "./mutators/types.js";
-import type { StorageBackendOptions } from "@party-stack/ontology-backend/storage";
-export interface StorageOntologyBackendOptions extends Omit<StorageBackendOptions, "mutators" | "functions"> {
+import type { OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
+export interface StorageOntologyBackendOptions extends Omit<OwnedBackendOptions, "mutators" | "functions"> {
     readonly mutators?: OntologyMutatorRegistry;
     readonly functions?: OntologyFunctionRegistry;
 }
@@ -28,7 +28,7 @@ const promise = <A>(body: () => Promise<A>) =>
 export const makeStorageOntologyBackend = Effect.fn("StorageOntology.make")(function* (
     options: StorageOntologyBackendOptions
 ) {
-    return yield* makeStorageBackend({
+    return yield* makeOwnedBackend({
         ...options,
         mutators: Object.fromEntries(
             options.ir.actionTypes

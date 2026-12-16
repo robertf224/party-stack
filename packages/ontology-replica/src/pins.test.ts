@@ -1,9 +1,9 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -726,7 +726,7 @@ test.each(["committed", "speculative", "snapshot"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const authority = yield* makeOwnedBackend({
+                    const authority = yield* ownedFixture({
                         namespace: "authority",
                         ir,
                         tables: yield* Memory.make(),

@@ -1,5 +1,5 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq as storageEq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -83,7 +83,12 @@ test("mutator queries lazily read transaction-local persisted rows and earlier w
                         },
                     }).pipe(Effect.asVoid),
             };
-            const backend = yield* makeOwnedBackend({ namespace: "transaction-query", ir, tables, mutators });
+            const backend = yield* ownedFixture({
+                namespace: "transaction-query",
+                ir,
+                tables,
+                mutators,
+            });
             yield* Effect.all(
                 Array.from({ length: 5 }, (_, index) =>
                     backend.applyAction({ id: String(index), name: "increment", parameters: {} })
@@ -168,7 +173,7 @@ test("action null clears optional properties while omitted inputs preserve exist
                     operationId: invocation.id,
                     parameters: invocation.parameters,
                 }).pipe(Effect.asVoid);
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "null-clear",
                 ir: nullableIR,
                 tables,

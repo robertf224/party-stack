@@ -1,6 +1,6 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { make } from "@party-stack/ontology-storage/memory/tables";
 import { serveOntologyWorker } from "@party-stack/ontology/worker";
+import { Runtime } from "@party-stack/runtime";
 import { webRuntime } from "@party-stack/web-runtime";
 import { Effect } from "effect";
 import { ir } from "./ontology";
@@ -11,11 +11,12 @@ serveOntologyWorker({
     ir,
     runtime: webRuntime({ storage: "memory" }),
     backend: Effect.gen(function* () {
+        const { scheduler } = yield* Runtime;
         const backend = yield* makeOwnedBackend({
             ir,
             namespace: "todos",
-            tables: yield* make(),
         });
+        yield* scheduler.start.pipe(Effect.orDie);
         for (const [index, title] of ["Pick the music", "Invite your friends", "Enjoy the party"].entries()) {
             yield* backend.applyAction({
                 id: `seed-${index}`,

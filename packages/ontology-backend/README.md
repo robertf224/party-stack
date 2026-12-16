@@ -117,7 +117,7 @@ Configuration:
 
 ```ts
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { Tables } from "@party-stack/ontology-storage/tables";
+import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import type { OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 
@@ -126,16 +126,17 @@ export const openOwnedBackend = Effect.fn("App.openOwnedBackend")(function* (
     options: Pick<OwnedBackendOptions, "namespace" | "ir" | "mutators">
 ) {
     const { namespace, ir, mutators } = options;
-    const tables = yield* Tables;
-    return yield* makeOwnedBackend({
+    const runtime = yield* Runtime;
+    const backend = yield* makeOwnedBackend({
         namespace,
         ir,
-        tables,
         mutators,
         resultRetentionMs: 7 * 24 * 60 * 60 * 1_000,
         history: { maxCommits: 10_000, maxAgeMs: 24 * 60 * 60 * 1_000 },
         maintenance: { intervalMs: 60_000 },
     });
+    yield* runtime.scheduler.start;
+    return backend;
 });
 ```
 
@@ -147,19 +148,6 @@ Acquire a backend in an Effect Scope. A runtime host installs its backends first
 then starts the shared scheduler. One deadline per backend covers receipts, the
 journal, delivery bookkeeping and orphan attachment bytes.
 
-```ts
-import { makeRuntimeBackend } from "@party-stack/ontology-backend/owned";
-import { Runtime } from "@party-stack/runtime";
-import { Effect } from "effect";
-
-const open = Effect.gen(function* () {
-    const runtime = yield* Runtime;
-    const backend = yield* makeRuntimeBackend({ ir, maintenance: { intervalMs: 60_000 } });
-    yield* runtime.scheduler.start;
-    return backend;
-});
-```
-
 The runtime supplies Tables, attachment bytes, namespace, keyring and scheduler.
 For recovery of interrupted byte IO, supply `ownerLiveness` only when the host
 can distinguish a dead process from another active owner of the same store.
@@ -168,9 +156,11 @@ reopening a backend cannot keep pushing its deadline forward. A late wake runs
 one pass. Interrupted collection can repeat. Set `maintenance: false` for manual
 collection with `backend.collectGarbage()`.
 
-For explicit storage, `makeOwnedBackend` accepts Tables, optional blobs and an
-optional scheduler. Without a scheduler it starts a scoped process alarm.
-`makeStorageBackend` is a compatibility entry point for callers supplying blobs.
+To migrate a host that owns its storage, provide the existing Tables and byte
+service to `Runtime.make`. Pass an existing authoritative blob store as `blobs`
+when opening the backend. This keeps the same metadata, roots and recovery
+policy. The SDK mutator adapter uses the same runtime.
+
 Pending outbox work is not expired by result cleanup.
 
 Idempotency is finite when result retention is finite. Reusing an operation ID after

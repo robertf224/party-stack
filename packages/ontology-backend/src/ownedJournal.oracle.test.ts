@@ -3,8 +3,8 @@ import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
-import { makeOwnedBackend } from "./owned.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
@@ -47,7 +47,7 @@ it.live.prop(
     ([batches]) =>
         Effect.gen(function* () {
             yield* Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "oracle",
                     ir,
                     tables: yield* Memory.make(),

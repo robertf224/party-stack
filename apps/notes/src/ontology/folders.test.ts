@@ -1,7 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { executeAction } from "@party-stack/ontology-backend/actions";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -29,7 +29,7 @@ test("trashing a note clears its pin; edits and restoration do not invent a pin"
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "trash-unpins",
                     tables: yield* memoryTables(),
                     ir,
@@ -73,7 +73,7 @@ test("editing and deleting a folder preserves its notes in trash in one journal 
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "folders",
                     tables: yield* memoryTables(),
                     ir,
@@ -147,7 +147,7 @@ test("a failure midway through folder deletion rolls back every note and the fol
         Effect.scoped(
             Effect.gen(function* () {
                 let patched = 0;
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "rollback",
                     tables: yield* memoryTables(),
                     ir,

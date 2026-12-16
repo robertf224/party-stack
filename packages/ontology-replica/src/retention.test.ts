@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { eq, field, gte } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -38,7 +38,7 @@ test("closing a replica releases local inspection roots even when the consumer s
                 const tables = yield* Memory.make();
                 const owner = yield* Scope.fork(yield* Effect.scope);
                 const consumer = yield* Scope.fork(yield* Effect.scope);
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "inspection-source",
                     tables: yield* Memory.make(),
@@ -75,7 +75,7 @@ test("closing a replica releases local inspection roots even when the consumer s
 });
 const setup = Effect.fnUntraced(function* (execute: ReplicaOptions["execute"] = () => Effect.void) {
     const tables = yield* Memory.make();
-    const server = yield* makeOwnedBackend({
+    const server = yield* ownedFixture({
         namespace: "retention-server",
         ir,
         tables: yield* Memory.make(),

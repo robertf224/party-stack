@@ -8,7 +8,7 @@ existing system. Start with complete subset snapshots. Add watches, attachments,
 and incremental delivery only when the source can support them.
 
 If you own the database and action implementation, use
-[`makeStorageBackend`](/docs/server) instead. It already supplies transactions,
+[`makeOwnedBackend`](/docs/server) instead. It already supplies transactions,
 receipts, a journal, attachments, and declarative action execution.
 
 ## Start with reads

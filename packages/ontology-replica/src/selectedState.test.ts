@@ -1,11 +1,12 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { Query } from "@party-stack/ontology-storage";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
@@ -58,7 +59,7 @@ const put = (id: string, rank: number, group = "first") => ({
     parameters: { id, rank, group },
 });
 const setup = Effect.fnUntraced(function* (tables?: TablesService, extraRows = 0) {
-    const owned = yield* makeOwnedBackend({
+    const owned = yield* ownedFixture({
         namespace: "owned",
         ir,
         tables: yield* Memory.make(),
@@ -478,7 +479,7 @@ test("protocol base preserves encrypted caches without mixing confirmed and inhe
                     source: { objectType: "Item", primaryKey: "a", property: "secret" },
                 };
                 const local = { ciphertext: "local-1" };
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "secret-source",
                     ir: definition,
                     tables: yield* Memory.make(),

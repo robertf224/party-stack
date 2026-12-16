@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -8,6 +8,7 @@ import { Deferred, Effect, Stream, Scope, Exit } from "effect";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
@@ -35,7 +36,7 @@ const increment = Effect.fnUntraced(function* (tx: OwnedTransaction) {
 
 it.effect("action-only replacement preserves an in-flight receipt and delivers a newly accepted action", () =>
     Effect.gen(function* () {
-        const authority = yield* makeOwnedBackend({
+        const authority = yield* ownedFixture({
             namespace: "interest-authority",
             ir,
             tables: yield* Memory.make(),
@@ -150,7 +151,7 @@ it.effect.each(["changed row selection", "newer imported state"] as const)(
     "an older-interest target cannot overwrite %s",
     (reason) =>
         Effect.gen(function* () {
-            const authority = yield* makeOwnedBackend({
+            const authority = yield* ownedFixture({
                 namespace: `interest-fence-authority-${reason}`,
                 ir,
                 tables: yield* Memory.make(),

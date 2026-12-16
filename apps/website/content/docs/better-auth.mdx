@@ -171,7 +171,7 @@ through an owned backend's trusted storage capability; the Connect connector abo
 is independent of this storage choice.
 
 ```sh
-pnpm add @party-stack/better-auth @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/sql-ontology-storage @effect/sql-sqlite-node better-auth effect
+pnpm add @party-stack/better-auth @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/sql-ontology-storage @effect/sql-sqlite-node better-auth effect
 ```
 
 ### Define the private records
@@ -263,7 +263,8 @@ The adapter preserves source properties outside that view.
 import { layer as sqliteLayer } from "@effect/sql-sqlite-node/SqliteClient";
 import { partyStack } from "@party-stack/better-auth";
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
-import { makeStorageBackend } from "@party-stack/ontology-backend/storage";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { makeStorage } from "@party-stack/sql-ontology-storage/sqlite";
 import { betterAuth } from "better-auth";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
@@ -271,7 +272,13 @@ import { authModels, authOntology } from "./auth-ontology";
 
 const openAuth = Effect.gen(function* () {
     const storage = yield* makeStorage({ namespace: "auth" });
-    const backend = yield* makeStorageBackend({ ir: authOntology, ...storage });
+    const host = yield* Runtime.make({ tables: storage.tables, blobBytes: storage.bytes }).pipe(
+        Effect.provideService(RuntimePartition, { owner: "server", namespace: storage.namespace })
+    );
+    const backend = yield* makeOwnedBackend({ ir: authOntology, blobs: storage.blobs }).pipe(
+        Effect.provideService(Runtime, host)
+    );
+    yield* host.scheduler.start;
     const database = yield* makeBetterAuthStorage({ storage: backend.storage, models: authModels });
     return betterAuth({
         database,

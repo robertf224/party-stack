@@ -1,3 +1,4 @@
+import { afterCommit, type TablesService } from "@party-stack/ontology-storage/tables";
 import { Clock, Duration, Effect, FiberHandle, FiberSet, Schedule, Semaphore } from "effect";
 import { RuntimeError } from "./RuntimeError.js";
 import type { Scope } from "effect";
@@ -7,10 +8,9 @@ export type WakeGuarantee = "while-running" | "best-effort" | "at-least-once";
 
 /** One replaceable platform wake, shared by the partition. */
 export interface Alarm {
-    /** get and set join this Runtime's Tables write and serialize with other alarm writers. */
-    readonly transactional: boolean;
     readonly guarantee: WakeGuarantee;
-    /** Epoch milliseconds. Use null to explicitly clear the pending wake. */
+    /** Replace the logical deadline in the current Tables write. Epoch ms, null to clear.
+     * Repeating the same deadline must be safe. Rollback must leave the old wake intact. */
     readonly set: (at: number | null) => Effect.Effect<void, RuntimeError>;
     /** May be null during delivery. */
     readonly get: Effect.Effect<number | null, RuntimeError>;
@@ -21,7 +21,8 @@ export interface Alarm {
  * Releasing the binding must leave a durable wake intact. Invoke only after startup.
  */
 export type MakeAlarm = (
-    wake: Effect.Effect<void, RuntimeError>
+    wake: Effect.Effect<void, RuntimeError>,
+    tables: TablesService
 ) => Effect.Effect<Alarm, RuntimeError, Scope.Scope>;
 
 /**
@@ -29,7 +30,10 @@ export type MakeAlarm = (
  * Failed wake handlers retry every second while registered, so transient storage failures
  * do not strand a timer. Native alarm adapters instead use their host's retry mechanism.
  */
-export const makeProcessAlarm = Effect.fnUntraced(function* (wake: Effect.Effect<void, RuntimeError>) {
+export const makeProcessAlarm = Effect.fnUntraced(function* (
+    wake: Effect.Effect<void, RuntimeError>,
+    tables?: TablesService
+) {
     const timer = yield* FiberHandle.make<void, never>();
     // A handler may replace the timer without interrupting itself.
     const wakes = yield* FiberSet.make<void, RuntimeError>();
@@ -48,32 +52,41 @@ export const makeProcessAlarm = Effect.fnUntraced(function* (wake: Effect.Effect
                 )
             ).pipe(Effect.asVoid);
         });
+    // The driver releases its locks before notifications run. An older
+    // notification may resume after a newer commit, including a cancellation.
+    let issued = 0;
+    let applied = 0;
+    const install = (at: number | null, order: number) =>
+        setting.withPermits(1)(
+            Effect.gen(function* () {
+                if (order <= applied) return;
+                applied = order;
+                if (deadline === at) return;
+                const version = ++generation;
+                deadline = at;
+                if (at === null) return yield* FiberHandle.clear(timer);
+                const now = yield* Clock.currentTimeMillis;
+                yield* FiberHandle.run(
+                    timer,
+                    Effect.sleep(Duration.millis(Math.max(0, at - now))).pipe(
+                        Effect.andThen(fire(version)),
+                        Effect.interruptible
+                    )
+                );
+            }).pipe(Effect.uninterruptible)
+        );
     const alarm: Alarm = {
-        transactional: false,
         guarantee: "while-running",
         set: (at) =>
-            setting.withPermits(1)(
-                Effect.gen(function* () {
-                    if (at !== null && (!Number.isSafeInteger(at) || at < 0))
-                        return yield* new RuntimeError({
-                            operation: "alarm.set",
-                            cause: new Error(
-                                "An alarm deadline must be a non-negative safe integer or null."
-                            ),
-                        });
-                    const version = ++generation;
-                    deadline = at;
-                    if (at === null) return yield* FiberHandle.clear(timer);
-                    const now = yield* Clock.currentTimeMillis;
-                    yield* FiberHandle.run(
-                        timer,
-                        Effect.sleep(Duration.millis(Math.max(0, at - now))).pipe(
-                            Effect.andThen(fire(version)),
-                            Effect.interruptible
-                        )
-                    );
-                }).pipe(Effect.uninterruptible)
-            ),
+            Effect.gen(function* () {
+                if (at !== null && (!Number.isSafeInteger(at) || at < 0))
+                    return yield* new RuntimeError({
+                        operation: "alarm.set",
+                        cause: new Error("An alarm deadline must be a non-negative safe integer or null."),
+                    });
+                const apply = install(at, ++issued);
+                yield* tables ? afterCommit(tables, apply) : apply;
+            }),
         get: Effect.sync(() => deadline),
     };
     return alarm;

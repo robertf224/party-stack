@@ -69,10 +69,9 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                 const backend = yield* makeStorageOntologyBackend({
                     namespace: "committed",
                     ir,
-                    tables: authority.tables,
                     blobs,
                     mutators,
-                });
+                }).pipe(Effect.provideService(Runtime, authority));
                 const rpc = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
@@ -133,10 +132,9 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                 const owned = yield* makeStorageOntologyBackend({
                     namespace: "authority",
                     ir,
-                    tables: authorityRuntime.tables,
                     blobs: authorityBlobs,
                     mutators,
-                });
+                }).pipe(Effect.provideService(Runtime, authorityRuntime));
                 const release = yield* Deferred.make<void>();
                 const first = yield* Deferred.make<void>();
                 let reads = 0;
@@ -302,14 +300,13 @@ test("a speculative child sends staged bytes with its first submit instead of af
                 const backend = yield* makeStorageOntologyBackend({
                     namespace: "first-submit-authority",
                     ir,
-                    tables: authorityRuntime.tables,
                     blobs: yield* makeBlobStorage({
                         namespace: "first-submit-authority",
                         tables: authorityRuntime.tables,
                         bytes: authorityRuntime.bytes,
                     }),
                     mutators,
-                });
+                }).pipe(Effect.provideService(Runtime, authorityRuntime));
                 const parentBytes = new MemoryBlobBytesStore();
                 const parent = yield* makeReplicaLiveOntology({
                     ir,
