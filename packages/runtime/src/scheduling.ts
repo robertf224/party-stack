@@ -50,24 +50,23 @@ export const makeScheduler = Effect.fnUntraced(function* (
     // against the notification for a newer commit.
     const reconcile = Effect.gen(function* () {
         if (!alarm || closed) return;
-        // A transactional adapter serializes access to the slot before the
-        // source reads. This also covers startup, registration and delivery.
-        const current = yield* alarm.get;
         let earliest: number | null = null;
         for (const entry of sources.values()) {
             const at = yield* next(entry);
             if (at !== null && (earliest === null || at < earliest)) earliest = at;
         }
-        if (current !== earliest) yield* alarm.set(earliest);
+        // Adapters handle identical deadlines. A process timer may still have
+        // an older change waiting to be applied after its transaction commits.
+        yield* alarm.set(earliest);
     });
     const arm = Effect.suspend(() =>
-        alarm?.transactional
-            ? tables
+        !alarm || closed
+            ? Effect.void
+            : tables
                   .withTransaction(reconcile)
                   .pipe(
                       Effect.mapError((cause) => new RuntimeError({ operation: "alarm.transaction", cause }))
                   )
-            : reconcile
     );
     const update = control.withPermits(1)(arm);
     // The write has committed. Report failures to the host on start/wake, but
@@ -92,7 +91,7 @@ export const makeScheduler = Effect.fnUntraced(function* (
         // Inside a writer the storage transaction already owns serialization.
         // Never await control here: an outside refresh may hold it while
         // waiting to enter the same storage transaction.
-        if (alarm?.transactional && (yield* beforeCommit(tables, reconcile))) return;
+        if (yield* beforeCommit(tables, reconcile)) return;
         yield* afterCommit(tables, notify);
     });
 
@@ -148,7 +147,7 @@ export const makeScheduler = Effect.fnUntraced(function* (
     const start = control.withPermits(1)(
         Effect.gen(function* () {
             if (closed) return yield* failure("Closed runtime.");
-            if (!alarm) alarm = yield* bind(wake).pipe(Scope.provide(scope));
+            if (!alarm) alarm = yield* bind(wake, tables).pipe(Scope.provide(scope));
             yield* arm;
         }).pipe(Effect.uninterruptible)
     );

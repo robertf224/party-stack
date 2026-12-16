@@ -17,7 +17,7 @@ export interface SchedulerService {
         name: string,
         source: DeadlineSource
     ) => Effect.Effect<void, RuntimeError, Scope.Scope>;
-    /** Notify after changing a deadline. Coalesced per transaction. A transactional alarm failure aborts the write. */
+    /** Notify after changing a deadline. Coalesced per transaction. A failed alarm update aborts the write. */
     readonly refresh: Effect.Effect<void>;
     /** Bind the partition's alarm after installing its sources. Safe to repeat. */
     readonly start: Effect.Effect<void, RuntimeError>;
