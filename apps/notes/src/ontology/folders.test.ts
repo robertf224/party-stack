@@ -33,7 +33,6 @@ test("trashing a note clears its pin; edits and restoration do not invent a pin"
                     namespace: "trash-unpins",
                     tables: yield* memoryTables(),
                     ir,
-                    maintenance: false,
                     mutators: { updateNote: (tx, request) => executeAction({ ir, tx, request }) },
                 });
                 yield* backend.storage.transaction((tx) => tx.put("Note", note("pinned")));
@@ -77,7 +76,6 @@ test("editing and deleting a folder preserves its notes in trash in one journal 
                     namespace: "folders",
                     tables: yield* memoryTables(),
                     ir,
-                    maintenance: false,
                     mutators: {
                         ...notesMutators,
                         updateNotebook: (tx, request) => executeAction({ ir, tx, request }),
@@ -151,7 +149,6 @@ test("a failure midway through folder deletion rolls back every note and the fol
                     namespace: "rollback",
                     tables: yield* memoryTables(),
                     ir,
-                    maintenance: false,
                     mutators: {
                         deleteNotebook: (tx, request) =>
                             deleteNotebook(

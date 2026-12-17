@@ -46,7 +46,6 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     const backend = yield* makeOwnedBackend({
         ir: systemOntology,
         namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
-        maintenance: false,
         mutators: {
             updatePins: (tx, invocation) =>
                 pinMutators.updatePins(
@@ -106,25 +105,28 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         name: JSON.stringify(["ontology", legacyNamespace, "object", "Pin"]),
     });
     if ((yield* boundary(tables.keys(legacyRows))).length) {
-        const legacy = yield* makeOwnedBackend({
-            ir: pinOntology,
-            namespace: legacyNamespace,
-            maintenance: false,
-            mutators: {},
-        });
-        const { rows } = yield* legacy.loadSubset(objectSubset("Pin"));
-        yield* backend.storage.transaction((tx) =>
-            Effect.forEach(
-                rows,
-                (row) =>
-                    Effect.flatMap(tx.get("Pin", String(row.key)), (existing) =>
-                        existing ? Effect.void : tx.put("Pin", row.value as never)
-                    ),
-                { discard: true }
-            )
-        );
-        yield* legacy.storage.transaction((tx) =>
-            Effect.forEach(rows, (row) => tx.delete("Pin", String(row.key)), { discard: true })
+        yield* Effect.scoped(
+            Effect.gen(function* () {
+                const legacy = yield* makeOwnedBackend({
+                    ir: pinOntology,
+                    namespace: legacyNamespace,
+                    mutators: {},
+                });
+                const { rows } = yield* legacy.loadSubset(objectSubset("Pin"));
+                yield* backend.storage.transaction((tx) =>
+                    Effect.forEach(
+                        rows,
+                        (row) =>
+                            Effect.flatMap(tx.get("Pin", String(row.key)), (existing) =>
+                                existing ? Effect.void : tx.put("Pin", row.value as never)
+                            ),
+                        { discard: true }
+                    )
+                );
+                yield* legacy.storage.transaction((tx) =>
+                    Effect.forEach(rows, (row) => tx.delete("Pin", String(row.key)), { discard: true })
+                );
+            })
         );
     }
     const owner = yield* Effect.scope;

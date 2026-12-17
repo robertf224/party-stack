@@ -78,7 +78,6 @@ test("whole-document migration preserves plain titles, Markdown and vault labels
                     namespace: "documents",
                     tables,
                     ir: current,
-                    maintenance: false,
                     mutators: {},
                 });
                 const now = Temporal.Now.instant();
@@ -133,7 +132,7 @@ test("adding Preferences reopens existing object storage without replacing its d
         Effect.scoped(
             Effect.gen(function* () {
                 const tables = yield* memoryTables();
-                const options = { namespace: "notes-v1", tables, maintenance: false as const, mutators: {} };
+                const options = { namespace: "notes-v1", tables, mutators: {} };
                 const folder = { id: "device:work", ownerId: "device", name: "Work", color: "#829bbc" };
                 const original = yield* ownedFixture({ ...options, ir: previous });
                 yield* original.storage.transaction((tx) => tx.put("Notebook", folder));

@@ -63,10 +63,7 @@ export const makeAlchemyOntology = Effect.fn("AlchemyOntology.make")(function* (
         mutators: options.mutators,
         functions: options.functions,
         ownerLiveness: exclusiveOwnerLiveness(state.raw.storage),
-        maintenance:
-            options.gc === false
-                ? false
-                : { ...options.gc, intervalMs: options.gc?.intervalMs ?? 60 * 60_000 },
+        maintenance: { ...options.gc, intervalMs: options.gc?.intervalMs ?? 60 * 60_000 },
     }).pipe(Effect.provideService(Runtime, runtime));
     return {
         backend,

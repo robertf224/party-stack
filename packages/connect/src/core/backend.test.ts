@@ -171,7 +171,7 @@ test("application workflows require declared actions and validate parameters and
                     }),
                     evict: () => Effect.void,
                 };
-                const options = { runtime, namespace: "workflow", values, maintenance: false as const };
+                const options = { runtime, namespace: "workflow", values };
                 for (const name of ["undeclared", "beginAuthorization"]) {
                     expect(
                         yield* Effect.result(

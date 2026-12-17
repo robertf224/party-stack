@@ -61,7 +61,7 @@ export function OwnedOntologyDurableObject(
         name,
         Effect.gen(function* () {
             const options = yield* Effect.isEffect(input) ? input : Effect.succeed(input);
-            const gc = options.gc === false ? false : Schema.decodeUnknownSync(GC)(options.gc ?? {});
+            const gc = Schema.decodeUnknownSync(GC)(options.gc ?? {});
             const bucket = yield* ReadWriteBucket(options.bucket);
             if (options.encryptionKeyring && options.encryptionKeys)
                 return yield* Effect.die(new Error("Supply encryptionKeys or encryptionKeyring, not both."));

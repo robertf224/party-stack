@@ -292,7 +292,7 @@ const backend = makeOwnedBackend({ ir, store, mutators });
 
 ```ts
 const store = durableObjectStore(ctx.storage); // sql: sqlite dialect; no native capture
-const backend = makeOwnedBackend({ ir, store, mutators, maintenance: false }); // alarms run sweeps
+const backend = makeOwnedBackend({ ir, store, mutators }); // shared runtime alarm runs sweeps
 ```
 
 ### Postgres: SQL reads, logical replication as the feed

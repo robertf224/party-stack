@@ -6,7 +6,7 @@ import { Effect } from "effect";
  */
 export const maintainConnect = Effect.fnUntraced(function* (
     work: Effect.Effect<void, BackendError>,
-    options: false | { readonly intervalMs?: number } | undefined
+    options: { readonly intervalMs?: number } | undefined
 ) {
     const intervalMs = options && options.intervalMs !== undefined ? options.intervalMs : 60_000;
     if (!Number.isFinite(intervalMs) || intervalMs <= 0)
@@ -16,7 +16,6 @@ export const maintainConnect = Effect.fnUntraced(function* (
             retryable: false,
             message: "Connect maintenance interval must be positive and finite.",
         });
-    if (options === false) return;
     return yield* Effect.forkScoped(
         Effect.forever(
             Effect.sleep(intervalMs).pipe(

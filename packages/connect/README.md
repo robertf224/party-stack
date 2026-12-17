@@ -26,6 +26,7 @@ encryption keys; a persistent browser runtime must opt into persistent key stora
 ```ts
 import { makeConnectManager } from "@party-stack/connect";
 import { makeFoundryBackend, makeFoundryServiceConnector } from "@party-stack/foundry-ontology";
+import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -59,6 +60,7 @@ export const openFoundryBackend = Effect.fn("App.openFoundryBackend")(function* 
             },
         ],
     });
+    yield* (yield* Runtime).scheduler.start;
     const access = yield* connect.connections.acquire({ objectType: "OAuthConnection", id: connectionId });
     return yield* makeFoundryBackend({
         baseUrl: access.serviceInstance.instanceUrl,
@@ -167,10 +169,15 @@ Read inventory reactively using the ordinary Connect ontology and the
 
 ## Maintenance and local data
 
-The manager starts scoped periodic maintenance by default. Set
-`startMaintenance: false` when an external owner calls `manager.maintenance.run`,
-such as a Durable Object alarm. Configure the interval with `maintenance.intervalMs`. Sweeps expire PKCE attempts, refresh secrets and connection expiry state,
-and collect the owned journal/delivery metadata.
+The host calls `yield* runtime.scheduler.start` after installing its managers and other
+deadline sources. Each manager's storage registers GC for its journal and delivery metadata.
+Close the manager's scope before reopening the same namespace on that runtime.
+
+The manager also runs a scoped credential expiry sweep for PKCE attempts, refresh secrets
+and connection state. `startMaintenance: false` disables only that sweep when the host handles
+expiry. Use `manager.connect.collectExpired()` for credentials alone or
+`manager.maintenance.run` for a manual pass over both credentials and storage.
+`maintenance.intervalMs` sets the interval for both periodic passes.
 
 `authentication.signOut(account)` invokes the ordinary Connect disconnect actions;
 `authentication.forget(account)` removes the saved row as well. Both use

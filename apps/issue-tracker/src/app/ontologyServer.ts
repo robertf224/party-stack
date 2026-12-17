@@ -96,7 +96,8 @@ export const makeTrackerOntologyServer = Effect.fn("Tracker.server")(function* (
         store: authority.store,
         values: authority.values,
         tables: runtime.tables,
-    });
+    }).pipe(Effect.scoped);
+    yield* runtime.scheduler.start;
     const connections = authority.connections;
     const users = createFoundryUsersIntegration({ objectType: "User", lens: foundryUserToUser });
     return yield* makeOntologyServer({

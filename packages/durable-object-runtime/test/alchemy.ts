@@ -27,13 +27,13 @@ interface Environment {
 
 /** Real Alchemy binding clients over workerd SQLite and R2; no cloud deployment. */
 export class AlchemyOntologyTest extends DurableObject<Environment> {
-    runResource(disabled: boolean): Promise<ResourceResult> {
+    runResource(hourly: boolean): Promise<ResourceResult> {
         return Effect.runPromise(
             Effect.scoped(
                 runOntologyResource(
                     this.ctx as unknown as Parameters<typeof runOntologyResource>[0],
                     this.env.BLOBS,
-                    disabled
+                    hourly
                 )
             )
         );
@@ -131,7 +131,6 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                             ir: sqliteOntologyConformanceIR,
                             namespace: "crash",
                             blobs: storage.blobs,
-                            maintenance: false,
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const recovered = yield* storage.blobs.metadata("interrupted");
                         const collected = yield* storage.blobs.collectGarbage({

@@ -93,7 +93,6 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                             ir: sqliteOntologyConformanceIR,
                             namespace: "ontology",
                             blobs: storage.blobs,
-                            maintenance: false,
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.acquireRelease(
                             Effect.promise(() =>

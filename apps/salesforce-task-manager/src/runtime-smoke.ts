@@ -42,6 +42,7 @@ await Effect.runPromise(
                     },
                 ],
             }).pipe(Effect.provideService(Runtime, runtime));
+            yield* runtime.scheduler.start;
             const access = yield* acquireConfiguredConnection({
                 manager,
                 serviceInstanceId: settings.instanceUrl,

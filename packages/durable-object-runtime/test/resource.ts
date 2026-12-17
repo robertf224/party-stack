@@ -51,7 +51,7 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OwnedOntology
         ir: sqliteOntologyConformanceIR,
         bucket: Bucket.ref("BLOBS"),
         gc,
-        ...(gc === false
+        ...(gc?.intervalMs === undefined
             ? {
                   encryptionKeys: {
                       active: "v2",
@@ -120,7 +120,7 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OwnedOntology
         namespace,
         exported,
         bindings,
-        encryptionConfigured: () => secretReads === (gc === false ? 4 : 2),
+        encryptionConfigured: () => secretReads === (gc?.intervalMs === undefined ? 4 : 2),
     };
 });
 
@@ -140,20 +140,20 @@ export interface ResourceResult {
 export const runOntologyResource: (
     state: Parameters<typeof fromDurableObjectState>[0],
     bucket: R2Bucket,
-    disabled: boolean
+    hourly: boolean
 ) => Effect.Effect<ResourceResult, BackendError, Scope.Scope> = Effect.fnUntraced(function* (
     state: Parameters<typeof fromDurableObjectState>[0],
     bucket: R2Bucket,
-    disabled: boolean
+    hourly: boolean
 ) {
     const definition = yield* declare(
         bucket,
-        disabled ? false : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 }
+        hourly ? { orphanGraceMs: 0 } : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 }
     ).pipe(Effect.orDie);
     const schemaBefore = state.storage.sql
         .exec("SELECT name FROM sqlite_master WHERE name = 'party_tables_rows'")
         .toArray();
-    const stale = Date.now() + 30 * 60_000;
+    const stale = Date.now() + 2 * 60 * 60_000;
     yield* Effect.promise(() => state.storage.setAlarm(stale));
     // Construction failures are test failures; Alchemy 2.0.0-beta.87 types them as unknown.
     const construct = definition.exported.constructor.pipe(
@@ -260,8 +260,8 @@ export const runOntologyResource: (
         ),
         schemaDeferred: schemaBefore.length === 0,
         denied: Result.isFailure(denied) && denied.failure.kind === "Unauthenticated",
-        firstAlarm: disabled ? firstAlarm === null : firstAlarm !== null && firstAlarm < stale,
-        scheduled: disabled ? afterAlarm === null : firstAlarm !== null && afterAlarm === firstAlarm + 60_000,
+        firstAlarm: firstAlarm !== null && firstAlarm < stale,
+        scheduled: firstAlarm !== null && afterAlarm === firstAlarm + (hourly ? 60 : 1) * 60_000,
         preservedAlarm: secondAlarm === afterAlarm,
         orphanCollected: Result.isFailure(readOrphan),
         content,

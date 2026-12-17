@@ -46,7 +46,6 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                             namespace: ontologyId,
                             context: { user: request.headers.get("x-user-id") ?? "local-user" },
                             blobs: storage.blobs,
-                            maintenance: false,
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.promise(() =>
                             createLiveOntology({

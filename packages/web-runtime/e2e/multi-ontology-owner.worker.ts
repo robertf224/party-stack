@@ -109,6 +109,7 @@ const server = Effect.gen(function* () {
             }),
         },
     }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start;
     server = yield* makeOntologyServer({
         enableRealtime: true,
         replicas: { scope: identity },

@@ -3,7 +3,7 @@ import { o } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { Effect, Schema } from "effect";
+import { Effect, Exit, Schema, Scope } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
 import { connectOntology } from "../spec/index.js";
@@ -120,11 +120,11 @@ test("opening the version 3 schema keeps saved credentials, and a status reason 
                         });
                     })
                 );
+                const first = yield* Scope.fork(yield* Effect.scope);
                 const upgraded = yield* makeConnectPersistence({
                     runtime,
-                    maintenance: false,
                     namespace: "saved",
-                });
+                }).pipe(Scope.provide(first));
                 const connection = (yield* upgraded.store.get("OAuthConnection", "alice"))!;
                 expect(connection).toMatchObject({
                     status: "active",
@@ -139,9 +139,9 @@ test("opening the version 3 schema keeps saved credentials, and a status reason 
                     status: "needs-auth",
                     statusReason: "The provider rejected the saved credentials (invalid_grant).",
                 });
+                yield* Scope.close(first, Exit.void);
                 const reopened = yield* makeConnectPersistence({
                     runtime,
-                    maintenance: false,
                     namespace: "saved",
                 });
                 expect(yield* reopened.store.get("OAuthConnection", "alice")).toMatchObject({
@@ -235,11 +235,11 @@ test("opening the pre-scopes service schema preserves saved credentials and auth
                         });
                     })
                 );
+                const first = yield* Scope.fork(yield* Effect.scope);
                 const upgraded = yield* makeConnectPersistence({
                     runtime,
-                    maintenance: false,
                     namespace: "saved",
-                });
+                }).pipe(Scope.provide(first));
                 expect(yield* upgraded.store.get("OAuthConnection", "alice")).toMatchObject({
                     userId: "alice",
                     accessToken: credential,
@@ -257,9 +257,9 @@ test("opening the pre-scopes service schema preserves saved credentials and auth
                 });
                 const application = (yield* upgraded.store.get("OAuthApplication", "app"))!;
                 yield* upgraded.store.put("OAuthApplication", { ...application, scopes: ["read"] });
+                yield* Scope.close(first, Exit.void);
                 const reopened = yield* makeConnectPersistence({
                     runtime,
-                    maintenance: false,
                     namespace: "saved",
                 });
                 expect(yield* reopened.store.get("OAuthApplication", "app")).toMatchObject({
@@ -324,11 +324,11 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                         });
                     })
                 );
+                const first = yield* Scope.fork(yield* Effect.scope);
                 const { store } = yield* makeConnectPersistence({
                     runtime,
-                    maintenance: false,
                     namespace: "legacy",
-                });
+                }).pipe(Scope.provide(first));
                 const imported = (yield* store.get("OAuthConnection", "alice"))!;
                 expect(imported).toMatchObject({
                     id: "alice",
@@ -351,9 +351,9 @@ test("credential migration preserves ciphertext, identity and times and cannot r
                         accessToken: token,
                     })
                 );
+                yield* Scope.close(first, Exit.void);
                 const reopened = yield* makeConnectPersistence({
                     runtime,
-                    maintenance: false,
                     namespace: "legacy",
                 });
                 expect((yield* reopened.store.get("OAuthConnection", "alice"))?.accessToken).toEqual(
