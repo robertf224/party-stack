@@ -111,6 +111,21 @@ function freezeDefinition(value: unknown, seen = new WeakSet<object>()): void {
 }
 const Stamp = Schema.Struct({ signature: Schema.String });
 
+/** The persisted identity of the object types, keys and property types. Compare it
+ * before migrating an existing storage namespace to a compatible definition. */
+export function storageModelSignature(ir: OntologyIR): string {
+    return JSON.stringify(
+        typeIdentity({
+            types: ir.types.map(({ name, type }) => ({ name, type })),
+            objects: ir.objectTypes.map(({ name, primaryKey, properties }) => ({
+                name,
+                primaryKey,
+                properties: properties.map(({ name, type }) => ({ name, type })),
+            })),
+        })
+    );
+}
+
 /** Derive runtime codecs or bind generated codecs to the existing ontology definitions. */
 export const makeStorageModel = Effect.fnUntraced(function* <
     const IR extends OntologyIR,
@@ -168,16 +183,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                 objects: Object.freeze(objects),
                 [StorageModelId]: true as const,
             });
-            const signature = JSON.stringify(
-                typeIdentity({
-                    types: ir.types.map(({ name, type }) => ({ name, type })),
-                    objects: ir.objectTypes.map(({ name, primaryKey, properties }) => ({
-                        name,
-                        primaryKey,
-                        properties: properties.map(({ name, type }) => ({ name, type })),
-                    })),
-                })
-            );
+            const signature = storageModelSignature(ir);
             const stamp = Table.make({
                 name: JSON.stringify(["ontology", options.namespace, "model"]),
                 codec: { encode: Schema.encodeSync(Stamp), decode: Schema.decodeUnknownSync(Stamp) },

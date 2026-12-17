@@ -152,6 +152,16 @@ does this automatically through its alarm and composed `collectGarbage` operatio
 cleanup with the normal grace period; it does not start a second journal timer.
 Pending outbox work is not expired by result cleanup.
 
+A receipt's fingerprint identifies its action name, parameters, uploads and replay mode.
+It uses the portable value codec, which keeps missing values, explicit `undefined`, `null`
+and dates distinct. Receipts from versions that fingerprinted JSON are recognized by
+rebuilding that format for the comparison. No migration is needed. Compatibility is one way.
+An earlier version sharing the same storage, during a
+rolling deployment or after a rollback, sees a portable fingerprint as different parameters
+and rejects the retry with a non-retryable `Conflict` before running the mutator. The action
+is not applied twice, but a client can see a committed action as blocked until it retries
+against the later version. Do not run both versions against the same storage.
+
 Idempotency is finite when result retention is finite. Reusing an operation ID after
 its result has expired may execute it again. Advertising/versioning a remote retry
 window is deferred; `supportsIdempotency` does not promise eternal receipt retention.

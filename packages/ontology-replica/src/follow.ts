@@ -469,6 +469,16 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                 remove: (id) => write((service) => service.demand.pins.remove(id)),
                 update: (change) => write((service) => service.demand.pins.update(change)),
                 clear: (name) => write((service) => service.demand.pins.clear(name)),
+                // Each engine has its own downloads: observe the one open now, then the next.
+                observe: (id, observer) =>
+                    follow((service) =>
+                        Stream.unwrap(Effect.as(service.demand.pins.observe(id, observer), Stream.never))
+                    ).pipe(
+                        Stream.runDrain,
+                        Effect.catch((error) => Effect.logWarning("Could not observe a download", error)),
+                        Effect.forkScoped,
+                        Effect.asVoid
+                    ),
             },
         },
         outbox: {

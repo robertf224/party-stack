@@ -69,11 +69,13 @@ when the owner accepts the command; acquisition continues in the background.
 
 A server-backed view targets the persistent replica advertised by its server. A
 standalone view targets its own replica. Native Effect callers use
-`replica.demand.pins` with `set`, `update`, `remove`, `clear`, `list` and `changes`.
+`replica.demand.pins` with `set`, `update`, `remove`, `clear`, `list`, `changes` and
+`observe`.
 
-Identity includes the name, query definition, attachment policy and inputs.
+Identity includes the name, query definition, attachment policy, version and inputs.
 Repeated `set` calls address the same download. Changing a query under the same
-name creates a separate revision; existing downloads remain until removed.
+name creates a separate revision; existing downloads remain until removed, unless
+the new revision has a higher [version](#replace-downloads-with-a-version).
 `downloads.collection` contains only this descriptor's revision.
 `ontology.pins.collection` contains every name and revision; use
 `ontology.pins.remove(id)` or `ontology.pins.clear(name)` to manage that inventory.
@@ -145,6 +147,93 @@ await ontology.pins(appDownload).remove();
 
 The devtools Pinned panel groups downloads by family, showing its object/query tree
 once and each input set with its status and a command to remove or cancel it.
+
+## Follow one download
+
+Subscribe to one download of a family by its inputs. A subscription starts with the
+counts of a download already under way, or restored when the app reopened. It neither
+requests nor keeps the download, and stopping it leaves other subscriptions alone.
+
+```ts
+const downloads = ontology.pins(downloadProject);
+await downloads.set({ projectId: "alpha" });
+const stop = downloads.subscribe({
+    inputs: { projectId: "alpha" },
+    countResults: ({ project }) => (Array.isArray(project) ? project.length : undefined),
+    onProgress({ files, downloaded, installed, results }) {
+        render({ files, downloaded, installed, results });
+    },
+    onInstalled({ files, localUri }) {
+        for (const attachment of files.values()) {
+            // Queue the lookup Effect to run when a preview is needed.
+            enqueuePreview(attachment, localUri(attachment.id));
+        }
+    },
+});
+// When the screen closes:
+stop();
+```
+
+The counts include cache hits and count each attachment ID once per download. They
+can change on refresh and restart on retry. Progress callbacks skip repeated counts.
+During a burst of transfers, the owner reports every ten files and flushes pending
+counts within 1.5 seconds even if the next file stalls. Use `ready` to decide whether
+the data is available offline.
+
+`countResults` and `onInstalled` run where the download's graph and files are: in
+a view whose own replica owns its downloads. A view of downloads that another
+process owns, such as a tab of a SharedWorker or a view of a server, gets
+`onProgress` from the counts the owner saves with each download about once a
+second, without `results`. It never gets `onInstalled`, so file paths stay with the
+process that owns them. On the owner, Effect code can observe a download by its ID
+with `replica.demand.pins.observe(id, observer)` until its scope closes.
+
+`onInstalled` runs after a download with `attachments: "all"` commits, including
+when every file was cached, and for a subscription that starts later. During a refresh,
+a new subscriber sees the last committed files until their replacements are installed.
+Older downloads that predate saved file lists first report on a successful refresh. It runs again
+for each new generation, when the replica reopens, and when a refresh adds, removes
+or replaces a file. A refresh that changes only rows does not repeat it. Callbacks
+run synchronously, and an exception thrown by one is ignored: queue expensive work
+separately.
+
+An optional `BlobBytesService.localUri` method lets the owning process use a
+retained file in place. The lookup Effect never downloads bytes. It returns
+`undefined` for unsupported stores, files outside this installation, or bytes no
+longer retained. A lookup does not extend retention, so handle a file disappearing
+before use.
+
+For a live download, `error.retrying === true` means the owner scheduled another
+attempt. A change to the visible data can also wake it independently of that timer.
+A one-shot replica (`live: false`) has no automatic retry. Older records may omit
+this flag.
+
+File transfers take the owning replica's load slots (`demand.maxConcurrentLoads`)
+alongside its background fetches. When the limit exceeds one, the replica reserves one slot for reads. Downloads and
+open screens share one transfer per file. A download waiting for a file a screen is
+already reading holds no slot, and fetches its other files first. Reads from open
+screens take no slot.
+
+## Replace downloads with a version
+
+Give a descriptor a positive safe integer `version` when earlier downloads of its name should not
+outlive a change, such as a query that now selects far more:
+
+```ts
+export const downloadProject = definePin("downloadProject", {
+    attachments: "all",
+    version: 2,
+    query: projectQuery,
+});
+```
+
+Saving a version removes the name's downloads with lower versions, unversioned ones
+included, in the same command. A lower version is then ignored, so a client still
+running an earlier release cannot restore one. When it opens, the owning replica
+applies the same rule to the downloads it saved before resuming any. The version
+is part of each download's identity. Names without a version keep every revision
+until removed, under the IDs they already have. To remove a name no release
+requests any more, call `ontology.pins.clear(name)`.
 
 ## Configure the owning replica
 

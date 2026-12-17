@@ -5,8 +5,11 @@ import {
     systemOntology,
     pinRecordKey,
     pinDefinitionKey,
+    type PinObserver,
+    type PinProgress,
     type PinRecord,
     type PinWrite,
+    type ReplicaPins,
     type ReplicaStatusRecord,
     type ReplicaUsage,
     REPLICA_USAGE_QUERY,
@@ -14,6 +17,7 @@ import {
 } from "@party-stack/ontology-replica";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
+import { eq as equals, equalValues, field, literal } from "@party-stack/ontology-spec/query/ir";
 import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createLiveQueryCollection, eq, and, type Collection } from "@tanstack/db";
 import { Effect, Fiber, Scope, Stream, Schema } from "effect";
@@ -31,7 +35,19 @@ export interface PinDescriptor<Inputs extends PinInputs = NoPinInputs> {
     readonly name: string;
     readonly query: QueryDocument;
     readonly attachments: "none" | "all";
+    readonly version?: number;
     readonly [pinInputType]?: Inputs;
+}
+export interface PinOptions {
+    readonly attachments?: "none" | "all";
+    /**
+     * A positive safe integer, for a change older downloads of this name must not outlive. Saving
+     * this definition removes the name's downloads with lower versions, unversioned ones
+     * included, and a lower version cannot be saved while it exists, even by a client still
+     * running an earlier release. The owning replica applies the same rule to the downloads it
+     * restores before resuming any. Without a version, revisions of a name coexist until removed.
+     */
+    readonly version?: number;
 }
 /** The inputs a typed pin query requires, or none. */
 type TypedPinInputs<Q> = [QueryInputs<Q>] extends [never] ? NoPinInputs : Extract<QueryInputs<Q>, PinInputs>;
@@ -42,15 +58,15 @@ type TypedPinInputs<Q> = [QueryInputs<Q>] extends [never] ? NoPinInputs : Extrac
  */
 export function definePin<const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
     name: string,
-    options: { readonly query: Q; readonly attachments?: "none" | "all" }
+    options: PinOptions & { readonly query: Q }
 ): PinDescriptor<TypedPinInputs<Q>>;
 export function definePin<Inputs extends PinInputs = NoPinInputs>(
     name: string,
-    options: { readonly query: QueryDocument; readonly attachments?: "none" | "all" }
+    options: PinOptions & { readonly query: QueryDocument }
 ): PinDescriptor<Inputs>;
 export function definePin(
     name: string,
-    options: { readonly query: unknown; readonly attachments?: "none" | "all" }
+    options: PinOptions & { readonly query: unknown }
 ): PinDescriptor<PinInputs> {
     const query = isTypedQuery(options.query)
         ? compileQuery(options.query, { entityMode: true }).document
@@ -59,9 +75,20 @@ export function definePin(
         name: Schema.decodeUnknownSync(Schema.NonEmptyString)(name),
         query: Schema.decodeUnknownSync(QueryDocumentSchema)(query),
         attachments: options.attachments ?? "none",
+        // Absent, not undefined: the definition key of an unversioned pin must not change.
+        ...(options.version === undefined
+            ? {}
+            : {
+                  version: Schema.decodeUnknownSync(
+                      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))
+                  )(options.version),
+              }),
     };
 }
 export type PinInputArgs<Inputs extends PinInputs> = {} extends Inputs ? [inputs?: Inputs] : [inputs: Inputs];
+/** One download of a family, by its inputs, and what to call as it progresses. */
+export type PinSubscription<Inputs extends PinInputs> = PinObserver &
+    ({} extends Inputs ? { readonly inputs?: Inputs } : { readonly inputs: Inputs });
 export interface BoundPins<Inputs extends PinInputs> {
     readonly collection: Collection<PinRecord<Inputs>>;
     readonly id: (...args: PinInputArgs<Inputs>) => string;
@@ -73,6 +100,18 @@ export interface BoundPins<Inputs extends PinInputs> {
     }) => Promise<void>;
     /** Remove this named family across all query revisions. */
     readonly clear: () => Promise<void>;
+    /**
+     * Observe the download with these inputs until the returned function is called. It starts
+     * with the current counts of a download already under way or restored, and neither requests
+     * nor keeps the download. Each subscription is independent of the others.
+     *
+     * `countResults` and `onInstalled` run where the download's graph and files are: when this
+     * view's replica owns its downloads. A view whose downloads belong to another process, such
+     * as a tab of a SharedWorker or a server's client, gets `onProgress` from the counts the
+     * owner saves about once a second, without `results`, and no installations, so file paths
+     * stay with their owner.
+     */
+    readonly subscribe: (subscription: PinSubscription<Inputs>) => () => void;
 }
 export interface OntologyPins {
     <Inputs extends PinInputs>(definition: PinDescriptor<Inputs>): BoundPins<Inputs>;
@@ -111,6 +150,8 @@ export interface OntologySystem {
 
 export const makeOntologyPins = Effect.fnUntraced(function* (options: {
     readonly backend: Effect.Effect<OntologyBackendService, BackendError, Scope.Scope>;
+    /** This process's downloads, when the view's own replica owns them. */
+    readonly owned?: ReplicaPins;
     readonly dbClient: DbClient;
 }) {
     const runtime = yield* Runtime;
@@ -128,6 +169,9 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
                     backend,
                     context: {},
                     mutators: pinMutators,
+                    // A cache of the owner's rows, stored under the system ontology of the release
+                    // that wrote it. A newer one reloads the changed types; queued commands stay.
+                    onDefinitionChange: "reset",
                 });
             }).pipe(Effect.provideService(Runtime, runtime)),
             owner
@@ -202,6 +246,55 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
                       )
             )
         );
+    /** Counts another process saved with the download's record. */
+    const savedProgress = (id: string, observer: PinObserver) =>
+        Effect.gen(function* () {
+            const replica = yield* control;
+            const subset = {
+                from: { source: { objectType: "Pin" }, binding: "pin" },
+                where: equals(field("pin", "id"), literal(id)),
+            };
+            yield* replica.demand.acquire(subset);
+            let record: PinRecord | undefined;
+            let last: PinProgress | undefined;
+            yield* Stream.runForEach(replica.observeSubset(subset), (batch) =>
+                Effect.sync(() => {
+                    if (batch.reset || batch.removed.length) record = undefined;
+                    for (const row of batch.rows) record = row.value as unknown as PinRecord;
+                    const progress: PinProgress | undefined = record?.progress && {
+                        id,
+                        generation: record.generation,
+                        ...record.progress,
+                    };
+                    if (!progress || equalValues(progress, last)) return;
+                    last = progress;
+                    try {
+                        observer.onProgress?.(progress);
+                    } catch {
+                        // An observer cannot stop the others.
+                    }
+                })
+            );
+        });
+    const subscribe = (id: string, observer: PinObserver) => {
+        const work = options.owned
+            ? Effect.andThen(options.owned.observe(id, observer), Effect.never)
+            : observer.onProgress
+              ? savedProgress(id, observer)
+              : Effect.void;
+        if (owner.state._tag === "Closed") return () => {};
+        const fiber = Effect.runSyncWith(captured)(
+            Effect.forkIn(
+                Effect.scoped(work).pipe(
+                    Effect.catch((error) => Effect.logWarning("Could not observe a download", error))
+                ),
+                owner
+            )
+        );
+        return () => {
+            Effect.runFork(Fiber.interrupt(fiber));
+        };
+    };
     const families = new Map<string, BoundPins<PinInputs>>();
     yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
@@ -233,9 +326,11 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
                             query: pin.query,
                             inputs: pin.inputs,
                             attachments: pin.attachments,
+                            version: pin.version,
                             generation: pin.generation,
                             ready: pin.ready,
                             error: pin.error,
+                            progress: pin.progress,
                         })),
                 getKey: (pin) => pin.id,
                 // DB adds virtual columns to live-query rows. The public view keeps
@@ -250,6 +345,7 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
                     remove: change.remove?.map((input) => pinRecordKey(write(input))),
                 }),
             clear: () => update({ clearName: descriptor.name }),
+            subscribe: ({ inputs, ...observer }) => subscribe(pinRecordKey(write(inputs)), observer),
         };
         families.set(key, family);
         return family as BoundPins<Inputs>;
@@ -276,4 +372,11 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
     return { pins, system };
 });
 
-export type { PinRecord, ReplicaStatusRecord, ReplicaUsage } from "@party-stack/ontology-replica";
+export type {
+    PinInstallation,
+    PinObserver,
+    PinProgress,
+    PinRecord,
+    ReplicaStatusRecord,
+    ReplicaUsage,
+} from "@party-stack/ontology-replica";

@@ -269,7 +269,10 @@ export const resetObjectTypes = (
                     touched = true;
                     yield* tx.delete(members, member.key);
                 }
-            if (touched && !value.removed) yield* tx.put(pins, id, { desired: value.desired });
+            if (touched && !value.removed) {
+                yield* tx.delete(Table.make({ name: name("pin-files") }), id);
+                yield* tx.put(pins, id, { desired: value.desired });
+            }
         }
     });
 
@@ -315,6 +318,7 @@ export const resetReplicaHead = <Stored extends object>(
             "action-rows",
             "action-queries",
             "pins",
+            "pin-files",
             "sweep",
             "delivery-seen",
             "parent-head",

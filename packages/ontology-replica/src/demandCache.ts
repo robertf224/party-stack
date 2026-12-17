@@ -37,6 +37,7 @@ export interface DemandPolicy {
     readonly maxSubsets?: number;
     /**
      * Subset fetches in flight at once for backends without a change journal. Default 6.
+     * Downloads' file transfers share these slots with background fetches.
      *
      * Six matches browsers' per-host connection limit over HTTP/1.1, beyond which extra
      * fetches only queue, and Cloudflare Workers' limit on simultaneous outbound

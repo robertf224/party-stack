@@ -9,6 +9,8 @@ export class BlobStorageError extends Schema.TaggedError<BlobStorageError>()("Bl
 
 /** External byte stores need idempotent deletion and immutable keys supplied by storage. */
 export interface BlobBytesService {
+    /** Optional local file reference for an immutable byte key. Never fetch or materialize bytes. */
+    readonly localUri?: (key: string) => Effect.Effect<string | undefined, unknown>;
     readonly read: (key: string) => Effect.Effect<ByteSource | undefined, unknown>;
     /** Must consume through EOF, and settle/cancel platform IO before returning or interrupting. */
     readonly write: (key: string, value: ByteInput) => Effect.Effect<void, unknown>;

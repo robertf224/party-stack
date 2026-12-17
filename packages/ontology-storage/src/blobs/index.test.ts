@@ -35,6 +35,37 @@ function memoryBytes() {
     return { values, bytes };
 }
 
+it.effect("local URIs require retained bytes and resolve aliases without opening streams", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const { values, bytes } = memoryBytes();
+        const lookups: string[] = [];
+        const store: BlobBytesService = {
+            ...bytes,
+            read: () => Effect.die("A URI lookup opened a stream"),
+            localUri: (key) =>
+                Effect.sync(() => {
+                    lookups.push(key);
+                    return values.has(key) ? "file:///cache/photo" : undefined;
+                }),
+        };
+        const blobs = yield* makeBlobStorage({ namespace: "local-files", tables, bytes: store });
+        const uri = blobs.localUri!;
+        yield* blobs.stage("draft", new Blob(["photo"]));
+        yield* blobs.bindRemoteId("draft", "published");
+        const key = (yield* blobs.metadata("draft"))!.byteKey!;
+        yield* tables.transaction((tx) => blobs.in(tx).retain("row", ["draft"], { bytes: false }));
+        expect(yield* uri("draft")).toBeUndefined();
+        expect(yield* uri("absent")).toBeUndefined();
+        expect(lookups).toEqual([]);
+        yield* tables.transaction((tx) => blobs.in(tx).retain("pin", ["published"]));
+        expect(yield* uri("published")).toBe("file:///cache/photo");
+        yield* tables.transaction((tx) => blobs.in(tx).release("pin"));
+        expect(yield* uri("draft")).toBeUndefined();
+        expect(lookups).toEqual([key]);
+    })
+);
+
 it("owner batches reflect roots added and released in this transaction across pages", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -154,6 +185,162 @@ it.effect("retaining an unchanged graph through aliases avoids rewrites and pres
         expect(yield* blobs.metadata("local")).toBeDefined();
         yield* instrumented.transaction((tx) => blobs.in(tx).retain("pin", []));
         expect((yield* blobs.metadata("local"))?.unreferencedAt).toEqual(expect.any(Number));
+    }).pipe(Effect.scoped)
+);
+
+/** A stream that announces its first chunk, then waits before the last. */
+const heldStream = Effect.fnUntraced(function* () {
+    const started = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    const input = {
+        type: "",
+        stream: Stream.concat(
+            Stream.fromEffect(Deferred.succeed(started, undefined).pipe(Effect.as(new Uint8Array([1])))),
+            Stream.fromEffect(Deferred.await(finish).pipe(Effect.as(new Uint8Array([2]))))
+        ),
+    };
+    return { input, started: Deferred.await(started), finish: Deferred.succeed(finish, undefined) };
+});
+
+it.effect("a download in progress can be referenced, but its bytes are missing until it commits", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const { bytes } = memoryBytes();
+        const blobs = yield* makeBlobStorage({ namespace: "referenced-download", tables, bytes });
+        const require = tables.transaction((tx) => blobs.in(tx).requireBytes(["photo"]));
+        const abandoned = yield* heldStream();
+        const first = yield* Effect.forkScoped(blobs.cache("photo", abandoned.input));
+        yield* abandoned.started;
+        yield* tables.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* blobs.in(tx).retain("row", ["photo"], { bytes: false });
+                yield* blobs.in(tx).retain("pin", ["photo"]);
+                yield* blobs.in(tx).bindRemoteId("photo");
+            })
+        );
+        expect(yield* blobs.read("photo")).toBeUndefined();
+        expect(yield* Effect.flip(require)).toMatchObject({ kind: "NotFound" });
+        // An abandoned download keeps the reference without pretending to hold bytes.
+        yield* Fiber.interrupt(first);
+        expect(yield* Effect.flip(require)).toMatchObject({ kind: "NotFound" });
+        const retried = yield* heldStream();
+        const second = yield* Effect.forkScoped(blobs.cache("photo", retried.input));
+        yield* retried.started;
+        expect(yield* Effect.flip(require)).toMatchObject({ kind: "NotFound" });
+        yield* retried.finish;
+        yield* Fiber.join(second);
+        yield* require;
+        expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(0);
+        yield* tables.transaction((tx) => blobs.in(tx).release("pin"));
+        expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
+    }).pipe(Effect.scoped)
+);
+
+it.effect.each(["new", "cached", "saved by an earlier version"] as const)(
+    "an upload in progress rejects references to a %s identity",
+    (identity) =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const { bytes } = memoryBytes();
+            const blobs = yield* makeBlobStorage({ namespace: "unfinished-upload", tables, bytes });
+            if (identity !== "new") yield* blobs.cache("photo", new Blob(["downloaded"]));
+            const upload = yield* heldStream();
+            const writer = yield* Effect.forkScoped(blobs.stage("photo", upload.input));
+            yield* upload.started;
+            if (identity === "saved by an earlier version") {
+                const writes = Table.make<Record<string, unknown>>({
+                    name: JSON.stringify(["ontology", "unfinished-upload", "blobs", "writes"]),
+                });
+                for (const { key, value } of yield* tables.query(writes)) {
+                    const { state: _state, ...saved } = value;
+                    yield* tables.put(writes, key, saved);
+                }
+            }
+            const attempts = {
+                retain: tables.transaction((tx) => blobs.in(tx).retain("row", ["photo"], { bytes: false })),
+                bind: blobs.bindRemoteId("photo"),
+                read: Effect.asVoid(blobs.read("photo")),
+            };
+            for (const attempt of Object.values(attempts))
+                expect(yield* Effect.flip(attempt)).toMatchObject({ kind: "Busy" });
+            yield* upload.finish;
+            yield* Fiber.join(writer);
+            yield* attempts.retain;
+            expect(yield* blobs.read("photo").pipe(Effect.map((blob) => blob?.size))).toBe(2);
+        }).pipe(Effect.scoped)
+);
+
+it.effect("a reference taken while bytes are downloaded again keeps the generation it found", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const { bytes, values } = memoryBytes();
+        const blobs = yield* makeBlobStorage({ namespace: "stable-generation", tables, bytes });
+        yield* blobs.cache("photo", new Blob(["original"]));
+        const { byteKey } = (yield* blobs.metadata("photo"))!;
+        const again = yield* heldStream();
+        const writer = yield* Effect.forkScoped(blobs.cache("photo", again.input));
+        yield* again.started;
+        yield* tables.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* blobs.in(tx).requireBytes(["photo"]);
+                yield* blobs.in(tx).retain("pin", ["photo"]);
+            })
+        );
+        yield* again.finish;
+        yield* Fiber.join(writer);
+        yield* blobs.recover;
+        expect(yield* blobs.metadata("photo")).toMatchObject({ byteKey, writing: undefined, size: 8 });
+        expect([...values.keys()]).toEqual([byteKey]);
+    }).pipe(Effect.scoped)
+);
+
+it.effect("binding an upload waits for a download of its remote identity instead of rejecting it", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const { bytes } = memoryBytes();
+        const blobs = yield* makeBlobStorage({ namespace: "bind-download", tables, bytes });
+        yield* blobs.stage("local", new Blob(["uploaded"]));
+        const download = yield* heldStream();
+        const writer = yield* Effect.forkScoped(blobs.cache("remote", download.input));
+        yield* download.started;
+        expect(yield* Effect.flip(blobs.bindRemoteId("local", "remote"))).toMatchObject({ kind: "Busy" });
+        yield* download.finish;
+        yield* Fiber.join(writer);
+        yield* blobs.bindRemoteId("local", "remote");
+        expect(yield* blobs.metadata("remote")).toMatchObject({ id: "local", size: 8 });
+    }).pipe(Effect.scoped)
+);
+
+it.effect("a temporary owner can skip identities that its permanent owner already retains", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const { bytes } = memoryBytes();
+        const blobs = yield* makeBlobStorage({ namespace: "skip-retained", tables, bytes });
+        yield* blobs.stage("local", new Blob(["one"]));
+        yield* blobs.bindRemoteId("local", "remote");
+        yield* blobs.cache("identity", new Blob(["two"]));
+        yield* blobs.cache("new", new Blob(["three"]));
+        const roots = Table.make<{ owner: string; blob: string }>({
+            name: JSON.stringify(["ontology", "skip-retained", "blobs", "roots"]),
+        });
+        const held = (owner: string) =>
+            Effect.map(tables.query(roots), (rows) =>
+                rows.flatMap(({ value }) => (value.owner === owner ? [value.blob] : [])).sort()
+            );
+        const reserve = (ids: readonly string[]) =>
+            tables.transaction((tx) => blobs.in(tx).retain("pending", ids, { unlessRetainedBy: "pin" }));
+        yield* tables.transaction((tx) => blobs.in(tx).retain("pin", ["local"]));
+        // Reusing an owner for the comparison must not release its only reference.
+        yield* tables.transaction((tx) =>
+            blobs.in(tx).retain("pin", ["remote"], { unlessRetainedBy: "pin" })
+        );
+        expect(yield* held("pin")).toEqual(["local"]);
+        yield* reserve(["remote", "new"]);
+        expect(yield* held("pending")).toEqual(["new"]);
+        // A reference to the identity alone does not protect its bytes.
+        yield* tables.transaction((tx) => blobs.in(tx).retain("pin", ["identity"], { bytes: false }));
+        yield* reserve(["identity"]);
+        expect(yield* held("pending")).toEqual(["identity"]);
     }).pipe(Effect.scoped)
 );
 

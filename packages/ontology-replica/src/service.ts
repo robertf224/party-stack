@@ -492,7 +492,6 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     engine,
                     id: "head",
                     live: false,
-                    attachments: remoteAttachments,
                 }),
                 (legacy) => legacy.clearPin()
             )
@@ -505,7 +504,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 ...options,
                 engine,
                 live: options.live !== false,
-                attachments: remoteAttachments,
+                manager,
                 usage: Effect.suspend(() => usage),
             }),
             pinOwner
@@ -537,6 +536,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         remove: (id) => Effect.flatMap(systemControl, (pins) => pins.remove(id)),
         update: (change) => Effect.flatMap(systemControl, (pins) => pins.update(change)),
         clear: (name) => Effect.flatMap(systemControl, (pins) => pins.clear(name)),
+        observe: (id, observer) => Effect.flatMap(systemControl, (pins) => pins.observe(id, observer)),
     };
     // Resume durable acquisition/cancellation even with no tab observing controls.
     if (

@@ -397,6 +397,13 @@ export interface ReplicaService extends OwnedReadTransaction {
     /** Resends a blocked action, even one whose last send may have committed. */
     readonly retry: (id: string) => Effect.Effect<void, BackendError>;
     readonly demand: (subset: CompiledSubset) => Effect.Effect<void, BackendError, Scope.Scope>;
+    /** The load slots (`demand.maxConcurrentLoads`) for work no reader waits for, such as a pin's
+     * file transfers. Each takes one of the slots background loads share, then a load slot, so
+     * one stays free for reads when the limit exceeds one. */
+    readonly backgroundLoads: {
+        readonly concurrency: number;
+        readonly withPermit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    };
     readonly retainLocal: (
         objectType: string,
         query?: Query
@@ -1071,9 +1078,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     if (!Number.isSafeInteger(maxConcurrentLoads) || maxConcurrentLoads < 1)
         return yield* fault("InvalidConfiguration", "Concurrent loads must be a positive integer.");
     const loadPermits = yield* Semaphore.make(maxConcurrentLoads);
-    // Loads no reader is waiting for (background passes, checkpoints, dependent reloads)
-    // also take one of these, leaving a fetch slot for reads.
-    const backgroundPermits = yield* Semaphore.make(Math.max(1, maxConcurrentLoads - 1));
+    // Loads no reader is waiting for (background passes, checkpoints, dependent reloads) and
+    // pins' file transfers share these permits, reserving a slot for reads when possible.
+    const backgroundConcurrency = Math.max(1, maxConcurrentLoads - 1);
+    const backgroundPermits = yield* Semaphore.make(backgroundConcurrency);
     // Fetches one load may repeat after mid-fetch invalidation before it completes anyway.
     const maxLoadRefetches = 2;
     // Detached loads install under `gate`, which the outbox also holds while it dispatches
@@ -5792,6 +5800,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 Deferred.fail(retired, error)
             ),
         retired: Deferred.await(retired),
+        backgroundLoads: {
+            concurrency: backgroundConcurrency,
+            withPermit: (effect) => backgroundPermits.withPermit(loadPermits.withPermit(effect)),
+        },
         hasCoverage: (tx, subset) =>
             Effect.gen(function* () {
                 const proof = yield* coverageFor(tx, subset);
