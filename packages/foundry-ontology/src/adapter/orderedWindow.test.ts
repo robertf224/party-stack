@@ -1,3 +1,4 @@
+import { createLiveOntology } from "@party-stack/ontology";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import {
@@ -15,6 +16,7 @@ import {
     not,
     or,
 } from "@party-stack/ontology-storage";
+import { queryOnce } from "@tanstack/db";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -159,7 +161,9 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
             });
             return {
                 data: page.map((row) =>
-                    Object.fromEntries(Object.entries(row).filter(([name]) => body.select.includes(name)))
+                    Object.fromEntries(
+                        Object.entries({ tags: [], ...row }).filter(([name]) => body.select.includes(name))
+                    )
                 ),
                 nextPageToken: start + page.length < found.length ? String(start + page.length) : undefined,
             };
@@ -192,6 +196,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                     : { ...row },
         }));
     return {
+        backend,
         requests,
         replace: (next: readonly Stored[]) => {
             data = next.map((row) => ({ ...row }));
@@ -538,3 +543,31 @@ test("a load returns the query's rows under Foundry's ordering, and is bounded",
     // 1,500 generated windows take about 300 ms alone, and far longer on a CI runner busy with
     // the rest of the workspace: Vitest's 5 second default made the release flaky.
 }, 60_000);
+
+test("a live page seeks past the last displayed title in one bounded Foundry read", async () => {
+    const rows = tasks(200);
+    const f = foundry(rows);
+    const ontology = await createLiveOntology({ ir, backend: f.backend });
+    const anchor = rows[150]!;
+    const order = { direction: "asc", nulls: "last", stringSort: "lexical" } as const;
+    try {
+        const page = await queryOnce((q) =>
+            q
+                .from({ task: ontology.objects.Task! })
+                .orderBy(({ task }) => task.title, order)
+                .orderBy(({ task }) => task.id, order)
+                .after([anchor.title, anchor.id])
+                .limit(51)
+        );
+        const keys = page.slice(0, 50).map((row) => row.id);
+        expect(keys).toEqual(
+            rows
+                .slice(100, 150)
+                .reverse()
+                .map((row) => row.id)
+        );
+        expect(f.requests.map((request) => request.pageSize)).toEqual([58]);
+    } finally {
+        await ontology.cleanup();
+    }
+});

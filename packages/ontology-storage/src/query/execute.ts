@@ -36,6 +36,9 @@ import type {
 } from "@party-stack/ontology-spec";
 import type { Uncertain } from "@party-stack/ontology-spec/utils";
 
+/** Issue code for a provider returning an estimate or incomplete groups to an exact read. */
+export const inexactAggregateIssue = "query.inexactAggregate";
+
 export interface QueryReader<E> {
     readonly ir: OntologyIR;
     readonly untypedSources?: ReadonlySet<string>;
@@ -929,8 +932,16 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             measures,
             accuracy: q.accuracy ?? "exact",
         });
-        if ((q.accuracy ?? "exact") === "exact" && (result.approximate || result.truncated))
-            return yield* fail("An exact aggregate returned an estimate.", "InvalidResponse");
+        if ((q.accuracy ?? "exact") === "exact" && (result.approximate || result.truncated)) {
+            const message = "An exact aggregate returned an estimate.";
+            return yield* Effect.fail(
+                options.error({
+                    kind: "InvalidResponse",
+                    message,
+                    issues: [{ code: inexactAggregateIssue, message }],
+                })
+            );
+        }
         const groups = result.rows.map((row) => {
             const scope: Scope = new Map(parent);
             scope.set(q.groupBy.binding, Object.fromEntries(keys.map((key) => [key.name, row[key.name]])));

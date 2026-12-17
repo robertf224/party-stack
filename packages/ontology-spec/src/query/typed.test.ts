@@ -23,8 +23,10 @@ import {
     type Expr,
     type QueryInputs,
     type QueryResult,
+    type TypedQuery,
 } from "./index.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
+import type { OntologyDefinition } from "../model.js";
 import type { date, timestamp } from "../utils/values.js";
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
@@ -107,6 +109,288 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("lowers distinct values to an exact grouped read with its filter, inputs, order and limit", () => {
+        const tasks = query({ inputs: { projectId: o.string({}) } })
+            .from({ task: "Task" })
+            .where(({ task, $inputs }) => eq(task.projectId, $inputs.projectId));
+        const statuses = tasks
+            .distinct(({ task }) => task.status, { direction: "desc", nulls: "first" })
+            .limit(2);
+        expectTypeOf<QueryInputs<typeof statuses>>().toEqualTypeOf<{ projectId: string }>();
+        expectTypeOf<QueryResult<typeof statuses>>().toEqualTypeOf<(string | undefined)[]>();
+        const { document } = compileQuery(statuses);
+        valid(document);
+        expect(document).toEqual(
+            compileQuery(
+                tasks
+                    .groupBy(({ task }) => ({ value: task.status }))
+                    .orderBy(({ value }) => value, "desc", "first")
+                    // Absent and null are two groups but one value, so two values can take three groups.
+                    .limit(3)
+                    .select(({ value }) => ({ value }))
+            ).document
+        );
+        // A row named `value` keeps its name; the key takes another.
+        const unbounded = from({ value: "Task" }).distinct(({ value }) => value.estimate);
+        valid(compileQuery(unbounded).document);
+        expect(unbounded.ir).not.toHaveProperty("page");
+        expect(compileQuery(unbounded).unwrap({ result: [{ value: 0 }, {}] })).toEqual([0, undefined]);
+        expect(
+            tasks
+                .distinct(({ task }) => task.status)
+                .limit(9)
+                .limit(4).ir.page
+        ).toEqual({ limit: 5 });
+        for (const limit of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER])
+            expect(() => tasks.distinct(({ task }) => task.status).limit(limit)).toThrow(RangeError);
+    });
+
+    it("types distinct values as their key's own type, with a single missing value", () => {
+        const tasks = from({ task: "Task" });
+        // A required key has no missing value.
+        const ids = tasks.distinct(({ task }) => task.id);
+        expectTypeOf<QueryResult<typeof ids>>().toEqualTypeOf<string[]>();
+        const estimates = tasks.distinct(({ task }) => task.estimate);
+        expectTypeOf<QueryResult<typeof estimates>>().toEqualTypeOf<(number | undefined)[]>();
+        // A computed key keeps its type too, and null becomes the missing value.
+        const sizes = tasks.distinct(({ task }) =>
+            caseWhen({ when: gt(task.estimate, 3), then: "large" as const }, { else: null })
+        );
+        expectTypeOf<QueryResult<typeof sizes>>().toEqualTypeOf<("large" | undefined)[]>();
+        valid(compileQuery(sizes).document);
+        // An ontology typed only at runtime can name any property; the result holds scalars.
+        const dynamic = queryBuilder<OntologyDefinition>()
+            .from({ row: "Task" })
+            .distinct(({ row }) => row["status"]!);
+        expectTypeOf<QueryResult<typeof dynamic>>().toEqualTypeOf<
+            (string | number | boolean | undefined)[]
+        >();
+        valid(compileQuery(dynamic).document);
+        // @ts-expect-error Lists are not scalar values.
+        tasks.distinct(({ task }) => task.labels);
+        // @ts-expect-error Neither are timestamps.
+        tasks.distinct(({ task }) => task.createdAt);
+    });
+
+    it("limits distinct values after distinct, never before, and only filters before it", () => {
+        const tasks = from({ task: "Task" }).where(({ task }) => ne(task.status, "Archived"));
+        const statuses = tasks.distinct(({ task }) => task.status);
+        expectTypeOf(statuses.limit(5)).toEqualTypeOf<typeof statuses>();
+        expectTypeOf(statuses).not.toHaveProperty("where");
+        expectTypeOf(statuses).not.toHaveProperty("orderBy");
+        expectTypeOf(statuses).not.toHaveProperty("offset");
+        expectTypeOf(statuses).not.toHaveProperty("select");
+        expectTypeOf(statuses).not.toHaveProperty("first");
+        expectTypeOf(statuses).not.toHaveProperty("distinct");
+        // SQL and Zero apply a limit before an aggregate to rows. Distinct values have no row order to
+        // apply one to, so the limit goes after `distinct`. An order or offset has no place either.
+        const limited = tasks.limit(5);
+        const offset = tasks.offset(1);
+        const sorted = tasks.orderBy(({ task }) => task.id).where(({ task }) => eq(task.status, "open"));
+        for (const builder of [limited, offset, sorted]) {
+            expectTypeOf(builder).not.toHaveProperty("distinct");
+            expect(() => (builder as typeof tasks).distinct(({ task }) => task.status)).toThrow(
+                ".distinct(key, { direction, nulls }).limit(n)"
+            );
+        }
+        expectTypeOf(tasks.where(({ task }) => eq(task.status, "open"))).toHaveProperty("distinct");
+    });
+
+    it("counts absent and null as one value, so a limit of one more tells whether there are more", () => {
+        const choices = (limit: number) =>
+            from({ task: "Task" })
+                .distinct(({ task }) => task.status)
+                .limit(limit);
+        const [a, b, c, absent, nothing] = [
+            { value: "A" },
+            { value: "B" },
+            { value: "C" },
+            {},
+            { value: null },
+        ];
+        // To show two values, ask for three. The source sends at most four groups.
+        for (const [groups, values] of [
+            [
+                [a, absent, nothing],
+                ["A", undefined],
+            ],
+            [
+                [a, nothing],
+                ["A", undefined],
+            ],
+            [
+                [a, b],
+                ["A", "B"],
+            ],
+            [
+                [a, b, absent, nothing],
+                ["A", "B", undefined],
+            ],
+            [
+                [a, b, c, absent],
+                ["A", "B", "C"],
+            ],
+            [[absent, nothing], [undefined]],
+        ] as const) {
+            const { document, unwrap } = compileQuery(choices(3));
+            expect(document.select[0]).toMatchObject({ value: { query: { page: { limit: 4 } } } });
+            const more = values.length > 2;
+            expect(more).toBe(
+                new Set(groups.map((group) => ("value" in group ? group.value : null))).size > 2
+            );
+            expect(unwrap({ result: groups })).toEqual(values);
+            expect(compileQuery({ choices: choices(3) }).unwrap({ choices: groups })).toEqual({
+                choices: values,
+            });
+            const projects = from({ project: "Project" }).select(() => ({ choices: choices(3) }));
+            expect(compileQuery(projects).unwrap({ result: [{ choices: groups }] })).toEqual([
+                { choices: values },
+            ]);
+        }
+        // The extra group never shows: the limit counts values.
+        expect(compileQuery(choices(1)).unwrap({ result: [nothing, absent] })).toEqual([undefined]);
+        expect(compileQuery(choices(1)).unwrap({ result: [a, b] })).toEqual(["A"]);
+    });
+
+    it("rejects malformed groups instead of reading them as a missing value", () => {
+        const { unwrap } = compileQuery({
+            statuses: from({ task: "Task" }).distinct(({ task }) => task.status),
+        });
+        const instant = Temporal.Instant.fromEpochMilliseconds(0);
+        for (const groups of [
+            null,
+            {},
+            [null],
+            ["A"],
+            [[]],
+            [instant],
+            [{ value: "A", count: 1 }],
+            [{ other: "A" }],
+            [{ value: {} }],
+            [{ value: [] }],
+            [{ value: instant }],
+            [{ value: Number.NaN }],
+            [{ value: Number.POSITIVE_INFINITY }],
+            [{ value: "A" }, { value: "A" }],
+        ])
+            expect(() => unwrap({ statuses: groups })).toThrow(TypeError);
+        // Groups from a transport may have no prototype.
+        const bare = Object.assign(Object.create(null) as object, { value: false });
+        expect(unwrap({ statuses: [bare, { value: 0 }, { value: "" }] })).toEqual({
+            statuses: [false, 0, ""],
+        });
+    });
+
+    it("requires a nested distinct list on every returned row, even when it is empty", () => {
+        const statuses = from({ task: "Task" }).distinct(({ task }) => task.status);
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            statuses,
+            ...selectCase({ when: eq(project.title, "Long"), then: { extra: statuses } }),
+        }));
+        const { unwrap } = compileQuery({ projects });
+        expect(unwrap({ projects: [{ id: "a", statuses: [] }] })).toEqual({
+            projects: [{ id: "a", statuses: [] }],
+        });
+        expect(() => unwrap({ projects: [{ id: "a", statuses: [] }, { id: "b" }] })).toThrow(TypeError);
+        expect(() => unwrap({ projects: [null] })).toThrow(TypeError);
+
+        // An empty first() may disappear in transit. Its row, when present, still needs the list.
+        const { unwrap: first } = compileQuery({ project: projects.first() });
+        expect(first({})).toEqual({});
+        expect(first({ project: undefined })).toEqual({ project: undefined });
+        expect(() => first({ project: { id: "a" } })).toThrow(TypeError);
+    });
+
+    it("has one result type on its own, in a record of queries and selected in another query", () => {
+        const statuses = from({ task: "Task" }).distinct(({ task }) => task.status);
+        const task = from({ task: "Task" });
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            statuses,
+            linked: from({ task: related(project, "tasks") })
+                .distinct(({ task }) => task.estimate)
+                .limit(3),
+            ...selectCase({ when: eq(project.title, "Long"), then: { more: statuses } }),
+        }));
+        type Statuses = (string | undefined)[];
+        expectTypeOf<QueryResult<typeof statuses>>().toEqualTypeOf<Statuses>();
+        expectTypeOf<QueryResult<{ statuses: typeof statuses; task: typeof task }>>().toEqualTypeOf<{
+            statuses: Statuses;
+            task: TrackerOntology["objectTypes"]["Task"][];
+        }>();
+        type Project = QueryResult<typeof projects>[number];
+        expectTypeOf<Project["statuses"]>().toEqualTypeOf<Statuses>();
+        expectTypeOf<Project["linked"]>().toEqualTypeOf<(number | undefined)[]>();
+        expectTypeOf<Project["more"]>().toEqualTypeOf<Statuses | undefined>();
+        const typed: TypedQuery<Statuses> = statuses;
+        valid(compileQuery({ typed, projects }).document);
+        const { unwrap } = compileQuery(projects);
+        expect(
+            unwrap({
+                result: [
+                    {
+                        statuses: [{ value: "open" }],
+                        linked: [{ value: 2 }, { value: 1 }, {}, { value: null }],
+                    },
+                ],
+            })
+        ).toEqual([{ statuses: ["open"], linked: [2, 1, undefined] }]);
+    });
+
+    it("projects distinct values inside a selection while leaving grouped siblings intact", () => {
+        const tasks = from({ task: "Task" });
+        const statuses = tasks.distinct(({ task }) => task.status).limit(1);
+        const projects = from({ project: "Project" }).select(({ project }) => ({ id: project.id, statuses }));
+        const groups = tasks
+            .groupBy(({ task }) => ({ value: task.status }))
+            .select(({ value }) => ({ value }));
+        const { document, unwrap } = compileQuery({ projects, groups });
+        valid(document);
+        const rows = [{ value: "active" }, { value: "done" }];
+        expect(
+            unwrap({
+                projects: [
+                    { id: "a", statuses: rows },
+                    { id: "b", statuses: [] },
+                ],
+                groups: rows,
+            })
+        ).toEqual({
+            projects: [
+                { id: "a", statuses: ["active"] },
+                { id: "b", statuses: [] },
+            ],
+            groups: rows,
+        });
+    });
+
+    it("keeps distinct limits local to each conditional arm sharing a result name", () => {
+        const tasks = from({ task: "Task" });
+        const choices = (limit: number) => tasks.distinct(({ task }) => task.status).limit(limit);
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            ...selectCase(
+                { when: eq(project.title, "Short"), then: { choices: choices(1) } },
+                { when: eq(project.title, "Long"), then: { choices: choices(5) } },
+                { else: { choices: "none" } }
+            ),
+        }));
+        const { document, unwrap } = compileQuery(projects);
+        valid(document);
+        const selection = projects.ir.select[0]!;
+        if (selection.kind !== "selectCase") throw new Error("Expected conditional selection");
+        const [short, long] = selection.value.branches.map(({ select }) => {
+            const field = select[0]!;
+            if (field.kind !== "sub") throw new Error("Expected a subquery");
+            return field.value.name;
+        });
+        const rows = [{ value: "active" }, { value: "done" }];
+        expect(unwrap({ result: [{ [short!]: rows }, { [long!]: rows }, { choices: "none" }] })).toEqual([
+            { choices: ["active"] },
+            { choices: ["active", "done"] },
+            { choices: "none" },
+        ]);
+    });
+
     it("compile to the same IR as the low-level builders, with bindings named by their aliases", () => {
         const byStatus = from({ task: "Task" })
             .where(({ task }) => ne(task.status, "Archived"))
@@ -641,7 +925,7 @@ describe("typed queries", () => {
                 expectTypeOf(item.project).toEqualTypeOf<undefined>();
             }
         };
-        void narrow;
+        narrow;
         valid(compileQuery(items).document);
         // Spread cases combine: every arm of one with every arm of the other.
         const two = from({ task: "Task" }).select(({ task }) => ({

@@ -60,11 +60,24 @@ For admitted plans, the existing loader:
 3. Skips the leading-value tie acquisition.
 4. Reuses its existing bounded repair, optimistic refill, receipt, retry and release paths.
 
-Growth initially rereads a larger prefix, such as 51 → 101. This repeats some
-provider work, but avoids changing cursor predicates or equality semantics. There
-is no composite cursor, new index or additional result cache. A leading-only index
-is never treated as a composite cursor index. An admitted window moved to a
-negative offset, or incompatible admission across merged metadata views, uses the
+Growing the limit still requests a logical prefix from the collection. The
+replica can satisfy that request by extending a fresh confirmed prefix. If the
+extension comes back short, it reads the requested prefix again as one window, since
+only a single read can show where a list ends.
+
+An explicit `.after([sortValue, key])` adds a strict tuple predicate, including
+each field's direction and missing-value order. A matching source order
+ending in the primary key lets the adapter use an exclusive storage cursor.
+Other predicates remain filters. The query compiler evaluates the same
+comparison locally, including ties and missing values.
+
+Core cannot check that the last value is a unique key, or that a value has its
+field's type. Party Stack's adapter knows the schema, so it rejects a seek without
+the primary key, and one by a date or timestamp.
+
+If a cached row moves during the first load, the loader requests a bounded
+repair. A short exact prefix can settle without an unbounded retry. A negative
+offset or incompatible admission across merged metadata views still uses the
 established full-source fallback.
 
 Party Stack derives admission from its ontology IR: exact filter/order analysis,
@@ -84,9 +97,9 @@ primitive, Instant and PlainDate domains against independent full-sort oracles,
 and incompatible merged-source admission.
 
 Before upstream acceptance, run DB's full ordered-loading, lifecycle, publication,
-replay and optimistic oracle suites. The local patch changes three modules and
-their distributed runtime/declaration equivalents. Published Party Stack consumers
-do not inherit workspace pnpm patches; an upstream release is the distribution path.
+replay and optimistic oracle suites. The patch covers TypeScript source, ESM,
+CommonJS and declarations. Consumers must register the patch in their workspace
+using the [dependency patches CLI](./README.md).
 
 Related reports: [boundary wait #2166](https://github.com/TanStack/db/issues/2166),
 [leading-column pagination #1893](https://github.com/TanStack/db/pull/1893), and

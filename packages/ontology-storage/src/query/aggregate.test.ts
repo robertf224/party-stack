@@ -254,6 +254,24 @@ describe("grouped query evaluation", () => {
         })
     );
 
+    it.effect("marks estimates and truncation on exact reads with a stable issue code", () =>
+        Effect.gen(function* () {
+            for (const approximate of [true, false]) {
+                const result = yield* run(groups({ accuracy: "exact" }), {
+                    reader: reader(tasks, {
+                        aggregateSubset: () =>
+                            Effect.succeed({ rows: [], approximate, truncated: !approximate }),
+                    }),
+                    error: (failure) => Object.assign(new Error(failure.message), failure),
+                }).pipe(Effect.flip);
+                expect(result).toMatchObject({
+                    kind: "InvalidResponse",
+                    issues: [{ code: "query.inexactAggregate" }],
+                });
+            }
+        })
+    );
+
     it.effect("pushes an exactly lowered query to the reader and maps its measures back", () =>
         Effect.gen(function* () {
             const requests: AggregateQuery[] = [];

@@ -28,3 +28,5 @@ export type {
 } from "@party-stack/ontology-server/rpc";
 
 export type { BackendError } from "@party-stack/ontology-backend";
+// Exact grouped reads, such as distinct values, fail with this issue when a source estimates or drops groups.
+export { inexactAggregateIssue } from "@party-stack/ontology-storage/query";

@@ -1,5 +1,6 @@
 import { OntologyStorageError } from "@party-stack/ontology-storage";
 import { BlobStorageError } from "@party-stack/ontology-storage/blobs";
+import { inexactAggregateIssue } from "@party-stack/ontology-storage/query";
 import { Predicate, Schema, SchemaIssue, Redacted } from "effect";
 import { HttpClientError } from "effect/http";
 import { RpcClientError } from "effect/rpc";
@@ -432,11 +433,17 @@ export function projectBackendError(
                           : kind === "NotImplemented"
                             ? "This operation is not implemented."
                             : "The operation could not be completed.";
+    // A projected RPC client needs the grouping capability signal. Keep only the
+    // fixed code and projected message, without forwarding any provider fields.
+    const inexact =
+        error.operation === "query" &&
+        kind === "InvalidResponse" &&
+        shown.issues?.some((issue) => issue.code === inexactAggregateIssue);
     return new BackendError({
         operation: error.operation,
         kind,
         message,
-        issues: issues?.length ? issues : undefined,
+        issues: inexact ? [{ code: inexactAggregateIssue, message }] : issues?.length ? issues : undefined,
         retryable: error.retryable,
         actionOutcome: error.actionOutcome,
         retryAfterMs: error.retryAfterMs,

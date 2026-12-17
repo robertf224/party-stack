@@ -379,6 +379,37 @@ query.from({ issue: "Issue" }).select(({ issue }) => ({
 
 Branches can select nested queries, which run only for rows where their branch holds.
 
+### Distinct values
+
+`.distinct(key)` lists the different values of a string, number or boolean key,
+like SQL's `SELECT DISTINCT`. Filter before it and limit its values after it.
+It resolves to an array on its own, in a record of queries and nested in
+another query.
+
+```ts
+import { related } from "@party-stack/ontology/query";
+
+const statuses = query
+    .from({ issue: "Issue" })
+    .distinct(({ issue }) => issue.status)
+    .limit(51);
+const values = await ontology.query(statuses);
+// values: (string | undefined)[]; more than 50 means there are more to show
+
+query.from({ project: "Project" }).select(({ project }) => ({
+    id: project.id,
+    statuses: query.from({ issue: related(project, "issues") }).distinct(({ issue }) => issue.status),
+}));
+```
+
+Values are ascending, with the missing value last; pass
+`{ direction: "desc", nulls: "first" }` as the second argument to change the
+order. An absent value and `null` are one missing value, `undefined`.
+`.limit(n)` returns at most `n` values, so ask for one more than you show to
+know whether there are more. Distinct values are grouped exactly. A source that
+can't do that fails the read rather than returning some of them, as described
+below.
+
 ### Exact and approximate results
 
 Grouped queries are exact by default: a source that can only estimate fails instead.
@@ -386,7 +417,9 @@ Call `.approximate()` before `select` to accept estimates; the result is then
 `{ rows, approximate, truncated }`, saying whether any value was estimated or any group
 left out. Owned backends evaluate grouped queries themselves. Foundry pushes them down
 to its aggregation API. A provider backend that can't push a query down fails with
-`NotImplemented` rather than reading every row.
+`NotImplemented` rather than reading every row. A provider that returns an estimate
+or leaves out groups for an exact query fails with `InvalidResponse` and an issue
+whose code is `inexactAggregateIssue`, exported by `@party-stack/ontology`.
 
 The low-level IR builders are in `@party-stack/ontology/query/ir`, for queries over
 object types known only at runtime.

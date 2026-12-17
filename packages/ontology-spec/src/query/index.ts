@@ -44,6 +44,7 @@ export type {
     AnyTypedQuery,
     Cardinality,
     ContextRefs,
+    DistinctQuery,
     Expr,
     ExprScope,
     From,
@@ -59,6 +60,7 @@ export type {
     RowRef,
     Selected,
     TypedQuery,
+    UnorderedFrom,
 } from "./typed.js";
 export type { Query, QueryDocument } from "./ir.js";
 /** `text` as a LIKE pattern that matches it literally. */

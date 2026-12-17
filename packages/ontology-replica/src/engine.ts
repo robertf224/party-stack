@@ -2043,14 +2043,24 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             after = cursorOf(page.at(-1)!, window);
         }
     });
+    // An edit can leave a window covered but change the number of rows before
+    // its end. Only the latest clean install can reuse its original count and
+    // cursor directly. Any other write makes us check the confirmed index.
+    const windowVersions = new Map<string, { readonly installed?: string }>();
+    const retryWindow = Symbol("retry-window");
     // A full window stays proven while the cache holds as many rows at or before where it
     // ended as its limit: rows entering the window arrive through a watch or another load,
     // but when one leaves (changed, removed, or kept out of an install by a newer write) the
     // row that takes its place was never fetched. Called in every transaction that changes
     // or removes base rows of a source without a change journal. A window that no longer
     // holds is marked invalid, and its demand loads it again.
-    const settleWindows = Effect.fnUntraced(function* (tx: Transaction, objectType: string) {
+    const settleWindows = Effect.fnUntraced(function* (
+        tx: Transaction,
+        objectType: string,
+        installed?: string
+    ) {
         if (adapter?.changes) return;
+        afterCommit(tx, () => windowVersions.set(objectType, { installed }));
         const v = yield* view(objectType);
         const lost: string[] = [];
         for (const { key, value: record } of yield* tx.query(coverage, {
@@ -2073,15 +2083,108 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             if (!closed) Queue.offerUnsafe(queue, undefined);
         });
     });
+    const freshWindow = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        backend: OntologyBackendService,
+        record: Row<Coverage>
+    ) {
+        const value = record.value;
+        if (
+            !value.complete ||
+            value.invalidated ||
+            value.revalidate ||
+            !value.windowEnd ||
+            value.barrierCursor !== undefined
+        )
+            return false;
+        const proof = yield* coverageProofIn(tx, backend, yield* Clock.currentTimeMillis, value.subset, [
+            record,
+        ]);
+        return proof?.stale === false;
+    });
+    const planWindow = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        backend: OntologyBackendService,
+        objectType: string,
+        prefix: Query,
+        headroom: number
+    ) {
+        const limit = prefix.limit!;
+        const version = windowVersions.get(objectType);
+        const records = yield* tx.query(coverage, { where: usableCoverageFor(objectType) });
+        // Match the filter, order and starting cursor independently of the growing limit.
+        // A different cursor must fit entirely inside a proven leading window.
+        const probe = { objectType, query: { ...prefix, offset: 0, limit: 1 } };
+        let best: { record: Row<Coverage>; limit: number; moving: boolean } | undefined;
+        for (const record of records) {
+            const prior = record.value;
+            if (!prior.windowEnd || !prior.rowKeys?.length) continue;
+            const window = retentionQuery(prior.subset.query);
+            if (!window.limit) continue;
+            const range = { objectType, query: window };
+            const moving = !coversSubset(probe, range);
+            if (
+                moving &&
+                (!prefix.after ||
+                    window.after ||
+                    !coversSubset({ objectType, query: { ...probe.query, after: undefined } }, range))
+            )
+                continue;
+            // Prefer the longest matching anchor, then an enclosing leading window.
+            if (best && (best.moving === moving ? window.limit <= best.limit : moving)) continue;
+            if ((!moving && window.limit >= limit) || !(yield* freshWindow(tx, backend, record))) continue;
+            best = { record, limit: window.limit, moving };
+        }
+        if (!best) return;
+        const {
+            record: { key, value: prior },
+            moving,
+        } = best;
+        let keys = prior.rowKeys!;
+        let after = prior.windowEnd!;
+        if (moving || version?.installed !== key) {
+            const v = yield* view(objectType);
+            const rows = yield* tx.query(v.base, {
+                ...prefix,
+                limit: moving ? limit : Math.min(keys.length, limit + headroom),
+            });
+            // Never cross the proven end, even if unrelated rows are cached.
+            const count = moving ? limit : best.limit;
+            if (rows.length < count || pastEnd(rows[count - 1]!, prefix, after)) return;
+            const through = pastEnd(rows.at(-1)!, prefix, after) ? rows.slice(0, count) : rows;
+            keys = through.map((row) => row.key);
+            after = cursorOf(through.at(-1)!, prefix);
+        }
+        return {
+            key,
+            keys,
+            after,
+            version,
+            updatedAt: prior.updatedAt,
+            tail:
+                keys.length >= limit
+                    ? undefined
+                    : {
+                          objectType,
+                          query: {
+                              where: prefix.where,
+                              orderBy: prefix.orderBy,
+                              after,
+                              limit: limit + headroom - keys.length,
+                          },
+                      },
+        };
+    });
     const prepareSnapshot = (
         subset: CompiledSubset,
         keys?: readonly Key[],
         requireComplete = false,
-        reason: ReplicaLoad["reason"] = "demand"
+        reason: ReplicaLoad["reason"] = "demand",
+        reuseWindow = false
     ) =>
         Effect.suspend(() => {
             const sequences = [beginFetch()];
-            return prepareSnapshotIn(sequences, subset, keys, requireComplete, reason).pipe(
+            return prepareSnapshotIn(sequences, subset, keys, requireComplete, reason, reuseWindow).pipe(
                 Effect.onExit((exit) =>
                     Exit.isSuccess(exit)
                         ? Effect.void
@@ -2096,7 +2199,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         subset: CompiledSubset,
         keys: readonly Key[] | undefined,
         requireComplete: boolean,
-        reason: ReplicaLoad["reason"]
+        reason: ReplicaLoad["reason"],
+        reuseWindow: boolean
     ) {
         const sequence = sequences[0]!;
         const backend = yield* backendEffect;
@@ -2121,40 +2225,86 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         // take a place in the window when one of its rows leaves, so that change (and a
         // pending action's prediction of it) is answered from rows the source returned,
         // not from whatever else the cache holds, and without loading the window again.
-        const headroom =
+        const windowRequest =
             !backend.changes &&
             !keys &&
             prefix?.limit !== undefined &&
             prefix.limit > 0 &&
-            primaryKeyLookup(prefix, definitions.get(subset.objectType)!.primaryKey) === undefined
-                ? windowHeadroom(prefix.limit)
-                : 0;
+            primaryKeyLookup(prefix, definitions.get(subset.objectType)!.primaryKey) === undefined;
+        const headroom = windowRequest ? windowHeadroom(prefix.limit!) : 0;
         const request = prefix
             ? { ...subset, query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix }
             : subset;
-        const resolved = yield* loadSubset(request, reason);
+        let extension: Effect.Success<ReturnType<typeof planWindow>>;
+        let resolved: Effect.Success<ReturnType<typeof loadSubset>> | undefined;
+        if (reuseWindow && reason === "demand" && windowRequest && prefix.orderBy?.length) {
+            extension = yield* boundary(
+                tables.read((tx) => planWindow(tx, backend, subset.objectType, prefix, headroom))
+            );
+            if (extension) {
+                const { keys: retained, tail } = extension;
+                // Install only new rows. Replaying the prefix would overwrite edits
+                // and renew timestamps for rows we did not fetch.
+                resolved = tail
+                    ? yield* loadSubset(tail, reason).pipe(
+                          Effect.catch((error) =>
+                              error.kind === "NotImplemented" ? Effect.succeed(undefined) : Effect.fail(error)
+                          )
+                      )
+                    : {
+                          requested: request,
+                          fulfilled: request,
+                          fulfilledRows: [],
+                          snapshot: { complete: true, rows: [], fulfilledSubset: undefined },
+                      };
+                // The retained rows and the suffix were read at different times, and a source
+                // without a change journal names no position that ties them together. A row that
+                // moved from after the cursor to before it in between is in neither. A full suffix
+                // leaves such a change to the next refresh, as any change not yet seen. A short one
+                // would end the list, and prove its whole filter, without that row: read the
+                // original bound again, at one time.
+                const exhausted = tail && resolved && resolved.snapshot.rows.length < tail.query.limit;
+                const keys = new Set(retained);
+                if (
+                    !resolved?.snapshot.complete ||
+                    exhausted ||
+                    resolved.snapshot.rows.some((row) => keys.has(row.key))
+                )
+                    return Object.assign((_tx: Transaction) => Effect.succeed(retryWindow), {
+                        restart: true,
+                        provisional: () => {},
+                        settle: () => {
+                            for (const fetched of sequences) endFetch(fetched);
+                        },
+                    }) satisfies Settled;
+            }
+        }
+        resolved ??= yield* loadSubset(request, reason);
         const snapshot = resolved.snapshot;
         const expanded = options.storeBroaderSubsets === true;
         // A complete window that came back with fewer rows than its limit returned every
         // row its filter matches. Store all of those rows, and next to the window's own
         // coverage record write one for the filter alone (no order or limit), so other
         // windows, cursors and narrower filters over it are answered locally.
-        const whole = shortWindowFilter(
-            resolved.fulfilled.query,
-            snapshot.complete,
-            resolved.fulfilledRows.length
-        );
+        // An extended window is never short: its suffix came back full, or it restarted.
+        const whole = extension
+            ? false
+            : shortWindowFilter(resolved.fulfilled.query, snapshot.complete, resolved.fulfilledRows.length);
         const broader: CompiledSubset | undefined =
             whole !== false
                 ? { objectType: subset.objectType, ...(whole ? { query: whole } : {}) }
-                : expanded
+                : expanded && !extension
                   ? resolved.fulfilled
                   : undefined;
         const storedSubset = broader ?? subset;
         const storedRows = broader ? resolved.fulfilledRows : snapshot.rows;
         const windowed = !backend.changes && snapshot.complete && !keys;
-        const requestEnd = windowed ? windowEnd(subset.objectType, request.query, snapshot.rows) : undefined;
-        const storedWindow = retentionQuery(storedSubset.query);
+        const requestEnd = !windowed
+            ? undefined
+            : extension && !extension.tail
+              ? extension.after
+              : windowEnd(subset.objectType, extension?.tail?.query ?? request.query, snapshot.rows);
+        const storedWindow = extension?.tail?.query ?? retentionQuery(storedSubset.query);
         const storedEnd = !windowed
             ? undefined
             : broader
@@ -2184,7 +2334,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     return yield* fault("InvalidResponse", "Action read-back returned an unrequested key.");
                 repaired.delete(row.key);
             }
-        } else if (!backend.changes && snapshot.complete && !isWholeCollection(storedSubset.query)) {
+        } else if (
+            !backend.changes &&
+            snapshot.complete &&
+            (extension ? extension.tail : !isWholeCollection(storedSubset.query))
+        ) {
             const returned = new Set(storedRows.map((row) => row.key));
             // A full window says nothing about the rows after it, so only cached rows its own
             // order places inside it contradict the source: they changed or were removed
@@ -2192,7 +2346,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             // filter matches would fetch the whole cached type again each time a window loads.
             const candidates = storedEnd
                 ? yield* boundary(tables.read((tx) => rowsThrough(tx, v.base, storedWindow, storedEnd)))
-                : yield* boundary(tables.query(v.base, { where: storedSubset.query?.where }));
+                : yield* boundary(
+                      tables.query(v.base, {
+                          where: storedWindow.where,
+                          ...(storedWindow.after
+                              ? { orderBy: storedWindow.orderBy, after: storedWindow.after }
+                              : {}),
+                      })
+                  );
             const missing = candidates.filter((row) => !returned.has(row.key)).map((row) => row.key);
             repairCandidates = missing.length;
             for (let offset = 0; offset < missing.length; offset += 128) {
@@ -2230,9 +2391,46 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* Effect.annotateCurrentSpan({ repairCandidates, repairRequests, repairRows });
         const now = yield* Clock.currentTimeMillis;
         const rows = rowWriter(subset.objectType);
+        // Another write to the type need not concern this window. The suffix still continues the
+        // retained rows when the same rows lead up to the cursor, and every other cached row in
+        // the window is one this load read or is newer than what it read.
+        const continues = Effect.fnUntraced(function* (
+            tx: Transaction,
+            retained: readonly Key[],
+            window: Query,
+            end: Cursor
+        ) {
+            const read = new Set([...snapshot.rows.map((row) => row.key), ...repaired.keys()]);
+            const cached = yield* rowsThrough(tx, v.base, window, end);
+            return (
+                cached.length >= retained.length &&
+                cached.every((row, index) =>
+                    index < retained.length
+                        ? row.key === retained[index]
+                        : read.has(row.key) || rows.superseded(row.key, sequence)
+                )
+            );
+        });
         const write = (tx: Transaction) =>
             Effect.gen(function* () {
                 const due = revalidateGenerations.get(subset.objectType) !== revalidation;
+                if (extension) {
+                    // Recheck before touching any rows. An invalidation, eviction, an expired
+                    // proof or a write inside the window forces one bounded restart.
+                    if (provisional || due || invalidated()) return retryWindow;
+                    const value = yield* tx.get(coverage, extension.key);
+                    if (
+                        !value ||
+                        value.updatedAt !== extension.updatedAt ||
+                        !(yield* freshWindow(tx, backend, { key: extension.key, value }))
+                    )
+                        return retryWindow;
+                    if (
+                        windowVersions.get(subset.objectType) !== extension.version &&
+                        !(yield* continues(tx, extension.keys, prefix!, requestEnd!))
+                    )
+                        return retryWindow;
+                }
                 if (due) yield* wakeStale;
                 let inserted = 0;
                 let updated = 0;
@@ -2367,15 +2565,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         snapshotCursor: snapshot.cursor,
                         barrierCursor:
                             snapshot.cursor !== (yield* position(tx)).cursor ? snapshot.cursor : undefined,
-                        rowKeys: snapshot.rows.map((row) => row.key),
+                        rowKeys: [...(extension?.keys ?? []), ...snapshot.rows.map((row) => row.key)],
                         ...(requestEnd ? { windowEnd: requestEnd } : {}),
-                        updatedAt: now,
+                        updatedAt: extension?.updatedAt ?? now,
                         ...(due ? { revalidate: true } : {}),
                     });
                 // This install's own window, when a newer write kept one of its rows out, and
                 // any other window of the type a changed or removed row may have left.
-                if (requestEnd || storedEnd || updated + removed + superseded > 0)
-                    yield* settleWindows(tx, subset.objectType);
+                if (requestEnd || storedEnd || inserted + updated + removed + superseded > 0)
+                    yield* settleWindows(
+                        tx,
+                        subset.objectType,
+                        !provisional && requestEnd && !superseded && !repaired.size ? demandKey : undefined
+                    );
                 yield* Effect.annotateCurrentSpan({
                     rows: incoming.length,
                     retentionRows,
@@ -2398,6 +2600,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             );
         let settled = false;
         return Object.assign(write, {
+            restart: false,
             provisional: () => {
                 provisional = true;
             },
@@ -2413,10 +2616,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         subset: CompiledSubset,
         reason: ReplicaLoad["reason"]
     ) {
-        const write = yield* prepareSnapshot(subset, undefined, false, reason);
-        yield* boundary(tables.transaction((tx) => Effect.andThen(write(tx), rebase(tx)))).pipe(
-            settleWrites([write])
-        );
+        for (const reuse of [true, false]) {
+            const write = yield* prepareSnapshot(subset, undefined, false, reason, reuse);
+            const result = yield* boundary(
+                tables.transaction((tx) =>
+                    Effect.gen(function* () {
+                        if ((yield* write(tx)) === retryWindow) return retryWindow;
+                        yield* rebase(tx);
+                    })
+                )
+            ).pipe(settleWrites([write]));
+            if (result !== retryWindow) break;
+        }
         yield* notify;
     });
     const pullJournal = Effect.fn("Replica.pullChanges")(function* () {
@@ -3352,13 +3563,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // a snapshot that already contains it would show it twice. Such a snapshot is
     // dropped, as a pass steps aside then; the demand reloads after confirmation. The
     // fetch itself never waits for actions, and actions never wait for a fetch.
-    const installUnlessUnsettled = (write: (tx: Transaction) => Effect.Effect<void, unknown>) =>
+    const installUnlessUnsettled = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) =>
         withInstallGate(
             boundary(
                 tables.transaction((tx) =>
                     Effect.gen(function* () {
                         if ((yield* pendingIn(tx)).some(unsettled)) return false;
-                        yield* write(tx);
+                        if ((yield* write(tx)) === retryWindow) return retryWindow;
                         yield* rebase(tx);
                         return true;
                     })
@@ -3423,17 +3634,21 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 return yield* settled;
             const load = Effect.gen(function* () {
                 const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
+                    // Nothing to install, so nothing to wait for.
+                    if (write.restart) {
+                        write.settle(false);
+                        return Effect.succeed(retryWindow);
+                    }
                     task.phase = "installing";
                     return installUnlessUnsettled(write).pipe(
                         Effect.onExit((exit) =>
                             Effect.sync(() => {
-                                write.settle(Exit.isSuccess(exit) && exit.value);
-                                if (Exit.isSuccess(exit)) task.settled = true;
+                                write.settle(Exit.isSuccess(exit) && exit.value === true);
+                                if (Exit.isSuccess(exit) && exit.value !== retryWindow) task.settled = true;
                             })
                         )
                     );
                 };
-                let write: Effect.Success<ReturnType<typeof prepareSnapshot>>;
                 for (let refetches = 0; ; refetches++) {
                     task.phase = "fetching";
                     task.revision = demand.revision;
@@ -3443,29 +3658,28 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             demand.subset,
                             undefined,
                             false,
-                            demand.installed === 0 ? "demand" : "refresh"
+                            demand.installed === 0 ? "demand" : "refresh",
+                            refetches === 0
                         )
                     );
-                    write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
-                    if (
-                        demands.get(key) !== demand ||
-                        (demand.revision === task.revision &&
-                            revalidateGenerations.get(type) === task.revalidation) ||
-                        refetches === maxLoadRefetches
-                    )
+                    const write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
+                    // Invalidated loads can show rows provisionally. A stale extension
+                    // cannot, so retry the original request within the same bounded loop.
+                    const provisional =
+                        demands.get(key) === demand &&
+                        (demand.revision !== task.revision ||
+                            revalidateGenerations.get(type) !== task.revalidation) &&
+                        refetches < maxLoadRefetches;
+                    if (provisional) write.provisional();
+                    const result = yield* install(write);
+                    if (!provisional && result !== retryWindow) {
+                        if (!result) return yield* Effect.annotateCurrentSpan("dropped", "unsettled-action");
                         break;
-                    // Invalidated while fetching. Its rows are still at least as new as the
-                    // cache's, and row stamps keep newer writes: show them, leave coverage
-                    // unproven, and fetch again. Bounded, so constant invalidation cannot
-                    // starve the install.
+                    }
                     yield* Effect.annotateCurrentSpan("refetches", refetches + 1);
-                    write.provisional();
-                    if (yield* install(write)) yield* notify;
-                    // A pass replaced this load while it installed.
-                    if (loadTasks.get(key) !== task) return;
+                    if (result === true) yield* notify;
+                    if (loadTasks.get(key) !== task || demands.get(key) !== demand) return;
                 }
-                const installed = yield* install(write);
-                if (!installed) return yield* Effect.annotateCurrentSpan("dropped", "unsettled-action");
                 yield* notify;
                 if (demands.get(key) === demand && demand.revision === task.revision) {
                     demand.installed = task.revision;

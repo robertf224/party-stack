@@ -1,14 +1,17 @@
 import { o } from "../ir/generated/builders.js";
+import { analyzeQueryDocument } from "./validate.js";
 import type { ConstTypeDef, InferType, MutableDeep } from "../infer.js";
 import type {
     Expression,
     FieldDef,
+    OntologyIR,
     Query,
     QueryDocument,
     QueryOrder,
     QuerySelection,
     QuerySource,
     TimeBucketExpression,
+    TypeDef,
 } from "../ir/generated/types.js";
 import type { OntologyDefinition } from "../model.js";
 import type { date, timestamp } from "../utils/values.js";
@@ -481,6 +484,31 @@ export interface TypedQuery<R, I = never> {
 }
 /** Any typed query, whatever its result and inputs. */
 export type AnyTypedQuery = TypedQuery<unknown, unknown>;
+
+type Scalar = string | number | boolean;
+/**
+ * A distinct key's value in a result. An absent value and `null` are one missing value,
+ * `undefined`. A key whose type isn't known, from an ontology typed only at runtime, can be any
+ * scalar.
+ */
+type DistinctValue<T> = unknown extends T
+    ? Scalar | undefined
+    : Exclude<T, null> | (null extends T ? undefined : never);
+/**
+ * The distinct values of one key, in order: `from(...).distinct(key).limit(n)`. It resolves to an
+ * array of values on its own, in a record of queries, and selected in another query. A source that
+ * can't group exactly fails the read instead of returning some of them.
+ */
+export interface DistinctQuery<V = Scalar | undefined, I = never> extends TypedQuery<V[], I> {
+    /**
+     * At most `limit` distinct values, counting absent and `null` as one. Ask for one more than you
+     * show to learn whether there are more.
+     */
+    limit(limit: number): DistinctQuery<V, I>;
+    /** The query's IR: a grouped query. */
+    readonly ir: Query;
+}
+
 /** A plain value in a selection: a literal. Other plain objects are structs. */
 type Plain = string | number | boolean | null | timestamp | date;
 const isPlain = (value: unknown): boolean => {
@@ -631,7 +659,13 @@ export type QueryInputs<Q> = [InputUnion<Q>] extends [never]
     : { -readonly [K in keyof Intersection<InputUnion<Q>>]: Intersection<InputUnion<Q>>[K] };
 
 type Callback<Result> = (refs: never) => Result;
+type ResultTypes = WeakMap<Expression, TypeDef>;
+type Projector = (value: unknown, types?: ResultTypes) => unknown;
+type Projectors = Map<string, { name: string; optional: boolean; project: Projector }>;
+
 interface State {
+    /** Set by `distinct`: its groups become values, at most `limit` of them. */
+    readonly distinct?: { readonly limit?: number };
     readonly alias: string;
     readonly source: QuerySource;
     readonly where: readonly Callback<Expr<boolean, "row">>[];
@@ -647,6 +681,7 @@ interface State {
     readonly inputs: Readonly<Record<string, ConstTypeDef>>;
 }
 interface Compiled {
+    readonly projectors: Projectors;
     readonly query: Query;
     readonly inputs: Map<string, FieldDef>;
 }
@@ -708,7 +743,13 @@ const compile = (
         ...(state.limit !== undefined ? { limit: state.limit } : {}),
         ...(state.offset !== undefined ? { offset: state.offset } : {}),
     };
-    const select$ = selections(select(refs), new Set([...scope, alias, ...(group ? [group] : [])]), inputs);
+    const projectors: Projectors = new Map();
+    const select$ = selections(
+        select(refs),
+        new Set([...scope, alias, ...(group ? [group] : [])]),
+        inputs,
+        projectors
+    );
     return {
         query: {
             from: { source: state.source, binding: alias },
@@ -722,6 +763,7 @@ const compile = (
             select: select$,
         },
         inputs,
+        projectors,
     };
 };
 /** A plain object in a selection is a struct of its values. */
@@ -739,30 +781,163 @@ const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): 
         }),
     });
 };
+// Keep result projections local to the compiler. The wire document is an
+// ordinary grouped query, including for nested and batched selections.
+function projectRecord(projectors: Projectors, row: unknown, types?: ResultTypes) {
+    if (!isRecord(row)) throw new TypeError("Expected a query result row.");
+    const result = { ...row };
+    for (const [key, { name, optional, project }] of projectors) {
+        if (!Object.hasOwn(result, key)) {
+            if (optional) continue;
+            throw new TypeError("Missing a required query selection.");
+        }
+        result[name] = project(result[key], types);
+        if (key !== name) delete result[key];
+    }
+    return result;
+}
+
+// A source groups an absent value apart from null, which are one missing value here. So a distinct
+// query reads one group past its limit: `limit + 1` groups always hold `limit` values when there are
+// that many.
+const distinctLookahead = 1;
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+    if (typeof value !== "object" || value === null) return false;
+    const prototype = Object.getPrototypeOf(value) as unknown;
+    return prototype === Object.prototype || prototype === null;
+};
+const isScalar = (value: unknown): value is Scalar =>
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value));
+/** A distinct query's groups as values. Fails on anything else rather than reading it as a missing value. */
+function projectDistinct(key: Expression, limit = Number.POSITIVE_INFINITY) {
+    return (groups: unknown, types?: ResultTypes): (Scalar | undefined)[] => {
+        const declared = types?.get(key);
+        let type = declared;
+        while (type?.kind === "optional") type = type.value.type;
+        const kind = type?.kind;
+        const expected =
+            kind === "string" || kind === "boolean"
+                ? kind
+                : kind === "integer" || kind === "double" || kind === "float"
+                  ? "number"
+                  : undefined;
+        if (!Array.isArray(groups)) throw new TypeError("Expected distinct values as a list of groups.");
+        const values: (Scalar | undefined)[] = [];
+        const present = new Set<Scalar>();
+        let missing = false;
+        for (const group of groups) {
+            // A transport can drop an absent value's field, leaving an empty group.
+            const value = isRecord(group) ? group.value : undefined;
+            if (
+                !isRecord(group) ||
+                Object.keys(group).some((key) => key !== "value") ||
+                !(value == null || isScalar(value))
+            )
+                throw new TypeError(
+                    "Expected each distinct value as a group of one string, number or boolean."
+                );
+            // A missing required column is a malformed group. A computed expression
+            // or a path through an optional struct may be absent even for a required leaf.
+            if (
+                expected &&
+                (value == null
+                    ? declared?.kind !== "optional" && key.kind === "getAt" && key.value.path.length === 1
+                    : typeof value !== expected)
+            )
+                throw new TypeError("The distinct value does not match its declared property type.");
+            if (value == null) {
+                if (!missing) values.push(undefined);
+                missing = true;
+            } else if (present.has(value)) throw new TypeError("Expected each distinct value in one group.");
+            else {
+                present.add(value);
+                values.push(value);
+            }
+        }
+        return values.slice(0, limit);
+    };
+}
+
+// Mutually exclusive arms can use the same name with different result shapes.
+// Give projected fields in those arms private, collision-free wire names.
+function selectionNames(selection: Record<string, unknown>, names = new Set<string>()) {
+    for (const [name, value] of Object.entries(selection)) {
+        if (value instanceof SelectCase) {
+            for (const [, arm] of value.branches) selectionNames(arm, names);
+            if (value.otherwise) selectionNames(value.otherwise, names);
+        } else names.add(name);
+    }
+    return names;
+}
+
 const selections = (
     selection: Record<string, unknown>,
     scope: ReadonlySet<string>,
-    inputs: Map<string, FieldDef>
+    inputs: Map<string, FieldDef>,
+    projectors: Projectors,
+    conditionalNames?: ReadonlySet<string>
 ): QuerySelection[] =>
     Object.entries(selection).map(([name, value]) => {
         if (value instanceof Builder) {
             const compiled = value.compile(scope);
+            let transform: Projector | undefined;
+            if (value.state.distinct)
+                transform = projectDistinct(
+                    compiled.query.groupBy!.keys[0]!.expression,
+                    value.state.distinct.limit
+                );
+            else if (compiled.projectors.size) {
+                transform = (raw, types) => {
+                    const row = (item: unknown) => projectRecord(compiled.projectors, item, types);
+                    const many = value.cardinality === "many";
+                    const project = many
+                        ? (items: unknown) => (items as unknown[]).map(row)
+                        : (item: unknown) =>
+                              item === undefined && value.cardinality === "one" ? undefined : row(item);
+                    if (!value.state.approximate) return project(raw);
+                    const field = many ? "rows" : "row";
+                    const wrapper = raw as Record<string, unknown>;
+                    return { ...wrapper, [field]: project(wrapper[field]) };
+                };
+            }
+            let key = name;
+            if (transform) {
+                if (conditionalNames) {
+                    let index = projectors.size;
+                    do key = `~project${index++}`;
+                    while (conditionalNames.has(key) || projectors.has(key));
+                }
+                // Only an unselected case arm or an empty first() can disappear in transit.
+                // A list is present even when it has no values.
+                const optional =
+                    !!conditionalNames || (value.cardinality === "one" && !value.state.approximate);
+                projectors.set(key, { name, optional, project: transform });
+            }
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
             return o.QuerySelection.sub({
-                name,
+                name: key,
                 query: compiled.query,
                 cardinality: value.cardinality === "many" ? "many" : "one",
             });
         }
-        if (value instanceof SelectCase)
+        if (value instanceof SelectCase) {
+            const names = conditionalNames ?? selectionNames(selection);
             return o.QuerySelection.selectCase({
                 branches: value.branches.map(([condition, select]) => {
                     for (const [input, definition] of inputsOf(condition))
                         mergeInput(inputs, input, definition);
-                    return { condition: lower(condition), select: selections(select, scope, inputs) };
+                    return {
+                        condition: lower(condition),
+                        select: selections(select, scope, inputs, projectors, names),
+                    };
                 }),
-                ...(value.otherwise ? { else: selections(value.otherwise, scope, inputs) } : {}),
+                ...(value.otherwise
+                    ? { else: selections(value.otherwise, scope, inputs, projectors, names) }
+                    : {}),
             });
+        }
         if (isPlain(value))
             return o.QuerySelection.field({ name, expression: o.Expression.literal({ value }) });
         if (!isExpr(value))
@@ -857,6 +1032,37 @@ export interface From<
     ): Selected<ResultOf<Sel>, "exactlyOne", false, I | SelectionInputs<Sel>>;
 }
 
+/**
+ * A query over rows that are not ordered, limited or offset yet, so it can still end in distinct
+ * values, which have their own order and limit.
+ */
+export interface UnorderedFrom<
+    O extends OntologyDefinition,
+    A extends string,
+    N extends string,
+    I = never,
+    E = QueryEnv<O>,
+> extends From<O, A, N, I, E> {
+    where<const P extends Expr<boolean | Nullish, "row", unknown>>(
+        predicate: (refs: RowRefs<O, A, N, E>) => P
+    ): UnorderedFrom<O, A, N, I | InputsOf<P>, E>;
+    /**
+     * The distinct values of a string, number or boolean key among the matching rows, like SQL's
+     * `SELECT DISTINCT`: `.distinct(({ task }) => task.status).limit(50)`. Values are ascending, with
+     * the missing value last, unless the options say otherwise. It groups exactly, as `groupBy` does.
+     */
+    distinct<
+        const K extends Expr<
+            string extends keyof O["objectTypes"][N] ? unknown : Scalar | Nullish,
+            "row",
+            unknown
+        >,
+    >(
+        key: (refs: RowRefs<O, A, N, E>) => K,
+        options?: { readonly direction?: "asc" | "desc"; readonly nulls?: "first" | "last" }
+    ): DistinctQuery<DistinctValue<ValueOf<K>>, I | InputsOf<K>>;
+}
+
 /** A grouped query, before its result is selected. Rows are readable only inside aggregates. */
 export interface Grouped<
     O extends OntologyDefinition,
@@ -916,10 +1122,30 @@ class Builder {
         });
     }
     limit(limit: number) {
-        return this.with({ limit });
+        if (!this.state.distinct) return this.with({ limit });
+        // A distinct query's limit counts values; its page reads one group more.
+        if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(limit + distinctLookahead))
+            throw new RangeError("A distinct limit is a positive integer.");
+        return this.with({ limit: limit + distinctLookahead, distinct: { limit } });
     }
     offset(offset: number) {
         return this.with({ offset });
+    }
+    distinct(
+        key: Callback<Expr<Scalar | Nullish, "row">>,
+        { direction = "asc", nulls = "last" }: { direction?: "asc" | "desc"; nulls?: "first" | "last" } = {}
+    ) {
+        const { limit, offset, orderBy, groupBy, alias } = this.state;
+        if (orderBy.length || limit !== undefined || offset !== undefined || groupBy || this.selection)
+            throw new Error(
+                "Call distinct on the filtered rows, then limit its values: .distinct(key, { direction, nulls }).limit(n)."
+            );
+        const name = alias === "value" ? "key" : "value";
+        const read = (refs: Record<string, Expr<Scalar, "group">>) => refs[name]!;
+        return this.groupBy((refs) => ({ [name]: key(refs) }))
+            .orderBy(read, direction, nulls)
+            .with({ distinct: {} })
+            .select((refs) => ({ value: read(refs) }));
     }
     groupBy(keys: NonNullable<State["groupBy"]>["keys"]) {
         return this.with({ groupBy: { keys } });
@@ -1018,23 +1244,36 @@ export const compileQuery = (
          * object; a policy grant exposes only its primary key.
          */
         readonly entityMode?: boolean;
+        /** Validate distinct keys against their declared types when projecting a response. */
+        readonly ir?: OntologyIR;
     }
 ): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
     const single = query instanceof Builder;
     const inputs = new Map<string, FieldDef>();
+    const projectors: Projectors = new Map();
     const compiled = selections(
         (single ? { [resultName]: query } : query) as Record<string, unknown>,
         new Set(),
-        inputs
+        inputs,
+        projectors
     );
     const select = options?.entityMode ? compiled.map(withoutWholeRows) : compiled;
     // Rows only need unwrapping when some query in the document is unselected.
     const unwrap = JSON.stringify(select).includes(JSON.stringify(wholeRow))
         ? unwrapRows
         : (value: unknown) => value;
+    const document = { ...(inputs.size ? { inputs: [...inputs.values()] } : {}), select };
+    const types =
+        projectors.size && options?.ir
+            ? analyzeQueryDocument(options.ir, document).expressionTypes
+            : undefined;
     return {
-        document: { ...(inputs.size ? { inputs: [...inputs.values()] } : {}), select },
-        unwrap: single ? (result) => unwrap(result[resultName]) : (result) => unwrap(result),
+        document,
+        unwrap: (result) => {
+            if (!projectors.size) return unwrap(single ? result[resultName] : result);
+            const projected = projectRecord(projectors, result, types);
+            return unwrap(single ? projected[resultName] : projected);
+        },
     };
 };
 
@@ -1077,7 +1316,7 @@ export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEn
         },
     >(
         sources: Sources
-    ) => From<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I, E>;
+    ) => UnorderedFrom<O, keyof Sources & string, SourceName<O, Sources[keyof Sources]>, I, E>;
 }
 
 /**
