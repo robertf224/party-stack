@@ -7,7 +7,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { makeBlobStorage, byteSource } from "@party-stack/ontology-storage/blobs";
+import { makeBlobStorage, byteSource, digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { makeNetworkConnectivity, MemoryBlobBytesStore, RuntimeError } from "@party-stack/runtime";
@@ -19,9 +19,11 @@ import { makeReplicaKernel } from "./engine.js";
 import { replicaStateSource } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
-import { pinRecordKey } from "./systemOntology.js";
-import type { PinInstallation, PinProgress } from "./demandCache.js";
+import { pinDefinitionKey, pinRecordKey } from "./systemOntology.js";
+import type { PinInstallation, PinObserver, PinProgress } from "./pinObservers.js";
+import type { ReplicaPins } from "./systemControl.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OwnedBackendService } from "@party-stack/ontology-backend/owned";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 
@@ -315,28 +317,99 @@ it.effect("named downloads accept missing and date literals in opaque query para
     })
 );
 
-it.effect("retiring a pin family releases its roots before restored demand can fetch data", () =>
+/** Observe one download until the test ends. */
+const observe = (pins: ReplicaPins, id: string, observer: PinObserver) =>
+    Effect.forkScoped(Effect.andThen(pins.observe(id, observer), Effect.never));
+
+it.effect("opening downloads leaves an unrecognized system schema untouched", () =>
     Effect.gen(function* () {
         const f = yield* fixture();
-        const options = { ...f, namespace: "retire", ir, live: false };
+        const namespace = "unknown-system-schema";
+        const system = JSON.stringify(["replica", namespace, "system-control"]);
+        const stamp = Table.make<{ signature: string }>({
+            name: JSON.stringify(["ontology", system, "model"]),
+        });
+        const future = { signature: "future-schema" };
+        yield* f.tables.put(stamp, "definition", future);
+        const opened = yield* Effect.result(
+            Effect.flatMap(
+                makeReplica({ ...f, namespace, ir, live: false }),
+                (replica) => replica.demand.pins.list
+            )
+        );
+        expect(opened).toMatchObject({ _tag: "Failure", failure: { kind: "SchemaMismatch" } });
+        expect(yield* f.tables.get(stamp, "definition")).toEqual(future);
+    })
+);
+
+it.effect("a version supersedes lower versions of its name, and an earlier release cannot restore one", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        const replica = yield* makeReplica({ ...f, namespace: "versions", ir, live: false });
+        const { pins } = replica.demand;
+        const ids = Effect.map(pins.list, (rows) => rows.map((row) => row.id).sort());
+        const first = { name: "project", query: document("a") };
+        const second = { name: "project", query: document("b") };
+        const other = { name: "other", query: document("a") };
+        // Unversioned revisions coexist, under the keys they had before versions existed.
+        const identity = Table.make<unknown>({ name: "pin-identity" });
+        expect(pinDefinitionKey(first)).toBe(
+            digestBytesSync(
+                new TextEncoder().encode(identity.encode({ query: first.query, attachments: "none" }))
+            )
+        );
+        yield* pins.update({ set: [first, second, other] });
+        expect(yield* ids).toEqual([first, second, other].map(pinRecordKey).sort());
+
+        const upgraded = { ...first, version: 2 };
+        expect(pinRecordKey(upgraded)).not.toBe(pinRecordKey(first));
+        yield* pins.set(upgraded);
+        expect(yield* ids).toEqual([upgraded, other].map(pinRecordKey).sort());
+        expect((yield* pins.list).find((row) => row.name === "project")).toMatchObject({
+            version: 2,
+            ready: true,
+        });
+        // The superseded revision's rows are released with it.
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Issue", "two")).toBeUndefined();
+        expect(yield* replica.get("Issue", "one")).toBeDefined();
+
+        // A client of an earlier release writes older versions; a revision of the same version
+        // coexists.
+        const revision = { ...second, version: 2 };
+        yield* pins.update({ set: [first, { ...second, version: 1 }, revision] });
+        expect(yield* ids).toEqual([upgraded, revision, other].map(pinRecordKey).sort());
+        // The highest version in one update wins.
+        const latest = { ...first, version: 4 };
+        yield* pins.update({ set: [latest, { ...first, version: 3 }] });
+        expect(yield* ids).toEqual([latest, other].map(pinRecordKey).sort());
+        const invalid = yield* Effect.flip(pins.set({ ...first, version: 1.5 }));
+        expect(invalid.kind).toBe("InvalidRequest");
+    })
+);
+
+it.effect("an owner removes downloads a saved version supersedes before it restores any", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        const options = { ...f, namespace: "restore-versions", ir, live: false };
         const scope = yield* Scope.make();
         const previous = yield* Scope.provide(makeReplica(options), scope);
-        const kept = { name: "keep", query: document("b") };
-        yield* previous.demand.pins.update({
-            set: [
-                { name: "old/first", query: document("a") },
-                { name: "old/second", query: document("b") },
-                kept,
-            ],
-        });
+        const old = { name: "project", query: document("a") };
+        const current = { name: "project", query: document("b") };
+        const unrelated = { name: "other", query: document("c") };
+        yield* previous.demand.pins.update({ set: [old, current, unrelated] });
+        // An earlier release sharing this storage saved a version without removing older ones.
+        const backend = (yield* previous.demand.pins.backend) as OwnedBackendService;
+        yield* backend.storage.transaction((tx) =>
+            tx.patch("Pin", pinRecordKey(current), [{ path: ["version"], value: 2 }])
+        );
         yield* Scope.close(scope, Exit.void);
         f.loads.length = 0;
-        const reopened = yield* makeReplica({
-            ...options,
-            demand: { pins: { retirePrefix: "old/" }, refresh: { maxCoverageAgeMs: 0 } },
-        });
+        const reopened = yield* makeReplica({ ...options, demand: { refresh: { maxCoverageAgeMs: 0 } } });
         yield* reopened.revalidate;
-        expect(yield* reopened.demand.pins.list).toMatchObject([{ id: pinRecordKey(kept), ready: true }]);
+        expect((yield* reopened.demand.pins.list).map((row) => row.id).sort()).toEqual(
+            [current, unrelated].map(pinRecordKey).sort()
+        );
         expect(f.loads.some((load) => JSON.stringify(load.query).includes('"a"'))).toBe(false);
         yield* reopened.collectGarbage({ minUnusedAgeMs: 0 });
         expect(yield* reopened.get("Issue", "one")).toBeUndefined();
@@ -586,7 +659,7 @@ test.each(["none", "id", "all"] as const)(
     }
 );
 
-it.effect("live pins share a transfer budget and count a repeated attachment once per graph", () =>
+it.effect("live pins share the replica's load slots and count a repeated attachment once per graph", () =>
     Effect.gen(function* () {
         const f = yield* fixture();
         f.data.Issue = ["x", "x", "y", "z", "x", "q", "r"].map((id, index) => ({
@@ -617,20 +690,8 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
             ir,
             namespace: "shared",
             blobs,
-            demand: {
-                pins: {
-                    attachmentConcurrency: 2,
-                    onInstalled: (event) => {
-                        installed.push(event);
-                        throw new Error("Preview observer disconnected");
-                    },
-                    countResults: ({ projects }) => (Array.isArray(projects) ? projects.length : undefined),
-                    onProgress: (event) => {
-                        progress.push(event);
-                        if (event.downloaded === 0) throw new Error("observer disconnected");
-                    },
-                },
-            },
+            // Two background slots, and one for reads.
+            demand: { maxConcurrentLoads: 3 },
             attachments: {
                 read: (file) =>
                     Effect.gen(function* () {
@@ -652,6 +713,18 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
             query: document(key),
             attachments: "all" as const,
         }));
+        const observer: PinObserver = {
+            onInstalled: (event) => {
+                installed.push(event);
+                throw new Error("Preview observer disconnected");
+            },
+            countResults: ({ projects }) => (Array.isArray(projects) ? projects.length : undefined),
+            onProgress: (event) => {
+                progress.push(event);
+                if (event.downloaded === 0) throw new Error("observer disconnected");
+            },
+        };
+        for (const write of writes) yield* observe(pins, pinRecordKey(write), observer);
         yield* pins.update({ set: writes });
         yield* Deferred.await(entered);
         expect(active).toBe(2);
@@ -688,6 +761,8 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
         expect(active).toBe(0);
         const cached = { ...writes[0]!, name: "cached" };
         const rowsOnly = { name: "rows", query: document("a") };
+        yield* observe(pins, pinRecordKey(cached), observer);
+        yield* observe(pins, pinRecordKey(rowsOnly), observer);
         yield* pins.update({ set: [cached, rowsOnly] });
         yield* readyCount(4);
         expect(transfers).toHaveLength(5);
@@ -696,7 +771,7 @@ it.effect("live pins share a transfer budget and count a repeated attachment onc
     })
 );
 
-test("cancelling a pin releases its transfer slot and lets a peer retain the shared file", async () => {
+test("cancelling a pin releases its load slot and lets a peer retain the shared file", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -717,14 +792,8 @@ test("cancelling a pin releases its transfer slot and lets a peer retain the sha
                     namespace: "cancel-files",
                     ir,
                     blobs,
-                    demand: {
-                        pins: {
-                            attachmentConcurrency: 1,
-                            onProgress: (event) => {
-                                if (event.installed) installed.push(event.id);
-                            },
-                        },
-                    },
+                    // One background slot.
+                    demand: { maxConcurrentLoads: 2 },
                     attachments: {
                         read: () =>
                             Effect.suspend(() =>
@@ -739,6 +808,10 @@ test("cancelling a pin releases its transfer slot and lets a peer retain the sha
                 });
                 const first = { name: "first", query: document("a"), attachments: "all" as const };
                 const second = { ...first, name: "second" };
+                const onProgress = (event: PinProgress) => {
+                    if (event.installed) installed.push(event.id);
+                };
+                for (const pin of [first, second]) yield* observe(pins, pinRecordKey(pin), { onProgress });
                 yield* pins.set(first);
                 yield* Deferred.await(entered);
                 yield* pins.set(second);
@@ -778,7 +851,6 @@ it.effect.each([
             namespace: "retry-files",
             blobs,
             live,
-            demand: { pins: { onInstalled: ({ id }) => installed.push(id) } },
             attachments: {
                 read: () =>
                     unavailable
@@ -794,6 +866,7 @@ it.effect.each([
             },
         });
         const write = { name: "files", query: document("a"), attachments: "all" as const };
+        yield* observe(pins, pinRecordKey(write), { onInstalled: ({ id }) => installed.push(id) });
         yield* pins.set(write);
         const failed = yield* pins.changes.pipe(
             Stream.filter((rows) => !!rows[0]?.error),
@@ -813,24 +886,6 @@ it.effect.each([
         );
         expect(Option.getOrThrow(ready)[0]?.error).toBeUndefined();
         expect(installed).toEqual([pinRecordKey(write)]);
-    })
-);
-
-it.effect("invalid pin attachment budgets fail before any demand starts", () =>
-    Effect.gen(function* () {
-        const f = yield* fixture();
-        for (const attachmentConcurrency of [0, -1, 1.5, Infinity]) {
-            const error = yield* Effect.flip(
-                makeReplica({
-                    ...f,
-                    ir,
-                    namespace: "invalid",
-                    demand: { pins: { attachmentConcurrency } },
-                })
-            );
-            expect(error.kind).toBe("InvalidConfiguration");
-        }
-        expect(f.loads).toEqual([]);
     })
 );
 

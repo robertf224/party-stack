@@ -14,8 +14,9 @@ import { measureBlobDimensions } from "./dimensions.js";
 import type { BlobReadOptions, BlobMetadataOptions, PartialBlobMetadata } from "./types.js";
 
 export interface BlobDownloadOptions extends BlobReadOptions {
-    /** Limits transfers across downloads. Held only while transferring. */
-    readonly slots?: Semaphore.Semaphore;
+    /** Runs each transfer in a slot shared with other work, such as the replica's load slots.
+     * Waiting for another reader of the file holds no slot. */
+    readonly slot?: <A, E, R>(transfer: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /** False returns undefined instead of waiting for another reader of this file. Default true. */
     readonly wait?: boolean;
 }
@@ -294,7 +295,7 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                 );
             const download = Effect.fnUntraced(function* (
                 id: string,
-                { slots, wait = true, ...settings }: BlobDownloadOptions = {}
+                { slot, wait = true, ...settings }: BlobDownloadOptions = {}
             ) {
                 for (;;) {
                     const record = yield* boundary(storage.metadata(id));
@@ -318,7 +319,7 @@ export const makeBlobManagerFromStorage = Effect.fn("BlobManager.make")(function
                     );
                     // Take the slot first and only try for the file. Waiting for a reader must
                     // not use up a slot, and a reader must not wait behind unrelated transfers.
-                    const started = yield* slots ? slots.withPermit(attempt) : attempt;
+                    const started = yield* slot ? slot(attempt) : attempt;
                     if (Option.isSome(started)) continue;
                     if (!wait) return undefined;
                     yield* transfer.withPermit(Effect.void);

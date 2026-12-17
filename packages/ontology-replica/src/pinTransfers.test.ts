@@ -12,7 +12,8 @@ import { Deferred, Effect, Exit, Fiber, Option, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
-import type { PinInstallation, PinPolicy, PinProgress } from "./demandCache.js";
+import type { DemandPolicy } from "./demandCache.js";
+import type { PinInstallation, PinObserver, PinProgress } from "./pinObservers.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { attachment } from "@party-stack/ontology-spec/values";
 
@@ -66,14 +67,11 @@ const settle = Effect.promise(async () => {
     for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve));
 });
 
-/** Upstream reads that wait while their file is held, and how often each file was read. */
-const makeUpstream = Effect.fnUntraced(function* () {
-    const holds = new Map<string, { entered: Deferred.Deferred<void>; finish: Deferred.Deferred<void> }>();
-    const reads: string[] = [];
-    const counts = { active: 0, peak: 0 };
+type Hold = { entered: Deferred.Deferred<void>; finish: Deferred.Deferred<void> };
+const makeHolds = () => {
+    const holds = new Map<string, Hold>();
     return {
-        reads,
-        counts,
+        holds,
         hold: Effect.fnUntraced(function* (id: string) {
             const hold = { entered: yield* Deferred.make<void>(), finish: yield* Deferred.make<void>() };
             holds.set(id, hold);
@@ -84,9 +82,28 @@ const makeUpstream = Effect.fnUntraced(function* () {
                 ),
             };
         }),
+        wait: (id: string) => {
+            const hold = holds.get(id);
+            return hold
+                ? Deferred.succeed(hold.entered, undefined).pipe(Effect.andThen(Deferred.await(hold.finish)))
+                : Effect.void;
+        },
+    };
+};
+
+/** Upstream reads that wait while their file is held, and how often each file was read. */
+const makeUpstream = Effect.fnUntraced(function* (log: string[]) {
+    const { holds, hold } = makeHolds();
+    const reads: string[] = [];
+    const counts = { active: 0, peak: 0 };
+    return {
+        reads,
+        counts,
+        hold,
         read: (file: attachment) =>
             Effect.gen(function* () {
                 reads.push(file.id);
+                log.push(`file ${file.id}`);
                 counts.peak = Math.max(counts.peak, ++counts.active);
                 yield* Effect.addFinalizer(() => Effect.sync(() => counts.active--));
                 const hold = holds.get(file.id);
@@ -110,14 +127,21 @@ const makeUpstream = Effect.fnUntraced(function* () {
 });
 const fixture = Effect.fnUntraced(function* (
     tasks: ReturnType<typeof task>[],
-    settings: { readonly pins?: PinPolicy; readonly live?: boolean } = {}
+    settings: {
+        readonly maxConcurrentLoads?: number;
+        readonly live?: boolean;
+        readonly demand?: DemandPolicy;
+    } = {}
 ) {
     const tables = yield* Memory.make();
     const bytes = new MemoryBlobBytesStore();
     const store = Object.assign(bytes, {
         localUri: (key: string) => Effect.succeed(bytes.blobs.has(key) ? `file:///${key}` : undefined),
     });
-    const upstream = yield* makeUpstream();
+    // Subset fetches and file transfers in the order they start.
+    const log: string[] = [];
+    const upstream = yield* makeUpstream(log);
+    const fetches = makeHolds();
     const data = { tasks };
     const roots = Table.make({ name: JSON.stringify(["ontology", "files", "blobs", "roots"]) });
     const state = Table.make({ name: JSON.stringify(["replica", "transfers", "query-pin"]) });
@@ -148,13 +172,18 @@ const fixture = Effect.fnUntraced(function* (
         applyAction: () => Effect.die("No actions in this fixture"),
         executeFunction: () => Effect.void,
         loadSubset: (request) =>
-            Effect.map(compileObjectSubset(ir, request), (subset) => ({
-                complete: true,
-                rows: evaluateQuery(
+            Effect.gen(function* () {
+                const subset = yield* compileObjectSubset(ir, request);
+                const rows = evaluateQuery(
                     data.tasks.map((value) => ({ key: value.id, value })),
                     subset.query
-                ),
-            })),
+                );
+                // Fetches of one list can be held, by the list's name.
+                const lists = [...new Set(rows.map((row) => row.value.list))];
+                log.push(`fetch ${lists.join()}`);
+                if (lists.length === 1) yield* fetches.wait(lists[0]!);
+                return { complete: true, rows };
+            }),
     });
     const open = Effect.gen(function* () {
         const blobs = yield* makeBlobStorage({ namespace: "files", tables: counted, bytes: store });
@@ -165,9 +194,9 @@ const fixture = Effect.fnUntraced(function* (
             network: yield* makeNetworkConnectivity(true),
             backend,
             blobs,
-            attachments: { read: upstream.read },
+            attachments: { read: (file) => upstream.read(file) },
             live: settings.live,
-            demand: { pins: settings.pins },
+            demand: { ...settings.demand, maxConcurrentLoads: settings.maxConcurrentLoads },
         });
         const { pins } = replica.demand;
         /** Wait until these pins are ready, failing on the first error any pin reports. */
@@ -187,20 +216,25 @@ const fixture = Effect.fnUntraced(function* (
                 .pipe(Effect.andThen((blob) => Effect.promise(() => blob.text())));
         return { replica, blobs, pins, ready, text };
     });
-    return { open, upstream, data, writes, bytes };
+    return { open, upstream, fetches, log, data, writes, bytes };
+});
+const list = (name: string) => ({
+    from: { source: { objectType: "Task" }, binding: "task" },
+    where: q.eq(q.field("task", "list"), q.literal(name)),
 });
 
+// Background work, file transfers included, takes all but one of the load slots.
 it.effect.each([
-    { attachmentConcurrency: undefined },
-    { attachmentConcurrency: 1 },
-    { attachmentConcurrency: 3 },
+    { maxConcurrentLoads: undefined, slots: 5 },
+    { maxConcurrentLoads: 2, slots: 1 },
+    { maxConcurrentLoads: 4, slots: 3 },
 ])(
-    "overlapping pins install while a shared file downloads, with $attachmentConcurrency slots",
-    ({ attachmentConcurrency }) =>
+    "overlapping pins install while a shared file downloads, with $slots transfer slots",
+    ({ maxConcurrentLoads, slots }) =>
         Effect.gen(function* () {
             const f = yield* fixture(
                 [task("1", "a", "shared"), task("2", "b", "shared"), task("3", "b", "other")],
-                { pins: { attachmentConcurrency } }
+                { maxConcurrentLoads }
             );
             const shared = yield* f.upstream.hold("shared");
             const { pins, ready, replica } = yield* f.open;
@@ -212,7 +246,7 @@ it.effect.each([
                 replica.demand.acquire({ from: { source: { objectType: "Task" }, binding: "task" } })
             );
             expect(yield* replica.get("Task", "2")).toMatchObject({ photo: { id: "shared" } });
-            if (attachmentConcurrency !== 1) {
+            if (slots !== 1) {
                 // One pin transfers the shared file, and the other fetches the rest meanwhile.
                 yield* settle;
                 expect(f.upstream.reads).toEqual(["shared", "other"]);
@@ -224,12 +258,12 @@ it.effect.each([
         })
 );
 
-it.effect.each([undefined, 1])(
-    "a pin waits for a foreground read of the same file, with %s slots",
-    (attachmentConcurrency) =>
+it.effect.each([undefined, 2])(
+    "a pin waits for a foreground read of the same file, with %s load slots",
+    (maxConcurrentLoads) =>
         Effect.gen(function* () {
             const f = yield* fixture([task("1", "a", "open"), task("2", "a", "free")], {
-                pins: { attachmentConcurrency },
+                maxConcurrentLoads,
             });
             const held = yield* f.upstream.hold("open");
             const { pins, ready, text, blobs } = yield* f.open;
@@ -247,11 +281,11 @@ it.effect.each([undefined, 1])(
         })
 );
 
-it.effect.each([undefined, 1])(
-    "a foreground read waits for a pin's transfer of the same file, with %s slots",
-    (attachmentConcurrency) =>
+it.effect.each([undefined, 2])(
+    "a foreground read waits for a pin's transfer of the same file, with %s load slots",
+    (maxConcurrentLoads) =>
         Effect.gen(function* () {
-            const f = yield* fixture([task("1", "a", "photo")], { pins: { attachmentConcurrency } });
+            const f = yield* fixture([task("1", "a", "photo")], { maxConcurrentLoads });
             const held = yield* f.upstream.hold("photo");
             const { pins, ready, text, replica } = yield* f.open;
             yield* pins.set(pin("a"));
@@ -296,7 +330,7 @@ it.effect("a foreground read takes over when the pin downloading its file is rem
 it.effect("a pin takes over when a foreground reader abandons its file", () =>
     Effect.gen(function* () {
         const f = yield* fixture([task("1", "a", "video"), task("2", "b", "photo")], {
-            pins: { attachmentConcurrency: 1 },
+            maxConcurrentLoads: 2,
         });
         const held = yield* f.upstream.hold("video");
         const { pins, ready, replica } = yield* f.open;
@@ -324,7 +358,7 @@ it.effect("a pin takes over when a foreground reader abandons its file", () =>
 it.effect("a foreground read never waits behind a pin queued for a transfer slot", () =>
     Effect.gen(function* () {
         const f = yield* fixture([task("1", "a", "large"), task("2", "b", "small")], {
-            pins: { attachmentConcurrency: 1 },
+            maxConcurrentLoads: 2,
         });
         const large = yield* f.upstream.hold("large");
         const { pins, ready, text } = yield* f.open;
@@ -367,7 +401,7 @@ it.effect("pins keep finishing while readers of their files keep opening and clo
                 task(`a${index}`, "a", file),
                 ...(index % 2 ? [task(`b${index}`, "b", file)] : []),
             ]),
-            { pins: { attachmentConcurrency: 2 } }
+            { maxConcurrentLoads: 3 }
         );
         const read = f.upstream.read;
         const slow: typeof read = (file) => Effect.delay(read(file), "50 millis");
@@ -419,16 +453,16 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
     Effect.gen(function* () {
         const installed: PinInstallation[] = [];
         const progress: PinProgress[] = [];
-        const f = yield* fixture([task("1", "a", "x"), task("2", "a", "y")], {
-            live: false,
-            pins: {
-                onInstalled: (event) => installed.push(event),
-                onProgress: (event) => progress.push(event),
-                countResults: ({ tasks }) => (Array.isArray(tasks) ? tasks.length : undefined),
-            },
-        });
+        const observer = {
+            onInstalled: (event: PinInstallation) => installed.push(event),
+            onProgress: (event: PinProgress) => progress.push(event),
+            countResults: ({ tasks }: Readonly<Record<string, unknown>>) =>
+                Array.isArray(tasks) ? tasks.length : undefined,
+        };
+        const f = yield* fixture([task("1", "a", "x"), task("2", "a", "y")], { live: false });
         const firstScope = yield* Scope.make();
         const first = yield* Scope.provide(f.open, firstScope);
+        yield* Scope.provide(first.pins.observe(pinRecordKey(pin("a")), observer), firstScope);
         yield* first.pins.set(pin("a"));
         const { id, generation } = (yield* first.pins.list)[0]!;
         expect(installed).toMatchObject([{ id, generation }]);
@@ -476,12 +510,16 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
         expect(yield* installed[0]!.localUri("unrelated")).toBeUndefined();
         yield* Scope.close(firstScope, Exit.void);
 
-        // Reopening reports the current generation again without another root for each file.
+        // Reopening reports the current generation again without another root for each file,
+        // to an observer that arrives after the replica restored it.
         const reopenedScope = yield* Scope.fork(yield* Effect.scope);
         reset();
         const reopened = yield* Scope.provide(f.open, reopenedScope);
+        yield* Scope.provide(reopened.pins.observe(id, observer), reopenedScope);
         expect(installed).toMatchObject([{ id, generation }]);
-        expect(progress).toMatchObject([{ id, generation, installed: true }]);
+        expect([...installed[0]!.files.keys()].sort()).toEqual(["x", "y", "z"]);
+        expect(yield* installed[0]!.localUri("x")).toBeDefined();
+        expect(progress).toEqual([{ id, generation, installed: true, results: 3, files: 3, downloaded: 3 }]);
         expect(f.writes.roots).toBe(0);
 
         // A new generation is a new installation even when its files match.
@@ -490,6 +528,144 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
         yield* reopened.pins.set(pin("a"));
         expect(installed).toHaveLength(1);
         expect(installed[0]!.generation).not.toBe(generation);
-        expect(Option.fromNullishOr(installed[0]!.files.get("z"))).toEqual(Option.some({ id: "z" }));
+        // Handles carry their source, as reads of the objects give them.
+        expect(Option.fromNullishOr(installed[0]!.files.get("z"))).toEqual(
+            Option.some({ id: "z", source: { objectType: "Task", primaryKey: "3", property: "photo" } })
+        );
+    })
+);
+
+it.effect("file transfers take background load slots, and a read waiting for a slot goes first", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture(
+            [
+                task("1", "a", "x"),
+                task("2", "a", "y"),
+                task("3", "a", "z"),
+                task("4", "c", "c-photo"),
+                task("5", "d", "d-photo"),
+            ],
+            { maxConcurrentLoads: 3 }
+        );
+        const x = yield* f.upstream.hold("x");
+        const y = yield* f.upstream.hold("y");
+        const z = yield* f.upstream.hold("z");
+        const c = yield* f.fetches.hold("c");
+        const { pins, ready, replica } = yield* f.open;
+        yield* pins.set(pin("a"));
+        yield* x.entered;
+        yield* y.entered;
+        yield* settle;
+        // Two transfers fill the background slots. The third load slot stays free for reads.
+        expect(f.upstream.counts.active).toBe(2);
+        expect(f.upstream.reads).not.toContain("z");
+        const read = (name: string) =>
+            Effect.forkScoped(Effect.scoped(replica.demand.acquire(list(name), { resultType: "complete" })));
+        const first = yield* read("c");
+        yield* c.entered;
+        // Every load slot is taken: the next read waits for one, and the pin's next transfer
+        // waits behind it.
+        const second = yield* read("d");
+        yield* settle;
+        expect(f.log).not.toContain("fetch d");
+        yield* x.release;
+        yield* Fiber.join(second);
+        yield* z.entered;
+        expect(f.log.indexOf("fetch d")).toBeLessThan(f.log.indexOf("file z"));
+        expect(f.upstream.counts.peak).toBe(2);
+        yield* y.release;
+        yield* z.release;
+        yield* c.release;
+        yield* Fiber.join(first);
+        yield* ready("a");
+        expect(f.upstream.reads.sort()).toEqual(["x", "y", "z"]);
+    })
+);
+
+it.effect("each observer of a download starts from its current counts and leaves the others alone", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture([task("1", "a", "x"), task("2", "a", "y"), task("3", "a", "z")]);
+        const held = yield* f.upstream.hold("x");
+        const { pins, ready } = yield* f.open;
+        const id = pinRecordKey(pin("a"));
+        const observe = Effect.fnUntraced(function* (key: string, observer: PinObserver) {
+            const scope = yield* Scope.make();
+            yield* Scope.provide(pins.observe(key, observer), scope);
+            return Scope.close(scope, Exit.void);
+        });
+        const early: PinProgress[] = [];
+        const unrelated: PinProgress[] = [];
+        const late: PinProgress[] = [];
+        const stopEarly = yield* observe(id, {
+            countResults: ({ tasks }) => (Array.isArray(tasks) ? tasks.length : undefined),
+            onProgress: (event) => early.push(event),
+        });
+        yield* observe(pinRecordKey(pin("b")), { onProgress: (event) => unrelated.push(event) });
+        yield* pins.set(pin("a"));
+        yield* held.entered;
+        yield* settle;
+        expect(early).toEqual([
+            { id, generation: expect.any(String), results: 3, files: 3, downloaded: 0, installed: false },
+        ]);
+        // A later observer starts from the files stored so far, which observers are told of
+        // only every few files or seconds.
+        yield* observe(id, {
+            countResults: () => 3,
+            onProgress: (event) => late.push(event),
+        });
+        expect(late).toMatchObject([{ id, results: 3, files: 3, downloaded: 2, installed: false }]);
+        yield* stopEarly;
+        yield* held.release;
+        yield* ready("a");
+        expect(early).toHaveLength(1);
+        expect(late.at(-1)).toMatchObject({ results: 3, files: 3, downloaded: 3, installed: true });
+        expect(unrelated).toEqual([]);
+        // Observing requests nothing, and the counts are saved for observers elsewhere.
+        expect(yield* pins.list).toMatchObject([
+            { id, ready: true, progress: { files: 3, downloaded: 3, installed: true } },
+        ]);
+    })
+);
+
+it.effect("an observer of a restored download starts from its saved counts and current files", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture([task("1", "a", "x"), task("2", "a", "y")], {
+            // Every restore fetches again, so it can be held.
+            demand: { refresh: { maxCoverageAgeMs: 0, maxStaleAgeMs: 0 } },
+        });
+        const id = pinRecordKey(pin("a"));
+        const first = yield* Scope.make();
+        const { pins, ready } = yield* Scope.provide(f.open, first);
+        yield* pins.set(pin("a"));
+        yield* ready("a");
+        const saved = (yield* pins.list)[0]!;
+        expect(saved.progress).toEqual({ files: 2, downloaded: 2, installed: true });
+        yield* Scope.close(first, Exit.void);
+
+        const restore = yield* f.fetches.hold("a");
+        const reopened = yield* f.open;
+        const progress: PinProgress[] = [];
+        const installed: PinInstallation[] = [];
+        yield* reopened.pins.observe(id, {
+            countResults: ({ tasks }) => (Array.isArray(tasks) ? tasks.length : undefined),
+            onProgress: (event) => progress.push(event),
+            onInstalled: (event) => installed.push(event),
+        });
+        yield* restore.entered;
+        const counts = { id, generation: saved.generation, files: 2, downloaded: 2, installed: true };
+        expect(progress).toEqual([{ ...counts, results: 2 }]);
+        expect(installed).toMatchObject([{ id, generation: saved.generation }]);
+        expect([...installed[0]!.files.keys()].sort()).toEqual(["x", "y"]);
+        expect(yield* installed[0]!.localUri("y")).toBe(
+            `file:///${(yield* reopened.blobs.metadata("y"))!.byteKey}`
+        );
+        // Restoring the same graph is not news.
+        f.writes.installs = 0;
+        yield* restore.release;
+        for (let turn = 0; turn < 20 && f.writes.installs === 0; turn++) yield* settle;
+        expect(f.writes.installs).toBe(1);
+        expect(progress).toHaveLength(1);
+        expect(installed).toHaveLength(1);
+        expect(f.upstream.reads.sort()).toEqual(["x", "y"]);
     })
 );

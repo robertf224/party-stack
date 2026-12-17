@@ -125,13 +125,22 @@ the state involved. Each fact below cites where to verify it.
 - **`loadPermits`** caps concurrent fetches (`demand.maxConcurrentLoads`).
 - **One transfer per file** (`transferOf` in `attachments/manager.ts`), shared by foreground
   reads and pin downloads. A foreground read holds it until its consumer finishes or closes,
-  so a wait can be long. `demand.pins.attachmentConcurrency` slots bound pin transfers only.
+  so a wait can be long, and takes no load slot. A pin transfer takes a background load slot
+  (`backgroundLoads`: a `backgroundPermits` permit, then a `loadPermits` one), so transfers
+  and subset fetches share `demand.maxConcurrentLoads` and reserve one slot for reads when the limit exceeds one.
   A download takes a slot, then only _tries_ for the file. Waiting for the file with a slot
-  would let a paused reader use up the limit, and waiting for a slot with the file would put a
+  would let a paused reader use up the slots, and waiting for a slot with the file would put a
   foreground read behind unrelated transfers. A busy file is retried after the pin's others.
 - **Attachment retention** (`uploading` in `ontology-storage/src/blobs/index.ts`). Rows,
   pins and actions can retain a file while it downloads. Unfinished uploads block retention.
   A root alone cannot establish availability. A pin installs only after `requireBytes`.
+- **Pin observers** (`pinObservers.ts`) live in the system control, by pin ID, so they
+  outlive a pin's job. Downloads report counts whether or not anything observes them; an
+  observer that arrives later evaluates the graph from local rows for its count and files.
+  Counts reach other processes only through `PinRecord.progress`, saved at most once a second.
+- **The system ontology's storage is stamped** with its object types. The `Pin` type only
+  gains optional properties, so `openSystemStorage` (`systemControl.ts`) atomically replaces
+  the known earlier stamp and refuses an unknown schema. Changing a property otherwise needs a migration there.
 - **Effect's `Semaphore` is not FIFO.** `release` wakes waiters on a scheduled task, so a
   fiber that releases and immediately takes again keeps the permit. Releasing a lock in a
   loop does not by itself let a waiter in.

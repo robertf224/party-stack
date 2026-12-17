@@ -14,6 +14,9 @@ export interface PinWrite {
     readonly query: QueryDocument;
     readonly inputs?: Readonly<Record<string, unknown>>;
     readonly attachments?: "none" | "all";
+    /** Positive integer. Saving a version removes this name's downloads with lower versions,
+     * unversioned ones included, and a lower version is not saved while a higher one is. */
+    readonly version?: number;
 }
 export const PinErrorSchema = Schema.Struct({
     kind: BackendErrorKindSchema,
@@ -21,18 +24,32 @@ export const PinErrorSchema = Schema.Struct({
     retrying: Schema.optional(Schema.Boolean),
 });
 export type PinError = typeof PinErrorSchema.Type;
+/** File counts the owning replica saves with a download, for observers in other processes. */
+export const PinRecordProgressSchema = Schema.Struct({
+    /** Distinct files the download's graph requires. */
+    files: Schema.Number,
+    /** Files stored locally, including cache hits. */
+    downloaded: Schema.Number,
+    /** The download's generation was installed. */
+    installed: Schema.Boolean,
+});
+export type PinRecordProgress = typeof PinRecordProgressSchema.Type;
 export interface PinRecord<Inputs extends Readonly<Record<string, unknown>> = Record<string, unknown>> {
     readonly id: string;
     readonly name: string;
-    /** Exact query and attachment policy; names group revisions, not overwrite them. */
+    /** Exact query, attachment policy and version; names group revisions, not overwrite them. */
     readonly definition: string;
     readonly query: QueryDocument;
     readonly inputs: Inputs;
     readonly attachments: "none" | "all";
+    readonly version?: number;
     readonly generation: string;
     readonly ready: boolean;
     /** A live owner schedules another attempt when error.retrying is true. */
     readonly error?: PinError;
+    /** The last counts the owner saved for this generation, about once a second while it
+     * downloads. Advisory: a retry restarts them and a refresh can change them. */
+    readonly progress?: PinRecordProgress;
 }
 export interface PinUpdate {
     readonly set?: readonly PinWrite[];
@@ -46,6 +63,9 @@ export const PinWriteSchema = Schema.Struct({
     query: QueryDocumentSchema,
     inputs: Schema.optional(inputs),
     attachments: Schema.optional(Schema.Literals(["none", "all"])),
+    version: Schema.optional(
+        Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))
+    ),
 });
 export const PinRecordSchema = Schema.Struct({
     ...PinWriteSchema.fields,
@@ -56,6 +76,7 @@ export const PinRecordSchema = Schema.Struct({
     generation: Schema.String,
     ready: Schema.Boolean,
     error: Schema.optional(PinErrorSchema),
+    progress: Schema.optional(PinRecordProgressSchema),
 });
 export const PinUpdateSchema = Schema.Struct({
     set: Schema.optional(Schema.Array(PinWriteSchema)),
@@ -67,10 +88,29 @@ export const PinUpdateSchema = Schema.Struct({
 // Hash only that canonical representation, never insertion-order JSON.
 const identity = Table.make<unknown>({ name: "pin-identity" });
 const fingerprint = (value: unknown) => digestBytesSync(new TextEncoder().encode(identity.encode(value)));
-export const pinDefinitionKey = (pin: Pick<PinWrite, "query" | "attachments">): string =>
-    fingerprint({ query: pin.query, attachments: pin.attachments ?? "none" });
+// An unversioned definition keeps the key it had before versions existed, so its downloads
+// keep their IDs and byte owners.
+export const pinDefinitionKey = (pin: Pick<PinWrite, "query" | "attachments" | "version">): string =>
+    fingerprint({
+        query: pin.query,
+        attachments: pin.attachments ?? "none",
+        ...(pin.version === undefined ? {} : { version: pin.version }),
+    });
 export const pinRecordKey = (pin: PinWrite): string =>
     fingerprint([pin.name, pinDefinitionKey(pin), pin.inputs ?? {}]);
+
+/** A download without a version orders before every versioned one of its name. */
+const versionOf = (pin: { readonly version?: number }) => pin.version ?? 0;
+/** The downloads a higher version of their name supersedes. Names without versions keep
+ * every revision. */
+export const supersededPins = (
+    pins: readonly { readonly id: string; readonly name: string; readonly version?: number }[],
+    floors: ReadonlyMap<string, number> = new Map()
+): string[] => {
+    const newest = new Map(floors);
+    for (const pin of pins) newest.set(pin.name, Math.max(newest.get(pin.name) ?? 0, versionOf(pin)));
+    return pins.filter((pin) => versionOf(pin) < newest.get(pin.name)!).map((pin) => pin.id);
+};
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 export const pinOntology: OntologyIR = {
@@ -91,8 +131,10 @@ export const pinOntology: OntologyIR = {
                 ),
                 property("query", o.unknown({})),
                 property("inputs", o.unknown({})),
+                property("version", o.optional({ type: o.integer({}) })),
                 property("ready", o.boolean({})),
                 property("error", o.optional({ type: o.unknown({}) })),
+                property("progress", o.optional({ type: o.unknown({}) })),
             ],
         },
     ],
@@ -128,8 +170,28 @@ export const pinMutators = {
                 where: eq(field("name"), change.clearName),
             }))
                 removed.add(String(row.key));
+        // Removing what a write supersedes in the same transaction stops its acquisition before
+        // the owner reconciles again. A write older than a saved version of its name is dropped,
+        // so a client still running an earlier release cannot restore an incompatible download.
+        const writes = change.set ?? [];
+        const saved: { id: string; name: string; version?: number }[] = [];
+        for (const name of new Set(writes.map((write) => write.name)))
+            for (const row of yield* tx.loadSubset("Pin", { where: eq(field("name"), name) }))
+                if (!removed.has(String(row.key)))
+                    saved.push({
+                        id: String(row.key),
+                        name,
+                        version: row.value.version as number | undefined,
+                    });
+        const floors = new Map<string, number>();
+        for (const write of writes)
+            floors.set(write.name, Math.max(floors.get(write.name) ?? 0, versionOf(write)));
+        for (const id of supersededPins(saved, floors)) removed.add(id);
+        const newest = new Map(floors);
+        for (const pin of saved) newest.set(pin.name, Math.max(newest.get(pin.name)!, versionOf(pin)));
         for (const id of removed) yield* tx.delete("Pin", id);
-        for (const write of change.set ?? []) {
+        for (const write of writes) {
+            if (versionOf(write) < newest.get(write.name)!) continue;
             const id = pinRecordKey(write);
             const previous = yield* tx.get("Pin", id);
             if (previous && !previous.error) continue;

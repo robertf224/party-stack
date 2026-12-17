@@ -4,12 +4,12 @@ import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Schema, Scope, Semaphore, Stream, PubSub, Cause, Tracer } from "effect";
 import { Fiber } from "effect";
-import { downloadPinFiles, pinFiles, pinInstallations, pinProgress } from "./pinFiles.js";
+import { downloadPinFiles, pinFiles } from "./pinFiles.js";
 import { retentionQuery } from "./retention.js";
 import { PinErrorSchema, type PinError } from "./systemOntology.js";
 import type { BlobManagerService } from "./attachments/manager.js";
-import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService } from "./engine.js";
+import type { PinEvents } from "./pinObservers.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument, OntologyIR } from "@party-stack/ontology-spec";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
@@ -70,15 +70,14 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     readonly ir: OntologyIR;
     readonly context?: Record<string, unknown>;
     readonly live: boolean;
-    readonly demand?: DemandPolicy;
-    /** Shared by every pin of the replica when attachmentConcurrency limits transfers. */
-    readonly slots?: Semaphore.Semaphore;
     readonly blobs?: BlobStorageService;
     /** Shares one transfer per file with the replica's foreground reads. */
     readonly manager?: Pick<BlobManagerService, "download">;
     /** Independent acquisition within the owning replica's shared retention set. */
     readonly id?: string;
     readonly onStatusChanged?: Effect.Effect<void, BackendError>;
+    /** Where this pin reports its progress and installations. */
+    readonly events?: PinEvents;
 }) {
     const { engine, tables, ir } = options;
     const tracer = yield* Tracer.Tracer;
@@ -157,8 +156,6 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     let reconciled:
         | { generation: string; visibleRevision: number; subsets: readonly CompiledSubset[] }
         | undefined;
-    const report = pinProgress(options.demand?.pins, id);
-    const announce = pinInstallations(options.demand?.pins, id, options.blobs);
     yield* Effect.addFinalizer(() => (activeScope ? Scope.close(activeScope, Exit.void) : Effect.void));
     // A previous process cannot still own a candidate under exclusive store ownership.
     if (options.blobs)
@@ -289,7 +286,11 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                     return {
                                         files,
                                         progress: first
-                                            ? report?.(desired.generation, value, files?.size ?? 0, false)
+                                            ? options.events?.start(
+                                                  desired.generation,
+                                                  value,
+                                                  files?.size ?? 0
+                                              )
                                             : undefined,
                                     };
                                 })
@@ -302,8 +303,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                       tables,
                                       blobs: options.blobs,
                                       manager: options.manager,
-                                      concurrency: options.demand?.pins?.attachmentConcurrency,
-                                      slots: options.slots,
+                                      slots: engine.backgroundLoads,
                                       progress,
                                   })
                                 : new Map<string, string>();
@@ -419,13 +419,12 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                     visibleRevision: installed.visibleRevision,
                                     subsets: [...acquired.values()],
                                 };
-                                report?.(
+                                options.events?.install(
                                     desired.generation,
                                     installed.value,
-                                    installed.files?.size ?? 0,
-                                    true
+                                    installed.files,
+                                    copies
                                 );
-                                if (installed.files) announce?.(desired.generation, installed.files, copies);
                                 if (previous) yield* Scope.close(previous, Exit.void);
                                 return;
                             }

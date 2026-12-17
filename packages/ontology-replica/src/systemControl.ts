@@ -3,9 +3,12 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
+import { storageModelSignature } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Exit, Queue, Scope, Semaphore, Stream } from "effect";
+import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
+import { pinFiles } from "./pinFiles.js";
+import { makePinObservers } from "./pinObservers.js";
 import { makeQueryPin } from "./pins.js";
 import {
     pinMutators,
@@ -13,12 +16,15 @@ import {
     PinRecordSchema,
     REPLICA_STATUS_ID,
     REPLICA_USAGE_QUERY,
+    supersededPins,
     systemOntology,
 } from "./systemOntology.js";
+import type { PinObserver } from "./pinObservers.js";
 import type { PinState } from "./pins.js";
 import type { ReplicaUsage } from "./status.js";
 import type { PinRecord, PinUpdate, PinWrite, ReplicaStatusRecord } from "./systemOntology.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OntologyIR } from "@party-stack/ontology-spec";
 
 export interface ReplicaPins {
     readonly backend: Effect.Effect<OntologyBackendService, BackendError>;
@@ -28,7 +34,65 @@ export interface ReplicaPins {
     readonly remove: (id: string) => Effect.Effect<void, BackendError>;
     readonly update: (change: PinUpdate) => Effect.Effect<void, BackendError>;
     readonly clear: (name: string) => Effect.Effect<void, BackendError>;
+    /** Observe one download, by its ID, until the scope closes. Its callbacks run in this
+     * process, which owns the download's files. Observing neither requests nor keeps it. */
+    readonly observe: (id: string, observer: PinObserver) => Effect.Effect<void, BackendError, Scope.Scope>;
 }
+
+/** The system ontology as earlier releases stored it, newest first. The legacy pin-only
+ * ontology is the last. Each later definition only adds optional properties to these. */
+const earlierSystemOntologies: readonly OntologyIR[] = [systemOntology, pinOntology].map((ir) => ({
+    ...ir,
+    objectTypes: ir.objectTypes.map((type) =>
+        type.name === "Pin"
+            ? {
+                  ...type,
+                  properties: type.properties.filter(
+                      (property) => property.name !== "version" && property.name !== "progress"
+                  ),
+              }
+            : type
+    ),
+}));
+/** The only change is two optional Pin properties. Replace the known previous stamp
+ * atomically. Never leave a window in which another definition can claim the namespace. */
+const openSystemStorage = Effect.fnUntraced(function* (
+    options: Omit<Parameters<typeof makeOwnedBackend>[0], "ir">
+) {
+    const owner = yield* Effect.scope;
+    const open = (ir: OntologyIR) =>
+        Effect.gen(function* () {
+            const scope = yield* Scope.fork(owner);
+            return yield* Scope.provide(makeOwnedBackend({ ...options, ir }), scope).pipe(
+                Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
+            );
+        });
+    return yield* open(systemOntology).pipe(
+        Effect.catch((error) =>
+            Effect.gen(function* () {
+                if (error.kind !== "SchemaMismatch") return yield* error;
+                const previous = storageModelSignature(earlierSystemOntologies[0]!);
+                const current = storageModelSignature(systemOntology);
+                const stamp = Table.make<{ signature: string }>({
+                    name: JSON.stringify(["ontology", options.namespace, "model"]),
+                });
+                const upgraded = yield* options.tables
+                    .transaction((tx) =>
+                        Effect.gen(function* () {
+                            const saved = yield* tx.get(stamp, "definition");
+                            if (saved?.signature === current) return true;
+                            if (saved?.signature !== previous) return false;
+                            yield* tx.put(stamp, "definition", { signature: current });
+                            return true;
+                        })
+                    )
+                    .pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
+                if (!upgraded) return yield* error;
+                return yield* open(systemOntology);
+            })
+        )
+    );
+});
 
 /** An ordinary owned ontology for durable intent/status: the replica's system ontology (its
  * downloads, and its own status row). The reconciler alone acquires graph demand; writes use the
@@ -43,8 +107,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     const state = Table.make<PinState>({ name: JSON.stringify(["replica", options.namespace, "query-pin"]) });
     const boundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
-    const backend = yield* makeOwnedBackend({
-        ir: systemOntology,
+    const backend = yield* openSystemStorage({
         tables,
         namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
         maintenance: false,
@@ -108,7 +171,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     });
     if ((yield* boundary(tables.keys(legacyRows))).length) {
         const legacy = yield* makeOwnedBackend({
-            ir: pinOntology,
+            ir: earlierSystemOntologies.at(-1)!,
             tables,
             namespace: legacyNamespace,
             maintenance: false,
@@ -135,18 +198,17 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             name: "updatePins",
             parameters: { change },
         });
-    // Use normal cancellation to release roots even after an interrupted migration.
-    // Reconcile only after retired pins can no longer start a fresh acquisition.
-    const prefix = options.demand?.pins?.retirePrefix;
-    if (prefix) {
-        const { rows } = yield* backend.loadSubset(objectSubset("Pin"));
-        const remove = rows
-            .filter(({ value }) => typeof value.name === "string" && value.name.startsWith(prefix))
-            .map(({ key }) => String(key));
-        if (remove.length) yield* apply({ remove });
-    }
-    const concurrency = options.demand?.pins?.attachmentConcurrency;
-    const slots = concurrency === undefined ? undefined : yield* Semaphore.make(concurrency);
+    // Writes keep at most one version of each name. Hold storage to the same rule before any
+    // download resumes, so a superseded one never starts again whatever saved it. Normal
+    // cancellation releases its roots, and resumes if the process stops first.
+    const superseded = supersededPins(
+        (yield* backend.loadSubset(objectSubset("Pin"))).rows.map(({ key, value }) => ({
+            id: String(key),
+            name: String(value.name),
+            version: typeof value.version === "number" ? value.version : undefined,
+        }))
+    );
+    if (superseded.length) yield* apply({ remove: superseded });
     const owner = yield* Effect.scope;
     const queue = yield* Queue.sliding<void>(1);
     yield* Effect.addFinalizer(() => Queue.shutdown(queue));
@@ -159,6 +221,54 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         }
     >();
     const wake = Queue.offer(queue, undefined).pipe(Effect.asVoid);
+    // Counts go to observers in this process at once, and are saved with the record for
+    // observers elsewhere at most once a second.
+    const saving = yield* Queue.sliding<void>(1);
+    yield* Effect.addFinalizer(() => Queue.shutdown(saving));
+    const unsaved = new Set<string>();
+    const observers = makePinObservers({
+        blobs: options.blobs,
+        evaluate: (id, generation) =>
+            Effect.gen(function* () {
+                const current = yield* boundary(tables.get(state, id));
+                if (!current || current.removed) return undefined;
+                const definition =
+                    generation === undefined
+                        ? current.installed
+                        : [current.installed, current.desired].find((pin) => pin?.generation === generation);
+                if (!definition) return undefined;
+                // Local rows only: the download retains them, and evaluating requests nothing.
+                const { value, entities } = yield* executeQuery(definition.query, {
+                    reader: {
+                        ir: options.ir,
+                        loadSubset: (objectType, query) => options.engine.loadSubset(objectType, query),
+                    },
+                    inputs: definition.inputs,
+                    context: options.context,
+                    mode: "entity",
+                });
+                return {
+                    generation: definition.generation,
+                    value,
+                    files: definition.attachments === "all" ? pinFiles(options.ir, entities) : undefined,
+                };
+            }),
+        saved: (id) =>
+            backend.storage
+                .read((tx) => tx.get("Pin", id))
+                .pipe(
+                    Effect.map((row) => {
+                        const progress = row?.progress as PinRecord["progress"];
+                        return row && progress
+                            ? { id, generation: String(row.generation), ...progress }
+                            : undefined;
+                    })
+                ),
+        changed: (id) => {
+            unsaved.add(id);
+            Queue.offerUnsafe(saving, undefined);
+        },
+    });
     const report = (id: string) =>
         backend.storage
             .transaction((tx) =>
@@ -169,17 +279,47 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                         return;
                     const ready =
                         current.desired.generation === current.installed?.generation && !current.error;
-                    if (row.ready === ready && equalValues(row.error, current.error)) return;
-                    yield* tx.put("Pin", { ...row, ready, error: current.error });
+                    // A replica that has not reported this generation since it opened keeps the
+                    // saved counts.
+                    const counts = observers.progress(id);
+                    const progress =
+                        counts?.generation === row.generation
+                            ? {
+                                  files: counts.files,
+                                  downloaded: counts.downloaded,
+                                  installed: counts.installed,
+                              }
+                            : row.progress;
+                    if (
+                        row.ready === ready &&
+                        equalValues(row.error, current.error) &&
+                        equalValues(row.progress, progress)
+                    )
+                        return;
+                    yield* tx.put("Pin", { ...row, ready, error: current.error, progress });
                 })
             )
             .pipe(Effect.andThen(wake));
+    yield* Effect.forever(
+        Effect.gen(function* () {
+            yield* Queue.take(saving);
+            const ids = [...unsaved];
+            unsaved.clear();
+            yield* Effect.forEach(ids, (id) =>
+                report(id).pipe(
+                    Effect.catch((error) => Effect.logWarning("Could not save download progress", error))
+                )
+            );
+            yield* Effect.sleep(1000);
+        })
+    ).pipe(Effect.forkScoped);
     const reconcile = Effect.fn("Replica.pins.reconcile")(function* () {
         const desired = (yield* boundary(tables.query(state))).filter((row) => row.key !== "head");
         const present = new Set(desired.map((row) => String(row.key)));
         for (const [id, job] of jobs) {
             if (present.has(id)) continue;
             jobs.delete(id);
+            observers.forget(id);
             yield* Scope.close(job.scope, Exit.void);
         }
         for (const row of desired) {
@@ -189,7 +329,12 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             if (!job) {
                 const scope = yield* Scope.fork(owner);
                 const pin = yield* Scope.provide(
-                    makeQueryPin({ ...options, slots, id, onStatusChanged: report(id) }),
+                    makeQueryPin({
+                        ...options,
+                        id,
+                        onStatusChanged: report(id),
+                        events: observers.events(id),
+                    }),
                     scope
                 );
                 job = { scope, pin, generation };
@@ -247,6 +392,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         set: (pin) => update({ set: [pin] }),
         remove: (id) => update({ remove: [id] }),
         clear: (name) => update({ clearName: name }),
+        observe: observers.observe,
     };
     // The row as last saved or found. Only this function writes it, and the status is recomputed
     // on every change of the replica, so an unchanged record skips storage altogether.

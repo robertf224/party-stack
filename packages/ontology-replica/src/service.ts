@@ -289,14 +289,6 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             retryable: false,
             message: "Completed action retention must be nonnegative or Infinity.",
         });
-    const transfers = options.demand?.pins?.attachmentConcurrency;
-    if (transfers !== undefined && (!Number.isSafeInteger(transfers) || transfers < 1))
-        return yield* new BackendError({
-            operation: "replica.configure",
-            kind: "InvalidConfiguration",
-            retryable: false,
-            message: "Pin attachment concurrency must be a positive integer.",
-        });
     const poll = options.demand?.refresh?.pollIntervalMs;
     if (poll !== undefined && poll !== false && (!Number.isFinite(poll) || poll < 100))
         return yield* new BackendError({
@@ -544,6 +536,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         remove: (id) => Effect.flatMap(systemControl, (pins) => pins.remove(id)),
         update: (change) => Effect.flatMap(systemControl, (pins) => pins.update(change)),
         clear: (name) => Effect.flatMap(systemControl, (pins) => pins.clear(name)),
+        observe: (id, observer) => Effect.flatMap(systemControl, (pins) => pins.observe(id, observer)),
     };
     // Resume durable acquisition/cancellation even with no tab observing controls.
     if (

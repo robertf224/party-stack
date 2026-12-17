@@ -34,15 +34,17 @@ export {
     systemOntology,
     REPLICA_USAGE_QUERY,
 } from "./systemOntology.js";
-export type { PinWrite, PinRecord, PinError, PinUpdate, ReplicaStatusRecord } from "./systemOntology.js";
-export type { ReplicaPins } from "./systemControl.js";
 export type {
-    DemandPolicy,
-    DemandRefreshPolicy,
-    PinInstallation,
-    PinPolicy,
-    PinProgress,
-} from "./demandCache.js";
+    PinWrite,
+    PinRecord,
+    PinRecordProgress,
+    PinError,
+    PinUpdate,
+    ReplicaStatusRecord,
+} from "./systemOntology.js";
+export type { ReplicaPins } from "./systemControl.js";
+export type { PinInstallation, PinObserver, PinProgress } from "./pinObservers.js";
+export type { DemandPolicy, DemandRefreshPolicy } from "./demandCache.js";
 export { ReplicaUpstream } from "./upstream.js";
 export type { ReplicaUpstreamService } from "./upstream.js";
 export type {

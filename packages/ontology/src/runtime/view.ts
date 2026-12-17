@@ -327,6 +327,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     );
     const system = yield* makeOntologyPins({
         backend: options.systemBackend ?? replica.demand.pins.backend,
+        // Without a server's system resource, this view's own replica owns its downloads.
+        owned: options.systemBackend ? undefined : replica.demand.pins,
         dbClient,
     });
     return {
