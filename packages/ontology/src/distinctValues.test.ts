@@ -279,23 +279,22 @@ test("rejects malformed groups instead of reading them as a missing value", asyn
     }
 });
 
-test("validates the declared key type inside each nested projection", async () => {
+test("rejects a missing distinct list or wrong key type in any nested row", async () => {
     const nested = from({ parent: "Task" }).select(({ parent }) => ({
         id: parent.id,
         statuses: tasks
             .where(({ task }) => eq(task.status, parent.status))
             .distinct(({ task }) => task.status),
     }));
-    const read = makeLiveQuery(ir, async () => ({
-        result: [
-            { id: "one", statuses: [{ value: "open" }] },
-            { id: "two", statuses: [{ value: 1 }] },
-        ],
-    }));
-    await expect(read(nested)).rejects.toMatchObject({
-        kind: "InvalidResponse",
-        cause: expect.any(TypeError),
-    });
+    for (const invalid of [{ id: "two" }, { id: "two", statuses: [{ value: 1 }] }]) {
+        const read = makeLiveQuery(ir, async () => ({
+            result: [{ id: "one", statuses: [{ value: "open" }] }, invalid],
+        }));
+        await expect(read(nested)).rejects.toMatchObject({
+            kind: "InvalidResponse",
+            cause: expect.any(TypeError),
+        });
+    }
 });
 
 test("forwards cancellation and drops a response from a superseded request", async () => {

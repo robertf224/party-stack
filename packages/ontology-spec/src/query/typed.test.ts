@@ -281,6 +281,27 @@ describe("typed queries", () => {
         });
     });
 
+    it("requires a nested distinct list on every returned row, even when it is empty", () => {
+        const statuses = from({ task: "Task" }).distinct(({ task }) => task.status);
+        const projects = from({ project: "Project" }).select(({ project }) => ({
+            id: project.id,
+            statuses,
+            ...selectCase({ when: eq(project.title, "Long"), then: { extra: statuses } }),
+        }));
+        const { unwrap } = compileQuery({ projects });
+        expect(unwrap({ projects: [{ id: "a", statuses: [] }] })).toEqual({
+            projects: [{ id: "a", statuses: [] }],
+        });
+        expect(() => unwrap({ projects: [{ id: "a", statuses: [] }, { id: "b" }] })).toThrow(TypeError);
+        expect(() => unwrap({ projects: [null] })).toThrow(TypeError);
+
+        // An empty first() may disappear in transit. Its row, when present, still needs the list.
+        const { unwrap: first } = compileQuery({ project: projects.first() });
+        expect(first({})).toEqual({});
+        expect(first({ project: undefined })).toEqual({ project: undefined });
+        expect(() => first({ project: { id: "a" } })).toThrow(TypeError);
+    });
+
     it("has one result type on its own, in a record of queries and selected in another query", () => {
         const statuses = from({ task: "Task" }).distinct(({ task }) => task.status);
         const task = from({ task: "Task" });

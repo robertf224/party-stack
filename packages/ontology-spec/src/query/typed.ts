@@ -661,7 +661,7 @@ export type QueryInputs<Q> = [InputUnion<Q>] extends [never]
 type Callback<Result> = (refs: never) => Result;
 type ResultTypes = WeakMap<Expression, TypeDef>;
 type Projector = (value: unknown, types?: ResultTypes) => unknown;
-type Projectors = Map<string, { name: string; project: Projector }>;
+type Projectors = Map<string, { name: string; optional: boolean; project: Projector }>;
 
 interface State {
     /** Set by `distinct`: its groups become values, at most `limit` of them. */
@@ -783,11 +783,14 @@ const struct = (value: Record<string, unknown>, inputs: Map<string, FieldDef>): 
 };
 // Keep result projections local to the compiler. The wire document is an
 // ordinary grouped query, including for nested and batched selections.
-function projectRecord(projectors: Projectors, row: unknown, types?: ResultTypes, required = false) {
-    if (!projectors.size || row == null) return row;
-    const result = { ...(row as Record<string, unknown>) };
-    for (const [key, { name, project }] of projectors) {
-        if (!required && !Object.hasOwn(result, key)) continue;
+function projectRecord(projectors: Projectors, row: unknown, types?: ResultTypes) {
+    if (!isRecord(row)) throw new TypeError("Expected a query result row.");
+    const result = { ...row };
+    for (const [key, { name, optional, project }] of projectors) {
+        if (!Object.hasOwn(result, key)) {
+            if (optional) continue;
+            throw new TypeError("Missing a required query selection.");
+        }
         result[name] = project(result[key], types);
         if (key !== name) delete result[key];
     }
@@ -889,7 +892,10 @@ const selections = (
                 transform = (raw, types) => {
                     const row = (item: unknown) => projectRecord(compiled.projectors, item, types);
                     const many = value.cardinality === "many";
-                    const project = many ? (items: unknown) => (items as unknown[]).map(row) : row;
+                    const project = many
+                        ? (items: unknown) => (items as unknown[]).map(row)
+                        : (item: unknown) =>
+                              item === undefined && value.cardinality === "one" ? undefined : row(item);
                     if (!value.state.approximate) return project(raw);
                     const field = many ? "rows" : "row";
                     const wrapper = raw as Record<string, unknown>;
@@ -903,7 +909,11 @@ const selections = (
                     do key = `~project${index++}`;
                     while (conditionalNames.has(key) || projectors.has(key));
                 }
-                projectors.set(key, { name, project: transform });
+                // Only an unselected case arm or an empty first() can disappear in transit.
+                // A list is present even when it has no values.
+                const optional =
+                    !!conditionalNames || (value.cardinality === "one" && !value.state.approximate);
+                projectors.set(key, { name, optional, project: transform });
             }
             for (const [input, definition] of compiled.inputs) mergeInput(inputs, input, definition);
             return o.QuerySelection.sub({
@@ -1261,7 +1271,7 @@ export const compileQuery = (
         document,
         unwrap: (result) => {
             if (!projectors.size) return unwrap(single ? result[resultName] : result);
-            const projected = projectRecord(projectors, result, types, true) as Record<string, unknown>;
+            const projected = projectRecord(projectors, result, types);
             return unwrap(single ? projected[resultName] : projected);
         },
     };
