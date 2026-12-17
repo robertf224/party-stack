@@ -415,14 +415,16 @@ to be many. A side that fits its probe is read first:
 
 A matching project must still exist, be visible and pass its filter. Neither
 cached keys nor a partial grouping can establish which issues match. Sparse
-matches can require many pages. A provider that cannot push down a filter or
-order may read more rows.
+matches can require many pages. If a row moves across pages or key batches
+during a read, only its first match counts toward the offset and limit.
+A provider that cannot push down a filter or order may read more rows.
 
 A one-to-many link, such as a project's issues, works the same way in the other
 direction. A project can have many matching issues, so the planner finds the
 projects that matching issues reference. A filter on the issue's primary key
-names a single issue, and so a single project. When too many issues match, each
-project is checked on its own.
+names a single issue, and so a single project. When many issues match, the
+planner checks the projects on each ordered page together. Once an issue proves
+a project matches, further reads skip that project's remaining issues.
 
 To choose the side yourself, pass `flip` to `exists`. `flip: true` reads every
 matching project first and `flip: false` reads issues in order first. The result

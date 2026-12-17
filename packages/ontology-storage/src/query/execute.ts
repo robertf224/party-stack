@@ -578,7 +578,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             targets,
             options.error
         );
-        return rows && install(q.from.source, reader, rows);
+        return install(q.from.source, reader, rows);
     });
     const queryRows = Effect.fnUntraced(function* (
         original: Query,

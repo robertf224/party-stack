@@ -6,10 +6,11 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { asRuntimeLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
-import { Effect, Queue, Stream } from "effect";
+import { Context, Effect, Exit, Queue, Scope, Stream } from "effect";
 import { expect, expectTypeOf, test } from "vite-plus/test";
 import { makeReplicaOntologyView } from "../runtime/view.js";
 import { createLiveOntology, type CreateLiveOntologyOpts, type ObserveQueryOptions } from "./LiveOntology.js";
+import { makeObserve } from "./observe.js";
 import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -539,6 +540,80 @@ test("localOnly reads the rows on this device, and groups them, without upstream
         f.source.apply = Effect.never;
         f.save({ ...task("c", "p"), create: true });
         await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "p", count: 3 }]);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a lagging page cannot publish the same task twice while the next page catches up", async () => {
+    const f = await open([]);
+    const scope = Scope.makeUnsafe();
+    try {
+        // The first page still shows a task at its old position. The next page
+        // already shows the same task after an edit moved it across the cursor.
+        const observe = makeObserve(
+            {
+                ...f.live.replica,
+                observeSubset: (subset) => {
+                    const projects = subset.from.source.objectType === "Project";
+                    const first = !projects && !subset.page?.after;
+                    const edits = projects
+                        ? [project("west", "West")]
+                        : first
+                          ? [
+                                task("a", "west", "0"),
+                                ...Array.from({ length: 16 }, (_, i) => task("x" + i, undefined, "1")),
+                            ]
+                          : [task("a", "west", "2"), task("b", "west", "3")];
+                    const rows = edits.map(({ value }) => ({ key: value.id, value: { ...value } }));
+                    return Stream.concat(
+                        Stream.make({ revision: first ? 1 : 2, reset: true, rows, removed: [] }),
+                        Stream.never
+                    );
+                },
+            },
+            scope,
+            Context.empty()
+        );
+        const linked = query
+            .from({ task: "Task" })
+            .where(({ task }) => exists(query.from({ project: related(task, "project") }), { flip: false }))
+            .orderBy(({ task }) => task.title)
+            .limit(2)
+            .select(({ task }) => ({ id: task.id }));
+        const seen = record<{ id: string }[]>();
+        observe(linked, { ...seen, localOnly: true });
+        await expect.poll(() => seen.results).toEqual([[{ id: "a" }, { id: "b" }]]);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await Effect.runPromise(Scope.close(scope, Exit.void));
+        await f.live.cleanup();
+    }
+});
+
+test("a broad inverse link observes new witnesses without loading every project", async () => {
+    const f = await open([
+        ...Array.from({ length: 40 }, (_, i) => project("p" + String(i).padStart(2, "0"), "West")),
+        ...Array.from({ length: 300 }, (_, i) => task("t" + i, "p02")),
+        task("z", "p04"),
+    ]);
+    const seen = record<{ id: string }[]>();
+    try {
+        const active = query
+            .from({ project: "Project" })
+            .where(({ project }) => exists(query.from({ task: related(project, "tasks") })))
+            .orderBy(({ project }) => project.id)
+            .limit(2)
+            .select(({ project }) => ({ id: project.id }));
+        f.live.observe(active, seen);
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "p02" }, { id: "p04" }]);
+        expect(f.loads.length).toBeLessThanOrEqual(4);
+        expect(f.loads.every(({ limit }) => (limit ?? Infinity) < 32)).toBe(true);
+        f.change(task("new", "p00"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "p00" }, { id: "p02" }]);
+        f.change(task("new", "p05"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "p02" }, { id: "p04" }]);
         expect(seen.errors).toEqual([]);
     } finally {
         await f.live.cleanup();

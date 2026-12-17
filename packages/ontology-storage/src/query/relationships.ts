@@ -122,6 +122,17 @@ const chunks = <A>(values: readonly A[]) =>
         values.slice(i * batch, (i + 1) * batch)
     );
 
+/** Different reads may see a row on both sides of a cursor or in two key batches.
+ * Keep its first position in result order, before counting the offset and limit. */
+const uniqueRows = (rows: readonly ObjectRow[]) => {
+    const seen = new Set<Key>();
+    return rows.filter((row) => {
+        if (seen.has(row.key)) return false;
+        seen.add(row.key);
+        return true;
+    });
+};
+
 const allowedKeys = (where: Filter | undefined, name: string) => {
     for (const term of where ? terms(where) : []) {
         const values = fieldValues(term, [name]);
@@ -145,9 +156,7 @@ const joinKeys = (target: Target, rows: readonly ObjectRow[]): Key[] =>
  *
  * Only ordinary subset reads establish membership. This keeps the plan valid for local snapshots,
  * live demand and the atomic re-evaluation of an offline pin, where every read is also a
- * dependency, so a change to a probe re-plans the query. Returns undefined when the rows must be
- * evaluated one by one instead: an inverse link that cannot be resolved to keys, since several
- * related rows can match each root row.
+ * dependency, so a change to a probe re-plans the query.
  */
 export const readRelationships = Effect.fnUntraced(function* <E>(
     reader: QueryReader<E>,
@@ -155,7 +164,7 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
     scan: Scan,
     targets: readonly Target[],
     error: QueryExecutionOptions<E>["error"]
-): Effect.fn.Return<readonly ObjectRow[] | undefined, E> {
+): Effect.fn.Return<readonly ObjectRow[], E> {
     if (scan.limit === 0) return [];
     const { objectType } = root;
     const offset = scan.offset ?? 0;
@@ -166,7 +175,7 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
     const resolved: { readonly target: Target; readonly keys: ReadonlySet<Key> }[] = [];
     /** Sets larger than one membership filter. The first is read in chunks. */
     const large: (typeof resolved)[number][] = [];
-    /** Forward links checked on each page of roots. */
+    /** Links checked on each page of roots. */
     const pending: Target[] = [];
     /** Root keys known to have a matching related row, or known not to. */
     const known = new Map<Target, Map<Key, boolean>>(targets.map((target) => [target, new Map()]));
@@ -179,18 +188,44 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         else large.push(entry);
         return true;
     };
-    const related = (target: Target, name: string, values: readonly Key[]) =>
+    const related = (target: Target, name: string, values: readonly Key[], limit = values.length) =>
         reader.loadSubset(target.objectType, {
             where: restrict(target.where, keysIn(name, values)),
-            limit: values.length,
+            limit,
         });
-    /** Which of the given root keys have a matching related row, on a forward link. */
-    const check = Effect.fnUntraced(function* (target: Target, values: readonly Key[]) {
+    /** A forward lookup finds every match at once. On an inverse link many rows can
+     * name the same root. Remove those roots from the next lookup instead of
+     * paging through all their children or issuing one query per root. */
+    const check = Effect.fnUntraced(function* (target: Target, values: readonly Key[], needed = Infinity) {
         const memo = known.get(target)!;
-        const unknown = [...new Set(values)].filter((value) => !memo.has(value));
-        if (unknown.length) {
-            const found = new Set((yield* related(target, target.primaryKey, unknown)).map((row) => row.key));
-            for (const value of unknown) memo.set(value, found.has(value));
+        let size = batch;
+        for (;;) {
+            // On the final inverse link the keys are in root order. Once enough
+            // matches are known only earlier, still undecided keys can displace them.
+            const unknown: Key[] = [];
+            let matched = 0;
+            for (const value of values) {
+                const hit = memo.get(value);
+                if (hit === undefined) unknown.push(value);
+                else if (hit && ++matched === needed) break;
+                if (unknown.length === batch) break;
+            }
+            if (!unknown.length) break;
+            const limit = Math.min(size, unknown.length);
+            const rows = yield* related(target, target.relatedKey, unknown, limit);
+            const matches = joinKeys(target, rows);
+            for (const value of matches) memo.set(value, true);
+            if (single(target) || rows.length < limit) {
+                for (const value of unknown) if (!memo.has(value)) memo.set(value, false);
+                size = batch;
+                continue;
+            }
+            if (!unknown.some((value) => memo.has(value)))
+                return yield* Effect.fail(
+                    error({ kind: "InvalidResponse", message: "No related row matched the requested keys." })
+                );
+            // Shrink the next read if a few roots filled this one.
+            size = Math.min(batch, matches.length * 2);
         }
         return values.filter((value) => memo.get(value));
     });
@@ -203,8 +238,9 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
             limit: limit + 1,
         });
         // Even a probe that fills up proves that its rows match.
-        if (single(target)) for (const row of rows) known.get(target)!.set(row.key, true);
-        return rows.length <= limit ? joinKeys(target, rows) : undefined;
+        const keys = joinKeys(target, rows);
+        for (const value of keys) known.get(target)!.set(value, true);
+        return rows.length <= limit ? keys : undefined;
     });
     const stalled = () =>
         Effect.fail(
@@ -270,23 +306,23 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
                 }),
             { concurrency: 4 }
         );
-        return pages
-            .flat()
-            .sort((a, b) => compareRows(a, b, scan))
-            .slice(0, limit);
+        return uniqueRows(pages.flat().sort((a, b) => compareRows(a, b, scan))).slice(0, limit);
     });
     const member = (row: ObjectRow) =>
         resolved.every(({ target, keys }) => {
             const value = row.value[target.rootKey];
             return key(value) && keys.has(value);
         });
+    const found = new Map<Key, ObjectRow>();
     /** The rows of an ordered page that every link matches. */
     const matching = Effect.fnUntraced(function* (rows: readonly ObjectRow[]) {
-        let remaining = rows.filter(member);
+        let remaining = rows.filter((row) => !found.has(row.key) && member(row));
         for (const target of pending) {
             if (!remaining.length) break;
             const reference = (row: ObjectRow) => row.value[target.rootKey];
-            const matches = new Set(yield* check(target, [...new Set(remaining.map(reference).filter(key))]));
+            const ids = [...new Set(remaining.map(reference).filter(key))];
+            const needed = target === pending.at(-1) && !single(target) ? wanted - found.size : Infinity;
+            const matches = new Set(yield* check(target, ids, needed));
             remaining = remaining.filter((row) => {
                 const id = reference(row);
                 return key(id) && matches.has(id);
@@ -321,9 +357,6 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
     for (const target of open) {
         if (target.flip === true) {
             if (!resolve(target, yield* enumerate(target))) return [];
-        } else if (!single(target) && (target.flip === false || roots)) {
-            // Several related rows can match a root row. Checking roots is per row.
-            return undefined;
         } else if (target.flip === false || roots) pending.push(target);
         else auto.push(target);
     }
@@ -346,22 +379,14 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         }
         first = broad.length ? (rows ?? (yield* page(scan.after, size + 1))) : rows;
         const exhausted = first !== undefined && first.length <= size;
-        // An inverse link that no small probe resolves is only resolved by a larger one.
-        for (const target of broad.filter((target) => !single(target))) {
-            if (exhausted) return undefined;
-            const ids = yield* probe(target, batch);
-            if (!ids) return undefined;
-            if (!resolve(target, ids)) return [];
-        }
-        pending.push(...broad.filter(single));
+        pending.push(...broad);
         if (first && pending.length && !exhausted) {
             // Both sides are broad. Keep reading roots while they match densely enough to fill the
             // window within another page. Otherwise read the related side first after all.
             const density = bounded ? (yield* matching(first)).length / first.length : 0;
             const expected = density ? (wanted - density * first.length) / density : Infinity;
             if (expected > batch) {
-                for (const target of [...pending]) {
-                    if (target.flip === false) continue;
+                for (const target of broad) {
                     const ids = yield* flip(target);
                     if (!ids) continue;
                     if (!resolve(target, ids)) return [];
@@ -371,8 +396,8 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
         }
         if (first && !pending.length) {
             // The first page of roots is an ordered prefix, so its matches can already fill the window.
-            const found = first.filter(member);
-            if (exhausted || found.length >= wanted) return found.slice(offset, wanted);
+            const prefix = first.filter(member);
+            if (exhausted || prefix.length >= wanted) return prefix.slice(offset, wanted);
             first = undefined;
         }
     }
@@ -383,27 +408,26 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
 
     // Read the roots in order and check the links on each page. Count the offset and limit
     // across matches, never across raw source rows.
-    const found: ObjectRow[] = [];
     let after = scan.after;
     let scanned = 0;
     let limit = size + 1;
     for (;;) {
         const rows = first ?? (yield* page(after, limit));
         first = undefined;
-        found.push(...(yield* matching(rows)));
+        for (const row of yield* matching(rows)) found.set(row.key, row);
         scanned += rows.length;
-        if (found.length >= wanted || rows.length < limit) break;
+        if (found.size >= wanted || rows.length < limit) break;
         const last = rows.at(-1)!;
         if (after && !afterCursor(last, { orderBy: scan.orderBy, after })) return yield* stalled();
         after = cursorOf(last, scan);
         // Size the next page by the density so far, so that a dense window needs one more read.
         limit =
-            bounded && found.length
+            bounded && found.size
                 ? Math.min(
                       batch,
-                      Math.max(small, Math.ceil(((wanted - found.length) * scanned * 1.25) / found.length))
+                      Math.max(small, Math.ceil(((wanted - found.size) * scanned * 1.25) / found.size))
                   )
                 : batch;
     }
-    return found.slice(offset, wanted);
+    return [...found.values()].slice(offset, wanted);
 });

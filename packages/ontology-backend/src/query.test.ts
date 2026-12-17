@@ -1396,20 +1396,20 @@ describe("filtering an ordered window through a link", () => {
             // Several matching issues per project: each project appears once.
             expect(yield* run(and(bug, gt(field("i", "rank"), literal(400))))).toEqual(["12", "7"]);
             expect(reads(calls)).toEqual(["Issue 17", "Project all"]);
-            // A larger probe still names the projects, and the first page of projects holds the window.
+            // The first page holds the window. Check only projects the issue probe did not prove.
             expect(yield* run(bug, undefined, { limit: 1 })).toEqual(["12"]);
-            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Issue 257"]);
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Issue 4"]);
             expect(yield* run(bug, true)).toEqual(["12", "7"]);
             expect(reads(calls)).toEqual(["Issue 256", "Project all"]);
-            // Too many matching issues to name their projects, or the projects read first on request:
-            // each project is checked by its own read of at most one issue.
+            // Even when hundreds of issues match, one bounded page of projects suffices.
             const open = eq(field("i", "title"), literal("Open"));
             expect(yield* run(open, undefined, { limit: 1 })).toEqual(["0"]);
-            expect(calls.filter((c) => c.objectType === "Issue" && c.query?.limit === 1)).toHaveLength(40);
+            expect(calls.filter((c) => c.objectType === "Project").map((c) => c.query?.limit)).toEqual([17]);
+            expect(calls.length).toBeLessThanOrEqual(4);
             expect(yield* run(bug, false)).toEqual(["12", "7"]);
-            expect(calls.filter((c) => c.objectType === "Issue").every((c) => c.query?.limit === 1)).toBe(
-                true
-            );
+            expect(calls[0]?.objectType).toBe("Project");
+            expect(calls.every((c) => c.query?.limit !== undefined)).toBe(true);
+            expect(calls.length).toBeLessThan(10);
         })
     );
 
