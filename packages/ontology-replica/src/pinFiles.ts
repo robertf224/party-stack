@@ -61,6 +61,8 @@ export const downloadPinFiles = Effect.fnUntraced(function* (options: {
     );
     const copies = new Map<string, string>();
     let last = yield* Clock.currentTimeMillis;
+    let scheduled = false;
+    let pending = false;
     const download = Effect.fnUntraced(function* (file: attachment, wait: boolean) {
         const copy = yield* manager.download(file.id, {
             meta: { attachment: file },
@@ -76,6 +78,20 @@ export const downloadPinFiles = Effect.fnUntraced(function* (options: {
         const notify = count % 10 === 0 || now - last >= 1500;
         if (notify) last = now;
         progress(count, notify);
+        // A quick burst can be followed by a stalled transfer. Flush its latest count even if
+        // nothing else completes. The pass scope cancels the timer on completion or cancellation.
+        pending = !notify;
+        if (pending && !scheduled) {
+            scheduled = true;
+            yield* Effect.forkScoped(
+                Effect.sleep(1500).pipe(
+                    Effect.map(() => {
+                        scheduled = false;
+                        if (pending && copies.size < files.size) progress(copies.size, true);
+                    })
+                )
+            );
+        }
         return true;
     });
     // Another reader may hold a file for as long as its consumer takes, so fetch the rest first.
@@ -94,4 +110,4 @@ export const downloadPinFiles = Effect.fnUntraced(function* (options: {
         discard: true,
     });
     return copies;
-});
+}, Effect.scoped);

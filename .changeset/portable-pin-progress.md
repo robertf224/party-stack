@@ -13,7 +13,9 @@ File transfers take the owning replica's load slots (`demand.maxConcurrentLoads`
 
 `ontology.pins(descriptor).subscribe({ inputs, countResults, onProgress, onInstalled })` observes one download until the returned function is called, starting from the counts of a download already under way or restored. Where the view's own replica owns the downloads, `countResults` and `onInstalled` (with a `localUri` lookup for retained files) run there. Elsewhere, `onProgress` reports the counts the owner saves with each download, as `PinRecord.progress`, about once a second. Effect code on the owner uses `replica.demand.pins.observe(id, observer)`.
 
-`definePin` takes a `version`. Saving one removes the name's downloads with lower versions, unversioned ones included, and a lower version is ignored while it exists. The owner applies the same rule to saved downloads before resuming them. Unversioned downloads keep their IDs.
+The owner saves the installed file list with its byte roots, so a late subscriber sees the last committed files during a refresh, even after restarting. Older downloads without a saved file list first report their files on a successful refresh. Coalesced progress reaches observers even when the next transfer stalls.
+
+`definePin` takes a positive safe integer `version`. Saving one removes the name's downloads with lower versions, unversioned ones included, and a lower version is ignored while it exists. The owner applies the same rule to saved downloads before resuming them. Unversioned downloads keep their IDs.
 
 The system ontology's `Pin` type gains `version` and `progress`. An owner upgrades its saved downloads in place by atomically replacing the previous schema signature when it opens, and a saved view of them reloads. An earlier release cannot open that storage afterwards.
 

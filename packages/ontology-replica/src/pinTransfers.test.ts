@@ -145,7 +145,8 @@ const fixture = Effect.fnUntraced(function* (
     const data = { tasks };
     const roots = Table.make({ name: JSON.stringify(["ontology", "files", "blobs", "roots"]) });
     const state = Table.make({ name: JSON.stringify(["replica", "transfers", "query-pin"]) });
-    const writes = { roots: 0, installs: 0 };
+    const files = Table.make({ name: JSON.stringify(["replica", "transfers", "pin-files"]) });
+    const writes = { roots: 0, installs: 0, files: 0 };
     const counted: typeof tables = {
         ...tables,
         transaction: (body) =>
@@ -155,6 +156,7 @@ const fixture = Effect.fnUntraced(function* (
                     put: (table, key, value) => {
                         if (table.name === roots.name) writes.roots++;
                         if (table.name === state.name) writes.installs++;
+                        if (table.name === files.name) writes.files++;
                         return tx.put(table, key, value);
                     },
                     delete: (table, key) => {
@@ -216,7 +218,7 @@ const fixture = Effect.fnUntraced(function* (
                 .pipe(Effect.andThen((blob) => Effect.promise(() => blob.text())));
         return { replica, blobs, pins, ready, text };
     });
-    return { open, upstream, fetches, log, data, writes, bytes };
+    return { open, upstream, fetches, log, data, writes, bytes, tables, files };
 });
 const list = (name: string) => ({
     from: { source: { objectType: "Task" }, binding: "task" },
@@ -471,7 +473,7 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
             [true, 2, 2],
         ]);
         const reset = () => {
-            f.writes.roots = f.writes.installs = 0;
+            f.writes.roots = f.writes.installs = f.writes.files = 0;
             installed.length = progress.length = 0;
         };
         const edit = Effect.fnUntraced(function* (note: string, ...added: ReturnType<typeof task>[]) {
@@ -484,6 +486,7 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
 
         // Rows can change without changing files.
         yield* edit("edited");
+        expect(f.writes.files).toBe(0);
         expect(yield* first.replica.get("Task", "1")).toMatchObject({ note: "edited" });
         expect({ roots: f.writes.roots, installed, progress }).toEqual({
             roots: 0,
@@ -493,6 +496,7 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
 
         // A new file writes only its own roots, and reports the whole set.
         yield* edit("added", task("3", "a", "z"));
+        expect(f.writes.files).toBe(1);
         expect(installed).toHaveLength(1);
         expect(installed[0]).toMatchObject({ id, generation });
         expect([...installed[0]!.files.keys()].sort()).toEqual(["x", "y", "z"]);
@@ -521,9 +525,11 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
         expect(yield* installed[0]!.localUri("x")).toBeDefined();
         expect(progress).toEqual([{ id, generation, installed: true, results: 3, files: 3, downloaded: 3 }]);
         expect(f.writes.roots).toBe(0);
+        expect(f.writes.files).toBe(0);
 
         // A new generation is a new installation even when its files match.
         yield* reopened.pins.remove(id);
+        expect(yield* f.tables.get(f.files, id)).toBeUndefined();
         reset();
         yield* reopened.pins.set(pin("a"));
         expect(installed).toHaveLength(1);
@@ -532,6 +538,69 @@ it.effect("refreshing an unchanged file set writes no file roots and repeats no 
         expect(Option.fromNullishOr(installed[0]!.files.get("z"))).toEqual(
             Option.some({ id: "z", source: { objectType: "Task", primaryKey: "3", property: "photo" } })
         );
+    })
+);
+
+it.effect.each(["refresh", "reopen", "upgrade"])(
+    "a late observer sees only committed files while a replacement downloads during %s",
+    (mode) =>
+        Effect.gen(function* () {
+            const f = yield* fixture([task("1", "a", "old")], {
+                demand: { refresh: { maxCoverageAgeMs: 0, maxStaleAgeMs: 0 } },
+            });
+            const scope = yield* Scope.fork(yield* Effect.scope);
+            const first = yield* Scope.provide(f.open, scope);
+            const id = pinRecordKey(pin("a"));
+            yield* first.pins.set(pin("a"));
+            yield* first.ready("a");
+            yield* settle;
+            if (mode !== "refresh") yield* Scope.close(scope, Exit.void);
+            // A previous release kept byte roots but no record of their attachment handles.
+            if (mode === "upgrade") yield* f.tables.delete(f.files, id);
+            const held = yield* f.upstream.hold("new");
+            f.data.tasks = [task("1", "a", "new")];
+            const current = mode === "refresh" ? first : yield* f.open;
+            if (mode === "refresh") yield* Effect.forkScoped(current.replica.revalidate);
+            yield* held.entered;
+            expect(yield* current.replica.get("Task", "1")).toMatchObject({ photo: { id: "new" } });
+
+            const installed: PinInstallation[] = [];
+            yield* current.pins.observe(id, { onInstalled: (event) => installed.push(event) });
+            const previous = mode === "upgrade" ? [] : [["old"]];
+            expect(installed.map((event) => [...event.files.keys()])).toEqual(previous);
+            if (mode !== "upgrade") {
+                expect(yield* installed[0]!.localUri("old")).toBeDefined();
+                expect(yield* installed[0]!.localUri("new")).toBeUndefined();
+            }
+            yield* held.release;
+            yield* settle;
+            expect(installed.map((event) => [...event.files.keys()])).toEqual([...previous, ["new"]]);
+            expect(yield* installed.at(-1)!.localUri("new")).toBeDefined();
+        })
+);
+
+it.effect("a one-shot replica forgets a removed download before the next observation", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture([task("1", "a", "x")], { live: false });
+        const { pins } = yield* f.open;
+        const id = pinRecordKey(pin("a"));
+        const early: PinInstallation[] = [];
+        yield* pins.observe(id, { onInstalled: (event) => early.push(event) });
+        yield* pins.set(pin("a"));
+        expect(early).toHaveLength(1);
+        yield* pins.remove(id);
+        const progress: PinProgress[] = [];
+        const late: PinInstallation[] = [];
+        yield* pins.observe(id, {
+            onProgress: (event) => progress.push(event),
+            onInstalled: (event) => late.push(event),
+        });
+        expect({ progress, late }).toEqual({ progress: [], late: [] });
+        yield* pins.set(pin("a"));
+        expect(early).toHaveLength(2);
+        expect(late).toHaveLength(1);
+        expect(late[0]!.generation).toBe(early[1]!.generation);
+        expect(late[0]!.generation).not.toBe(early[0]!.generation);
     })
 );
 
@@ -614,10 +683,14 @@ it.effect("each observer of a download starts from its current counts and leaves
             onProgress: (event) => late.push(event),
         });
         expect(late).toMatchObject([{ id, results: 3, files: 3, downloaded: 2, installed: false }]);
+        // Coalesced counts reach observers even if the last transfer is still held.
+        yield* TestClock.adjust(2000);
+        expect(early.at(-1)).toEqual(late[0]);
+        expect(late).toHaveLength(1);
         yield* stopEarly;
         yield* held.release;
         yield* ready("a");
-        expect(early).toHaveLength(1);
+        expect(early).toHaveLength(2);
         expect(late.at(-1)).toMatchObject({ results: 3, files: 3, downloaded: 3, installed: true });
         expect(unrelated).toEqual([]);
         // Observing requests nothing, and the counts are saved for observers elsewhere.

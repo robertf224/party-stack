@@ -175,8 +175,10 @@ stop();
 ```
 
 The counts include cache hits and count each attachment ID once per download. They
-can change on refresh and restart on retry. Progress callbacks skip repeated counts. Use `ready` to decide
-whether the data is available offline.
+can change on refresh and restart on retry. Progress callbacks skip repeated counts.
+During a burst of transfers, the owner reports every ten files and flushes pending
+counts within 1.5 seconds even if the next file stalls. Use `ready` to decide whether
+the data is available offline.
 
 `countResults` and `onInstalled` run where the download's graph and files are: in
 a view whose own replica owns its downloads. A view of downloads that another
@@ -187,7 +189,9 @@ process that owns them. On the owner, Effect code can observe a download by its 
 with `replica.demand.pins.observe(id, observer)` until its scope closes.
 
 `onInstalled` runs after a download with `attachments: "all"` commits, including
-when every file was cached, and for a subscription that starts later. It runs again
+when every file was cached, and for a subscription that starts later. During a refresh,
+a new subscriber sees the last committed files until their replacements are installed.
+Older downloads that predate saved file lists first report on a successful refresh. It runs again
 for each new generation, when the replica reopens, and when a refresh adds, removes
 or replaces a file. A refresh that changes only rows does not repeat it. Callbacks
 run synchronously, and an exception thrown by one is ignored: queue expensive work
@@ -212,7 +216,7 @@ screens take no slot.
 
 ## Replace downloads with a version
 
-Give a descriptor a `version` when earlier downloads of its name should not
+Give a descriptor a positive safe integer `version` when earlier downloads of its name should not
 outlive a change, such as a query that now selects far more:
 
 ```ts

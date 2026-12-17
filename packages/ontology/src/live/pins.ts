@@ -41,7 +41,7 @@ export interface PinDescriptor<Inputs extends PinInputs = NoPinInputs> {
 export interface PinOptions {
     readonly attachments?: "none" | "all";
     /**
-     * A positive integer, for a change older downloads of this name must not outlive. Saving
+     * A positive safe integer, for a change older downloads of this name must not outlive. Saving
      * this definition removes the name's downloads with lower versions, unversioned ones
      * included, and a lower version cannot be saved while it exists, even by a client still
      * running an earlier release. The owning replica applies the same rule to the downloads it

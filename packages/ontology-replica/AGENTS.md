@@ -135,12 +135,14 @@ the state involved. Each fact below cites where to verify it.
   pins and actions can retain a file while it downloads. Unfinished uploads block retention.
   A root alone cannot establish availability. A pin installs only after `requireBytes`.
 - **Pin observers** (`pinObservers.ts`) live in the system control, by pin ID, so they
-  outlive a pin's job. Downloads report counts whether or not anything observes them; an
-  observer that arrives later evaluates the graph from local rows for its count and files.
+  outlive a pin's job. Downloads report counts whether or not anything observes them. A late
+  observer evaluates the graph from local rows for its result count. It reads attachment handles
+  from `pin-files`, saved in the transaction that installs the byte roots. Rows can change
+  before replacement files have arrived.
   Counts reach other processes only through `PinRecord.progress`, saved at most once a second.
-- **The system ontology's storage is stamped** with its object types. The `Pin` type only
-  gains optional properties, so `openSystemStorage` (`systemControl.ts`) atomically replaces
-  the known earlier stamp and refuses an unknown schema. Changing a property otherwise needs a migration there.
+- **The system ontology's storage is stamped** with its object types. `openSystemStorage`
+  (`systemControl.ts`) atomically upgrades known earlier stamps for optional pin properties
+  and the wider numeric version range. It refuses unknown schemas.
 - **Effect's `Semaphore` is not FIFO.** `release` wakes waiters on a scheduled task, so a
   fiber that releases and immediately takes again keeps the permit. Releasing a lock in a
   loop does not by itself let a waiter in.

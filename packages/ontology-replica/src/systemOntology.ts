@@ -14,7 +14,7 @@ export interface PinWrite {
     readonly query: QueryDocument;
     readonly inputs?: Readonly<Record<string, unknown>>;
     readonly attachments?: "none" | "all";
-    /** Positive integer. Saving a version removes this name's downloads with lower versions,
+    /** Positive safe integer. Saving a version removes this name's downloads with lower versions,
      * unversioned ones included, and a lower version is not saved while a higher one is. */
     readonly version?: number;
 }
@@ -131,7 +131,9 @@ export const pinOntology: OntologyIR = {
                 ),
                 property("query", o.unknown({})),
                 property("inputs", o.unknown({})),
-                property("version", o.optional({ type: o.integer({}) })),
+                // The write schema enforces a safe integer. The ontology's integer type is only
+                // 32 bits, while a double stores the entire safe integer range exactly.
+                property("version", o.optional({ type: o.double({}) })),
                 property("ready", o.boolean({})),
                 property("error", o.optional({ type: o.unknown({}) })),
                 property("progress", o.optional({ type: o.unknown({}) })),

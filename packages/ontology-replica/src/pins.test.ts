@@ -385,6 +385,15 @@ it.effect("a version supersedes lower versions of its name, and an earlier relea
         expect(yield* ids).toEqual([latest, other].map(pinRecordKey).sort());
         const invalid = yield* Effect.flip(pins.set({ ...first, version: 1.5 }));
         expect(invalid.kind).toBe("InvalidRequest");
+        const highest = { ...first, version: Number.MAX_SAFE_INTEGER };
+        yield* pins.set(highest);
+        expect((yield* pins.list).find((row) => row.name === "project")).toMatchObject({
+            version: highest.version,
+            ready: true,
+        });
+        expect((yield* Effect.flip(pins.set({ ...first, version: highest.version + 1 }))).kind).toBe(
+            "InvalidRequest"
+        );
     })
 );
 

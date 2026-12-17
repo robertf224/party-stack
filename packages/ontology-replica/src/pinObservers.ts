@@ -39,8 +39,8 @@ export interface PinObserver {
      * projection can count differently from the objects the download retains. It runs where
      * the graph is evaluated, on the replica that owns the download. */
     readonly countResults?: (value: Readonly<Record<string, unknown>>) => number | undefined;
-    /** The current counts first, when known, then each change: a first acquisition's file
-     * transfers, and each installation whose counts differ. */
+    /** The current counts first, when known, then coalesced file counts during acquisition and
+     * each installation whose counts differ. */
     readonly onProgress?: (progress: PinProgress) => void;
     /** The files of an `attachments: "all"` download, on the replica that owns it: its current
      * installation first, when there is one, then each new generation, each refresh that adds,
@@ -57,36 +57,36 @@ export interface PinEvents {
         value: Readonly<Record<string, unknown>>,
         files: number
     ) => (downloaded: number, notify: boolean) => void;
-    /** `generation` was installed with this value and, for an attachments download, these
-     * files and the keys of their stored copies. */
+    /** `generation` was installed with this value and, for an attachments download, these files. */
     readonly install: (
         generation: string,
         value: Readonly<Record<string, unknown>>,
-        files: ReadonlyMap<string, attachment> | undefined,
-        copies: ReadonlyMap<string, string>
+        installation: InstalledFiles | undefined
     ) => void;
-}
-
-/** A download's graph evaluated from local data. */
-export interface PinGraphValue {
-    readonly generation: string;
-    readonly value: Readonly<Record<string, unknown>>;
-    /** For an attachments download. */
-    readonly files?: ReadonlyMap<string, attachment>;
 }
 
 type Counts = Omit<PinProgress, "results">;
 interface Registration {
     readonly observer: PinObserver;
+    /** Hold callbacks until the initial count and installation have been read. */
+    pending: boolean;
     /** The observer's count, for the generation it was taken from. */
     results?: { readonly generation: string; readonly count: number | undefined };
     last?: PinProgress;
 }
-interface Installation {
+/** Saved with the pin's byte roots. The visible rows can already refer to different files. */
+export interface InstalledFiles {
     readonly generation: string;
     readonly files: ReadonlyMap<string, attachment>;
     readonly copies: ReadonlyMap<string, string>;
 }
+export const sameInstallation = (last: InstalledFiles | undefined, next: InstalledFiles) =>
+    last?.generation === next.generation &&
+    last.files.size === next.files.size &&
+    [...next.files].every(
+        ([key, file]) =>
+            last.copies.get(key) === next.copies.get(key) && equalValues(last.files.get(key), file)
+    );
 interface Entry {
     readonly registrations: Set<Registration>;
     /** The latest counts since the replica opened. */
@@ -94,9 +94,9 @@ interface Entry {
     /** Identifies the acquisition pass whose transfers may still report. */
     pass?: object;
     /** The installation last reported, kept only while an observer wants installations. */
-    reported?: Installation;
-    /** Installations since the replica opened, so an evaluation can tell it is out of date. */
-    installs: number;
+    reported?: InstalledFiles;
+    /** Invalidate pending reads when the download is removed. */
+    removals: number;
 }
 
 const count = (observer: PinObserver, value: Readonly<Record<string, unknown>>) => {
@@ -111,16 +111,16 @@ const count = (observer: PinObserver, value: Readonly<Record<string, unknown>>) 
 /**
  * The owning replica's observers of its downloads, by pin ID. Downloads report here whether or
  * not anything observes them, so an observer that arrives later starts from the current
- * counts. Only counts are kept; an installation's files are kept only while an observer wants
- * them, and are otherwise evaluated again from local data.
+ * counts. A download's committed files stay in memory only while an observer wants them.
  */
 export const makePinObservers = (options: {
     readonly blobs?: BlobStorageService;
-    /** The graph of the generation given, or of the installed one, from local data. */
+    /** The graph for an observer's result counter, from local data. */
     readonly evaluate: (
         id: string,
-        generation?: string
-    ) => Effect.Effect<PinGraphValue | undefined, BackendError>;
+        generation: string
+    ) => Effect.Effect<Readonly<Record<string, unknown>> | undefined, BackendError>;
+    readonly installation: (id: string) => Effect.Effect<InstalledFiles | undefined, BackendError>;
     /** Counts saved with the download's record by an earlier run. */
     readonly saved: (id: string) => Effect.Effect<Counts | undefined, BackendError>;
     /** The counts changed: save them for observers elsewhere. */
@@ -129,7 +129,7 @@ export const makePinObservers = (options: {
     const entries = new Map<string, Entry>();
     const entry = (id: string) => {
         let found = entries.get(id);
-        if (!found) entries.set(id, (found = { registrations: new Set(), installs: 0 }));
+        if (!found) entries.set(id, (found = { registrations: new Set(), removals: 0 }));
         return found;
     };
     const deliver = (
@@ -141,6 +141,7 @@ export const makePinObservers = (options: {
         if (!observer.onProgress) return;
         if (value && observer.countResults)
             registration.results = { generation: counts.generation, count: count(observer, value) };
+        if (registration.pending) return;
         const results =
             registration.results?.generation === counts.generation ? registration.results.count : undefined;
         const event: PinProgress = results === undefined ? counts : { ...counts, results };
@@ -152,7 +153,7 @@ export const makePinObservers = (options: {
             // An observer cannot veto progress.
         }
     };
-    const announce = (registration: Registration, id: string, installation: Installation) => {
+    const announce = (registration: Registration, id: string, installation: InstalledFiles) => {
         const { files, generation } = installation;
         try {
             registration.observer.onInstalled?.({
@@ -188,48 +189,23 @@ export const makePinObservers = (options: {
                     update(id, { id, generation, files, downloaded, installed: false }, undefined, notify);
             };
         },
-        install: (generation, value, files, copies) => {
+        install: (generation, value, installation) => {
             entry(id).pass = undefined;
-            entry(id).installs++;
-            update(
-                id,
-                { id, generation, files: files?.size ?? 0, downloaded: files?.size ?? 0, installed: true },
-                value
-            );
+            const files = installation?.files.size ?? 0;
+            update(id, { id, generation, files, downloaded: files, installed: true }, value);
             const found = entry(id);
-            const last = found.reported;
-            if (
-                !files ||
-                (last?.generation === generation &&
-                    last.files.size === files.size &&
-                    [...files].every(
-                        ([key, file]) =>
-                            last.copies.get(key) === copies.get(key) && equalValues(last.files.get(key), file)
-                    ))
-            )
-                return;
+            if (!installation || sameInstallation(found.reported, installation)) return;
             const observers = installedBy(found);
-            found.reported = observers.length ? { generation, files, copies } : undefined;
-            for (const registration of observers) announce(registration, id, found.reported!);
+            found.reported = observers.length ? installation : undefined;
+            for (const registration of observers)
+                if (!registration.pending) announce(registration, id, installation);
         },
-    });
-    /** The current installation from local data, for an observer that missed its report. */
-    const evaluateInstallation = Effect.fnUntraced(function* (id: string) {
-        const graph = yield* options.evaluate(id);
-        if (!graph?.files) return undefined;
-        const copies = new Map<string, string>();
-        if (options.blobs)
-            for (const key of graph.files.keys()) {
-                const stored = yield* options.blobs.metadata(key).pipe(Effect.orElseSucceed(() => undefined));
-                if (stored?.byteKey) copies.set(key, stored.byteKey);
-            }
-        return { generation: graph.generation, files: graph.files, copies } satisfies Installation;
     });
     const observe = Effect.fnUntraced(function* (
         id: string,
         observer: PinObserver
     ): Effect.fn.Return<void, never, Scope.Scope> {
-        // Evaluate before registering, so the first event already carries the observer's count.
+        // Register before reading so a concurrent install takes precedence over the saved files.
         const ignore = <A>(work: Effect.Effect<A, BackendError>) =>
             work.pipe(
                 Effect.catch((error) =>
@@ -239,42 +215,35 @@ export const makePinObservers = (options: {
                     )
                 )
             );
-        const known =
-            entries.get(id)?.progress ?? (observer.onProgress ? yield* ignore(options.saved(id)) : undefined);
-        const registration: Registration = { observer };
-        if (known && observer.onProgress && observer.countResults) {
-            const graph = yield* ignore(options.evaluate(id, known.generation));
-            if (graph)
-                registration.results = { generation: graph.generation, count: count(observer, graph.value) };
-        }
-        // An installation committed while this evaluated makes the result out of date.
-        let installation: Installation | undefined;
-        for (let attempt = 0; observer.onInstalled && !entries.get(id)?.reported && attempt < 3; attempt++) {
-            const installs = entries.get(id)?.installs ?? 0;
-            installation = yield* ignore(evaluateInstallation(id));
-            if ((entries.get(id)?.installs ?? 0) === installs) break;
-            installation = undefined;
-        }
-        yield* Effect.acquireRelease(
+        const registration: Registration = { observer, pending: true };
+        const found = yield* Effect.acquireRelease(
             Effect.sync(() => {
                 const found = entry(id);
                 found.registrations.add(registration);
-                // Anything reported while this evaluated is newer.
-                const counts = found.progress ?? known;
-                if (counts) deliver(registration, counts);
-                if (!observer.onInstalled) return;
-                found.reported ??= installation;
-                if (found.reported) announce(registration, id, found.reported);
+                return found;
             }),
-            () =>
+            (found) =>
                 Effect.sync(() => {
-                    const found = entries.get(id);
-                    if (!found) return;
                     found.registrations.delete(registration);
                     if (!installedBy(found).length) found.reported = undefined;
                     if (!found.registrations.size && !found.progress) entries.delete(id);
                 })
         );
+        const removals = found.removals;
+        const known = found.progress ?? (observer.onProgress ? yield* ignore(options.saved(id)) : undefined);
+        if (known && observer.onProgress && observer.countResults) {
+            const value = yield* ignore(options.evaluate(id, known.generation));
+            if (value && !registration.results)
+                registration.results = { generation: known.generation, count: count(observer, value) };
+        }
+        const saved =
+            observer.onInstalled && !found.reported ? yield* ignore(options.installation(id)) : undefined;
+        registration.pending = false;
+        const counts = found.progress ?? (found.removals === removals ? known : undefined);
+        if (counts) deliver(registration, counts);
+        if (!observer.onInstalled) return;
+        if (found.removals === removals) found.reported ??= saved;
+        if (found.reported) announce(registration, id, found.reported);
     });
     return {
         events,
@@ -285,6 +254,7 @@ export const makePinObservers = (options: {
         forget: (id: string) => {
             const found = entries.get(id);
             if (!found) return;
+            found.removals++;
             found.progress = found.pass = found.reported = undefined;
             if (!found.registrations.size) entries.delete(id);
         },

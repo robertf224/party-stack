@@ -5,6 +5,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Schema, Scope, Semaphore, Stream, PubSub, Cause, Tracer } from "effect";
 import { Fiber } from "effect";
 import { downloadPinFiles, pinFiles } from "./pinFiles.js";
+import { sameInstallation, type InstalledFiles } from "./pinObservers.js";
 import { retentionQuery } from "./retention.js";
 import { PinErrorSchema, type PinError } from "./systemOntology.js";
 import type { BlobManagerService } from "./attachments/manager.js";
@@ -30,6 +31,9 @@ export interface PinState {
     readonly installed?: PinDefinition;
     readonly error?: PinError;
 }
+// Kept separately so progress updates and inventory scans do not read every attachment.
+export const installedFilesTable = (namespace: string) =>
+    Table.make<InstalledFiles>({ name: JSON.stringify(["replica", namespace, "pin-files"]) });
 export interface PinGraph {
     readonly query: QueryDocument;
     readonly inputs?: Record<string, unknown>;
@@ -84,6 +88,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     const name = (part: string) => JSON.stringify(["replica", options.namespace, part]);
     const id = options.id ?? "head";
     const state = Table.make<PinState>({ name: name("query-pin") });
+    const installations = installedFilesTable(options.namespace);
     type Member = { objectType: string; key: string | number };
     const rows = Table.make<Member & { owners?: readonly string[] }>({ name: name("pins") });
     const members = Table.make<Member>({
@@ -212,6 +217,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                 yield* boundary(options.blobs.in(tx).release(owner));
                                 yield* boundary(options.blobs.in(tx).release(pendingOwner));
                             }
+                            yield* tx.delete(installations, id);
                             yield* tx.delete(state, id);
                         })
                     );
@@ -401,11 +407,31 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                                     bytes: true,
                                                 })
                                             );
+                                        // Save handles with the roots they describe. The next refresh may
+                                        // already have changed the rows when a late observer subscribes.
+                                        const installation = finalFiles && {
+                                            generation: desired.generation,
+                                            files: finalFiles,
+                                            copies,
+                                        };
+                                        if (installation) {
+                                            if (copies.size !== installation.files.size)
+                                                for (const key of copies.keys())
+                                                    if (!installation.files.has(key)) copies.delete(key);
+                                            if (
+                                                !sameInstallation(
+                                                    yield* tx.get(installations, id),
+                                                    installation
+                                                )
+                                            )
+                                                yield* tx.put(installations, id, installation);
+                                        } else if (current.installed?.attachments === "all")
+                                            yield* tx.delete(installations, id);
                                         yield* tx.put(state, id, { desired, installed: desired });
                                         return {
                                             visibleRevision: yield* engine.visibleRevision(tx),
                                             value: evaluated.value,
-                                            files: finalFiles,
+                                            installation,
                                         };
                                     })
                                 )
@@ -422,8 +448,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                 options.events?.install(
                                     desired.generation,
                                     installed.value,
-                                    installed.files,
-                                    copies
+                                    installed.installation
                                 );
                                 if (previous) yield* Scope.close(previous, Exit.void);
                                 return;
@@ -578,6 +603,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
             // Removing desired intent first prevents an older acquisition from publishing.
             yield* engine.localTransaction((tx) =>
                 Effect.gen(function* () {
+                    yield* tx.delete(installations, id);
                     yield* tx.delete(state, id);
                     for (const row of yield* tx.query(members)) yield* releaseMember(tx, row.key);
                     if (options.blobs) {

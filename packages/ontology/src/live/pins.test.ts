@@ -307,29 +307,30 @@ test("a pin handle observes one download, on its owner or through the counts the
     );
 });
 
-test("a saved view of the downloads reopens under a newer system ontology", async () => {
+test.each(["unversioned", "int32"])("a saved %s pin view survives an upgrade", async (format) => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const runtimes = yield* Runtimes;
                 const runtime = yield* runtimes.acquire({ owner: "device", namespace: "pin-upgrade" });
-                // An earlier release's owner and view, before downloads had versions or counts.
+                // A previous owner and view either lacked versions or stored them as 32-bit integers.
                 const pin = systemOntology.objectTypes.find((type) => type.name === "Pin")!;
+                const properties =
+                    format === "unversioned"
+                        ? pin.properties.filter(({ name }) => name !== "version" && name !== "progress")
+                        : pin.properties.map((property) =>
+                              property.name === "version"
+                                  ? { ...property, type: o.optional({ type: o.integer({}) }) }
+                                  : property
+                          );
                 const earlier = {
                     ...systemOntology,
                     objectTypes: systemOntology.objectTypes.map((type) =>
-                        type === pin
-                            ? {
-                                  ...pin,
-                                  properties: pin.properties.filter(
-                                      (property) =>
-                                          property.name !== "version" && property.name !== "progress"
-                                  ),
-                              }
-                            : type
+                        type === pin ? { ...pin, properties } : type
                     ),
                 };
-                const definition = definePin("allNotes", { query: document });
+                const version = format === "int32" ? { version: 2 } : {};
+                const definition = definePin("allNotes", { query: document, ...version });
                 const previous = yield* Scope.make();
                 yield* Effect.gen(function* () {
                     const backend = yield* makeOwnedBackend({
@@ -349,6 +350,7 @@ test("a saved view of the downloads reopens under a newer system ontology", asyn
                             attachments: "none",
                             generation: "first",
                             ready: true,
+                            ...version,
                         })
                     );
                     const view = yield* makeReplica({
@@ -384,7 +386,7 @@ test("a saved view of the downloads reopens under a newer system ontology", asyn
                 const rows = yield* Effect.promise(() =>
                     queryOnce((q) => q.from({ pin: pins(definition).collection }))
                 );
-                expect(rows).toMatchObject([{ id: "saved", name: "allNotes", ready: true }]);
+                expect(rows).toMatchObject([{ id: "saved", name: "allNotes", ready: true, ...version }]);
             })
         ).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
     );

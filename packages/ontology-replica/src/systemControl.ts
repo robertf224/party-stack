@@ -2,14 +2,14 @@ import { BackendError, classifyBackendFailure } from "@party-stack/ontology-back
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { o } from "@party-stack/ontology-spec";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { storageModelSignature } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
-import { pinFiles } from "./pinFiles.js";
 import { makePinObservers } from "./pinObservers.js";
-import { makeQueryPin } from "./pins.js";
+import { installedFilesTable, makeQueryPin } from "./pins.js";
 import {
     pinMutators,
     pinOntology,
@@ -39,9 +39,8 @@ export interface ReplicaPins {
     readonly observe: (id: string, observer: PinObserver) => Effect.Effect<void, BackendError, Scope.Scope>;
 }
 
-/** The system ontology as earlier releases stored it, newest first. The legacy pin-only
- * ontology is the last. Each later definition only adds optional properties to these. */
-const earlierSystemOntologies: readonly OntologyIR[] = [systemOntology, pinOntology].map((ir) => ({
+/** Earlier releases stored downloads without versions or progress. */
+const beforeVersions = (ir: OntologyIR): OntologyIR => ({
     ...ir,
     objectTypes: ir.objectTypes.map((type) =>
         type.name === "Pin"
@@ -53,9 +52,25 @@ const earlierSystemOntologies: readonly OntologyIR[] = [systemOntology, pinOntol
               }
             : type
     ),
-}));
-/** The only change is two optional Pin properties. Replace the known previous stamp
- * atomically. Never leave a window in which another definition can claim the namespace. */
+});
+/** An earlier build stored versions as 32-bit integers, all exactly representable as doubles. */
+const intVersions: OntologyIR = {
+    ...systemOntology,
+    objectTypes: systemOntology.objectTypes.map((type) =>
+        type.name === "Pin"
+            ? {
+                  ...type,
+                  properties: type.properties.map((property) =>
+                      property.name === "version"
+                          ? { ...property, type: o.optional({ type: o.integer({}) }) }
+                          : property
+                  ),
+              }
+            : type
+    ),
+};
+/** Replace only known compatible stamps atomically. Never leave a window in which another
+ * definition can claim the namespace. */
 const openSystemStorage = Effect.fnUntraced(function* (
     options: Omit<Parameters<typeof makeOwnedBackend>[0], "ir">
 ) {
@@ -71,7 +86,7 @@ const openSystemStorage = Effect.fnUntraced(function* (
         Effect.catch((error) =>
             Effect.gen(function* () {
                 if (error.kind !== "SchemaMismatch") return yield* error;
-                const previous = storageModelSignature(earlierSystemOntologies[0]!);
+                const previous = [beforeVersions(systemOntology), intVersions].map(storageModelSignature);
                 const current = storageModelSignature(systemOntology);
                 const stamp = Table.make<{ signature: string }>({
                     name: JSON.stringify(["ontology", options.namespace, "model"]),
@@ -81,7 +96,7 @@ const openSystemStorage = Effect.fnUntraced(function* (
                         Effect.gen(function* () {
                             const saved = yield* tx.get(stamp, "definition");
                             if (saved?.signature === current) return true;
-                            if (saved?.signature !== previous) return false;
+                            if (!saved || !previous.includes(saved.signature)) return false;
                             yield* tx.put(stamp, "definition", { signature: current });
                             return true;
                         })
@@ -105,6 +120,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
 ) {
     const { tables } = options;
     const state = Table.make<PinState>({ name: JSON.stringify(["replica", options.namespace, "query-pin"]) });
+    const installations = installedFilesTable(options.namespace);
     const boundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
     const backend = yield* openSystemStorage({
@@ -171,7 +187,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     });
     if ((yield* boundary(tables.keys(legacyRows))).length) {
         const legacy = yield* makeOwnedBackend({
-            ir: earlierSystemOntologies.at(-1)!,
+            ir: beforeVersions(pinOntology),
             tables,
             namespace: legacyNamespace,
             maintenance: false,
@@ -228,17 +244,28 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     const unsaved = new Set<string>();
     const observers = makePinObservers({
         blobs: options.blobs,
+        installation: (id) =>
+            boundary(
+                tables.read((tx) =>
+                    Effect.gen(function* () {
+                        const current = yield* tx.get(state, id);
+                        if (current?.removed || !current?.installed) return;
+                        // Older downloads have no saved handles until the first successful refresh.
+                        const files = yield* tx.get(installations, id);
+                        return files?.generation === current.installed.generation ? files : undefined;
+                    })
+                )
+            ),
         evaluate: (id, generation) =>
             Effect.gen(function* () {
                 const current = yield* boundary(tables.get(state, id));
                 if (!current || current.removed) return undefined;
-                const definition =
-                    generation === undefined
-                        ? current.installed
-                        : [current.installed, current.desired].find((pin) => pin?.generation === generation);
+                const definition = [current.installed, current.desired].find(
+                    (pin) => pin?.generation === generation
+                );
                 if (!definition) return undefined;
                 // Local rows only: the download retains them, and evaluating requests nothing.
-                const { value, entities } = yield* executeQuery(definition.query, {
+                const { value } = yield* executeQuery(definition.query, {
                     reader: {
                         ir: options.ir,
                         loadSubset: (objectType, query) => options.engine.loadSubset(objectType, query),
@@ -247,11 +274,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                     context: options.context,
                     mode: "entity",
                 });
-                return {
-                    generation: definition.generation,
-                    value,
-                    files: definition.attachments === "all" ? pinFiles(options.ir, entities) : undefined,
-                };
+                return value;
             }),
         saved: (id) =>
             backend.storage
@@ -313,15 +336,15 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             yield* Effect.sleep(1000);
         })
     ).pipe(Effect.forkScoped);
+    const closeJob = (id: string, scope: Scope.Closeable) => {
+        jobs.delete(id);
+        observers.forget(id);
+        return Scope.close(scope, Exit.void);
+    };
     const reconcile = Effect.fn("Replica.pins.reconcile")(function* () {
         const desired = (yield* boundary(tables.query(state))).filter((row) => row.key !== "head");
         const present = new Set(desired.map((row) => String(row.key)));
-        for (const [id, job] of jobs) {
-            if (present.has(id)) continue;
-            jobs.delete(id);
-            observers.forget(id);
-            yield* Scope.close(job.scope, Exit.void);
-        }
+        for (const [id, job] of jobs) if (!present.has(id)) yield* closeJob(id, job.scope);
         for (const row of desired) {
             const id = String(row.key);
             const generation = row.value.desired.generation;
@@ -344,6 +367,10 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                 job.generation = generation;
                 yield* job.pin.scheduleRefresh();
             }
+            // A one-shot refresh finishes removal inline. There is no journal worker to
+            // reconcile the now-absent row and discard its progress before the next observation.
+            if (!options.live && row.value.removed && job.generation === generation)
+                yield* closeJob(id, job.scope);
         }
     });
     // Subscribe before the initial inventory read. The normal owned journal is
