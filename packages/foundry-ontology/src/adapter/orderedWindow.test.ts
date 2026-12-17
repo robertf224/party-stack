@@ -172,6 +172,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                 ir,
                 context: {},
                 watch: false,
+                // Reads with no row budget; `boundedWindow.test.ts` covers the default one.
+                maxUnboundedRows: Infinity,
                 submitAction: () => {
                     throw new Error("Unexpected action");
                 },

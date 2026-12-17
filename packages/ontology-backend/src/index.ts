@@ -35,7 +35,16 @@ export type {
     LoadSubsetError,
 } from "./errors.js";
 import { BackendError } from "./errors.js";
+import type { ReadLimits } from "./readLimits.js";
 export { makeOntologyBackend } from "./query.js";
+export {
+    defaultReadLimits,
+    readBudget,
+    readLimitExceeded,
+    ReadLimitsCodec,
+    resolveReadLimits,
+} from "./readLimits.js";
+export type { ReadLimits } from "./readLimits.js";
 
 export interface ObjectSelection {
     readonly subsets: readonly ObjectSubset[];
@@ -275,6 +284,12 @@ export interface OntologyBackendService {
      * its replicas sync whatever the device's links report.
      */
     readonly networks?: readonly string[];
+    /**
+     * The limits this source holds every `loadSubset` to (see `ReadLimits`). Live views of it
+     * default to them, over RPC too, and apply them to each query's own window, before any
+     * spare rows the replica adds. Omitted: the source holds reads to none.
+     */
+    readonly readLimits?: ReadLimits;
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
     /** Return the request or explicitly describe the region actually fulfilled.

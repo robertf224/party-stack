@@ -261,6 +261,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         name: backend.name,
         sourceId: backend.sourceId,
         supportsIdempotency: backend.supportsIdempotency,
+        readLimits: backend.readLimits,
         query: (document, settings) =>
             expose(
                 "query",

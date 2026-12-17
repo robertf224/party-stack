@@ -73,7 +73,14 @@ export function isFoundryNotFoundError(error: unknown): boolean {
 
 export interface FoundryUsersIntegration {
     objectType: string;
-    loadSubset(client: OntologyClient, query: Query, signal: AbortSignal): Promise<BackendSnapshot>;
+    /** Stop at the first page over `maxRows` and report its full count in `fetchedRows` with
+     * `complete: false`. The backend rejects a read that fetched or returned more than `maxRows`. */
+    loadSubset(
+        client: OntologyClient,
+        query: Query,
+        signal: AbortSignal,
+        options?: { readonly maxRows?: number }
+    ): Promise<BackendSnapshot>;
     getAttachmentContent?(client: OntologyClient, attachment: attachment): Promise<ByteInput | undefined>;
     getAttachmentMetadata?(
         client: OntologyClient,
@@ -203,6 +210,19 @@ export interface FoundryOntologyBackendOptions {
     ir: OntologyIR;
     users?: FoundryUsersIntegration;
     watch?: boolean;
+    /**
+     * How many rows one object read may fetch, as a multiple of the `offset + limit` it asks for,
+     * to apply a filter, sort or cursor Foundry cannot. At least 1; never more than
+     * `maxUnboundedRows` unless the read asks for more. Default `Infinity`. See `ReadLimits`.
+     */
+    maxOverfetchFactor?: number;
+    /**
+     * How many rows one object read without a limit may fetch, or with one when Foundry cannot
+     * sort it. A read that needs more fails with `NotImplemented`. Default 10,000. `Infinity`, with
+     * `maxOverfetchFactor` left at `Infinity`, reads every row as before. Live views of this
+     * backend default to both limits, over RPC too.
+     */
+    maxUnboundedRows?: number;
     context?: Record<string, unknown>;
 }
 
@@ -716,10 +736,13 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
         ir: opts.ir,
         context,
         watch: opts.watch,
+        maxOverfetchFactor: opts.maxOverfetchFactor,
+        maxUnboundedRows: opts.maxUnboundedRows,
         encrypted: makeFoundryEncryptedValues(opts.client, opts.ir),
         users: opts.users && {
             objectType: opts.users.objectType,
-            loadSubset: (query, signal) => opts.users!.loadSubset(opts.client, query, signal),
+            loadSubset: (query, signal, settings) =>
+                opts.users!.loadSubset(opts.client, query, signal, settings),
         },
         submitAction: (invocation) =>
             submitAction(invocation.id, invocation.name, invocation.parameters, invocation.attachmentUploads),

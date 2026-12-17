@@ -185,6 +185,21 @@ interface LiveOntologySettings<Context extends Record<string, unknown>> {
      * reopened view clears only the types that changed, and `"error"` otherwise.
      */
     onDefinitionChange?: "reset" | "error";
+    /**
+     * How many rows a live query on `objects` may load to answer itself, as a multiple of its own
+     * `offset + limit`, when the source cannot apply its sort or filter. At least 1; never more
+     * than `maxUnboundedRows` unless the query asks for more. A query that needs more fails with
+     * `NotImplemented`. Defaults to the source's own `readLimits` (over RPC too), else `Infinity`.
+     */
+    maxOverfetchFactor?: number;
+    /**
+     * How many rows a live query on `objects` may load when it has no limit, or none the source
+     * can apply. A nonnegative integer, or `Infinity` to load every matching row. Defaults to the
+     * source's own `readLimits` (over RPC too), such as a Foundry backend's 10,000, else
+     * `Infinity`. Rows named by primary key and windows the source sorts and filters itself
+     * always load. See `read-limits.md`.
+     */
+    maxUnboundedRows?: number;
     /** Attach parent diagnostics, including for committed-only clients.
      * The endpoint must permit internal diagnostics for this caller.
      */
