@@ -58,6 +58,15 @@ const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
 const pending = Table.make<number>({ name: "expiry" });
 const read = (tables: TablesService) => tables.get(pending, "item").pipe(Effect.map((at) => at ?? null));
 
+test("a failed native alarm binding fails startup without falling back to a process timer", () =>
+    run(
+        Effect.gen(function* () {
+            const failure = new RuntimeError({ operation: "alarm.bind", cause: "offline" });
+            const { scheduler } = yield* make(yield* Memory.make(), () => Effect.fail(failure));
+            expect(yield* Effect.result(scheduler.start)).toMatchObject({ _tag: "Failure", failure });
+        })
+    ));
+
 test("a host binds once and reconstructs overdue work solely from the source after eviction", () =>
     run(
         Effect.gen(function* () {

@@ -49,7 +49,7 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
             ),
         });
     const name = `party-stack:${JSON.stringify([owner, namespace])}`;
-    const links = yield* makeNavigatorNetworkLinks();
+    const networkLinks = yield* makeNavigatorNetworkLinks();
     // Effect's layerWindow reads window; supplying the factory explicitly also works in workers.
     const indexedDb = Layer.sync(IndexedDb.IndexedDb)(() =>
         IndexedDb.make({ indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange })
@@ -80,7 +80,7 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
                   })
                 : Effect.succeed(undefined),
         },
-        links,
+        networkLinks,
         blobBytes,
         tables:
             customTables?.tables ??

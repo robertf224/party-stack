@@ -7,6 +7,30 @@ describe("Blueprint icon adapter", () => {
         expect(getBlueprintIconName("add")).toBe("plus");
     });
 
+    it.each([
+        ["globe", "globe"],
+        ["earth", "globe"],
+        ["globe-network", "globe"],
+        ["geolocation", "navigation"],
+        ["navigation-arrow", "navigation"],
+        ["symbol-triangle-up", "triangle"],
+        ["symbol-circle", "circle"],
+        ["location-pin", "location"],
+        ["arrow-ccw-clock", "history"],
+        ["shield-badge", "award"],
+        ["user", "person"],
+        ["user-circle", "person"],
+        ["users", "people"],
+        ["building", "building"],
+        ["house", "home"],
+        ["file", "document"],
+        ["waveform", "activity"],
+    ])("round-trips %s through the %s concept", (source, concept) => {
+        const icon = fromBlueprintIconName(source);
+        expect(icon?.name).toBe(concept);
+        expect(toBlueprintIconName(icon!)).toBe(source);
+    });
+
     it("keeps explicit provider gaps unsupported", () => {
         expect(getBlueprintIconName("ticket")).toBeUndefined();
     });

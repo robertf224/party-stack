@@ -166,10 +166,10 @@ test("a view over a server on the same device syncs while the device's internet 
             Runtime,
             Effect.gen(function* () {
                 const memory = yield* MemoryRuntime.make();
-                const links = yield* makeNetworkLinks([
+                const networkLinks = yield* makeNetworkLinks([
                     { kind: "wifi", available: false, networks: [INTERNET] },
                 ]);
-                return { ...memory, links };
+                return { ...memory, networkLinks };
             })
         )
     );
@@ -191,7 +191,7 @@ test("a view over a server on the same device syncs while the device's internet 
 test("a view reads its serving replica's status from the server's system ontology, as it changes", async () => {
     // The server's runtime: its internet link, which the test turns off.
     const wifi = (available: boolean): NetworkLink => ({ kind: "wifi", available, networks: [INTERNET] });
-    let setLinks!: (links: readonly NetworkLink[]) => Effect.Effect<void>;
+    let setLinks!: (networkLinks: readonly NetworkLink[]) => Effect.Effect<void>;
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(
             Runtimes.layer(
@@ -199,9 +199,9 @@ test("a view reads its serving replica's status from the server's system ontolog
                     Runtime,
                     Effect.gen(function* () {
                         const memory = yield* MemoryRuntime.make();
-                        const links = yield* makeNetworkLinks([wifi(true)]);
-                        setLinks = links.set;
-                        return { ...memory, links };
+                        const networkLinks = yield* makeNetworkLinks([wifi(true)]);
+                        setLinks = networkLinks.set;
+                        return { ...memory, networkLinks };
                     })
                 )
             )

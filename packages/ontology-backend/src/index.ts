@@ -270,7 +270,7 @@ export interface OntologyBackendService {
     readonly supportsIdempotency: boolean;
     /**
      * The networks this source is on, such as `"internet"`: its replica syncs while a device link
-     * reaching one of them is available (the runtime's `links`). Omitted means the internet. A
+     * reaching one of them is available (the runtime's `networkLinks`). Omitted means the internet. A
      * source on the same device (in the same process, a worker or a message port) is on none, so
      * its replicas sync whatever the device's links report.
      */

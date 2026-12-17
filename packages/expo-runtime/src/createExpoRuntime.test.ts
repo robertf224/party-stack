@@ -329,7 +329,7 @@ it("public memory runtime retains native capabilities without acquiring persiste
                 const same = yield* runtimes.acquire({ owner: "device", namespace: "connect" });
                 const other = yield* runtimes.acquire({ owner: "device", namespace: "notes" });
                 expect(first).toBe(same);
-                expect(yield* first.links.current).toMatchObject([
+                expect(yield* first.networkLinks.current).toMatchObject([
                     { available: true, networks: ["internet"] },
                 ]);
                 expect(first.browserAuthentication).toBeDefined();

@@ -26,7 +26,7 @@ export interface RuntimeService {
     readonly tables: TablesService;
     readonly encryptionKeyring?: EncryptionKeyringService;
     /** The device's links (Wi-Fi, cellular, ...) and the networks they reach. */
-    readonly links: NetworkLinks;
+    readonly networkLinks: NetworkLinks;
     readonly bytes: BlobBytesService;
 }
 export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-stack/runtime/Runtime") {
@@ -42,7 +42,7 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             destroy: adapter.destroy ?? Effect.void,
             tables: adapter.tables,
             encryptionKeyring: adapter.encryptionKeyring,
-            links: adapter.links ?? noNetworkLinks,
+            networkLinks: adapter.networkLinks ?? noNetworkLinks,
             bytes: adapter.blobBytes,
             scheduler: yield* makeScheduler(adapter.tables, adapter.alarm),
         });
