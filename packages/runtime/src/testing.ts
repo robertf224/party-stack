@@ -13,7 +13,7 @@ import type { TablesService } from "@party-stack/ontology-storage/tables";
 
 export type RuntimeFixtureOptions = Omit<
     RuntimeOptions,
-    "destroy" | "tables" | "encryptionKeyring" | "links"
+    "destroy" | "tables" | "encryptionKeyring" | "networkLinks"
 > & {
     readonly tables?: Effect.Effect<TablesService, OntologyStorageError, Scope.Scope>;
     readonly encryptionKeyring?: Effect.Effect<EncryptionKeyringService, EncryptionError, Scope.Scope>;
@@ -22,7 +22,7 @@ export type RuntimeFixtureOptions = Omit<
         | NetworkConnectivity
         | { isConnected: boolean; subscribe(callback: (online: boolean) => void): () => void };
     /** The links, instead of `connectivity`. */
-    readonly links?: NetworkLinks;
+    readonly networkLinks?: NetworkLinks;
     readonly owner: string;
     readonly namespace: string;
     readonly destroy?: RuntimeOptions["destroy"] | (() => void | Promise<void>);
@@ -71,8 +71,8 @@ const optionsFor = Effect.fnUntraced(function* (value: RuntimeFixtureOptions) {
         ...original,
         tables: yield* original.tables ?? Memory.make(),
         encryptionKeyring: original.encryptionKeyring ? yield* original.encryptionKeyring : undefined,
-        links:
-            original.links ??
+        networkLinks:
+            original.networkLinks ??
             (connectivity &&
                 singleNetworkLink(connectivity, () => ({ kind: "unknown", networks: [INTERNET] }))),
         destroy: destroyFor(value),
@@ -115,7 +115,7 @@ export async function acquireRuntime<E>(
                 ? Effect.succeed(service.encryptionKeyring)
                 : undefined,
             browserAuthentication: service.browserAuthentication,
-            links: service.links,
+            networkLinks: service.networkLinks,
             blobBytes: service.bytes,
             destroy: service.destroy,
         });
