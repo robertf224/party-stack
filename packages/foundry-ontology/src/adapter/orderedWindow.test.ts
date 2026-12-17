@@ -271,7 +271,7 @@ test.each([
     expect(f.requests.length).toBeLessThanOrEqual(most);
 });
 
-test("a broad parent filter on a sparse link only transfers a probe, the referenced parents and the result window", async () => {
+test("a broad parent filter on a sparse link only transfers the probes, the referenced parents and the result window", async () => {
     const task = ir.objectTypes[0]!;
     const definition: OntologyIR = {
         ...ir,
@@ -322,7 +322,10 @@ test("a broad parent filter on a sparse link only transfers a probe, the referen
     );
     expect(result).toEqual({ tasks: [{ id: "t0010" }] });
     expect(mocks.aggregate).toHaveBeenCalledOnce();
+    // A probe of each side, a check for references outside the grouped keys, the referenced
+    // parents, then the window. The first page of tasks references no parent.
     expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([
+        [17, 17],
         [17, 17],
         [1, 0],
         [2, 1],

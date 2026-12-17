@@ -355,6 +355,41 @@ describe("typed queries", () => {
         ]);
     });
 
+    it("carry a hint for which side of a link to read first, and nothing else", () => {
+        const tasks = (flip?: boolean) =>
+            from({ task: "Task" }).where(({ task }) =>
+                exists(
+                    from({ project: related(task, "project") }).where(({ project }) =>
+                        eq(project.title, "Launch")
+                    ),
+                    { flip }
+                )
+            );
+        const hinted = (flip: boolean) => {
+            const { document } = compileQuery(tasks(flip));
+            valid(document);
+            expect(document).toMatchObject({
+                select: [{ value: { query: { where: { kind: "exists", value: { flip } } } } }],
+            });
+            return document;
+        };
+        const planned = compileQuery(tasks()).document;
+        valid(planned);
+        // Left to the planner, the document has no hint at all.
+        expect(JSON.stringify(planned)).not.toContain("flip");
+        for (const flip of [true, false]) {
+            const { flip: _, ...rest } = (
+                hinted(flip).select[0] as Extract<raw.QuerySelection, { kind: "sub" }>
+            ).value.query.where!.value as raw.ExistsExpression;
+            expect(rest).toEqual(
+                (planned.select[0] as Extract<raw.QuerySelection, { kind: "sub" }>).value.query.where!
+                    .value as raw.ExistsExpression
+            );
+        }
+        // @ts-expect-error The hint is a boolean.
+        expectTypeOf(exists).toBeCallableWith(from({ project: "Project" }), { flip: "related" });
+    });
+
     it("reject exists over results, outside a row, and under an enclosing row's name", () => {
         const tasks = from({ task: "Task" });
         const groups = tasks.groupBy(({ task }) => ({ status: task.status }));

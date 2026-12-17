@@ -545,12 +545,50 @@ test("localOnly reads the rows on this device, and groups them, without upstream
     }
 });
 
-test("asks the source for reference keys once per subscription, and not at all offline", async () => {
-    // More matching targets than a plan checks without knowing which of them are referenced.
-    const projects = Array.from({ length: 40 }, (_, index) =>
-        project(`p${index}`, index === 4 ? "East" : "West")
+test("a subscription re-plans when an edit changes which side of a link is selective", async () => {
+    const projects = Array.from({ length: 30 }, (_, index) =>
+        project(`p${index}`, index === 1 ? "West" : "East")
     );
-    const f = await open([task("a", "p1"), task("b", "p2"), task("c", "p3"), ...projects]);
+    const f = await open([
+        ...Array.from({ length: 40 }, (_, index) =>
+            task(`t${String(index).padStart(2, "0")}`, `p${index % 30}`)
+        ),
+        ...projects,
+    ]);
+    const seen = record<{ id: string }[]>();
+    try {
+        f.live.observe(inRegion, { ...seen, inputs: { region: "West" } });
+        // One project in the region: its key narrows one ordered read of the tasks.
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "t01" }, { id: "t31" }]);
+        const reads = f.loads.filter((load) => load.objectType === "Task").map((load) => load.limit!);
+        // The probe of tasks, then the window of the one project's tasks (each with headroom).
+        expect(reads).toHaveLength(2);
+        expect(reads[1]).toBeLessThan(reads[0]!);
+        const watched = () => [...f.watches].filter((watch) => watch.objectType === "Task").length;
+        expect(watched()).toBe(2);
+        const before = f.loads.length;
+        // Every project joins it: the tasks the probe already holds are read first, and only
+        // their projects are checked. The narrower read of tasks is released.
+        for (const { value } of projects) f.change(project(value.id, "West"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "t00" }, { id: "t01" }]);
+        await expect.poll(watched).toBe(1);
+        expect(f.loads.slice(before).some((load) => load.objectType === "Task")).toBe(false);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("asks the source for reference keys once per subscription, and not at all offline", async () => {
+    // More matching targets than a plan checks without knowing which of them are referenced, and
+    // a first page of tasks that all belong to a project outside the region.
+    const projects = Array.from({ length: 40 }, (_, index) =>
+        project(`p${index}`, index === 4 || index === 5 ? "East" : "West")
+    );
+    const others = Array.from({ length: 20 }, (_, index) =>
+        task(`f${index}`, "p5", `0-${String(index).padStart(2, "0")}`)
+    );
+    const f = await open([task("a", "p1"), task("b", "p2"), task("c", "p3"), ...others, ...projects]);
     const offline = await open(
         [],
         asRuntimeLayer(() => ({

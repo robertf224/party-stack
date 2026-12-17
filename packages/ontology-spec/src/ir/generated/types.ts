@@ -38,6 +38,8 @@ export type CaseExpression = {
 /** Whether a correlated query produces at least one result. */
 export type ExistsExpression = {
     query: Query;
+    /** A plan hint that never changes the result: true reads the related rows first, false reads the outer rows first. Omit it to let the planner choose. */
+    flip?: boolean;
 };
 
 /** Counts a group's input rows or, with an expression, its non-null (optionally distinct) values. */

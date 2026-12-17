@@ -1246,7 +1246,12 @@ it.effect("a relationship pin retains its witnesses, rechecks new keys and reope
     Effect.gen(function* () {
         const f = yield* fixture();
         f.data.Project = Array.from({ length: 512 }, (_, n) => ({ id: "p" + n }));
+        // The first page of issues references no project, so the plan reads projects first.
         f.data.Issue = [
+            ...Array.from({ length: 20 }, (_, n) => ({
+                id: `a${String(n).padStart(2, "0")}`,
+                project: "absent",
+            })),
             { id: "one", project: "p49" },
             { id: "other", project: "absent" },
         ];
@@ -1286,6 +1291,8 @@ it.effect("a relationship pin retains its witnesses, rechecks new keys and reope
         expect(yield* replica.get("Project", "p500")).toBeUndefined();
         expect(yield* replica.get("Issue", "one")).toBeDefined();
         expect(yield* replica.get("Issue", "other")).toBeUndefined();
+        // So is the probe of issues that chose the plan, so that it can be chosen again offline.
+        expect(yield* replica.get("Issue", "a00")).toBeDefined();
 
         f.data.Issue.push({ id: "two", project: "p500" });
         yield* replica.revalidate;

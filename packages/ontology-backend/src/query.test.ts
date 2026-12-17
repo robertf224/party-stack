@@ -8,6 +8,7 @@ import {
     eq,
     and,
     gt,
+    lt,
     exists,
     input,
     or,
@@ -929,8 +930,11 @@ it("Query IR aliases retain attachment/encrypted provenance without selecting th
 });
 
 describe("filtering an ordered window through a link", () => {
-    const project = (where?: Expression) =>
-        exists({ from: { source: related(local("i"), "project"), binding: "p" }, where, select: [] });
+    const project = (where?: Expression, flip?: boolean) =>
+        exists(
+            { from: { source: related(local("i"), "project"), binding: "p" }, where, select: [] },
+            { flip }
+        );
     const matching = project(eq(field("p", "title"), literal("West")));
     const issues = (where = matching, page?: QueryPage): QueryDocument => ({
         select: [
@@ -940,6 +944,21 @@ describe("filtering an ordered window through a link", () => {
                 page,
                 orderBy: [{ expression: field("i", "rank"), direction: "desc" }],
                 select: [selectField("id", field("i", "id"))],
+            }),
+        ],
+    });
+    /** Projects that have an issue passing `where`, through the inverse of the same link. */
+    const projectsWith = (where?: Expression, flip?: boolean, page?: QueryPage): QueryDocument => ({
+        select: [
+            sub("projects", {
+                from: { source: { objectType: "Project" }, binding: "p" },
+                where: exists(
+                    { from: { source: related(local("p"), "issues"), binding: "i" }, where, select: [] },
+                    { flip }
+                ),
+                page,
+                orderBy: [{ expression: field("p", "id") }],
+                select: [selectField("id", field("p", "id"))],
             }),
         ],
     });
@@ -955,6 +974,14 @@ describe("filtering an ordered window through a link", () => {
         title: "Open",
         secret: "",
     });
+    const ids = (value: unknown) => (value as { issues: { id: string }[] }).issues.map((row) => row.id);
+    /** Each read as its type and limit. The first `together` reads run at once, so they are sorted. */
+    const reads = (calls: readonly { objectType: string; query?: Scan }[], together = 0) => {
+        const all = calls.map(({ objectType, query }) => `${objectType} ${query?.limit ?? "all"}`);
+        return [...all.slice(0, together).sort(), ...all.slice(together)];
+    };
+    /** A plan that should never group the roots' foreign keys. */
+    const ungrouped = { referenceKeys: () => Effect.die("The plan grouped references.") };
 
     it.effect("a selected parent restricts the root and still has to exist and match", () =>
         Effect.gen(function* () {
@@ -986,11 +1013,129 @@ describe("filtering an ordered window through a link", () => {
         })
     );
 
-    it.effect("uses distinct references for a wide predicate, without a full source read", () =>
+    it.effect("reads a selective root first and checks only the parents it references", () =>
         Effect.gen(function* () {
             const { source, calls } = reader({
                 Project: directory,
-                Issue: [issue(1, "3"), issue(2, "806"), issue(3, "806"), issue(4, "3")],
+                Issue: Array.from({ length: 600 }, (_, n) => ({
+                    ...issue(n, String(n % 7)),
+                    title: [50, 52, 54].includes(n) ? "Rare" : "Open",
+                })),
+            });
+            const rare = and(eq(field("i", "title"), literal("Rare")), matching);
+            const answer = yield* executeQuery(issues(rare, { limit: 10 }), {
+                reader: { ...source, ...ungrouped },
+            });
+            // Issue 52 belongs to the one project outside the region.
+            expect(ids(answer.value)).toEqual(["0054", "0050"]);
+            // Both probes run at once. The root fits its probe, so only the two parents it
+            // references and the project probe did not already prove are checked.
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Project 2"]);
+            calls.length = 0;
+            // A filter on the issue's own primary key bounds the roots, so no project is probed.
+            const one = yield* executeQuery(
+                issues(and(eq(field("i", "id"), literal("0054")), matching), { limit: 10 }),
+                { reader: { ...source, ...ungrouped } }
+            );
+            expect(ids(one.value)).toEqual(["0054"]);
+            expect(reads(calls)).toEqual(["Issue 17", "Project 1"]);
+        })
+    );
+
+    it.effect("reads a selective parent filter first and narrows one ordered read of the roots", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory.map((p) => (p.id === "806" ? { ...p, title: "Rare" } : p)),
+                Issue: Array.from({ length: 600 }, (_, n) => issue(n, n < 2 ? "806" : String(n))),
+            });
+            const rare = project(eq(field("p", "title"), literal("Rare")));
+            const answer = yield* executeQuery(issues(rare, { limit: 2 }), {
+                reader: { ...source, ...ungrouped },
+            });
+            expect(ids(answer.value)).toEqual(["0001", "0000"]);
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Issue 2"]);
+            expect(calls.at(-1)?.query).toMatchObject({
+                orderBy: [{ direction: "desc" }],
+                where: { kind: "eq", value: { right: literal("806") } },
+            });
+        })
+    );
+
+    it.effect("answers from the probes alone when both sides fit them", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory.map((p) => (p.id === "806" ? { ...p, title: "Rare" } : p)),
+                Issue: Array.from({ length: 5 }, (_, n) => issue(n, n % 2 ? "806" : String(n))),
+            });
+            const rare = project(eq(field("p", "title"), literal("Rare")));
+            const answer = yield* executeQuery(issues(rare, { limit: 10 }), { reader: source });
+            expect(ids(answer.value)).toEqual(["0003", "0001"]);
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17"]);
+        })
+    );
+
+    it.effect("fills a window of densely matching broad inputs from the first page of roots", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: Array.from({ length: 600 }, (_, n) => issue(n, String(n))),
+            });
+            const answer = yield* executeQuery(issues(matching, { limit: 5 }), {
+                reader: { ...source, ...ungrouped },
+            });
+            expect(ids(answer.value)).toEqual(["0599", "0598", "0597", "0596", "0595"]);
+            // Neither the grouping hint nor a larger project probe: one page check fills it.
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Project 17"]);
+        })
+    );
+
+    it.effect("sizes later pages of roots by the density it measured", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                // Every other issue belongs to the project outside the region.
+                Issue: Array.from({ length: 600 }, (_, n) => issue(n, n % 2 ? String(n) : "3")),
+            });
+            const answer = yield* executeQuery(issues(matching, { limit: 20 }), {
+                reader: { ...source, ...ungrouped },
+            });
+            expect(ids(answer.value)).toEqual(Array.from({ length: 20 }, (_, n) => `0${599 - 2 * n}`));
+            const pages = calls.filter((c) => c.objectType === "Issue").map((c) => c.query?.limit);
+            // About half match, so the second page asks for a little more than the rest it needs.
+            expect(pages).toEqual([21, 22]);
+            expect(calls.some((c) => c.objectType === "Project" && c.query?.limit === 257)).toBe(false);
+        })
+    );
+
+    it.effect("re-plans when the data changes which side is selective", () =>
+        Effect.gen(function* () {
+            const data = {
+                Project: directory.map((p) => ({ ...p, title: p.id === "806" ? "West" : "East" })),
+                Issue: Array.from({ length: 600 }, (_, n) => issue(n, n < 3 ? "806" : String(n))),
+            };
+            const { source, calls } = reader(data);
+            const run = () =>
+                executeQuery(issues(matching, { limit: 2 }), { reader: { ...source, ...ungrouped } });
+            expect(ids((yield* run()).value)).toEqual(["0002", "0001"]);
+            // One project in the region: its key narrows the roots.
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Issue 2"]);
+            calls.length = 0;
+            data.Project = directory;
+            expect(ids((yield* run()).value)).toEqual(["0599", "0598"]);
+            // Nearly every project: the roots are read first.
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Project 17"]);
+        })
+    );
+
+    it.effect("flips a sparse match by the keys the roots reference, without a full source read", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: [
+                    ...Array.from({ length: 40 }, (_, n) => issue(100 + n, "3")),
+                    issue(1, "806"),
+                    issue(2, "806"),
+                ],
             });
             let grouped = 0;
             let truncated = false;
@@ -1021,13 +1166,17 @@ describe("filtering an ordered window through a link", () => {
                     ),
             });
             const answer = yield* backend.query(issues(matching, { limit: 1 }));
-            expect(answer).toEqual({ issues: [{ id: "0003" }] });
+            expect(answer).toEqual({ issues: [{ id: "0002" }] });
             expect(grouped).toBe(1);
-            expect(calls.map(({ objectType, query }) => [objectType, query?.limit])).toEqual([
-                ["Project", 17],
-                ["Issue", 1],
-                ["Project", 2],
-                ["Issue", 1],
+            // The first page of roots matches nothing, so the plan flips: a grouped hint, a check
+            // for references outside it, the one parent it did not rule out, then the window.
+            expect(reads(calls, 2)).toEqual([
+                "Issue 17",
+                "Project 17",
+                "Project 1",
+                "Issue 1",
+                "Project 1",
+                "Issue 1",
             ]);
             expect(calls.at(-1)?.query).toMatchObject({
                 orderBy: [{ direction: "desc" }],
@@ -1036,7 +1185,15 @@ describe("filtering an ordered window through a link", () => {
             calls.length = 0;
             truncated = true;
             expect(yield* backend.query(issues(matching, { limit: 1 }))).toEqual(answer);
-            expect(calls.map((c) => c.query?.limit)).toEqual([17, 257, 256, 2]);
+            // Without a usable hint, a larger probe fills up too, and the roots are paged.
+            expect(reads(calls, 2)).toEqual([
+                "Issue 17",
+                "Project 17",
+                "Project 1",
+                "Project 257",
+                "Issue 256",
+                "Project 1",
+            ]);
         })
     );
 
@@ -1074,7 +1231,7 @@ describe("filtering an ordered window through a link", () => {
         Effect.gen(function* () {
             const { source, calls } = reader({
                 Project: directory.slice(0, 80),
-                Issue: [issue(1, "3"), issue(2, "21")],
+                Issue: [...Array.from({ length: 40 }, (_, n) => issue(100 + n, "3")), issue(1, "21")],
             });
             let cancelled = false;
             const hints = referenceKeyHints(() =>
@@ -1092,8 +1249,14 @@ describe("filtering an ordered window through a link", () => {
             yield* TestClock.adjust("13 seconds");
             const answer = yield* Fiber.join(pending);
             expect(cancelled).toBe(true);
-            expect(answer.value).toEqual({ issues: [{ id: "0002" }] });
-            expect(calls.map((c) => c.query?.limit)).toEqual([17, 257, 1]);
+            expect(answer.value).toEqual({ issues: [{ id: "0001" }] });
+            expect(reads(calls, 2)).toEqual([
+                "Issue 17",
+                "Project 17",
+                "Project 1",
+                "Project 257",
+                "Issue 1",
+            ]);
             // The same observer should not wait another twelve seconds on each change.
             expect(yield* hints.referenceKeys("Issue", "projectId", 256)).toBeUndefined();
         })
@@ -1105,28 +1268,52 @@ describe("filtering an ordered window through a link", () => {
                 Project: directory,
                 Issue: Array.from({ length: 800 }, (_, i) => issue(i, i < 270 ? "3" : "21", 1)),
             };
-            for (const ids of [[], ["obsolete"], directory.map((p) => p.id), undefined]) {
+            for (const hint of [[], ["obsolete"], directory.map((p) => p.id), undefined]) {
                 const { source, calls } = reader(data);
                 const answer = yield* executeQuery(
                     issues(matching, { limit: 2, after: { values: [1], key: "0004" } }),
                     {
-                        reader: { ...source, referenceKeys: () => Effect.succeed(ids) },
+                        reader: { ...source, referenceKeys: () => Effect.succeed(hint) },
                     }
                 );
                 expect(answer.value).toEqual({ issues: [{ id: "0270" }, { id: "0271" }] });
-                const pages = calls.filter((c) => c.objectType === "Issue" && c.query?.limit === 256);
-                expect(pages.map((p) => p.query?.after)).toEqual([
-                    { values: [1], key: "0004" },
-                    { values: [1], key: "0260" },
+                const pages = calls.filter(
+                    (c) =>
+                        c.objectType === "Issue" && c.query?.after?.key !== undefined && c.query.limit !== 1
+                );
+                expect(pages.map((p) => [p.query?.after?.key, p.query?.limit])).toEqual([
+                    ["0004", 17],
+                    ["0021", 256],
                 ]);
                 expect(calls.filter((c) => c.objectType === "Project").map((c) => c.query?.limit)).toEqual([
-                    17, 257, 1, 2,
+                    17, 1, 257, 1,
                 ]);
             }
         })
     );
 
-    it.effect("checks one newly referenced key without scanning and rechecks both target filters", () =>
+    it.effect("grows an outdated hint by one new reference without scanning", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: [
+                    ...Array.from({ length: 40 }, (_, n) => issue(100 + n, "3")),
+                    issue(1, "2"),
+                    issue(2, "2"),
+                ],
+            });
+            const result = yield* executeQuery(issues(matching, { limit: 1 }), {
+                reader: { ...source, referenceKeys: () => Effect.succeed(["3"]) },
+            });
+            expect(result.value).toEqual({ issues: [{ id: "0002" }] });
+            // The probe page, a reference outside the hint, none outside the grown one, the window.
+            expect(calls.filter((c) => c.objectType === "Issue").map((c) => c.query?.limit)).toEqual([
+                17, 1, 1, 1,
+            ]);
+        })
+    );
+
+    it.effect("checks both filters of two conditions on one link", () =>
         Effect.gen(function* () {
             const { source, calls } = reader({
                 Project: directory,
@@ -1142,16 +1329,160 @@ describe("filtering an ordered window through a link", () => {
             });
             const result = yield* executeQuery(
                 issues(and(explicit, project(eq(field("p", "id"), literal("2")))), { offset: 1, limit: 1 }),
-                {
-                    reader: { ...source, referenceKeys: () => Effect.succeed(["3"]) },
-                }
+                { reader: { ...source, ...ungrouped } }
             );
             expect(result.value).toEqual({ issues: [{ id: "0002" }] });
-            expect(calls.filter((c) => c.objectType === "Issue").map((c) => c.query?.limit)).toEqual([
-                1, 1, 1,
+            expect(calls.filter((c) => c.objectType === "Issue").map((c) => c.query?.limit)).toEqual([17]);
+            const east = yield* executeQuery(
+                issues(and(explicit, project(eq(field("p", "id"), literal("3"))))),
+                { reader: source }
+            );
+            expect(east.value).toEqual({ issues: [] });
+        })
+    );
+
+    it.effect("looks up a parent's primary key as a scalar, and no other equal field", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory.map((p) => (["10", "20"].includes(p.id) ? { ...p, title: "Atlas" } : p)),
+                Issue: Array.from({ length: 600 }, (_, n) => issue(n, String(n % 30))),
+            });
+            const scalar = yield* executeQuery(
+                issues(project(eq(field("p", "id"), literal("10"))), { limit: 3 }),
+                {
+                    reader: source,
+                }
+            );
+            expect(ids(scalar.value)).toEqual(["0580", "0550", "0520"]);
+            expect(reads(calls)).toEqual(["Project 1", "Issue 3"]);
+            expect(calls[1]?.query?.where).toMatchObject({ kind: "eq", value: { right: literal("10") } });
+            calls.length = 0;
+            // Two projects share the title, so it names a set of parents, not one.
+            const shared = yield* executeQuery(
+                issues(project(eq(field("p", "title"), literal("Atlas"))), { limit: 3 }),
+                { reader: source }
+            );
+            expect(ids(shared.value)).toEqual(["0590", "0580", "0560"]);
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Issue 3"]);
+            expect(calls.at(-1)?.query?.where).toMatchObject({ kind: "in" });
+        })
+    );
+
+    it.effect("resolves a one-to-many link by the parents its matching rows name", () =>
+        Effect.gen(function* () {
+            const data = {
+                Project: directory.slice(0, 40),
+                Issue: Array.from({ length: 600 }, (_, n) => ({
+                    ...issue(n, String(n % 30)),
+                    title: n % 30 === 7 || n % 30 === 12 ? "Bug" : "Open",
+                })),
+            };
+            const { source, calls } = reader(data);
+            const reference = reader(data).source;
+            const run = (where: Expression, flip?: boolean, page?: QueryPage) =>
+                Effect.gen(function* () {
+                    calls.length = 0;
+                    const query = projectsWith(where, flip, page);
+                    const answer = yield* executeQuery(query, { reader: source });
+                    expect(answer.value).toEqual(
+                        (yield* executeQuery(query, { reader: reference, strategy: "reference" })).value
+                    );
+                    return (answer.value as { projects: { id: string }[] }).projects.map((row) => row.id);
+                });
+            const bug = eq(field("i", "title"), literal("Bug"));
+            // A filter on the issue's primary key is a scalar: its project is the only candidate.
+            expect(yield* run(eq(field("i", "id"), literal("0575")))).toEqual(["5"]);
+            expect(reads(calls)).toEqual(["Issue 1", "Project all"]);
+            // Several matching issues per project: each project appears once.
+            expect(yield* run(and(bug, gt(field("i", "rank"), literal(400))))).toEqual(["12", "7"]);
+            expect(reads(calls)).toEqual(["Issue 17", "Project all"]);
+            // A larger probe still names the projects, and the first page of projects holds the window.
+            expect(yield* run(bug, undefined, { limit: 1 })).toEqual(["12"]);
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Issue 257"]);
+            expect(yield* run(bug, true)).toEqual(["12", "7"]);
+            expect(reads(calls)).toEqual(["Issue 256", "Project all"]);
+            // Too many matching issues to name their projects, or the projects read first on request:
+            // each project is checked by its own read of at most one issue.
+            const open = eq(field("i", "title"), literal("Open"));
+            expect(yield* run(open, undefined, { limit: 1 })).toEqual(["0"]);
+            expect(calls.filter((c) => c.objectType === "Issue" && c.query?.limit === 1)).toHaveLength(40);
+            expect(yield* run(bug, false)).toEqual(["12", "7"]);
+            expect(calls.filter((c) => c.objectType === "Issue").every((c) => c.query?.limit === 1)).toBe(
+                true
+            );
+        })
+    );
+
+    it.effect("an adaptive predicate cannot reverse a root-first hint on another link predicate", () =>
+        Effect.gen(function* () {
+            const { source, calls } = reader({
+                Project: directory,
+                Issue: Array.from({ length: 600 }, (_, n) => issue(n, String(n))),
+            });
+            const rootFirst = project(eq(field("p", "id"), literal("1")), false);
+            const result = yield* executeQuery(issues(and(rootFirst, matching), { limit: 1 }), {
+                reader: source,
+            });
+            expect(ids(result.value)).toEqual(["0001"]);
+            // The match is sparse enough to probe West again. Only that predicate may flip.
+            const probes = calls.filter((c) => c.objectType === "Project" && c.query?.limit === 257);
+            const firstProbe = calls.find((c) => c.objectType === "Project");
+            expect(probes).toHaveLength(1);
+            expect(probes[0]?.query?.where).toEqual(firstProbe?.query?.where);
+        })
+    );
+
+    it.effect("flip chooses the side read first and never the result", () =>
+        Effect.gen(function* () {
+            const data = {
+                // More projects in the region than one membership filter holds.
+                Project: directory.slice(0, 300),
+                Issue: Array.from({ length: 600 }, (_, n) => ({
+                    ...issue(n, String(n % 400)),
+                    title: n % 97 === 0 ? "Rare" : "Open",
+                })),
+            };
+            const { source, calls } = reader(data);
+            const reference = reader(data).source;
+            const run = (query: QueryDocument) =>
+                Effect.gen(function* () {
+                    calls.length = 0;
+                    const answer = yield* executeQuery(query, { reader: { ...source, ...ungrouped } });
+                    expect(answer.value).toEqual(
+                        (yield* executeQuery(query, { reader: reference, strategy: "reference" })).value
+                    );
+                    return ids(answer.value);
+                });
+            const rare = (flip?: boolean) =>
+                issues(
+                    and(
+                        eq(field("i", "title"), literal("Rare")),
+                        project(eq(field("p", "title"), literal("West")), flip)
+                    ),
+                    { limit: 4 }
+                );
+            // Issue 388 names a project that does not exist.
+            const expected = ["0582", "0485", "0291", "0194"];
+            expect(yield* run(rare())).toEqual(expected);
+            expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Project 6"]);
+            // Every project in the region first, then the issues of each chunk of keys, merged in order.
+            expect(yield* run(rare(true))).toEqual(expected);
+            expect(reads(calls)).toEqual(["Project 256", "Project 256", "Issue 4", "Issue 4"]);
+            const one = (flip?: boolean) =>
+                issues(project(eq(field("p", "id"), literal("291")), flip), { limit: 1 });
+            expect(yield* run(one())).toEqual(["0291"]);
+            expect(reads(calls)).toEqual(["Project 1", "Issue 1"]);
+            // The roots first, though the parent is known: ordered pages of issues, each checked.
+            expect(yield* run(one(false))).toEqual(["0291"]);
+            expect(reads(calls).slice(0, 2)).toEqual(["Issue 17", "Project 17"]);
+            expect(reads(calls).filter((read) => read.startsWith("Issue"))).toEqual([
+                "Issue 17",
+                "Issue 256",
+                "Issue 256",
             ]);
         })
     );
+
     it.effect("refuses a reader that keeps returning the same page", () =>
         Effect.gen(function* () {
             const { source } = reader({
@@ -1165,7 +1496,7 @@ describe("filtering an ordered window through a link", () => {
                         ...source,
                         loadSubset: (type, scan) => {
                             if (type !== "Issue") return source.loadSubset(type, scan);
-                            if (++pages > 2) return Effect.die("cursor loop");
+                            if (++pages > 3) return Effect.die("cursor loop");
                             return source.loadSubset(type, { ...scan, after: undefined });
                         },
                     },
@@ -1191,34 +1522,92 @@ describe("filtering an ordered window through a link", () => {
     );
 
     const smallInteger = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 }));
+    const flips = Schema.Literals([0, 1, 2]);
+    const flipOf = (n: number) => (n === 0 ? undefined : n === 1);
     it.effect.prop(
-        "matches a direct join and the reference interpreter across ties, filters and windows",
+        "matches a direct join and the reference interpreter across ties, filters, windows and flips",
         [
             Schema.Array(Schema.Struct({ id: smallInteger, rank: smallInteger })),
             smallInteger,
             smallInteger,
+            Schema.Literals([6, 22, 300]),
+            Schema.Boolean,
+            flips,
             Schema.Boolean,
             Schema.Boolean,
         ],
-        ([values, offset, limit, broad, stale]) =>
+        ([values, offset, limit, parents, stale, flip, resume, narrow]) =>
             Effect.gen(function* () {
-                const Project = directory.slice(0, broad ? 22 : 6);
+                const Project = directory.slice(0, parents);
                 const Issue = values.map(({ id, rank }, i) =>
                     issue(i, id === 6 ? "missing" : String(id), rank)
                 );
                 const { source } = reader({ Project, Issue });
-                const query = issues(and(gt(field("i", "rank"), literal(1)), matching), { offset, limit });
+                // A cursor window has no offset.
+                const after = resume ? { values: [4], key: "0001" } : undefined;
+                const skip = after ? 0 : offset;
+                // A second condition on the link. It is selective for some directories and not for
+                // others, so one link can be resolved while the other is checked page by page.
+                const second = project(lt(field("p", "id"), literal("2")));
+                const query = issues(
+                    and(
+                        gt(field("i", "rank"), literal(1)),
+                        project(eq(field("p", "title"), literal("West")), flipOf(flip)),
+                        ...(narrow ? [second] : [])
+                    ),
+                    after ? { after, limit } : { offset, limit }
+                );
                 const expected = Issue.filter(
-                    (row) => row.rank > 1 && Project.some((p) => p.id === row.projectId && p.title === "West")
+                    (row) =>
+                        row.rank > 1 &&
+                        (!after || row.rank < 4 || (row.rank === 4 && row.id > after.key)) &&
+                        Project.some((p) => p.id === row.projectId && p.title === "West") &&
+                        (!narrow || Project.some((p) => p.id === row.projectId && p.id < "2"))
                 )
                     .sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id))
-                    .slice(offset, offset + limit)
+                    .slice(skip, skip + limit)
                     .map(({ id }) => ({ id }));
                 const keys = [...new Set(Issue.map((row) => row.projectId))];
                 const result = yield* executeQuery(query, {
                     reader: { ...source, referenceKeys: () => Effect.succeed(stale ? keys.slice(1) : keys) },
                 });
                 expect(result.value).toEqual({ issues: expected });
+                expect(result.value).toEqual(
+                    (yield* executeQuery(query, { reader: source, strategy: "reference" })).value
+                );
+            }),
+        { arbitrary: { runs: 150 } }
+    );
+
+    it.effect.prop(
+        "matches the reference interpreter through a one-to-many link",
+        [
+            Schema.Array(Schema.Struct({ id: smallInteger, rank: smallInteger })),
+            smallInteger,
+            smallInteger,
+            smallInteger,
+            flips,
+            Schema.Boolean,
+        ],
+        ([values, threshold, offset, limit, flip, windowed]) =>
+            Effect.gen(function* () {
+                const Project = directory.slice(0, 7);
+                const Issue = values.map(({ id, rank }, i) =>
+                    issue(i, id === 7 ? "missing" : String(id), rank)
+                );
+                const { source } = reader({ Project, Issue });
+                const query = projectsWith(
+                    gt(field("i", "rank"), literal(threshold)),
+                    flipOf(flip),
+                    windowed ? { offset, limit } : undefined
+                );
+                const matched = Project.filter((p) =>
+                    Issue.some((row) => row.projectId === p.id && row.rank > threshold)
+                ).map(({ id }) => ({ id }));
+                const result = yield* executeQuery(query, { reader: source });
+                expect(result.value).toEqual({
+                    projects: windowed ? matched.slice(offset, offset + limit) : matched,
+                });
                 expect(result.value).toEqual(
                     (yield* executeQuery(query, { reader: source, strategy: "reference" })).value
                 );

@@ -392,30 +392,67 @@ relationship. A property path such as `issue.details.region` reads a field store
 on the issue. A [collection join](#join-local-collections) still runs locally and
 can return several rows per issue.
 
-The planner can check a selected project by ID or use a small set of matching
-project IDs to filter issues directly. For a broad filter it can ask for distinct
-project IDs referenced by issues, verify that no new references fall outside
-that set, then check just those projects. The project must still exist, be
-visible and pass its filter. Neither cached keys nor a partial grouping can
-establish which issues match.
+Like a database that flips a join, the planner chooses which side of the link to
+read first. It has no table statistics, so it reads a small probe of each side:
+up to 17 matching projects and the first page of issues in order. Without a
+limit, such as for a download, it reads issues only once the projects turn out
+to be many. A side that fits its probe is read first:
 
-If grouping is unavailable, slow or too large, the planner tries a larger
-bounded project lookup. If that also fills up, it checks the projects on each
-ordered issue page until the window is full or the source runs out. Sparse
-matches can require many pages. A provider that cannot push down a filter
-or order may read more rows. This optimization applies to
-positive predicates on direct foreign keys to a primary key. Other expressions
-such as a negated `exists` use ordinary query evaluation.
+- A filter on the project's primary key, such as `eq(project.id, id)`, names the
+  project. The planner reads it and filters issues by `projectId`, as if you had
+  written that equality. Another equality, such as a title that several projects
+  can share, is planned like any other filter.
+- If few projects match, their IDs filter one ordered read of the issues.
+- If few issues match their own conditions, only the projects they reference are
+  checked.
+- If both sides are broad, the first page of issues shows how densely they match.
+  Dense matches keep the issues first, sizing the next page to fill the window.
+  For sparse matches the planner asks the source for the distinct project IDs
+  that issues reference, verifies that no new references fall outside that set,
+  then checks just those projects. If grouping is unavailable, slow or too large,
+  it tries a larger project lookup. If that also fills up, it checks the projects
+  on each ordered page of issues until the window is full or the source runs out.
+
+A matching project must still exist, be visible and pass its filter. Neither
+cached keys nor a partial grouping can establish which issues match. Sparse
+matches can require many pages. A provider that cannot push down a filter or
+order may read more rows.
+
+A one-to-many link, such as a project's issues, works the same way in the other
+direction. A project can have many matching issues, so the planner finds the
+projects that matching issues reference. A filter on the issue's primary key
+names a single issue, and so a single project. When too many issues match, each
+project is checked on its own.
+
+To choose the side yourself, pass `flip` to `exists`. `flip: true` reads every
+matching project first and `flip: false` reads issues in order first. The result
+is the same either way.
+
+```ts
+exists(
+    query.from({ project: related(issue, "project") }).where(({ project }) => eq(project.ownerId, userId)),
+    { flip: true }
+);
+```
+
+The planner handles an `exists` that the query requires on a declared link. Other
+expressions, such as a negated `exists` or one inside `or`, use ordinary query
+evaluation, and `flip` has no effect there.
 
 An observer follows changes on both sides, including a first reference to a
-project. It waits for the requested rows before publishing a result. During
-continuous edits you may see intermediate results while the reads catch up.
-An error ends the subscription. Call `ontology.observe` again to retry.
-Use `localOnly: true` to read just the replica's available rows and to evaluate
-grouped queries locally. Remote grouping is available through `ontology.query`.
-A [pin](/docs/offline) keeps the original query and its inputs as its identity.
-Remove the limit to download all matching issues. To download attachments from
-the projects too, select the projects in a nested query.
+project. The probes are part of the subscription, so an edit that changes which
+side is selective changes the plan. It waits for the requested rows before
+publishing a result. During continuous edits you may see intermediate results
+while the reads catch up. An error ends the subscription. Call `ontology.observe`
+again to retry. Use `localOnly: true` to read just the replica's available rows
+and to evaluate grouped queries locally. Remote grouping is available through
+`ontology.query`.
+
+A [pin](/docs/offline) keeps the original query and its inputs as its identity,
+so adding `flip` makes a new pin. It also keeps the rows its plan read, including
+the probes, so it can choose the same plan offline. Remove the limit to download
+all matching issues. To download attachments from the projects too, select the
+projects in a nested query.
 
 ### Conditions
 

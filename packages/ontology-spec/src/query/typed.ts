@@ -966,16 +966,22 @@ class Builder {
  *     )
  * );
  * ```
+ *
+ * The planner chooses which side of a link to read first. `flip: true` reads the
+ * related rows first and `flip: false` reads the enclosing rows first. Neither
+ * changes the result.
  */
 export const exists = <O extends OntologyDefinition, A extends string, N extends string, I, E>(
-    rows: From<O, A, N, I, E>
+    rows: From<O, A, N, I, E>,
+    options: { readonly flip?: boolean } = {}
 ): Expr<boolean, "row", I> => {
     if (!(rows instanceof Builder) || rows.selection || rows.state.groupBy || rows.cardinality !== "many")
         throw new TypeError("Pass a row query to exists before selecting or grouping results.");
     // An empty projection keeps the same predicate valid for entity reads such as pins.
     const builder: Builder = rows;
     const { query, inputs } = builder.select(() => ({})).compile();
-    return new TypedExpr(o.Expression.exists({ query }), inputs) as never;
+    const flip = options.flip === undefined ? {} : { flip: options.flip };
+    return new TypedExpr(o.Expression.exists({ query, ...flip }), inputs) as never;
 };
 
 /** Whether a value is a typed query, or a record of them, rather than a plain `QueryDocument`. */

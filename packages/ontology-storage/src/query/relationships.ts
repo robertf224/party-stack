@@ -2,7 +2,7 @@ import { and as conjunction, resolveQuerySource } from "@party-stack/ontology-sp
 import { Effect } from "effect";
 import { and, eq, field, inArray, ne, not } from "../model.js";
 import { batchCorrelation } from "./batch.js";
-import { afterCursor, cursorOf } from "./evaluate.js";
+import { afterCursor, compareRows, cursorOf } from "./evaluate.js";
 import { fieldValues } from "./filter.js";
 import type { Filter, Key, Query as Scan, Row } from "../model.js";
 import type { QueryReader, QueryExecutionOptions } from "./execute.js";
@@ -13,17 +13,23 @@ const terms = (e: Expression): Expression[] => (e.kind === "and" ? e.value.expre
 interface Relationship {
     readonly from: QueryFrom;
     readonly primaryKey: string;
-    readonly foreignKey: string;
+    /** The related property that equals the root's `rootKey`. */
+    readonly relatedKey: string;
+    readonly rootKey: string;
     readonly where?: Expression;
+    readonly flip?: boolean;
 }
 
-/** A positive conjunct with a single correlation to a target key is a semijoin.
- * In particular, a condition on an inverse collection can have many witnesses
- * and must not be treated as a lookup by primary key. */
+/** A positive conjunct with a single correlation along a declared link is a semijoin. A forward
+ * link compares the related primary key with the root's foreign key, so each root row has at most
+ * one related row. An inverse link compares a related foreign key with the root's primary key, so
+ * a root row can have many. Anything else keeps ordinary evaluation. */
 export function relationships(ir: OntologyIR, query: Query) {
     const { source, binding } = query.from;
     if (!query.where || source.ontology || !source.objectType) return;
     const objectType = source.objectType;
+    const root = ir.objectTypes.find((t) => t.name === objectType);
+    if (!root) return;
     const predicates: Expression[] = [];
     const links: Relationship[] = [];
     for (const term of terms(query.where)) {
@@ -52,13 +58,7 @@ export function relationships(ir: OntologyIR, query: Query) {
                     : (resolved.correlation ?? inner.where),
         });
         const target = ir.objectTypes.find((t) => t.name === resolved.source.objectType);
-        if (
-            !target ||
-            !correlation ||
-            correlation.path.length !== 1 ||
-            correlation.path[0] !== target.primaryKey ||
-            correlation.parent.kind !== "getAt"
-        )
+        if (!target || !correlation || correlation.path.length !== 1 || correlation.parent.kind !== "getAt")
             return;
         const parent = correlation.parent.value;
         if (
@@ -67,37 +67,60 @@ export function relationships(ir: OntologyIR, query: Query) {
             parent.path.length !== 1
         )
             return;
-        const foreignKey = parent.path[0]!;
+        const relatedKey = correlation.path[0]!;
+        const rootKey = parent.path[0]!;
         // Also recognize the equivalent explicit equality, but only on a declared link.
-        if (
-            !ir.linkTypes.some(
+        const declared = (from: string, to: string, foreignKey: string) =>
+            ir.linkTypes.some(
                 (link) =>
-                    link.source.objectType === objectType &&
-                    link.target.objectType === target.name &&
+                    link.source.objectType === from &&
+                    link.target.objectType === to &&
                     link.foreignKey === foreignKey
-            )
-        )
-            return;
-        links.push({ from, primaryKey: target.primaryKey, foreignKey, where: correlation.residual });
+            );
+        const forward = relatedKey === target.primaryKey && declared(objectType, target.name, rootKey);
+        const inverse = rootKey === root.primaryKey && declared(target.name, objectType, relatedKey);
+        if (!forward && !inverse) return;
+        links.push({
+            from,
+            primaryKey: target.primaryKey,
+            relatedKey,
+            rootKey,
+            where: correlation.residual,
+            flip: term.value.flip,
+        });
     }
     if (links.length)
-        return { objectType, links, where: predicates.length ? conjunction(...predicates) : undefined };
+        return {
+            objectType,
+            primaryKey: root.primaryKey,
+            links,
+            where: predicates.length ? conjunction(...predicates) : undefined,
+        };
 }
 
 export interface Target {
     readonly objectType: string;
-    readonly foreignKey: string;
     readonly primaryKey: string;
+    readonly relatedKey: string;
+    readonly rootKey: string;
     readonly where?: Filter;
+    /** True reads the related rows first, false reads the roots first. */
+    readonly flip?: boolean;
 }
 type ObjectRow = Row<Record<string, unknown>>;
+/** Rows a probe reads to tell a selective side from a broad one. */
 const small = 16;
+/** The most keys in one membership filter, and rows in one page. */
 const batch = 256;
 const key = (value: unknown): value is Key => typeof value === "string" || typeof value === "number";
 const restrict = (where: Filter | undefined, condition: Filter) =>
     where ? and(where, condition) : condition;
 const keysIn = (name: string, keys: readonly Key[]) =>
     keys.length === 1 ? eq(field(name), keys[0]) : inArray(field(name), keys);
+const chunks = <A>(values: readonly A[]) =>
+    Array.from({ length: Math.ceil(values.length / batch) }, (_, i) =>
+        values.slice(i * batch, (i + 1) * batch)
+    );
 
 const allowedKeys = (where: Filter | undefined, name: string) => {
     for (const term of where ? terms(where) : []) {
@@ -105,26 +128,107 @@ const allowedKeys = (where: Filter | undefined, name: string) => {
         if (values && values.length <= batch) return [...new Set(values.filter(key))];
     }
 };
+/** At most one related row per root row: the link compares the related primary key. */
+const single = (target: Target) => target.relatedKey === target.primaryKey;
+/** The root keys that related rows match: their own keys on a forward link, or the distinct
+ * foreign keys they hold on an inverse link. */
+const joinKeys = (target: Target, rows: readonly ObjectRow[]): Key[] =>
+    single(target)
+        ? rows.map((row) => row.key)
+        : [...new Set(rows.map((row) => row.value[target.relatedKey]).filter(key))];
 
-/** Only ordinary subset reads establish membership. This keeps the plan valid for
- * local snapshots, live demand and the atomic re-evaluation of an offline pin. */
+/**
+ * Chooses which side of each link to read first, as a join planner flips a join. A link is either
+ * resolved related-first, to the root keys its matching related rows name, or checked on each
+ * ordered page of roots. Without table statistics, bounded probes of both sides tell a selective
+ * side from a broad one, and the first page of roots measures how densely they match.
+ *
+ * Only ordinary subset reads establish membership. This keeps the plan valid for local snapshots,
+ * live demand and the atomic re-evaluation of an offline pin, where every read is also a
+ * dependency, so a change to a probe re-plans the query. Returns undefined when the rows must be
+ * evaluated one by one instead: an inverse link that cannot be resolved to keys, since several
+ * related rows can match each root row.
+ */
 export const readRelationships = Effect.fnUntraced(function* <E>(
     reader: QueryReader<E>,
-    objectType: string,
+    root: { readonly objectType: string; readonly primaryKey: string },
     scan: Scan,
     targets: readonly Target[],
     error: QueryExecutionOptions<E>["error"]
-): Effect.fn.Return<readonly ObjectRow[], E> {
+): Effect.fn.Return<readonly ObjectRow[] | undefined, E> {
     if (scan.limit === 0) return [];
-    const check = Effect.fnUntraced(function* (target: Target, ids: readonly Key[]) {
-        if (!ids.length) return [];
-        const rows = yield* reader.loadSubset(target.objectType, {
-            where: restrict(target.where, keysIn(target.primaryKey, ids)),
-            limit: ids.length,
+    const { objectType } = root;
+    const offset = scan.offset ?? 0;
+    const wanted = offset + (scan.limit ?? Infinity);
+    const bounded = Number.isFinite(wanted);
+    let where = scan.where;
+    /** Key sets of resolved links. Rows read before a set was pushed into `where` filter here. */
+    const resolved: { readonly target: Target; readonly keys: ReadonlySet<Key> }[] = [];
+    /** Sets larger than one membership filter. The first is read in chunks. */
+    const large: (typeof resolved)[number][] = [];
+    /** Forward links checked on each page of roots. */
+    const pending: Target[] = [];
+    /** Root keys known to have a matching related row, or known not to. */
+    const known = new Map<Target, Map<Key, boolean>>(targets.map((target) => [target, new Map()]));
+
+    const resolve = (target: Target, keys: readonly Key[]) => {
+        if (!keys.length) return false;
+        const entry = { target, keys: new Set(keys) };
+        resolved.push(entry);
+        if (keys.length <= batch) where = restrict(where, keysIn(target.rootKey, keys));
+        else large.push(entry);
+        return true;
+    };
+    const related = (target: Target, name: string, values: readonly Key[]) =>
+        reader.loadSubset(target.objectType, {
+            where: restrict(target.where, keysIn(name, values)),
+            limit: values.length,
         });
-        return rows.map((row) => row.key);
+    /** Which of the given root keys have a matching related row, on a forward link. */
+    const check = Effect.fnUntraced(function* (target: Target, values: readonly Key[]) {
+        const memo = known.get(target)!;
+        const unknown = [...new Set(values)].filter((value) => !memo.has(value));
+        if (unknown.length) {
+            const found = new Set((yield* related(target, target.primaryKey, unknown)).map((row) => row.key));
+            for (const value of unknown) memo.set(value, found.has(value));
+        }
+        return values.filter((value) => memo.get(value));
     });
-    const referenced = Effect.fnUntraced(function* (fk: string, where?: Filter) {
+    const relatedWhere = (target: Target) =>
+        single(target) ? target.where : restrict(target.where, ne(field(target.relatedKey), undefined));
+    /** The root keys of every matching related row, if at most `limit` related rows match. */
+    const probe = Effect.fnUntraced(function* (target: Target, limit: number) {
+        const rows = yield* reader.loadSubset(target.objectType, {
+            where: relatedWhere(target),
+            limit: limit + 1,
+        });
+        // Even a probe that fills up proves that its rows match.
+        if (single(target)) for (const row of rows) known.get(target)!.set(row.key, true);
+        return rows.length <= limit ? joinKeys(target, rows) : undefined;
+    });
+    const stalled = () =>
+        Effect.fail(
+            error({ kind: "InvalidResponse", message: "A related query page did not advance its cursor." })
+        );
+    /** Every matching related row, page by page, for an explicit flip. */
+    const enumerate = Effect.fnUntraced(function* (target: Target) {
+        const keys = new Set<Key>();
+        let after: Scan["after"];
+        for (;;) {
+            const rows = yield* reader.loadSubset(target.objectType, {
+                where: relatedWhere(target),
+                after,
+                limit: batch,
+            });
+            for (const value of joinKeys(target, rows)) keys.add(value);
+            if (rows.length < batch) return [...keys];
+            const last = rows.at(-1)!;
+            if (after && !afterCursor(last, { after })) return yield* stalled();
+            after = cursorOf(last, {});
+        }
+    });
+    /** Distinct foreign keys the roots reference: a hint, then verified by ordinary reads. */
+    const referenced = Effect.fnUntraced(function* (fk: string) {
         if (!reader.referenceKeys) return;
         const ids = yield* reader.referenceKeys(objectType, fk, batch);
         if (!ids || ids.length > batch) return;
@@ -145,71 +249,161 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
             if (!(yield* outside(expanded)).length) return expanded;
         }
     });
-    const matchingKeys = Effect.fnUntraced(function* (target: Target, where?: Filter) {
-        const fk = target.foreignKey;
-        const known = allowedKeys(where, fk) ?? allowedKeys(target.where, target.primaryKey);
-        if (known) return yield* check(target, known);
-        const probe = (size: number) =>
-            reader.loadSubset(target.objectType, {
-                where: target.where,
-                limit: size + 1,
-            });
-        if (reader.referenceKeys) {
-            const few = yield* probe(small);
-            if (few.length <= small) return few.map((row) => row.key);
-            const ids = yield* referenced(fk, where);
-            if (ids) return yield* check(target, ids);
-        }
-        // Even without grouping a medium-sized parent set can save an entire
-        // traversal of a much larger, sparsely matching root type.
-        const rows = yield* probe(batch);
-        if (rows.length <= batch) return rows.map((row) => row.key);
+    /** Resolve a broad link after all: by the keys roots reference, or by a larger probe. */
+    const flip = Effect.fnUntraced(function* (target: Target) {
+        const ids = single(target) ? yield* referenced(target.rootKey) : undefined;
+        return ids ? yield* check(target, ids) : yield* probe(target, batch);
     });
-    let where = scan.where;
-    const pending: Target[] = [];
-    for (const target of targets) {
-        const matches = yield* matchingKeys(target, where);
-        if (!matches) pending.push(target);
-        else if (!matches.length) return [];
-        else where = restrict(where, keysIn(target.foreignKey, matches));
-    }
-    if (!pending.length) return yield* reader.loadSubset(objectType, { ...scan, where });
-
-    // A large or unknown key set needs only the targets on each ordered page.
-    // Count the offset and limit across matches, never across raw source rows.
-    const offset = scan.offset ?? 0;
-    const wanted = offset + (scan.limit ?? Infinity);
-    const found: ObjectRow[] = [];
-    let after = scan.after;
-    for (;;) {
-        const page = yield* reader.loadSubset(objectType, {
-            where,
-            orderBy: scan.orderBy,
-            after,
-            limit: batch,
+    /** One ordered page of roots after a cursor. A large key set reads a page per chunk and merges them. */
+    const page = Effect.fnUntraced(function* (after: Scan["after"], limit?: number) {
+        const split = large[0];
+        if (!split)
+            return yield* reader.loadSubset(objectType, { where, orderBy: scan.orderBy, after, limit });
+        const pages = yield* Effect.forEach(
+            chunks([...split.keys]),
+            (keys) =>
+                reader.loadSubset(objectType, {
+                    where: restrict(where, keysIn(split.target.rootKey, keys)),
+                    orderBy: scan.orderBy,
+                    after,
+                    limit,
+                }),
+            { concurrency: 4 }
+        );
+        return pages
+            .flat()
+            .sort((a, b) => compareRows(a, b, scan))
+            .slice(0, limit);
+    });
+    const member = (row: ObjectRow) =>
+        resolved.every(({ target, keys }) => {
+            const value = row.value[target.rootKey];
+            return key(value) && keys.has(value);
         });
-        let remaining = page;
+    /** The rows of an ordered page that every link matches. */
+    const matching = Effect.fnUntraced(function* (rows: readonly ObjectRow[]) {
+        let remaining = rows.filter(member);
         for (const target of pending) {
-            const reference = (row: ObjectRow) => row.value[target.foreignKey];
-            const ids = [...new Set(remaining.map(reference).filter(key))];
-            const matches = new Set(yield* check(target, ids));
+            if (!remaining.length) break;
+            const reference = (row: ObjectRow) => row.value[target.rootKey];
+            const matches = new Set(yield* check(target, [...new Set(remaining.map(reference).filter(key))]));
             remaining = remaining.filter((row) => {
                 const id = reference(row);
                 return key(id) && matches.has(id);
             });
-            if (!remaining.length) break;
         }
-        found.push(...remaining);
-        if (found.length >= wanted || page.length < batch) break;
-        const last = page.at(-1)!;
-        if (after && !afterCursor(last, { orderBy: scan.orderBy, after }))
-            return yield* Effect.fail(
-                error({
-                    kind: "InvalidResponse",
-                    message: "A related query page did not advance its cursor.",
-                })
-            );
+        return remaining;
+    });
+
+    // Keys that need no planning read. A filter on the related primary key bounds the related rows,
+    // a scalar lookup when it names one. On a forward link, the root's own filter can name the
+    // foreign keys instead. Both rewrite the link as a filter on the root key.
+    const open: Target[] = [];
+    for (const target of targets) {
+        if (target.flip === false) {
+            open.push(target);
+            continue;
+        }
+        const values = single(target)
+            ? (allowedKeys(where, target.rootKey) ?? allowedKeys(target.where, target.primaryKey))
+            : undefined;
+        const pinned = single(target) ? undefined : allowedKeys(target.where, target.primaryKey);
+        if (values) {
+            if (!resolve(target, yield* check(target, values))) return [];
+        } else if (pinned) {
+            if (!resolve(target, joinKeys(target, yield* related(target, target.primaryKey, pinned))))
+                return [];
+        } else open.push(target);
+    }
+    // The root's own filter on its primary key bounds the roots, so they are read first.
+    const roots = allowedKeys(scan.where, root.primaryKey);
+    const auto: Target[] = [];
+    for (const target of open) {
+        if (target.flip === true) {
+            if (!resolve(target, yield* enumerate(target))) return [];
+        } else if (!single(target) && (target.flip === false || roots)) {
+            // Several related rows can match a root row. Checking roots is per row.
+            return undefined;
+        } else if (target.flip === false || roots) pending.push(target);
+        else auto.push(target);
+    }
+
+    // Probe the related sides and the roots. A side that fits its probe is selective and is read
+    // first. A bounded window probes both sides at once. An unbounded read, such as a download,
+    // reads roots only once a related side turns out to be broad, since it keeps every row it reads.
+    const size = bounded ? Math.min(batch, Math.max(small, wanted)) : small;
+    let first: readonly ObjectRow[] | undefined;
+    if (auto.length) {
+        const probes = Effect.forEach(auto, (target) => probe(target, small), { concurrency: "unbounded" });
+        const [keys, rows] = bounded
+            ? yield* Effect.all([probes, page(scan.after, size + 1)], { concurrency: "unbounded" })
+            : [yield* probes, undefined];
+        const broad: Target[] = [];
+        for (const [i, target] of auto.entries()) {
+            const ids = keys[i];
+            if (!ids) broad.push(target);
+            else if (!resolve(target, ids)) return [];
+        }
+        first = broad.length ? (rows ?? (yield* page(scan.after, size + 1))) : rows;
+        const exhausted = first !== undefined && first.length <= size;
+        // An inverse link that no small probe resolves is only resolved by a larger one.
+        for (const target of broad.filter((target) => !single(target))) {
+            if (exhausted) return undefined;
+            const ids = yield* probe(target, batch);
+            if (!ids) return undefined;
+            if (!resolve(target, ids)) return [];
+        }
+        pending.push(...broad.filter(single));
+        if (first && pending.length && !exhausted) {
+            // Both sides are broad. Keep reading roots while they match densely enough to fill the
+            // window within another page. Otherwise read the related side first after all.
+            const density = bounded ? (yield* matching(first)).length / first.length : 0;
+            const expected = density ? (wanted - density * first.length) / density : Infinity;
+            if (expected > batch) {
+                for (const target of [...pending]) {
+                    if (target.flip === false) continue;
+                    const ids = yield* flip(target);
+                    if (!ids) continue;
+                    if (!resolve(target, ids)) return [];
+                    pending.splice(pending.indexOf(target), 1);
+                }
+            }
+        }
+        if (first && !pending.length) {
+            // The first page of roots is an ordered prefix, so its matches can already fill the window.
+            const found = first.filter(member);
+            if (exhausted || found.length >= wanted) return found.slice(offset, wanted);
+            first = undefined;
+        }
+    }
+    if (!pending.length && large.length <= 1) {
+        if (!large.length) return yield* reader.loadSubset(objectType, { ...scan, where });
+        return (yield* page(scan.after, bounded ? wanted : undefined)).slice(offset, wanted);
+    }
+
+    // Read the roots in order and check the links on each page. Count the offset and limit
+    // across matches, never across raw source rows.
+    const found: ObjectRow[] = [];
+    let after = scan.after;
+    let scanned = 0;
+    let limit = size + 1;
+    for (;;) {
+        const rows = first ?? (yield* page(after, limit));
+        first = undefined;
+        found.push(...(yield* matching(rows)));
+        scanned += rows.length;
+        if (found.length >= wanted || rows.length < limit) break;
+        const last = rows.at(-1)!;
+        if (after && !afterCursor(last, { orderBy: scan.orderBy, after })) return yield* stalled();
         after = cursorOf(last, scan);
+        // Size the next page by the density so far, so that a dense window needs one more read.
+        limit =
+            bounded && found.length
+                ? Math.min(
+                      batch,
+                      Math.max(small, Math.ceil(((wanted - found.length) * scanned * 1.25) / found.length))
+                  )
+                : batch;
     }
     return found.slice(offset, wanted);
 });

@@ -564,19 +564,21 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             targets.push({
                 objectType: objectType(link.from.source),
                 primaryKey: link.primaryKey,
-                foreignKey: link.foreignKey,
+                relatedKey: link.relatedKey,
+                rootKey: link.rootKey,
                 where: predicate.where,
+                flip: link.flip,
             });
         }
         const reader = source(q.from.source);
         const rows = yield* readRelationships(
             reader,
-            plan.objectType,
+            plan,
             Object.assign({ ...scan, where: root.where }, q.page),
             targets,
             options.error
         );
-        return install(q.from.source, reader, rows);
+        return rows && install(q.from.source, reader, rows);
     });
     const queryRows = Effect.fnUntraced(function* (
         original: Query,
