@@ -39,7 +39,7 @@ struct fields. Each file is checked against the constraints of its own field or
 element. Regenerate your ontology types to get the function input signatures.
 
 ```ts
-const result = await ontology.functions.readPages({ pages: [photo], prompt }, { signal });
+const result = await ontology.functions.readPages({ pages: [photo], request }, { signal });
 ```
 
 For a reusable handle, create the attachment once. An explicit target must
@@ -50,7 +50,7 @@ constraints, pass the files inline so each one can be checked separately.
 const { attachment } = await ontology.attachments.create(photo, {
     target: { kind: "functionParameter", function: "readPages", parameter: "pages" },
 });
-await ontology.functions.readPages({ pages: [attachment, anotherPhoto], prompt }, { signal });
+await ontology.functions.readPages({ pages: [attachment, anotherPhoto], request }, { signal });
 ```
 
 Inline bytes and locally staged attachments travel with the call. Remote handles
@@ -70,8 +70,6 @@ to a query without uploading the file again.
 The Foundry adapter doesn't encode attachments inside unions or results yet.
 Use separate handles for ordinary attachment and media reference fields in the
 same call.
-
-For a model that takes image bytes, see [Foundry vision functions](/docs/foundry#call-a-vision-model).
 
 ## Display an image
 

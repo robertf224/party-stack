@@ -36,7 +36,6 @@ import { classifyFoundryFailure, foundryError } from "./foundryErrors.js";
 import { foundryIdempotencyKey } from "./foundryIdempotencyKey.js";
 import { decodeFoundryMediaId, mediaReferenceToFoundryMediaId } from "./foundryMediaId.js";
 import { uploadFoundryMedia, uploadFoundryAttachment } from "./uploads.js";
-import { bindVisionFunctions, executeVisionFunction, type FoundryVisionFunction } from "./vision.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type {
     AttachmentUpload,
@@ -203,7 +202,6 @@ const prepareFoundryActionInvocation = Effect.fnUntraced(function* (options: {
 export interface FoundryOntologyBackendOptions {
     client: OntologyClient;
     ir: OntologyIR;
-    visionFunctions?: readonly FoundryVisionFunction[];
     users?: FoundryUsersIntegration;
     watch?: boolean;
     context?: Record<string, unknown>;
@@ -226,7 +224,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
     opts: FoundryOntologyBackendOptions
 ) {
     const context = opts.context ?? {};
-    const visionFunctions = yield* bindVisionFunctions(opts.ir.functions, opts.visionFunctions);
     const codec = yield* Effect.try({
         try: () => createFoundryCodec(opts.ir),
         catch: (cause) =>
@@ -593,8 +590,6 @@ export const makeFoundryOntologyBackend = Effect.fn("Foundry.makeBackend")(funct
                 retryable: false,
                 message: `Unknown Foundry function "${name}".`,
             });
-        const models = visionFunctions.get(name);
-        if (models) return yield* executeVisionFunction(call, models, parameters, attachmentUploads);
         const parameterTypes = new Map(fn.parameters.map((parameter) => [parameter.name, parameter.type]));
         // Attachments the caller staged are uploaded first, as for actions, and passed by their ids.
         const uploaded = attachmentUploads?.length

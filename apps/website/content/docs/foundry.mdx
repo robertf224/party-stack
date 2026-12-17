@@ -196,63 +196,6 @@ The route definition is transport-neutral: an HTTP binding can serve the same
 `makeOntologyServer` result. Routes can also return an owned backend, direct proxy
 or cached proxy; they do not all need replicas.
 
-## Call a vision model
-
-You can expose a Foundry vision model as a function on a static ontology.
-The model uses Foundry's global Functions API. It does not need an ontology
-query deployment. The account needs permission to execute the function and use
-the model. Check the OAuth grant for `api:functions-execute` and
-`api:usage:language-models-execute` when configuring the connection.
-
-Choose a unique function name and the model API names the app may use.
-Use the base model name without the `.CreateChatVisionCompletion` suffix.
-
-```ts
-import { foundryVisionFunction } from "@party-stack/foundry-ontology";
-
-const vision = foundryVisionFunction({
-    name: "visionCompletion",
-    models: ["com.example.models.reader"],
-});
-const ir = { ...ontology, functions: [...ontology.functions, vision.definition] };
-```
-
-In the worker's `open` function above, include the definition in the replica
-and pass the same binding to its backend.
-
-```diff
--    definition: { kind: "static" as const, ir: ontology },
-+    definition: { kind: "static" as const, ir },
-     context,
-     authentication: access.authentication,
-     backend: yield* makeFoundryBackend({
-         baseUrl: access.serviceInstance.instanceUrl,
-         ontologyId: foundry.ontologyId,
--        ir: ontology,
-+        ir,
-+        visionFunctions: [vision],
-         context,
-         egress: access.egress,
-     }),
-```
-
-Pass JPEG, PNG or WebP files or handles with locally staged bytes. The adapter
-reads uploads once, preserves image order and repeated pages, and sends a
-single user message with the images followed by the prompt. It skips separate
-Foundry attachment uploads and rejects remote-only handles. The completion is
-text. Validate any structured output in the app.
-
-```ts
-const text = await live.functions.visionCompletion(
-    { images: [front, back], prompt: "Transcribe both pages.", model: "com.example.models.reader" },
-    { signal }
-);
-```
-
-The adapter buffers up to 64 MiB of image data per call, counting repeated
-images. Account for base64 expansion and your model's request limits when
-preparing images. The network request runs wherever the backend runs.
-
 ## Configure the tab
 
 This module describes the client and tab storage. Importing it opens no ports or
