@@ -60,7 +60,7 @@ export interface RuntimeOptions {
     readonly capacity?: ResourceCapacity;
     blobBytes: BlobBytesService;
     /** The links the platform monitors. A network no link reaches is treated as available. */
-    links?: NetworkLinks;
+    networkLinks?: NetworkLinks;
     browserAuthentication?: BrowserAuthentication;
     /** Device location, where the platform provides it. */
     geolocation?: Geolocation;
@@ -68,7 +68,7 @@ export interface RuntimeOptions {
     /** Acquired by the platform layer in its scope, including explicit memory tables. */
     tables: TablesService;
     destroy?: Effect.Effect<void, RuntimeError>;
-    /** Supply the partition’s native alarm. Defaults to an in-process timer. */
+    /** Omit for a while-running timer. A supplied alarm must bind successfully at scheduler start. */
     alarm?: MakeAlarm;
 }
 

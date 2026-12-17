@@ -73,8 +73,12 @@ const install = Effect.gen(function* () {
 ## Host and recovery
 
 Supply `Runtime.make({ tables, blobBytes, alarm: bind })` to bind a native
-alarm. The default timer runs only while the runtime is alive. The host calls
-`scheduler.start` once the sources are installed. Repeating start recomputes
+alarm. Omitting `alarm` selects the in-process timer (`while-running`). It cannot
+wake a stopped host. On restart the scheduler reads the sources again, so it
+can catch up on persisted deadlines. If a supplied alarm fails to bind,
+`scheduler.start` fails without switching to the timer.
+
+The host calls `scheduler.start` once the sources are installed. Repeating start recomputes
 the earliest deadline without rebinding. A past deadline requests an immediate
 wake. Each wake checks each registered source at most once for dispatch and
 awaits its work. Multiple deliveries run serially.
