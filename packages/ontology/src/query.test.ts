@@ -1,14 +1,16 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
-import { count, eq, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
+import { count, eq, exists, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
+import { queryOnce } from "@tanstack/db";
 import { Effect, Layer } from "effect";
-import { expect, expectTypeOf, test } from "vite-plus/test";
+import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
+import { definePin } from "./live/pins.js";
 import { localClient } from "./local.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -75,8 +77,8 @@ type TasksOntology = {
     functions: {};
 };
 
-test("LiveOntology.query runs a grouped query once through its server, without syncing rows", async () => {
-    const server = Effect.gen(function* () {
+const taskServer = () =>
+    Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
         const backend = yield* makeOwnedBackend({
             namespace: "query",
@@ -113,7 +115,9 @@ test("LiveOntology.query runs a grouped query once through its server, without s
             },
         }).pipe(Effect.provideContext(platform));
     });
-    const client = await createOntologyClient(localClient(server));
+
+test("LiveOntology.query runs a grouped query once through its server, without syncing rows", async () => {
+    const client = await createOntologyClient(localClient(taskServer()));
     try {
         const live = await createLiveOntology({ client, ontology: "tasks" });
         try {
@@ -235,6 +239,51 @@ test("LiveOntology.query runs a grouped query once through its server, without s
                 live.replica.readSubset({ from: { source: { objectType: "Task" }, binding: "t" } })
             );
             expect(cached).toEqual([]);
+        } finally {
+            await live.cleanup();
+        }
+    } finally {
+        await client.cleanup();
+    }
+});
+
+test("the same typed relationship filter runs at the source, in a view and as a server download", async () => {
+    const client = await createOntologyClient(localClient(taskServer()));
+    try {
+        const live = await createLiveOntology({ client, ontology: "tasks" });
+        try {
+            const query = queryBuilder<TasksOntology>();
+            const tasks = query({ inputs: { city: o.string({}) } })
+                .from({ task: "Task" })
+                .where(({ task, $inputs }) =>
+                    exists(
+                        query
+                            .from({ project: related(task, "project") })
+                            .where(({ project }) => eq(project.site.city, $inputs.city))
+                    )
+                )
+                .orderBy(({ task }) => task.id, "desc")
+                .limit(1);
+            const inputs = { city: "Oslo" };
+            const once = await live.query(tasks, { inputs });
+            expect(once.map((row) => row.id)).toEqual(["b"]);
+            const received = vi.fn();
+            const error = vi.fn();
+            const stop = live.observe(tasks, { inputs, onData: received, onError: error });
+            try {
+                await vi.waitFor(() => {
+                    expect(error.mock.calls).toEqual([]);
+                    expect(received.mock.calls).toEqual([[once]]);
+                });
+            } finally {
+                stop();
+            }
+            const download = live.pins(definePin("projectTasks", { query: tasks }));
+            await download.set(inputs);
+            await vi.waitFor(async () => {
+                const pins = await queryOnce((q) => q.from({ pin: download.collection }));
+                expect(pins).toMatchObject([{ id: download.id(inputs), ready: true }]);
+            });
         } finally {
             await live.cleanup();
         }

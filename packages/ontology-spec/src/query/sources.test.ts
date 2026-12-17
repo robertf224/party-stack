@@ -126,6 +126,40 @@ test("link sources inherit a named ontology and work inside EXISTS", () => {
     expect(resolveQuerySources(ir, query, { remote: ir })).toEqual(expected);
 });
 
+test("a plan hint on exists round-trips on the wire and survives source resolution", () => {
+    const issues = { from: { source: related(local("p"), "issues"), binding: "i" }, select: [] };
+    const query = (flip?: boolean): QueryDocument => ({
+        select: [
+            sub("projects", {
+                from: { source: { objectType: "Project" }, binding: "p" },
+                where: exists(issues, { flip }),
+                select: [selectField("id", field("p", "id"))],
+            }),
+        ],
+    });
+    const codec = Schema.fromJsonString(
+        Schema.toCodecJson(compileEffectSchemas(irSchema).namedSchemas.QueryDocument!)
+    );
+    for (const flip of [false, true, undefined]) {
+        expect(Schema.decodeUnknownSync(codec)(Schema.encodeSync(codec)(query(flip)))).toEqual(query(flip));
+        expect(validateQueryDocument(ir, query(flip))).toEqual([]);
+        expect(resolveQuerySources(ir, query(flip)).select[0]).toMatchObject({
+            value: {
+                query: {
+                    where: {
+                        kind: "exists",
+                        value: {
+                            ...(flip === undefined ? {} : { flip }),
+                            query: { from: { source: { objectType: "Issue" } } },
+                        },
+                    },
+                },
+            },
+        });
+    }
+    expect(query().select[0]).not.toHaveProperty("value.query.where.value.flip");
+});
+
 test("self links resolve direction by endpoint name and ambiguous links fail", () => {
     const self: OntologyIR = {
         ...ir,

@@ -2,6 +2,7 @@ import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "./errors.js";
+import { referenceKeyHints } from "./referenceKeys.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
@@ -14,6 +15,7 @@ import type {
     QueryFailure,
 } from "@party-stack/ontology-storage/query";
 
+export { referenceKeyHints };
 export type { QueryEntity } from "@party-stack/ontology-storage/query";
 export type QueryReader = Reader<BackendError>;
 export type QueryExecutionOptions = Omit<ExecutionOptions<BackendError>, "error">;
@@ -143,18 +145,14 @@ export function makeOntologyBackend(
                 ),
     };
     const reader = subsetReader(ir, backend);
-    return {
-        ...backend,
-        query:
-            query ??
-            ((document, options) =>
-                executeQuery(document, {
-                    reader,
-                    context,
-                    inputs: options?.inputs,
-                    // Provider rows are remote: a grouped query the provider cannot aggregate
-                    // natively fails rather than reading every row to group in memory.
-                    aggregation: "pushdown",
-                }).pipe(Effect.map((result) => result.value))),
-    };
+    const run: OntologyBackendService["query"] = (document, settings) =>
+        executeQuery(document, {
+            reader: reader.aggregateSubset ? { ...reader, ...referenceKeyHints(run) } : reader,
+            context,
+            inputs: settings?.inputs,
+            // A provider without native aggregation must never download a whole
+            // object type to group it in memory.
+            aggregation: "pushdown",
+        }).pipe(Effect.map((result) => result.value));
+    return { ...backend, query: query ?? run };
 }

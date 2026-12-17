@@ -92,7 +92,7 @@ export function resolveQuerySources(
                     value: { fields: e.value.fields.map((f) => ({ ...f, value: visit(f.value) })) },
                 };
             case "exists":
-                return { ...e, value: { query: query(e.value.query, scope) } };
+                return { ...e, value: { ...e.value, query: query(e.value.query, scope) } };
             case "not":
             case "length":
                 return { ...e, value: { expression: visit(e.value.expression) } };

@@ -102,9 +102,13 @@ export const not = (expression: Expression): Expression => o.Expression.not({ ex
 export const length = (expression: Expression): Expression => o.Expression.length({ expression });
 export const caseExpression = (options: CaseExpression): Expression => o.Expression.case(options);
 export const lookup = (reference: Expression): Expression => o.Expression.lookup({ reference });
-/** Existence needs a source and predicate, without a result projection. */
-export const exists = (query: Query | ObjectSubset): Expression =>
-    o.Expression.exists({ query: { ...query, select: "select" in query ? query.select : [] } });
+/** Existence needs a source and predicate, without a result projection. `flip` is a plan hint:
+ * true reads the related rows first, false the enclosing rows. It never changes the result. */
+export const exists = (query: Query | ObjectSubset, options: { readonly flip?: boolean } = {}): Expression =>
+    o.Expression.exists({
+        query: { ...query, select: "select" in query ? query.select : [] },
+        ...(options.flip === undefined ? {} : { flip: options.flip }),
+    });
 
 /** Aggregates are valid in a grouped query's select and orderBy. `where` limits the rows each reads. */
 export const count = (

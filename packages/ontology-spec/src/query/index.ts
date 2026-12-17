@@ -14,6 +14,7 @@ export {
     count,
     divide,
     eq,
+    exists,
     exprIr,
     gt,
     gte,

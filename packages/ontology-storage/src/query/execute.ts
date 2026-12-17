@@ -21,6 +21,7 @@ import { withObjectSources } from "../ontology/sources.js";
 import { reduceAggregate, timeBucketValue } from "./aggregate.js";
 import { batchCorrelation } from "./batch.js";
 import { compareScalar, readField, scalarKey } from "./evaluate.js";
+import { readRelationships, relationships, type Target } from "./relationships.js";
 import type { AggregateQuery, AggregateResult, Field, Key, Query as Scan, Row, Scalar } from "../model.js";
 import type {
     Expression,
@@ -43,6 +44,13 @@ export interface QueryReader<E> {
         objectType: string,
         subset?: Scan
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[], E>;
+    /** Optional distinct foreign keys for choosing a read plan. May be stale.
+     * A reader must only supply hints from its own visibility scope. */
+    readonly referenceKeys?: (
+        objectType: string,
+        foreignKey: string,
+        limit: number
+    ) => Effect.Effect<readonly Key[] | undefined, E>;
     /** Optional exact per-partition window, after this reader's filtering.
      * Authorization wrappers must omit this unless they can preserve that order. */
     readonly loadGroupedSubset?: (
@@ -544,6 +552,34 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     : (resolved.correlation ?? query.where),
         };
     };
+    const relatedRows = Effect.fnUntraced(function* (q: Query, parent: Scope, scan: Scan) {
+        const plan = yield* attempt(() => relationships(ir, q));
+        if (!plan) return;
+        const root = plan.where ? yield* lower(plan.where, q.from, parent) : { exact: true };
+        if (!root.exact) return;
+        const targets: Target[] = [];
+        for (const link of plan.links) {
+            const predicate = link.where ? yield* lower(link.where, link.from, parent) : { exact: true };
+            if (!predicate.exact) return;
+            targets.push({
+                objectType: objectType(link.from.source),
+                primaryKey: link.primaryKey,
+                relatedKey: link.relatedKey,
+                rootKey: link.rootKey,
+                where: predicate.where,
+                flip: link.flip,
+            });
+        }
+        const reader = source(q.from.source);
+        const rows = yield* readRelationships(
+            reader,
+            plan,
+            Object.assign({ ...scan, where: root.where }, q.page),
+            targets,
+            options.error
+        );
+        return install(q.from.source, reader, rows);
+    });
     const queryRows = Effect.fnUntraced(function* (
         original: Query,
         parent: Scope,
@@ -585,6 +621,15 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         const pushedPage = candidate.exact && directOrder && !options.canReadProperty;
         if (pushedPage) Object.assign(scan, q.page);
         const prefetched = batched.get(original)?.get(parent);
+        const joined =
+            !candidate.exact &&
+            directOrder &&
+            !prefetched &&
+            !options.canReadProperty &&
+            options.strategy !== "reference" &&
+            !allowUncertain
+                ? yield* relatedRows(q, parent, scan)
+                : undefined;
         const accepted: { row: Row<Record<string, unknown>>; scope: Scope; order: unknown[] }[] = [];
         const compare = (left: unknown[], leftKey: unknown, right: unknown[], rightKey: unknown): number => {
             for (const [i, order] of (q.orderBy ?? []).entries()) {
@@ -616,7 +661,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 rows.delete(q.from.binding);
                 lookupScopes.set(scope, rows);
             }
-            if (q.where) {
+            if (q.where && !joined) {
                 const test = yield* evaluate(q.where, scope);
                 if (!test.certain) {
                     if (!allowUncertain)
@@ -665,11 +710,11 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 after = { values: [], key: rows.at(-1)!.key };
             }
         } else {
-            const rows = prefetched ?? (yield* fetch(q.from.source, scan))!;
+            const rows = joined ?? prefetched ?? (yield* fetch(q.from.source, scan))!;
             for (const row of rows) yield* accept(row);
         }
         yield* attempt(() => accepted.sort((a, b) => compare(a.order, a.row.key, b.order, b.row.key)));
-        if (pushedPage || prefetched) return { rows: accepted, uncertain };
+        if (joined || pushedPage || prefetched) return { rows: accepted, uncertain };
         const after = q.page?.after;
         const filtered = after
             ? yield* attempt(() =>
