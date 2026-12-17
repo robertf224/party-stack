@@ -113,9 +113,9 @@ budget (see `ReadLimits` and [the live view's guide](../ontology/read-limits.md)
   for more itself, and a read without a limit fetches up to this many.
 
 A read that needs more fails with a non-retryable `NotImplemented` error that says what to change,
-naming properties and operators, never the values compared. It fetches at most one row past its
-budget, to tell a complete answer from a cut-off one, and never returns part of its rows as all of
-them. A server that projects its errors replaces the message.
+naming properties and operators, never the values compared. The adapter requests at most one row
+past the budget to detect overflow. The Admin Users endpoint can send a larger page than requested
+(see below). A server that projects its errors replaces the message.
 
 Live views of the backend default to the same limits, over RPC too. To read every row as before,
 set both limits to `Infinity`. One-time queries, pins (downloads) and policy evaluation are reads
@@ -136,6 +136,8 @@ limit, the budget is `maxUnboundedRows`; with one, it is `offset + limit` times
 `maxOverfetchFactor`, at most `maxUnboundedRows` and never less than `offset + limit`. The budget
 counts rows fetched, not rows that match: a filter Foundry approximates counts every row it sends.
 It counts the spare rows a replica asks for after a window (up to 32) as part of the window.
+If Foundry rejects a sort after part of the window has loaded, those rows still count against
+the same budget when the adapter switches to reading by primary key.
 
 Foundry can ignore the page size on continuation requests. After a nonempty page, the adapter
 starts a fresh search after its last row and asks only for what is left. Empty pages continue by
@@ -155,6 +157,8 @@ and counts them against the budget. If a temporary lookup failure prevents a rea
 fitting, retrying checks the metadata again immediately. A sign-in failure remains
 `Unauthenticated` when the read depends on that metadata.
 
-The users integration's `loadSubset` receives the budget as `maxRows`. `createFoundryUsersIntegration`
-stops fetching once it has more users than that; a custom integration that ignores it still fails
-such a read, after fetching them.
+The users integration's `loadSubset` receives the budget as `maxRows`. The built-in integration
+counts the entire response even when Admin sends more users than requested. It stops at the
+first page over budget and reports the count with no rows and `complete: false`. The backend
+rejects that read. A custom integration that ignores `maxRows` can fetch more, but the backend
+still rejects an over-budget result.

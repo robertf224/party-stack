@@ -101,32 +101,37 @@ export type BoundedSearch = (options: {
     readonly pageToken?: string;
 }) => Promise<FoundryObjectPage>;
 
-/**
- * Reads the rows of `plan` (its window, or with a limit of Infinity every row `where` matches)
- * fetching at most `budget + 1` rows, and fails with `exceeded` when it would need more. A filter
- * Foundry can only approximate is read as far as the window's rows: the consumer drops the rest.
- *
- * The pages are separate searches, as a window's segments are: a row that moves between them can
- * come back twice, which fails the read so that it is tried again.
- */
-export async function loadBudgetedWindow(
-    plan: WindowPlan,
+/** A budgeted read's rows: a window Foundry sorted, or every row the filter matches. */
+export interface BudgetedResult extends WindowResult {
+    /** Includes rows fetched before a rejected sort, even if they had to be read again. */
+    readonly fetchedRows: number;
+    /** The window, when Foundry sorted it. */
+    readonly window?: WindowPlan;
+    /** The properties Foundry would not sort by, when it rejected the window's sort. */
+    readonly unsortable?: string;
+}
+
+/** Every segment and any fallback share one budget, including the single overflow probe. */
+export async function readWithinBudget(
+    planned: WindowPlan | "unlimited" | UnplannedOrder,
     definition: ObjectTypeDef,
     where: Filter | undefined,
     properties: WindowProperties,
     search: BoundedSearch,
     budget: number,
-    exceeded: (reason?: string) => BackendError
-): Promise<WindowResult> {
+    overBudget: (reason: string) => BackendError
+): Promise<BudgetedResult> {
     const rows = new Map<unknown, Record<string, unknown>>();
-    const left = () => budget + 1 - rows.size;
+    let fetchedRows = 0;
+    const left = () => budget + 1 - fetchedRows;
     let requests = 0;
     let matched = 0;
-    // The rows read up to the window's last match: a page can go on past it.
-    let filled: number | undefined;
-    for (const segment of windowSegments(plan, definition, where)) {
-        if (matched >= plan.limit) break;
-        const { exact } = translateFilter(segment.where, properties);
+    const result = () => ({ rows: [...rows.values()], requests, fetchedRows });
+    const read = async (plan: WindowPlan, filter: Filter | undefined, reason: string) => {
+        const exceeded = (cursor?: string) => overBudget(cursor ?? reason);
+        const { exact } = translateFilter(filter, properties);
+        // The rows read up to the window's last match: a page can go on past it.
+        let filled: number | undefined;
         let after: Cursor | undefined;
         let pageToken: string | undefined;
         // The page size of the search a token continues, and the last first page's.
@@ -145,13 +150,13 @@ export async function loadBudgetedWindow(
             } else if (size > left()) throw exceeded();
             requests++;
             const page = await search({
-                where: translateFilter(all(segment.where, startAfter(plan, definition, after)), properties)
-                    .query,
-                orderBy: { fields: segment.fields },
+                where: translateFilter(all(filter, startAfter(plan, definition, after)), properties).query,
+                orderBy: { fields: plan.fields },
                 limit: size,
                 ...(pageToken === undefined ? {} : { pageToken }),
             });
             for (const row of page.rows) {
+                fetchedRows++;
                 const key = row[definition.primaryKey];
                 if (rows.has(key))
                     throw new BackendError({
@@ -161,11 +166,11 @@ export async function loadBudgetedWindow(
                         message: `${definition.name} rows changed while they were being read.`,
                     });
                 rows.set(key, row);
-                if (
-                    exact ||
-                    evaluateQuery([{ key: key as Key, value: row }], { where: segment.where }).length
-                )
-                    if (++matched === plan.limit) filled = rows.size;
+                if (plan.limit === Infinity || matched >= plan.limit) continue;
+                if (exact || evaluateQuery([{ key: key as Key, value: row }], { where: filter }).length) {
+                    matched++;
+                    if (matched === plan.limit) filled = fetchedRows;
+                }
             }
             if (page.nextPageToken === undefined) break;
             const last = page.rows.at(-1);
@@ -188,68 +193,57 @@ export async function loadBudgetedWindow(
                 { key: last[definition.primaryKey] as Key, value: last },
                 { orderBy: plan.order }
             );
-            const reason = inexactCursor(plan, definition, properties, cursor);
-            if (!reason) {
+            const cursorReason = inexactCursor(plan, definition, properties, cursor);
+            if (!cursorReason) {
                 after = cursor;
                 pageToken = undefined;
                 continue;
             }
             // Foundry can go on with this search, but returns as many rows as it first asked for.
-            if (size > left()) throw exceeded(reason);
+            if (size > left()) throw exceeded(cursorReason);
             pageToken = page.nextPageToken;
         }
-    }
-    if ((filled ?? rows.size) > budget) throw exceeded();
-    return { rows: [...rows.values()], requests };
-}
-
-/** A budgeted read's rows: a window Foundry sorted, or every row the filter matches. */
-export interface BudgetedResult extends WindowResult {
-    /** The window, when Foundry sorted it. */
-    readonly window?: WindowPlan;
-    /** The properties Foundry would not sort by, when it rejected the window's sort. */
-    readonly unsortable?: string;
-}
-
-/**
- * Reads a query within its budget: its window, when Foundry can sort it, or else every row its
- * filter matches, by primary key, for storage to sort and window. `read` fails with the reason
- * it is given, which says why the read needs more rows than it asks for.
- */
-export async function readWithinBudget(
-    planned: WindowPlan | "unlimited" | UnplannedOrder,
-    primaryKey: string,
-    read: (window: WindowPlan, reason: string) => Promise<WindowResult>,
-    inexact: (window: WindowPlan) => string | undefined
-): Promise<BudgetedResult> {
+        if ((filled ?? fetchedRows) > budget) throw exceeded();
+    };
     const everything: WindowPlan = {
         limit: Infinity,
         order: [],
-        fields: [{ field: primaryKey, direction: "asc" }],
+        fields: [{ field: definition.primaryKey, direction: "asc" }],
     };
-    if (planned === "unlimited")
-        return read(
+    if (planned === "unlimited" || "reason" in planned) {
+        await read(
             everything,
-            "It has no limit. Add one with a sort Foundry can serve, filter by primary key, or narrow the filter."
+            where,
+            planned === "unlimited"
+                ? "It has no limit. Add one with a sort Foundry can serve, filter by primary key, or narrow the filter."
+                : `${planned.reason} Every row its filter matches is read to sort them.`
         );
-    if ("reason" in planned)
-        return read(everything, `${planned.reason} Every row its filter matches is read to sort them.`);
-    try {
-        const loaded = await read(
-            planned,
-            inexact(planned) ?? "Foundry returned more rows than it was asked for."
-        );
-        return { ...loaded, window: planned };
-    } catch (cause) {
-        const unsortable = unsortableProperties(cause);
-        if (unsortable === undefined) throw cause;
-        const loaded = await read(
-            everything,
-            `Foundry cannot sort by ${unsortable}, so every row its filter matches is read to sort them. Give it the Sortable render hint in Foundry, or sort by another property.`
-        );
-        // The rejected request is one too.
-        return { ...loaded, requests: loaded.requests + 1, unsortable };
+        return result();
     }
+    const reason =
+        inexactWindow(planned, definition, where, properties) ??
+        "Foundry returned more rows than it was asked for.";
+    for (const segment of windowSegments(planned, definition, where)) {
+        if (matched >= planned.limit) break;
+        const before = fetchedRows;
+        try {
+            await read({ ...planned, fields: segment.fields }, segment.where, reason);
+        } catch (cause) {
+            const unsortable = unsortableProperties(cause);
+            if (unsortable === undefined) throw cause;
+            // The missing rows may already be complete when Foundry rejects sorting the present
+            // ones. A partial segment or a cursor cannot establish coverage of the whole filter.
+            const reuse = before > 0 && fetchedRows === before && !planned.after;
+            if (!reuse) rows.clear();
+            await read(
+                everything,
+                reuse ? segment.where : where,
+                `Foundry cannot sort by ${unsortable}, so every row its filter matches is read to sort them. Give it the Sortable render hint in Foundry, or sort by another property.`
+            );
+            return { ...result(), unsortable };
+        }
+    }
+    return { ...result(), window: planned };
 }
 
 const Unsortable = Schema.Struct({ properties: Schema.Array(Schema.String) });

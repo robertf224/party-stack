@@ -11,13 +11,7 @@ import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { fieldValues } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Queue, Schema, Stream, Redacted } from "effect";
-import {
-    inexactCursor,
-    inexactWindow,
-    loadBudgetedWindow,
-    readWithinBudget,
-    unsortableProperties,
-} from "./boundedWindow.js";
+import { inexactCursor, readWithinBudget, unsortableProperties } from "./boundedWindow.js";
 import { aggregateFoundryObjects, FoundryAggregateUnsupported } from "./foundryAggregate.js";
 import { classifyFoundryFailure, foundryErrorName } from "./foundryErrors.js";
 import { searchFoundryObjectPage, searchFoundryObjects } from "./foundryObjectSearch.js";
@@ -475,7 +469,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         ),
                     catch: unavailable,
                 });
-                if ((snapshot.fetchedRows ?? snapshot.rows.length) > budget)
+                if (snapshot.rows.length > budget || (snapshot.fetchedRows ?? 0) > budget)
                     return yield* exceeded(
                         "Foundry searches users only by user ID or a name prefix, and cannot sort or limit them. Filter by user ID, or narrow the prefix."
                     );
@@ -523,31 +517,23 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const budgeted =
                 budget !== Infinity && !byKey
                     ? yield* Effect.tryPromise({
-                          try: (signal) => {
-                              const read = (window: WindowPlan, reason: string) =>
-                                  loadBudgetedWindow(
-                                      window,
-                                      definition,
-                                      predicate,
-                                      properties,
-                                      (page) =>
-                                          searchFoundryObjectPage(
-                                              options.client,
-                                              subset.objectType,
-                                              names,
-                                              { ...page, signal },
-                                              decode
-                                          ),
-                                      budget,
-                                      (cursor) => overBudget(cursor ?? reason)
-                                  );
-                              return readWithinBudget(
+                          try: (signal) =>
+                              readWithinBudget(
                                   planned as Exclude<typeof planned, "keys">,
-                                  definition.primaryKey,
-                                  read,
-                                  (window) => inexactWindow(window, definition, predicate, properties)
-                              );
-                          },
+                                  definition,
+                                  predicate,
+                                  properties,
+                                  (page) =>
+                                      searchFoundryObjectPage(
+                                          options.client,
+                                          subset.objectType,
+                                          names,
+                                          { ...page, signal },
+                                          decode
+                                      ),
+                                  budget,
+                                  overBudget
+                              ),
                           catch: (cause) => {
                               const unsortable = unsortableProperties(cause);
                               return unsortable === undefined
@@ -648,10 +634,11 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         ),
                     catch: unavailable,
                 }));
+            const fetchedRows = budgeted?.fetchedRows ?? values.length;
             yield* Effect.annotateCurrentSpan({
                 window: windowOutcome,
                 requests: requests + (windowRows ? 0 : 1),
-                rows: values.length,
+                rows: fetchedRows,
             });
             const rows = yield* Effect.forEach(values, (value) =>
                 Schema.decodeUnknownEffect(KeySchema)(value[definition.primaryKey]).pipe(
@@ -671,7 +658,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                           },
                       }
                     : objectSubset(subset.objectType, { where: predicate }),
-                fetchedRows: values.length,
+                fetchedRows,
                 pushdown: {
                     source: "Foundry",
                     predicates: plan.predicates.map((predicate) => ({

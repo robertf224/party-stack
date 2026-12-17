@@ -127,7 +127,7 @@ function placements(
     return result;
 }
 
-/** With `maxRows`, stops once it has more than that many users, a page at most past it. */
+/** Stop on the first page over `maxRows` and report its full count so the backend can refuse the read. */
 export async function loadUserSubset(
     client: Client,
     objectType: string,
@@ -158,11 +158,15 @@ export async function loadUserSubset(
             retryable: false,
         });
     const most = maxRows === undefined ? Infinity : maxRows + 1;
+    const overflow = (fetchedRows: number): BackendSnapshot => {
+        signal.throwIfAborted();
+        return { rows: [], complete: false, fetchedRows };
+    };
     if (selection?.type === "getBatch") {
         // A missing ID consumes no rows. Advance by the IDs requested and size each
         // subsequent batch by the number of users actually returned.
         let start = 0;
-        while (start < selection.ids.length && users.length < most) {
+        while (start < selection.ids.length) {
             const ids = selection.ids.slice(start, start + Math.min(500, most - users.length));
             start += ids.length;
             batches.push(ids);
@@ -173,31 +177,37 @@ export async function loadUserSubset(
             );
             checked(UserBatch, response);
             users.push(...Object.values(response.data));
+            if (users.length >= most) return overflow(users.length);
         }
     } else {
-        users.push(
-            ...(await AsyncIterable.toArray(
-                AsyncIterable.fromPagination(
-                    async (pageSize, pageToken: string | undefined) => {
-                        signal.throwIfAborted();
-                        const size = most === Infinity ? {} : { pageSize };
-                        const page =
-                            selection?.type === "search"
-                                ? await Users.search(requestClient, {
-                                      where: { type: "queryString", value: selection.term },
-                                      pageToken,
-                                      ...size,
-                                  })
-                                : await Users.list(requestClient, { pageToken, ...size });
-                        return checked(UserPage, page);
-                    },
-                    (page) => page.nextPageToken,
-                    (page) => page.data,
-                    500,
-                    most
-                )
-            ))
+        let fetchedRows = 0;
+        const pages = AsyncIterable.fromPagination(
+            async (pageSize, pageToken: string | undefined) => {
+                signal.throwIfAborted();
+                const size = most === Infinity ? {} : { pageSize };
+                const page =
+                    selection?.type === "search"
+                        ? await Users.search(requestClient, {
+                              where: { type: "queryString", value: selection.term },
+                              pageToken,
+                              ...size,
+                          })
+                        : await Users.list(requestClient, { pageToken, ...size });
+                return checked(UserPage, page);
+            },
+            (page) => page.nextPageToken,
+            (page) => {
+                // Admin may send a larger page than requested. Count it before keeping any of it.
+                fetchedRows += page.data.length;
+                return page.data;
+            },
+            500,
+            most
         );
+        for await (const user of pages) {
+            if (fetchedRows >= most) return overflow(fetchedRows);
+            users.push(user);
+        }
     }
     signal.throwIfAborted();
     const rows = users.map((user) => ({

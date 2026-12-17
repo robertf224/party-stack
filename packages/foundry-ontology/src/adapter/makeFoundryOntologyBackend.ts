@@ -73,8 +73,8 @@ export function isFoundryNotFoundError(error: unknown): boolean {
 
 export interface FoundryUsersIntegration {
     objectType: string;
-    /** With `maxRows`, stops fetching once it has more than that many users: the backend fails a
-     * read that returns more. One that ignores it still fails such a read, after fetching them. */
+    /** Stop at the first page over `maxRows` and report its full count in `fetchedRows` with
+     * `complete: false`. The backend rejects a read that fetched or returned more than `maxRows`. */
     loadSubset(
         client: OntologyClient,
         query: Query,
