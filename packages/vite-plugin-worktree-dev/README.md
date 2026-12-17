@@ -12,7 +12,8 @@ export default defineConfig({ plugins: [worktreeDev()] });
 ```
 
 The name defaults to the Vite root's `package.json` name without its scope:
-`@my-org/web` becomes `http://web.localhost:1355` in the primary checkout. Use
+`@my-org/web` becomes `https://web.localhost` in the primary checkout with Portless's
+default proxy. Use
 `name` when the stable app hostname should differ from the package name:
 
 ```ts
@@ -20,8 +21,28 @@ worktreeDev({ name: "dashboard" }); // dashboard.localhost
 ```
 
 The plugin reuses an active Portless proxy, including its port, TLD, and HTTPS
-mode. On a fresh setup it starts an HTTP proxy on port 1355 without sudo or
-certificate trust changes. Vite tries the app's configured loopback port (or Vite's
+mode. When none is running, it starts one the way Portless's own auto-start does,
+so origins stay the same across restarts and reboots:
+
+1. Explicit `PORTLESS_HTTPS`, `PORTLESS_PORT`, and `PORTLESS_TLD` env values.
+2. Otherwise the scheme, port, and TLDs of the most recent proxy run, which Portless
+   persists in its state directory.
+3. Otherwise Portless's defaults: HTTPS on port 443 at `.localhost` (port 80 with
+   `PORTLESS_HTTPS=0`).
+
+The port is always passed explicitly, so a failed start never falls back to
+another port or scheme. From an interactive terminal, Portless prompts for sudo
+(ports below 1024) and certificate trust as usual. A non-interactive process (a
+task runner, CI, or an agent) cannot prompt, so instead of starting a different
+proxy the plugin fails with the commands that fix the setup: start the proxy once
+in a terminal (`npx portless proxy start`), install it as a service
+(`npx portless service install`), or run `npx portless trust`. It never changes
+certificate trust itself in that case. To avoid sudo, choose an unprivileged port
+once, for example `npx portless proxy start --https -p 1355`; later starts reuse it.
+Proxies started by earlier versions of this plugin persisted HTTP on port 1355 and
+keep it until you start Portless with other settings.
+
+Vite tries the app's configured loopback port (or Vite's
 default 5173), then the next available port if it is occupied; the plugin
 registers that actual port, configures the public origin and HMR WebSocket URL,
 and prints the named URL as `Worktree` and the direct localhost URL as `Local`,
@@ -49,8 +70,9 @@ the branch-derived URL.
 
 The app suffix stays fixed, so an origin allowlist can cover worktrees with
 `https://*.web.localhost`. Add `https://web.localhost` separately for the main
-checkout, and match the scheme and port of your proxy's printed URL. The plugin
-does not modify external CORS policies.
+checkout, and match the scheme and port of your proxy's printed URL. Because the
+plugin restarts the proxy with its persisted settings, that origin stays stable.
+The plugin does not modify external CORS policies.
 
 The resolved public origin is available as `import.meta.env.WORKTREE_DEV_ORIGIN`
 during development, including in server modules. Apps can use it for auth base
@@ -93,6 +115,6 @@ metadata discovery do not start a proxy. Middleware mode is unsupported. HTTPS
 belongs on the Portless proxy; the Vite backend must use HTTP. An existing
 `PORTLESS_URL`/`PORT` environment from the Portless CLI is honored without
 registering a duplicate route. `PORTLESS_STATE_DIR` overrides the shared state
-directory for isolated environments. `PORTLESS_PORT` chooses an unprivileged
-startup port instead of 1355 when no proxy is running. Requires Vite 8.3+ (or the
+directory for isolated environments. `PORTLESS_HTTPS`, `PORTLESS_PORT`, and
+`PORTLESS_TLD` only affect starting a proxy; a running proxy is reused as is. Requires Vite 8.3+ (or the
 workspace's Vite+).
