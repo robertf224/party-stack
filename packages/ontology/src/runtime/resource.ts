@@ -131,8 +131,9 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                             attachments: host.attachments,
                             systemBackend: client?.systemBackend,
                             diagnosticLabel: opts.label,
-                            requireBoundedWindows: opts.requireBoundedWindows,
-                            sourceRequiresBoundedWindows: backend.requireBoundedWindows,
+                            maxOverfetchFactor: opts.maxOverfetchFactor,
+                            maxUnboundedRows: opts.maxUnboundedRows,
+                            sourceReadLimits: backend.readLimits,
                             parentDiagnostics:
                                 client && (source || opts.parent)
                                     ? {

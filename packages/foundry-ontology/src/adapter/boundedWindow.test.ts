@@ -1,4 +1,5 @@
 import { createLiveOntology } from "@party-stack/ontology";
+import { readBudget } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import {
@@ -16,6 +17,7 @@ import {
 import { eq as same, queryOnce, upper } from "@tanstack/db";
 import { Arbitrary, Effect, Logger, Schema } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { makeFoundryBackend as makeConnectedBackend } from "../backend.js";
 import { createFoundryUsersIntegration } from "../users/index.js";
 import { makeFoundryOntologyBackend } from "./makeFoundryOntologyBackend.js";
 import type { FoundryUsersIntegration } from "./makeFoundryOntologyBackend.js";
@@ -24,8 +26,8 @@ import type { OntologyClient } from "@party-stack/foundry-client";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Order, Query } from "@party-stack/ontology-storage";
 
-// `requireBoundedWindows` against a stand-in for Foundry's object-set endpoint that does what
-// breaks a careless reader: a continuation ignores the page size it asks for and uses its first
+// Read limits against a stand-in for Foundry's object-set endpoint that does what breaks a
+// careless reader: a continuation ignores the page size it asks for and uses its first
 // page's, pages can come back short or empty, ranges compare strings by code point while sorts
 // compare them by UTF-16 code unit, and a string struct field needs a render hint to compare.
 
@@ -155,7 +157,7 @@ interface Provider {
     pages?: number[];
     unsortable?: string[];
     users?: FoundryUsersIntegration;
-    strict?: boolean;
+    limits?: { maxOverfetchFactor?: number; maxUnboundedRows?: number };
     /** Runs after each page is read. */
     afterPage?: (rows: Stored[]) => void;
 }
@@ -212,7 +214,7 @@ function foundry(data: readonly Stored[], provider: Provider = {}) {
                 } as unknown as OntologyClient,
                 ir,
                 watch: false,
-                requireBoundedWindows: provider.strict ?? true,
+                ...provider.limits,
                 users: provider.users,
             })
         )
@@ -253,7 +255,12 @@ beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 afterEach(() => void vi.restoreAllMocks());
+/** No read may fetch more rows than it asks for. */
+const exact = { maxOverfetchFactor: 1, maxUnboundedRows: 0 };
 
+/** Every other title ends in "x". */
+const marked = () =>
+    tasks(50, (index) => (index % 2 ? {} : { title: `Title ${String(index).padStart(5, "0")}x` }));
 test.each([
     ["a boolean sort", { orderBy: [by("done")] }, 'It sorts by "done" (boolean)'],
     [
@@ -268,8 +275,8 @@ test.each([
     ],
     [
         "a case-insensitive prefix",
-        { where: ilike(field("title"), "title%") },
-        'ilike on "title" in its filter exactly. Use a case-sensitive prefix',
+        { where: ilike(field("title"), "title 0001%") },
+        'ilike on "title" in its filter exactly, so it reads rows that may not match. Use a case-sensitive prefix',
     ],
     [
         "a pattern inside an exact filter",
@@ -280,26 +287,42 @@ test.each([
     [
         "a range from an emoji",
         { where: gte(field("title"), "\u{1F600}") },
-        'gte on "title" in its filter exactly. Its value holds an emoji',
+        'gte on "title" in its filter exactly, so it reads rows that may not match. Its value holds an emoji',
     ],
-] as const)("%s is refused before any request, saying what to change", async (_name, query, reason) => {
-    const f = foundry(tasks(50));
-    const error = await failure(f.load({ ...(query as Query), limit: 5 }));
-    expect(error).toMatchObject(refused);
-    expect(String(error)).toContain(reason);
-    // Values in a filter can be private.
-    expect(String(error)).not.toMatch(/title%|%x|\u{1F600}/u);
-    expect(f.requests).toEqual([]);
-});
+] as const)(
+    "%s is answered from a bounded read within the budget, and fails past it saying what to change",
+    async (_name, shape, reason) => {
+        const query = { ...(shape as Query), limit: 5 };
+        // 50 rows fit the default budget of 10,000.
+        const fits = foundry(marked());
+        expect(await fits.load(query)).toEqual(fits.expected(query));
+        expect(fits.read()).toBeLessThanOrEqual(50);
 
-test("a sort Foundry rejects names the property, and is not tried again without the sort", async () => {
+        const tight = foundry(marked(), { limits: exact });
+        const error = await failure(tight.load(query));
+        expect(error).toMatchObject(refused);
+        expect(String(error)).toContain("This read of Task would fetch more than 5 rows");
+        expect(String(error)).toContain(reason);
+        // Values in a filter can be private.
+        expect(String(error)).not.toMatch(/title 0001%|%x|\u{1F600}/u);
+        expect(tight.read()).toBeLessThanOrEqual(6);
+    }
+);
+test("a sort Foundry rejects is read by primary key within the budget and sorted here", async () => {
     const f = foundry(tasks(50), { unsortable: ["title"] });
-    const error = await failure(f.load({ orderBy: [by("title")], limit: 5 }));
+    const query = { orderBy: [by("title", { direction: "desc" })], limit: 5 };
+    expect(await f.load(query)).toEqual(f.expected(query));
+    // Foundry rejected the first request, which asked for five rows by title.
+    expect(mocks.load.mock.calls[0]![2]).toMatchObject({ pageSize: 5 });
+    expect(f.requests.map((request) => [request.pageSize, request.orderBy])).toEqual([
+        [10_000, { fields: [{ field: "id", direction: "asc" }] }],
+    ]);
+    const tight = foundry(tasks(50), { unsortable: ["title"], limits: { maxUnboundedRows: 20 } });
+    const error = await failure(tight.load(query));
     expect(error).toMatchObject(refused);
     expect(String(error)).toContain('Foundry cannot sort by "title"');
-    expect(mocks.load).toHaveBeenCalledTimes(1);
+    expect(tight.read()).toBeLessThanOrEqual(21);
 });
-
 test("a limit of 0 reads nothing, whatever the filter and sort", async () => {
     const f = foundry(tasks(50), {
         users: createFoundryUsersIntegration({ objectType: "User", lens: { operations: [] } }),
@@ -316,20 +339,43 @@ test("a limit of 0 reads nothing, whatever the filter and sort", async () => {
     expect(mocks.list).not.toHaveBeenCalled();
 });
 
-test("a window as wide as one page is one request, and a wider one is refused before it", async () => {
-    const f = foundry(tasks(10_050));
-    for (const query of [{ limit: 10_001 }, { limit: 9_990, offset: 11 }]) {
-        const error = await failure(f.load({ orderBy: [by("title")], ...query }));
-        expect(error).toMatchObject(refused);
-        expect(String(error)).toContain("It asks for 10001 rows");
-    }
-    expect(f.requests).toEqual([]);
-    expect(await f.load({ orderBy: [by("title")], limit: 10_000 })).toHaveLength(10_000);
-    expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([[10_000, 10_000]]);
+test("a read without a limit fetches at most one row more than maxUnboundedRows", async () => {
+    const all = foundry(tasks(10_000));
+    expect(await all.load({})).toHaveLength(10_000);
+    expect(all.requests.map((request) => [request.pageSize, request.returned])).toEqual([[10_000, 10_000]]);
+    const more = foundry(tasks(10_050));
+    const error = await failure(more.load({ where: gte(field("rank"), 0) }));
+    expect(error).toMatchObject(refused);
+    expect(String(error)).toContain("It has no limit");
+    // The rest is asked for as a first page of the one row left to read, never a continuation.
+    expect(more.requests.map(({ pageSize, pageToken, returned }) => [pageSize, pageToken, returned])).toEqual(
+        [
+            [10_000, undefined, 10_000],
+            [1, undefined, 1],
+        ]
+    );
+    // Primary keys ask for their own rows.
+    const named = foundry(tasks(12_000));
+    const where = inArray(
+        field("id"),
+        tasks(11_000).map((row) => row.id)
+    );
+    expect(await named.load({ where })).toHaveLength(11_000);
+    expect(named.read()).toBe(11_000);
 });
 
-test("by default a wider window reads continuations, which can return more rows than were left", async () => {
-    const f = foundry(tasks(25_000), { strict: false });
+test("a window Foundry sorts and filters reads its own rows by first pages, however wide", async () => {
+    const f = foundry(tasks(25_000), { limits: exact });
+    const query = { orderBy: [by("title")], where: gte(field("rank"), 0), limit: 14_990, offset: 10 };
+    expect(await f.load(query)).toEqual(f.expected(query));
+    expect(f.requests.map(({ pageSize, pageToken, returned }) => [pageSize, pageToken, returned])).toEqual([
+        [10_000, undefined, 10_000],
+        [5_000, undefined, 5_000],
+    ]);
+});
+
+test("without limits a wider window reads continuations, which can return more rows than were left", async () => {
+    const f = foundry(tasks(25_000), { limits: { maxUnboundedRows: Infinity } });
     expect(await f.load({ orderBy: [by("title")], limit: 10_001 })).toHaveLength(10_001);
     expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([
         [10_000, 10_000],
@@ -337,6 +383,28 @@ test("by default a wider window reads continuations, which can return more rows 
     ]);
 });
 
+test("the overfetch factor bounds an approximate filter, and maxUnboundedRows caps it", async () => {
+    // Foundry is sent "title" as a word prefix: the first matches are rows 40 to 43, so the window
+    // needs 44 rows.
+    const query = { where: ilike(field("title"), "title 0004%"), orderBy: [by("id")], limit: 4 };
+    for (const [limits, fits] of [
+        [{ maxOverfetchFactor: 2 }, false],
+        [{ maxOverfetchFactor: 11 }, true],
+        [{ maxOverfetchFactor: 11, maxUnboundedRows: 20 }, false],
+        [{}, true],
+    ] as const) {
+        const f = foundry(tasks(100), { limits });
+        const budget = readBudget({ maxOverfetchFactor: Infinity, maxUnboundedRows: 10_000, ...limits }, 4);
+        const outcome = await f.load(query).then(
+            (keys) => keys,
+            (error: unknown) => String(error)
+        );
+        expect(outcome).toEqual(
+            fits ? f.expected(query) : expect.stringContaining(`would fetch more than ${budget} rows`)
+        );
+        expect(f.read()).toBeLessThanOrEqual(budget + 1);
+    }
+});
 test("more primary keys than one page holds are still bounded by the keys", async () => {
     const rows = tasks(12_000);
     const f = foundry(rows);
@@ -349,20 +417,23 @@ test("more primary keys than one page holds are still bounded by the keys", asyn
 });
 
 test("primary keys beside other conditions bound a filter Foundry cannot apply", async () => {
-    const f = foundry(tasks(100));
     const query = {
         where: and(inArray(field("id"), ["t00001", "t00002", "t00003"]), ilike(field("title"), "%2")),
         orderBy: [by("done")],
-        limit: 3,
+        limit: 2,
     };
+    const f = foundry(tasks(100));
     expect(await f.load(query)).toEqual(["t00002"]);
     expect(f.read()).toBeLessThanOrEqual(3);
-    await expect(f.load({ ...query, limit: 2 })).rejects.toMatchObject(refused);
+    // Three keys for two rows, with no rows to spare.
+    const tight = foundry(tasks(100), { limits: exact });
+    await expect(tight.load(query)).rejects.toMatchObject(refused);
+    expect(tight.read()).toBeLessThanOrEqual(3);
     expect(await f.load({ ...query, where: and(inArray(field("id"), []), query.where) })).toEqual([]);
 });
 
 test("a short page is finished by another first page, so no more rows are read than asked for", async () => {
-    const f = foundry(tasks(100), { pages: [3, 1] });
+    const f = foundry(tasks(100), { pages: [3, 1], limits: exact });
     const query = { orderBy: [by("rank"), by("title")], limit: 10 };
     expect(await f.load(query)).toEqual(f.expected(query));
     expect(f.requests.map(({ pageSize, pageToken, returned }) => [pageSize, pageToken, returned])).toEqual([
@@ -373,7 +444,7 @@ test("a short page is finished by another first page, so no more rows are read t
 });
 
 test("after an empty page the same search continues, and a cursor that does not move is an error", async () => {
-    const f = foundry(tasks(100), { pages: [0, 0] });
+    const f = foundry(tasks(100), { pages: [0, 0], limits: exact });
     const query = { orderBy: [by("title")], limit: 10 };
     expect(await f.load(query)).toEqual(f.expected(query));
     expect(f.requests.map((request) => request.returned)).toEqual([0, 0, 10]);
@@ -397,13 +468,15 @@ test("a cycle of empty pages fails as soon as a token repeats", async () => {
     expect(mocks.load).toHaveBeenCalledTimes(3);
 });
 
-test("a page with more rows than it asks for is an error", async () => {
+test("a page with more rows than it asks for, or rows without keys, is an error", async () => {
     const f = foundry([]);
     mocks.load.mockReset().mockResolvedValue({ data: tasks(6) });
     await expect(f.load({ orderBy: [by("title")], limit: 5 })).rejects.toMatchObject({
         kind: "InvalidResponse",
         retryable: false,
     });
+    mocks.load.mockReset().mockResolvedValue({ data: [{ title: "no key" }] });
+    await expect(f.load({})).rejects.toMatchObject({ kind: "InvalidResponse", retryable: false });
 });
 
 test("a row that moves between two pages fails the read for now", async () => {
@@ -426,34 +499,45 @@ const symbols: Stored[] = [
     { id: "b", title: "b" },
     { id: "z", title: "z" },
     { id: "emoji", title: "\u{1F600}" },
-    { id: "private", title: "\uE000" },
-    { id: "private2", title: "\uE001" },
+    { id: "private", title: "" },
+    { id: "private2", title: "" },
 ];
 const order = [by("title")];
 const afterEmoji = { values: ["\u{1F600}"], key: "emoji" };
-test("a page after an emoji is refused, and a limit that counts the rows before it reads the same rows", async () => {
-    const f = foundry(symbols);
+test("a page after an emoji reads the rows before it again within the budget, or fails", async () => {
     for (const [after, name] of [
         [afterEmoji, "title"],
-        [{ values: ["\uE000"], key: "private" }, "title"],
+        [{ values: [""], key: "private" }, "title"],
         [{ values: ["b"], key: "\u{1F600}" }, "id"],
     ] as const) {
-        const error = await failure(f.load({ orderBy: order, after, limit: 1 }));
+        const query = { orderBy: order, after, limit: 1 };
+        const f = foundry(symbols);
+        expect(await f.load(query)).toEqual(f.expected(query));
+        const tight = foundry(symbols, { limits: exact });
+        const error = await failure(tight.load(query));
         expect(error).toMatchObject(refused);
-        expect(String(error)).toContain(`Its cursor's "${name}" holds an emoji`);
+        expect(String(error)).toContain(`A cursor on "${name}" holds an emoji`);
+        expect(tight.read()).toBeLessThanOrEqual(2);
     }
-    expect(f.requests).toEqual([]);
     const query = { orderBy: order, limit: 5 };
+    const f = foundry(symbols, { limits: exact });
     expect((await f.load(query)).slice(4)).toEqual(["private"]);
     expect(f.read()).toBe(5);
-    // The last row of a short page is a cursor too.
+    // The last row of a short page is a cursor too: its search goes on by token when a whole page
+    // fits the budget.
     const short = foundry(symbols, { pages: [4] });
-    await expect(short.load(query)).rejects.toMatchObject(refused);
-    expect(short.read()).toBe(4);
+    expect(await short.load(query)).toEqual(short.expected(query));
+    expect(short.requests.map((request) => [request.pageSize, request.pageToken !== undefined])).toEqual([
+        [5, false],
+        [5, true],
+    ]);
+    const tight = foundry(symbols, { pages: [4], limits: exact });
+    await expect(tight.load(query)).rejects.toThrow('A cursor on "title" holds an emoji');
+    expect(tight.read()).toBe(4);
 });
 
-test("by default a page after an emoji reads the rows before it again, says so once, and is right", async () => {
-    const f = foundry(symbols, { strict: false });
+test("without limits a page after an emoji reads the rows before it again, says so once, and is right", async () => {
+    const f = foundry(symbols, { limits: { maxUnboundedRows: Infinity } });
     const warnings: string[] = [];
     const logger = Logger.make(({ message }) => void warnings.push(String(message)));
     const load = async (query: Query) => {
@@ -472,9 +556,9 @@ test("by default a page after an emoji reads the rows before it again, says so o
     expect(warnings[0]).toContain('"title" holds an emoji');
 });
 
-// Whatever pages Foundry returns, a bounded window is the query's own rows or a refusal, and the
-// rows read in all never exceed its offset and limit.
-const Title = Schema.UndefinedOr(Schema.Literals(["", "A", "a", "aa", "\u{1F600}", "\uE000"]));
+// Whatever pages Foundry returns, a budgeted read is the query's own rows or a failure, and never
+// fetches more than one row past its budget.
+const Title = Schema.UndefinedOr(Schema.Literals(["", "A", "a", "aa", "\u{1F600}", ""]));
 const Scenario = Schema.Struct({
     rows: Schema.Array(
         Schema.Struct({
@@ -483,52 +567,77 @@ const Scenario = Schema.Struct({
             rank: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))),
         })
     ).check(Schema.isMaxLength(12)),
-    sort: Schema.Literals(["title", "rank", "id"]),
+    sort: Schema.Literals(["title", "rank", "id", "done"]),
     direction: Schema.Literals(["asc", "desc"]),
     nulls: Schema.Literals(["first", "last"]),
-    filtered: Schema.Boolean,
-    limit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 })),
+    filtered: Schema.Literals(["none", "exact", "superset"]),
+    limit: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 }))),
     offset: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
     /** Start after one of the matching rows, instead of an offset. */
     cursor: Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 11 }))),
     pages: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }))).check(
         Schema.isMaxLength(5)
     ),
+    /** 0 for no factor but maxUnboundedRows. */
+    factor: Schema.Literals([1, 1.5, 0]),
+    unbounded: Schema.Literals([0, 3, 10_000]),
 });
-test("a bounded window is exact and never reads past its limit, whatever pages come back", async () => {
-    const seen = { served: 0, refused: 0 };
+test("a budgeted read is exact or fails, and never fetches more than one row past its budget", async () => {
+    const seen = { served: 0, failed: 0 };
     const check = async (scenario: typeof Scenario.Type) => {
         const rows = [...new Map(scenario.rows.map((row) => [row.id, row as Stored])).values()];
-        const f = foundry(rows, { pages: [...scenario.pages] });
+        const limits = {
+            maxOverfetchFactor: scenario.factor || Infinity,
+            maxUnboundedRows: scenario.unbounded,
+        };
+        const f = foundry(rows, { pages: [...scenario.pages], limits });
         const orderBy = [
             by(scenario.sort, { direction: scenario.direction, nulls: scenario.nulls }),
             by("id"),
         ];
-        const base: Query = { orderBy, ...(scenario.filtered ? { where: gte(field("rank"), 1) } : {}) };
+        const where =
+            scenario.filtered === "exact"
+                ? gte(field("rank"), 1)
+                : scenario.filtered === "superset"
+                  ? like(field("title"), "a%")
+                  : undefined;
+        const base: Query = { orderBy, ...(where ? { where } : {}) };
         const all = f.expected(base);
-        const at = rows.find(
-            (row) => row.id === all[scenario.cursor === undefined ? -1 : scenario.cursor % all.length]
-        );
+        const at =
+            scenario.limit === undefined
+                ? undefined
+                : rows.find(
+                      (row) =>
+                          row.id === all[scenario.cursor === undefined ? -1 : scenario.cursor % all.length]
+                  );
         const query: Query = {
             ...base,
-            limit: scenario.limit,
+            ...(scenario.limit === undefined ? {} : { limit: scenario.limit }),
             ...(at
-                ? { after: { values: [at[scenario.sort], at.id], key: at.id } }
-                : { offset: scenario.offset }),
+                ? {
+                      after: {
+                          // A missing value is a cursor's too, as `cursorOf` reads it.
+                          values: [at[scenario.sort as keyof Stored], at.id] as (string | number)[],
+                          key: at.id,
+                      },
+                  }
+                : scenario.limit === undefined
+                  ? {}
+                  : { offset: scenario.offset }),
         };
         const loaded = await f.load(query).then(
             (keys) => ({ keys }),
             (error: { kind: string }) => ({ error })
         );
-        const bound = scenario.limit && scenario.limit + (query.offset ?? 0);
-        if (f.read() > bound) return false;
+        const asked = scenario.limit === undefined ? Infinity : scenario.limit + (query.offset ?? 0);
+        const budget = scenario.limit === 0 ? 0 : readBudget(limits, asked);
+        if (f.read() > budget + 1) return false;
         if ("keys" in loaded) {
             seen.served++;
             return JSON.stringify(loaded.keys) === JSON.stringify(f.expected(query));
         }
-        seen.refused++;
-        // Only a cursor on one of the two unsendable titles can be refused.
-        return loaded.error.kind === "NotImplemented" && scenario.sort === "title";
+        seen.failed++;
+        return loaded.error.kind === "NotImplemented";
     };
     const result = await Effect.runPromise(
         Arbitrary.checkEffect(
@@ -538,8 +647,8 @@ test("a bounded window is exact and never reads past its limit, whatever pages c
         )
     );
     expect(Arbitrary.formatCheckFailure(result)).toBeUndefined();
-    expect(seen.served).toBeGreaterThan(1000);
-    expect(seen.refused).toBeGreaterThan(5);
+    expect(seen.served).toBeGreaterThan(500);
+    expect(seen.failed).toBeGreaterThan(100);
 }, 60_000);
 
 const status = field("details", "status");
@@ -559,133 +668,204 @@ const hinted = (selectable: boolean) => ({
     },
 });
 const staffed = () => tasks(40, (index) => ({ details: { status: index % 4 ? "Closed" : "Open" } }));
-test("a hint lookup that fails for now fails the read for now, and the next read recovers", async () => {
-    const f = foundry(staffed());
+test("a missing hint only makes a read retryable when that hint could help it fit", async () => {
     const query = { where: eq(status, "Open"), orderBy: [by("title")], limit: 5 };
-    mocks.type
-        .mockRejectedValueOnce({ statusCode: 503 })
-        .mockRejectedValueOnce({
-            statusCode: 429,
-            response: { status: 429, headers: { "retry-after": "7" } },
-        })
-        .mockResolvedValue(hinted(true));
-    const first = await failure(f.load(query));
-    expect(first).toMatchObject({ operation: "foundry.loadSubset", kind: "Unavailable", retryable: true });
-    expect(String(first)).toContain("Foundry did not say which Task struct fields are Selectable");
-    await expect(f.load(query)).rejects.toMatchObject({
-        kind: "RateLimited",
-        retryable: true,
-        retryAfterMs: 7_000,
-    });
-    expect(f.requests).toEqual([]);
-    expect(await f.load(query)).toEqual(f.expected(query));
-    expect(await f.load(query)).toEqual(f.expected(query));
-    expect(f.requests.map((request) => request.returned)).toEqual([5, 5]);
-    // Known from the third read on.
-    expect(mocks.type).toHaveBeenCalledTimes(3);
+    const tight = foundry(staffed(), { limits: exact });
+    mocks.type.mockRejectedValueOnce({ statusCode: 503 }).mockResolvedValue(hinted(true));
+    await expect(tight.load(query)).rejects.toMatchObject({ kind: "Unavailable", retryable: true });
+    expect(await tight.load(query)).toEqual(tight.expected(query));
+    expect(mocks.type).toHaveBeenCalledTimes(2);
+
+    // If the candidate rows fit, they can still be checked locally.
+    const roomy = foundry(staffed());
+    mocks.type.mockRejectedValueOnce({ statusCode: 503 });
+    expect(await roomy.load(query)).toEqual(roomy.expected(query));
+
+    // An unsupported comparison cannot benefit from retrieving the hint.
+    const inexact = foundry(staffed(), { limits: exact });
+    mocks.type.mockRejectedValueOnce({ statusCode: 503 });
+    await expect(inexact.load({ ...query, where: ilike(status, "%op%") })).rejects.toMatchObject(refused);
 });
 
-test("a struct field without its hint is refused for good, once Foundry says so", async () => {
+test("a failed metadata lookup preserves an authentication error on a refused read", async () => {
+    const tight = foundry(staffed(), { limits: exact });
+    mocks.type.mockRejectedValueOnce({ statusCode: 401 });
+    await expect(tight.load({ where: eq(status, "Open"), limit: 5 })).rejects.toMatchObject({
+        kind: "Unauthenticated",
+    });
+});
+
+test("a struct field Foundry cannot compare exactly is read as a superset within the budget", async () => {
+    const query = { where: eq(status, "Open"), orderBy: [by("title")], limit: 5 };
     const f = foundry(staffed());
     mocks.type.mockResolvedValue(hinted(false));
-    for (let attempt = 0; attempt < 2; attempt++) {
-        const error = await failure(f.load({ where: eq(status, "Open"), limit: 5 }));
-        expect(error).toMatchObject(refused);
-        expect(String(error)).toContain(
-            'eq on "details.status" in its filter exactly. Give that struct field'
-        );
-    }
-    expect(mocks.type).toHaveBeenCalledTimes(1);
-    expect(f.requests).toEqual([]);
-});
-
-test("a bounded read asks for hints only when they decide whether its filter is exact", async () => {
-    const f = foundry(staffed());
-    mocks.type.mockRejectedValue({ statusCode: 503 });
-    // Never exact, hinted or not: refused for good, with the failing lookup not consulted, and
-    // without advising a hint that would not help.
-    for (const [where, reason] of [
-        [and(eq(status, "Open"), ilike(field("title"), "%x")), 'ilike on "title"'],
-        [ilike(status, "op%"), 'Use a case-sensitive prefix, such as like "abc%".'],
-    ] as const) {
-        const error = await failure(f.load({ where, limit: 5 }));
-        expect(error).toMatchObject(refused);
-        expect(String(error)).toContain(reason);
-        expect(String(error)).not.toContain("Selectable");
-    }
-    // Exact either way.
-    const missing = { where: not(eq(status, undefined)), orderBy: [by("title")], limit: 5 };
-    expect(await f.load(missing)).toEqual(f.expected(missing));
-    expect(mocks.type).not.toHaveBeenCalled();
-});
-
-test("a hint lookup that retrying cannot fix is a refusal, and a lost sign-in stays one", async () => {
-    const f = foundry(staffed());
-    const query = { where: eq(status, "Open"), limit: 5 };
-    mocks.type.mockRejectedValueOnce({ statusCode: 403 }).mockRejectedValueOnce({ statusCode: 401 });
-    await expect(f.load(query)).rejects.toMatchObject(refused);
-    await expect(f.load(query)).rejects.toMatchObject({ kind: "Unauthenticated" });
-    expect(f.requests).toEqual([]);
+    expect(await f.load(query)).toEqual(f.expected(query));
+    const tight = foundry(staffed(), { limits: { maxOverfetchFactor: 2 } });
+    mocks.type.mockResolvedValue(hinted(false));
+    const error = await failure(tight.load(query));
+    expect(error).toMatchObject(refused);
+    expect(String(error)).toContain('eq on "details.status" in its filter exactly');
+    expect(String(error)).toContain("Selectable render hint");
+    expect(tight.read()).toBeLessThanOrEqual(11);
+    // With the hint, the same read is exact.
+    const hintedRead = foundry(staffed(), { limits: exact });
+    mocks.type.mockResolvedValue(hinted(true));
+    expect(await hintedRead.load(query)).toEqual(hintedRead.expected(query));
+    expect(hintedRead.read()).toBe(5);
 });
 
 const users = () => createFoundryUsersIntegration({ objectType: "User", lens: { operations: [] } });
-test("users looked up by ID are bounded by the IDs; lists, searches and more IDs than rows are refused", async () => {
-    const f = foundry([], { users: users() });
+const directory = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ id: `u${index}`, username: `u${index}` }));
+test("users are listed, searched and looked up within the budget, and the read fails past it", async () => {
     mocks.getBatch.mockImplementation(async (_client: unknown, batch: { userId: string }[]) => ({
         data: Object.fromEntries(batch.map(({ userId }) => [userId, { id: userId, username: userId }])),
     }));
-    expect(await f.load({ where: eq(field("id"), "u1"), limit: 1 }, "User")).toEqual(["u1"]);
+    const page = (data: unknown[]) => ({ data });
+    mocks.list.mockImplementation(async () => page(directory(5)));
+    mocks.search.mockImplementation(async () => page(directory(5)));
+    const fits = foundry([], { users: users() });
+    expect(await fits.load({}, "User")).toHaveLength(5);
+    expect(await fits.load({ where: ilike(field("username"), "u%"), limit: 2 }, "User")).toHaveLength(2);
     // Sorted here, since every row it could return is read.
     const named = { where: inArray(field("id"), ["u1", "u3", "u2", "u1"]), limit: 3 };
-    expect(await f.load({ ...named, orderBy: [by("username", { direction: "desc" })] }, "User")).toEqual([
+    expect(await fits.load({ ...named, orderBy: [by("username", { direction: "desc" })] }, "User")).toEqual([
         "u3",
         "u2",
         "u1",
     ]);
-    const narrowed = and(named.where, ilike(field("username"), "u2"));
-    expect(await f.load({ where: narrowed, limit: 3 }, "User")).toEqual(["u2"]);
-    expect(mocks.getBatch.mock.calls.map((call) => (call[1] as unknown[]).length)).toEqual([1, 3, 3]);
-    for (const [query, reason] of [
-        [{ ...named, limit: 2 }, "names 3 user IDs for 2 rows"],
-        [{ limit: 5 }, "Filter by user ID"],
-        [{ where: ilike(field("username"), "u%"), limit: 5 }, "Filter by user ID"],
-        [{ where: or(eq(field("id"), "u1"), ilike(field("username"), "u%")), limit: 5 }, "Filter by user ID"],
-    ] as const) {
-        const error = await failure(f.load(query, "User"));
-        expect(error).toMatchObject(refused);
-        expect(String(error)).toContain(reason);
-    }
-    expect(mocks.getBatch).toHaveBeenCalledTimes(3);
-    expect(mocks.search).not.toHaveBeenCalled();
-    expect(mocks.list).not.toHaveBeenCalled();
+    // A list without limits asks for no page size, as before.
+    expect(mocks.list.mock.calls[0]![1]).toEqual({ pageToken: undefined, pageSize: 500 });
+
+    const tight = foundry([], { users: users(), limits: { maxUnboundedRows: 3 } });
+    mocks.list.mockClear();
+    const error = await failure(tight.load({}, "User"));
+    expect(error).toMatchObject(refused);
+    expect(String(error)).toContain("This read of User would fetch more than 3 rows");
+    // It asks for one user more than may be read.
+    expect(mocks.list.mock.calls.map((call) => call[1])).toEqual([{ pageToken: undefined, pageSize: 4 }]);
+    await expect(tight.load({ where: ilike(field("username"), "u%") }, "User")).rejects.toMatchObject(
+        refused
+    );
+    // Three IDs ask for three users themselves; a limit of 2 does not.
+    expect(await tight.load({ where: named.where }, "User")).toHaveLength(3);
+    const exactUsers = foundry([], { users: users(), limits: exact });
+    await expect(exactUsers.load({ ...named, limit: 2 }, "User")).rejects.toMatchObject(refused);
+    expect(await exactUsers.load(named, "User")).toHaveLength(3);
 });
 
-test.each([NaN, -1, 0.5])("rejects an invalid user count of %s before loading", async (count) => {
-    const loadSubset = vi.fn(() => Promise.resolve({ rows: [], complete: true }));
-    const f = foundry([], { users: { objectType: "User", loadSubset, maxRows: () => count } });
-    await expect(f.load({ limit: 5 }, "User")).rejects.toMatchObject(refused);
-    expect(loadSubset).not.toHaveBeenCalled();
+test("user ID batches request only the remaining budget, including after missing IDs", async () => {
+    const f = foundry([], { users: users(), limits: exact });
+    mocks.getBatch.mockImplementation(async (_client: unknown, batch: { userId: string }[]) => ({
+        data: Object.fromEntries(
+            batch.filter(({ userId }) => userId !== "missing").map(({ userId }) => [userId, { id: userId }])
+        ),
+    }));
+    const ids = inArray(field("id"), ["missing", "a", "b", "c", "d", "e"]);
+    await expect(f.load({ where: ids, limit: 2 }, "User")).rejects.toMatchObject(refused);
+    // Two returned rows, then a single additional ID to distinguish overflow.
+    expect(mocks.getBatch.mock.calls.map((call) => call[1])).toEqual([
+        [{ userId: "missing" }, { userId: "a" }, { userId: "b" }],
+        [{ userId: "c" }],
+    ]);
+    mocks.getBatch.mockClear();
+    // The smallest term of an AND is the one the budget counted.
+    expect(await f.load({ where: and(ids, eq(field("id"), "e")) }, "User")).toEqual(["e"]);
+    expect(mocks.getBatch.mock.calls.map((call) => call[1])).toEqual([[{ userId: "e" }]]);
 });
 
-test("a users integration that does not say how many users it fetches is not trusted with a limit", async () => {
+test("a users integration that ignores maxRows still cannot return more", async () => {
+    const loadSubset = vi.fn(
+        (_client: unknown, _query: Query, _signal: AbortSignal, _options?: { readonly maxRows?: number }) =>
+            Promise.resolve({
+                rows: directory(5).map((user) => ({ key: user.id, value: user })),
+                complete: true,
+            })
+    );
+    const f = foundry([], { users: { objectType: "User", loadSubset }, limits: { maxUnboundedRows: 3 } });
+    await expect(f.load({}, "User")).rejects.toMatchObject(refused);
+    expect(loadSubset.mock.calls[0]![3]).toEqual({ maxRows: 3 });
+    const open = foundry([], {
+        users: { objectType: "User", loadSubset },
+        limits: { maxUnboundedRows: Infinity },
+    });
+    expect(await open.load({}, "User")).toHaveLength(5);
+    expect(loadSubset.mock.calls[1]![3]).toBeUndefined();
+});
+
+test("the public Foundry constructors pass their limits on to reads and to the users integration", async () => {
     const loadSubset = vi.fn(() => Promise.resolve({ rows: [], complete: true }));
-    const f = foundry([], { users: { objectType: "User", loadSubset } });
-    await expect(f.load({ where: eq(field("id"), "u1"), limit: 1 }, "User")).rejects.toMatchObject(refused);
-    expect(loadSubset).not.toHaveBeenCalled();
-    await f.load({ where: eq(field("id"), "u1") }, "User");
-    expect(loadSubset).toHaveBeenCalledTimes(1);
+    const read = (limits: { maxOverfetchFactor?: number; maxUnboundedRows?: number }) =>
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* makeConnectedBackend({
+                    baseUrl: "https://foundry.example/",
+                    ontologyId: "ontology",
+                    egress: { fetch: vi.fn(), createWebSocket: vi.fn() },
+                    ir,
+                    context: {},
+                    watch: false,
+                    ...limits,
+                    users: { objectType: "User", loadSubset },
+                });
+                yield* backend.loadSubset(objectSubset("User", { limit: 5 }));
+                return backend.readLimits;
+            })
+        );
+    expect(await Effect.runPromise(read({ maxUnboundedRows: 7 }))).toEqual({
+        maxOverfetchFactor: Infinity,
+        maxUnboundedRows: 7,
+    });
+    expect(loadSubset.mock.calls.at(-1)).toContainEqual({ maxRows: 7 });
+    for (const limits of [
+        { maxOverfetchFactor: 0 },
+        { maxOverfetchFactor: Number.NaN },
+        { maxUnboundedRows: -1 },
+        { maxUnboundedRows: 0.5 },
+    ])
+        await expect(Effect.runPromise(read(limits))).rejects.toMatchObject({
+            kind: "InvalidConfiguration",
+        });
 });
 
 const lexical = { direction: "asc", nulls: "last", stringSort: "lexical" } as const;
+const locale = { ...lexical, stringSort: "locale" } as const;
 const openLive = async (f: ReturnType<typeof foundry>) => {
     const live = await createLiveOntology({ ir, backend: f.backend });
     return { live, task: live.objects.Task! };
 };
-test("from a live query to Foundry: a limit that cannot be sent fails without a request", async () => {
+test("from a live query to Foundry: a limit that cannot be sent loads a bounded read", async () => {
     const f = foundry(tasks(500));
     const { live, task } = await openLive(f);
     try {
-        const locale = { ...lexical, stringSort: "locale" } as const;
+        expect(
+            await queryOnce((q) =>
+                q
+                    .from({ task })
+                    .orderBy(({ task }) => task.title, lexical)
+                    .limit(5)
+            )
+        ).toHaveLength(5);
+        // Five rows and the replica's four spare ones.
+        expect(f.requests.map((request) => request.pageSize)).toEqual([9]);
+        f.requests.length = 0;
+        const shown = await queryOnce((q) =>
+            q
+                .from({ task })
+                .orderBy(({ task }) => task.title, locale)
+                .limit(5)
+        );
+        expect(shown).toHaveLength(5);
+        // 10,001 rows and the replica's spare ones, by primary key: all 500 fit in one page.
+        expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([[10_000, 500]]);
+    } finally {
+        await live.cleanup();
+    }
+});
+test("from a live query to Foundry: the view keeps the backend's limits and fails past them", async () => {
+    const f = foundry(tasks(500), { limits: { maxUnboundedRows: 100 } });
+    const { live, task } = await openLive(f);
+    try {
         await expect(
             queryOnce((q) =>
                 q
@@ -693,7 +873,7 @@ test("from a live query to Foundry: a limit that cannot be sent fails without a 
                     .orderBy(({ task }) => task.title, locale)
                     .limit(5)
             )
-        ).rejects.toThrow('It sorts "title" by locale');
+        ).rejects.toThrow("Loading Task would fetch more than 100 rows");
         await expect(
             queryOnce((q) =>
                 q
@@ -703,54 +883,8 @@ test("from a live query to Foundry: a limit that cannot be sent fails without a 
                     .limit(5)
             )
         ).rejects.toThrow("computes a value with upper()");
-        expect(f.requests).toEqual([]);
-        const shown = await queryOnce((q) =>
-            q
-                .from({ task })
-                .orderBy(({ task }) => task.title, lexical)
-                .limit(5)
-        );
-        expect(shown).toHaveLength(5);
-        expect(f.requests.map((request) => request.pageSize)).toEqual([9]);
-    } finally {
-        await live.cleanup();
-    }
-});
-
-test("from a live query to Foundry: by default the same lists still load every matching row", async () => {
-    const f = foundry(tasks(500), { strict: false });
-    const { live, task } = await openLive(f);
-    try {
-        const shown = await queryOnce((q) =>
-            q
-                .from({ task })
-                .orderBy(({ task }) => task.title, { ...lexical, stringSort: "locale" })
-                .limit(5)
-        );
-        expect(shown).toHaveLength(5);
-        expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([[10_000, 500]]);
-    } finally {
-        await live.cleanup();
-    }
-});
-
-test("from a live query to Foundry: a failed hint lookup can be tried again", async () => {
-    const f = foundry(staffed());
-    mocks.type.mockRejectedValueOnce({ statusCode: 503 }).mockResolvedValue(hinted(true));
-    const { live, task } = await openLive(f);
-    const open = () =>
-        queryOnce((q) =>
-            q
-                .from({ task })
-                .where(({ task }) => same((task.details as { status: string }).status, "Open"))
-                .orderBy(({ task }) => task.title, lexical)
-                .limit(5)
-        );
-    try {
-        await expect(open()).rejects.toMatchObject({ kind: "Unavailable", retryable: true });
-        expect(f.requests).toEqual([]);
-        expect(await open()).toHaveLength(5);
-        expect(f.requests.every((request) => request.pageSize <= 10)).toBe(true);
+        // 101 rows and 13 spare ones.
+        expect(f.requests.every((request) => request.returned <= 114)).toBe(true);
     } finally {
         await live.cleanup();
     }

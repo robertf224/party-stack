@@ -116,9 +116,11 @@ that can omit valid rows. String and timestamp ordering must match the requested
 semantics. Unsupported computations should fail with `NotImplemented`, rather
 than silently return a different result.
 
-A source too large to read in full can set `requireBoundedWindows: true` and fail
-limited reads that need more rows than their window. Live views of it then fail
-limited queries whose limit they cannot pass on, such as a locale sort.
+A source too large to read in full can declare `readLimits`: how many rows one read
+may fetch beyond the `offset + limit` it asks for (`maxOverfetchFactor`), and without
+a limit (`maxUnboundedRows`). It fails a read that needs more with `NotImplemented`,
+and never returns part of its rows as all of them. Live views of it, over RPC too,
+default to the same limits for their own queries.
 
 ## Tell replicas when data changes
 

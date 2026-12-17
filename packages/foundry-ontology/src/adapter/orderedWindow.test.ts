@@ -18,7 +18,6 @@ import {
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
-import { makeFoundryBackend as makeConnectedBackend } from "../backend.js";
 import { makeFoundryBackend } from "./backend.js";
 import { requiresPresent } from "./orderedWindow.js";
 import type { SearchJsonQueryV2, SearchOrderByV2 } from "@osdk/foundry.ontologies";
@@ -67,7 +66,6 @@ interface Request {
 }
 interface Ordering {
     readonly unsortable?: readonly string[];
-    readonly requireBoundedWindows?: boolean;
 }
 const plain = (a: unknown, b: unknown) => (a === b ? 0 : (a as number) < (b as number) ? -1 : 1);
 const matches = (row: Stored, filter: SearchJsonQueryV2 | undefined): boolean => {
@@ -174,7 +172,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                 ir,
                 context: {},
                 watch: false,
-                requireBoundedWindows: ordering.requireBoundedWindows,
+                // Reads with no row budget; `boundedWindow.test.ts` covers the default one.
+                maxUnboundedRows: Infinity,
                 submitAction: () => {
                     throw new Error("Unexpected action");
                 },
@@ -223,94 +222,6 @@ const recent: Order[] = [
     { field: field("updatedAt"), direction: "desc", nulls: "last" },
     { field: field("id"), direction: "asc" },
 ];
-
-const declinedWindow = { operation: "foundry.loadSubset", kind: "NotImplemented", retryable: false };
-
-test("strict windows reject unsupported orders and inexact filters or cursors before search", async () => {
-    const f = foundry(tasks(100), { requireBoundedWindows: true });
-    const queries: Query[] = [
-        { orderBy: [{ field: field("done") }], limit: 5 },
-        { orderBy: recent, where: like(field("title"), "Title%done"), limit: 5 },
-        { where: ilike(field("title"), "title%"), limit: 5 },
-        { orderBy: [{ field: field("title") }], after: { values: ["\uE000"], key: "t0004" }, limit: 5 },
-    ];
-    for (const query of queries) await expect(f.load(query)).rejects.toMatchObject(declinedWindow);
-    expect(mocks.search).not.toHaveBeenCalled();
-});
-
-test("strict windows never retry a rejected Foundry sort as an unlimited search", async () => {
-    const f = foundry(tasks(100), { requireBoundedWindows: true, unsortable: ["title"] });
-    await expect(f.load({ orderBy: [{ field: field("title") }], limit: 5 })).rejects.toMatchObject(
-        declinedWindow
-    );
-    expect(mocks.search).toHaveBeenCalledTimes(1);
-    expect(mocks.search.mock.calls[0]![2]).toMatchObject({ pageSize: 5 });
-    expect(f.fullRows()).toBe(0);
-});
-
-test("strict windows keep exact reads within the prefix and leave unlimited reads alone", async () => {
-    const f = foundry(tasks(100), { requireBoundedWindows: true });
-    const query = { orderBy: recent, where: eq(field("rank"), 2), offset: 3, limit: 5 };
-    expect((await f.load(query)).keys).toEqual(f.expected(query));
-    expect(f.requests.map((request) => request.pageSize)).toEqual([8]);
-    const unlimited = { orderBy: [{ field: field("done") }] };
-    expect((await f.load(unlimited)).keys).toEqual(f.expected(unlimited));
-    expect(f.requests[1]?.returned).toBe(100);
-});
-
-test("strict windows share the remaining row budget between missing and present values", async () => {
-    const rows = tasks(100, (index) => (index < 3 ? { title: undefined } : {}));
-    const f = foundry(rows, { requireBoundedWindows: true });
-    const query: Query = {
-        orderBy: [{ field: field("title"), direction: "desc", nulls: "first" }],
-        limit: 5,
-    };
-    expect((await f.load(query)).keys).toEqual(f.expected(query));
-    expect(f.requests.map((request) => request.returned)).toEqual([3, 2]);
-    expect(f.requests.map((request) => request.pageSize)).toEqual([5, 2]);
-});
-
-test("strict windows can sort a few keys locally but push down a larger key set", async () => {
-    const rows = tasks(100);
-    const f = foundry(rows, { requireBoundedWindows: true });
-    const small = {
-        orderBy: [{ field: field("done") }],
-        where: inArray(field("id"), ["t0000", "t0001", "t0001"]),
-        limit: 2,
-    };
-    expect((await f.load(small)).keys).toEqual(f.expected(small));
-    expect(f.requests[0]).toMatchObject({ pageSize: 2, orderBy: undefined });
-    const where = inArray(
-        field("id"),
-        rows.map((row) => row.id as string)
-    );
-    await expect(f.load({ ...small, where })).rejects.toMatchObject(declinedWindow);
-    const large = { where, orderBy: recent, limit: 2 };
-    expect((await f.load(large)).keys).toEqual(f.expected(large));
-    expect(f.requests.map((request) => request.pageSize)).toEqual([2, 2]);
-    expect(f.fullRows()).toBe(4);
-});
-
-test("the public Foundry constructors enforce strict windows before a users integration can scan", async () => {
-    const loadSubset = vi.fn();
-    const read = Effect.scoped(
-        Effect.gen(function* () {
-            const backend = yield* makeConnectedBackend({
-                baseUrl: "https://foundry.example/",
-                ontologyId: "ontology",
-                egress: { fetch: vi.fn(), createWebSocket: vi.fn() },
-                ir,
-                context: {},
-                watch: false,
-                requireBoundedWindows: true,
-                users: { objectType: "Task", loadSubset },
-            });
-            return yield* backend.loadSubset(objectSubset("Task", { limit: 5 }));
-        })
-    );
-    await expect(Effect.runPromise(read)).rejects.toMatchObject(declinedWindow);
-    expect(loadSubset).not.toHaveBeenCalled();
-});
 
 test("an ordered, limited subset over a large type asks Foundry for only its window, in one request", async () => {
     const f = foundry(tasks(3_000));

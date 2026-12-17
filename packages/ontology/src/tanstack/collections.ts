@@ -1,10 +1,11 @@
+import { BackendError, resolveReadLimits, type ReadLimits } from "@party-stack/ontology-backend";
 import { coversSubset } from "@party-stack/ontology-backend/subset";
 import { readVisibleRevision } from "@party-stack/ontology-replica/infrastructure";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createCollection, collectionOptions, whenSyncAccepted, IR } from "@tanstack/db";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream, Queue } from "effect";
-import { makeBoundedReads, type BoundedWindowPolicy } from "./boundedWindows.js";
+import { makeBoundedReads } from "./boundedReads.js";
 import { registerCollectionDemands, type CollectionDemandDiagnostic } from "./diagnostics.js";
 import { mirroredCollectionOptions } from "./mirror.js";
 import { analyzeOntologySubset, analyzeStorageSubset, storageSubset, ontologySubset } from "./subset.js";
@@ -631,14 +632,21 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
     readonly id: string;
     /** Observe and retain local cache only; never acquire upstream demand. */
     readonly localOnly?: boolean;
-    /** Fail reads that would load every matching row. Default `false`. A second collection over the
-     * same replica can use another policy, for one query that should differ. */
-    readonly requireBoundedWindows?: BoundedWindowPolicy;
+    /** How many rows one of its reads may load (see `ReadLimits`). Each defaults to `Infinity`:
+     * no limit. A second collection over the same replica can use other limits, for one query
+     * that should differ. */
+    readonly maxOverfetchFactor?: number;
+    readonly maxUnboundedRows?: number;
 }) {
     const { replica, objectType } = options;
     const ir = replica.ir;
+    const resolved = resolveReadLimits(options, { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity });
+    if (resolved instanceof BackendError) return yield* resolved;
     // A local-only collection reads the cache and never loads from the source.
-    const policy = options.localOnly ? false : (options.requireBoundedWindows ?? false);
+    const limits: ReadLimits = options.localOnly
+        ? { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity }
+        : resolved;
+    const unlimited = limits.maxOverfetchFactor === Infinity && limits.maxUnboundedRows === Infinity;
     const subset = (requested: LoadSubsetOptions) => ontologySubset(requested, ir, objectType);
     const revision = readVisibleRevision(replica);
     return yield* mirroredCollectionOptions<A>({
@@ -654,20 +662,51 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
         ),
         // Without the replica's kernel, wait for nothing: readiness then relies on the demand.
         revision: revision ?? Effect.succeed(-1),
-        plan: makeBoundedReads({ ir, objectType, policy }),
-        acquire: (requested, read) => {
+        plan: makeBoundedReads({ ir, objectType, limits }),
+        acquire: (requested, read, health) => {
             if (options.localOnly) return replica.demand.acquire(subset(requested), { localOnly: true });
             if (read.kind !== "at-most") return replica.demand.acquire(subset(requested));
-            // A window that comes back short holds every row its filter matches.
-            const window = { ...subset(requested), page: { limit: read.rows + 1 } };
+            // The filter's first rows, one more than may be loaded: a window that comes back with
+            // no more than that holds every row its filter matches. The replica can add spare rows.
+            const { page: _page, ...filter } = subset(requested);
+            const window = { ...filter, page: { limit: read.rows + 1 } };
+            // The list is answered from every row its filter matches only while they fit. While
+            // more match, the collection's health reports the same error as a first load would.
+            const watch = Effect.suspend(() => {
+                let keys = new Set<Key>();
+                let failing: unknown;
+                const report = (error: unknown) => {
+                    if (failing !== undefined) health.recovered(failing);
+                    failing = error;
+                    if (error !== undefined) health.failing(error);
+                };
+                return replica.observeSubset(filter).pipe(
+                    Stream.runForEach((batch) =>
+                        Effect.sync(() => {
+                            if (batch.reset) keys = new Set();
+                            for (const row of batch.rows) keys.add(row.key);
+                            for (const key of batch.removed) keys.delete(key);
+                            const over = keys.size > read.rows;
+                            if (over !== (failing !== undefined)) report(over ? read.error() : undefined);
+                        })
+                    ),
+                    // Without the rows, it cannot tell: it reports that until the list closes.
+                    Effect.catch((error) =>
+                        Effect.sync(() => report(error)).pipe(Effect.andThen(Effect.never))
+                    ),
+                    Effect.ensuring(Effect.sync(() => report(undefined)))
+                );
+            });
             return replica.demand.acquire(window).pipe(
                 Effect.andThen(replica.readSubset(window)),
-                Effect.flatMap((rows) => (rows.length > read.rows ? Effect.fail(read.error) : Effect.void))
+                Effect.flatMap((rows) => (rows.length > read.rows ? Effect.fail(read.error()) : Effect.void)),
+                Effect.andThen(Effect.forkScoped(watch)),
+                Effect.asVoid
             );
         },
         supportsOrderedWindow: (requested) => {
             const analysis = analyzeOntologySubset(requested, ir, objectType);
-            if (!analysis.orderedWindowExact && requested.limit !== undefined && !policy)
+            if (!analysis.orderedWindowExact && requested.limit !== undefined && unlimited)
                 warnUnboundedList(objectType, analysis);
             return analysis.orderedWindowExact;
         },

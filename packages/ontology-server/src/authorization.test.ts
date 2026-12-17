@@ -816,7 +816,7 @@ test.each([
     );
 });
 
-test("a projected backend still says that its source fails reads it cannot bound", async () => {
+test("a projected backend keeps the read limits of its source", async () => {
     const ir: OntologyIR = {
         types: [],
         linkTypes: [],
@@ -842,18 +842,18 @@ test("a projected backend still says that its source fails reads it cannot bound
             },
         },
     };
-    for (const requireBoundedWindows of [true, undefined]) {
+    for (const readLimits of [{ maxOverfetchFactor: 1.5, maxUnboundedRows: Infinity }, undefined]) {
         const backend = makeOntologyBackend({
             ir,
             name: "bounded",
             sourceId: "bounded",
             supportsIdempotency: false,
-            requireBoundedWindows,
+            ...(readLimits ? { readLimits } : {}),
             loadSubset: () => Effect.succeed({ rows: [], complete: true }),
             applyAction: () => Effect.die("unused"),
             executeFunction: () => Effect.die("unused"),
         });
         const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: {} }));
-        expect(view.backend.requireBoundedWindows).toBe(requireBoundedWindows);
+        expect(view.backend.readLimits).toEqual(readLimits);
     }
 });

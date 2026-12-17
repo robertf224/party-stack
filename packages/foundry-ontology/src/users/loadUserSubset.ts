@@ -11,7 +11,6 @@ import {
 } from "@party-stack/ontology-storage";
 import { Schema, Redacted } from "effect";
 import * as AsyncIterable from "../utils/AsyncIterable.js";
-import { chunk } from "../utils/chunk.js";
 import { foundryUserProfilePictureAttachment } from "./foundryUser.js";
 import type { Client } from "@party-stack/foundry-client";
 import type { BackendSnapshot, SourceQueryPlan } from "@party-stack/ontology-backend";
@@ -47,8 +46,14 @@ function select(predicate: Filter, lens: Lens, path: number[] = []): Selection |
         const children = predicate.value.expressions.map((child, index) =>
             select(child, lens, [...path, index])
         );
-        if (predicate.kind === "and")
-            return children.find((child) => child?.type === "getBatch") ?? children.find(Boolean);
+        if (predicate.kind === "and") {
+            // Use the same tightest key constraint that determined the read budget.
+            let smallest: Extract<Selection, { type: "getBatch" }> | undefined;
+            for (const child of children)
+                if (child?.type === "getBatch" && (!smallest || child.ids.length < smallest.ids.length))
+                    smallest = child;
+            return smallest ?? children.find(Boolean);
+        }
         if (children.some((child) => !child)) return;
         if (children.every((child) => child?.type === "getBatch"))
             return {
@@ -122,19 +127,14 @@ function placements(
     return result;
 }
 
-/** The most users `loadUserSubset` fetches when it looks them up by ID. Undefined when it lists or
- * searches them, which Foundry always answers in full. */
-export function maxUserRows(lens: Lens, query: Query): number | undefined {
-    const selection = query.where ? select(query.where, lens) : undefined;
-    return selection?.type === "getBatch" ? new Set(selection.ids).size : undefined;
-}
-
+/** With `maxRows`, stops once it has more than that many users, a page at most past it. */
 export async function loadUserSubset(
     client: Client,
     objectType: string,
     lens: Lens,
     query: Query,
-    signal: AbortSignal
+    signal: AbortSignal,
+    maxRows?: number
 ): Promise<BackendSnapshot> {
     signal.throwIfAborted();
     evaluateQuery([], query);
@@ -149,9 +149,23 @@ export async function loadUserSubset(
     };
     const selection = query.where ? select(query.where, lens) : undefined;
     const users: User[] = [];
-    const batches = selection?.type === "getBatch" ? chunk(selection.ids, 500) : undefined;
-    if (batches) {
-        for (const ids of batches) {
+    const batches: string[][] = [];
+    if (maxRows !== undefined && maxRows !== Infinity && (!Number.isSafeInteger(maxRows) || maxRows < 0))
+        throw new BackendError({
+            kind: "InvalidRequest",
+            operation: "foundry.users.loadSubset",
+            message: "maxRows must be a nonnegative integer or Infinity.",
+            retryable: false,
+        });
+    const most = maxRows === undefined ? Infinity : maxRows + 1;
+    if (selection?.type === "getBatch") {
+        // A missing ID consumes no rows. Advance by the IDs requested and size each
+        // subsequent batch by the number of users actually returned.
+        let start = 0;
+        while (start < selection.ids.length && users.length < most) {
+            const ids = selection.ids.slice(start, start + Math.min(500, most - users.length));
+            start += ids.length;
+            batches.push(ids);
             signal.throwIfAborted();
             const response = await Users.getBatch(
                 requestClient,
@@ -164,20 +178,23 @@ export async function loadUserSubset(
         users.push(
             ...(await AsyncIterable.toArray(
                 AsyncIterable.fromPagination(
-                    async (_pageSize, pageToken: string | undefined) => {
+                    async (pageSize, pageToken: string | undefined) => {
                         signal.throwIfAborted();
+                        const size = most === Infinity ? {} : { pageSize };
                         const page =
                             selection?.type === "search"
                                 ? await Users.search(requestClient, {
                                       where: { type: "queryString", value: selection.term },
                                       pageToken,
+                                      ...size,
                                   })
-                                : await Users.list(requestClient, { pageToken });
+                                : await Users.list(requestClient, { pageToken, ...size });
                         return checked(UserPage, page);
                     },
                     (page) => page.nextPageToken,
                     (page) => page.data,
-                    500
+                    500,
+                    most
                 )
             ))
         );
@@ -205,7 +222,7 @@ export async function loadUserSubset(
             native: {
                 language: "json",
                 text: JSON.stringify(
-                    batches
+                    selection?.type === "getBatch"
                         ? {
                               operation: "Users.getBatch",
                               batches: batches.map((ids) => ids.map((userId) => ({ userId }))),

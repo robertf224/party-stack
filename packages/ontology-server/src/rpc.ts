@@ -464,7 +464,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                 options.backend?.resolveActionParameters || options.replica
                             ),
                             queries: Boolean(options.backend),
-                            requireBoundedWindows: options.backend?.requireBoundedWindows,
+                            readLimits: options.backend?.readLimits,
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: options.backend

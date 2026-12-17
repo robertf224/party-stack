@@ -31,9 +31,10 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     context: Record<string, unknown>;
     users?: FoundryUsersIntegration;
     watch?: boolean;
-    /** Fail limited object reads that could fetch more than offset + limit rows. Live views of this
-     * backend then fail limited queries whose limit they cannot pass on, unless told otherwise. */
-    requireBoundedWindows?: boolean;
+    /** See `FoundryOntologyBackendOptions.maxOverfetchFactor`. Default `Infinity`. */
+    maxOverfetchFactor?: number;
+    /** See `FoundryOntologyBackendOptions.maxUnboundedRows`. Default 10,000. */
+    maxUnboundedRows?: number;
 }) {
     return yield* makeFoundryOntologyBackend({
         ...options,

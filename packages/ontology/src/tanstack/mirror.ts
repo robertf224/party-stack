@@ -2,7 +2,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { BasicIndex, whenSyncAccepted, IR } from "@tanstack/db";
 import { Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { registerCollectionDemands, type CollectionDemandDiagnostic } from "./diagnostics.js";
-import type { BoundedRead } from "./boundedWindows.js";
+import type { BoundedRead } from "./boundedReads.js";
 import type { Key } from "@party-stack/ontology-storage";
 import type { CollectionConfig, LoadSubsetOptions } from "@tanstack/db";
 
@@ -37,10 +37,16 @@ export interface MirrorSource<A extends object> {
     /** The replica's visible revision now. Read after a demand is ready, the mirror holds that
      * demand's rows once it has applied this revision. */
     readonly revision: Effect.Effect<number, unknown>;
-    /** Holds the replica demand for `subset` for the scope, and returns once it is ready. */
+    /** Holds the replica demand for `subset` for the scope, and returns once it is ready. Work it
+     * leaves running in the scope reports a later problem through `health`: the collection's
+     * health shows it until it is `recovered`, and its rows stay. */
     readonly acquire: (
         subset: LoadSubsetOptions,
-        read: BoundedRead
+        read: BoundedRead,
+        health: {
+            readonly failing: (error: unknown) => void;
+            readonly recovered: (error: unknown) => void;
+        }
     ) => Effect.Effect<void, unknown, Scope.Scope>;
     /** Whether a held demand's coverage also proves `requested`. */
     readonly covers?: (requested: LoadSubsetOptions, held: LoadSubsetOptions) => boolean;
@@ -121,7 +127,7 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
         sync: {
             rowUpdateMode: "full",
             supportsOrderedWindow: source.supportsOrderedWindow,
-            sync: ({ begin, write, commit, markReady, fail, collection }) => {
+            sync: ({ begin, write, commit, markReady, fail, reportError, reportHealthy, collection }) => {
                 const runScope = Effect.runSync(Scope.fork(scope));
                 let alive = true;
                 const installed = new Map<Key, A>();
@@ -210,10 +216,8 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
                 return {
                     loadSubset: (subset) => {
                         if (subset.signal?.aborted || !alive) return true;
-                        // Before any demand or cached answer: a refused query fails alone, and
-                        // leaves the collection and its other queries running.
+                        // Before any demand or cached answer.
                         const read = source.plan?.(subset) ?? { kind: "load" };
-                        if (read.kind === "refuse") return Promise.reject(read.error);
                         if (read.kind === "nothing") return true;
                         // Each acquisition has its own options, signal and matching unload.
                         let demand = demands.get(subset);
@@ -239,7 +243,8 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
                         // Displayable without waiting: rows a held, ready demand already proves,
                         // or a point read's rows already present. The demand is still acquired.
                         const keys = lookupKeys(subset, source.primaryKey);
-                        // A read that can still be refused waits for that answer.
+                        // A read that can still fail for its size waits for that answer, and
+                        // fails alone: the collection and its other queries keep running.
                         const cached =
                             read.kind !== "at-most" &&
                             ([...demands.values()].some(
@@ -252,7 +257,18 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
                         if (!created) return current.settled || cached ? true : waitFor(current);
                         const ready = Effect.runPromiseWith(context)(
                             Effect.gen(function* () {
-                                yield* Scope.provide(source.acquire(subset, read), current.scope);
+                                yield* Scope.provide(
+                                    source.acquire(subset, read, {
+                                        failing: (error) => {
+                                            if (alive && active && demands.get(subset) === current)
+                                                reportError(error);
+                                        },
+                                        recovered: (error) => {
+                                            if (alive && active) reportHealthy(error);
+                                        },
+                                    }),
+                                    current.scope
+                                );
                                 return yield* source.revision;
                             }).pipe(
                                 Effect.forkIn(current.scope, { startImmediately: true }),

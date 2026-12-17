@@ -88,8 +88,8 @@ Object, metadata, and Admin Users reads use the native backend's Effect-valued
 confirmation reads, and optimistic state; TanStack collections materialize that
 state for applications. Provider collection-option helpers are no longer exported.
 
-See [bounded windows](#bounded-windows) for failing limited reads that Foundry cannot answer
-without extra rows.
+See [read limits](#read-limits) for how many rows one read may fetch, which is 10,000 by
+default.
 
 The Foundry backend uses the scoped Effect object-set watcher. Watch messages are
 invalidation hints; Replica refreshes the affected demand. They do not establish a
@@ -102,48 +102,59 @@ beside the backend. Interactive OAuth uses the ordinary Connect actions and the
 tab runtime's browser presentation capability. Opening a saved connection does
 not start interactive authentication.
 
-## Bounded windows
+## Read limits
 
-Set `requireBoundedWindows: true` on `makeFoundryBackend` or `makeFoundryOntologyBackend` to
-read at most `offset + limit` rows for each limited object read. A read that needs more fails
-with a non-retryable `NotImplemented` error that says what to change. When the query alone shows
-that, it fails before any request. A server that projects its errors replaces the message.
+Every object and user read of `makeFoundryBackend` and `makeFoundryOntologyBackend` has a row
+budget (see `ReadLimits` and [the live view's guide](../ontology/read-limits.md)):
 
-Live views of the backend then also fail limited queries whose limit they cannot pass on, unless
-the view overrides this setting. If TanStack DB removes a limit before the collection sees
-it, use [`"all-reads"` on that view](../ontology/bounded-windows.md). The backend setting
-alone leaves unlimited reads unchanged. Bounds apply per request, including any spare rows
-the replica requests. They do not cap the total work of a compound query or policy evaluation.
+- `maxOverfetchFactor` (default `Infinity`): a read with a limit may fetch this many times its
+  `offset + limit` to apply a filter, sort or cursor Foundry cannot. At least 1.
+- `maxUnboundedRows` (default 10,000): no read fetches more than this many rows unless it asks
+  for more itself, and a read without a limit fetches up to this many.
 
-| Limited read                                                     | Result                                      |
-| ---------------------------------------------------------------- | ------------------------------------------- |
-| A limit of 0                                                     | Empty, without a request                    |
-| A filter that names no more primary keys than `offset + limit`   | Those rows, sorted and filtered locally     |
-| An exact filter and cursor, sorted by strings, numbers or dates  | Bounded pages in the requested order        |
-| Users looked up by no more IDs than `offset + limit`             | Those users                                 |
-| Other user reads                                                 | Refused: Foundry's user search has no limit |
-| A sort Foundry cannot serve, or rejects                          | Refused, naming the property                |
-| A filter Foundry can only approximate, such as `ilike`           | Refused, naming the condition               |
-| `offset + limit` over 10,000                                     | Refused except for bounded ID lookups       |
-| A cursor on a string with an emoji or a character from U+D800 up | Refused, naming the property                |
+A read that needs more fails with a non-retryable `NotImplemented` error that says what to change,
+naming properties and operators, never the values compared. It fetches at most one row past its
+budget, to tell a complete answer from a cut-off one, and never returns part of its rows as all of
+them. A server that projects its errors replaces the message.
 
-For an ordered live list, keep `offset + limit` at 9,968 or less to leave room for up to
-32 spare rows. To go deeper, seek from the last displayed row with a supported cursor.
+Live views of the backend default to the same limits, over RPC too. To read every row as before,
+set both limits to `Infinity`. One-time queries, pins (downloads) and policy evaluation are reads
+too: a pin of a larger set needs a larger `maxUnboundedRows`.
 
-Foundry can ignore the page size on continuation requests. After a short, nonempty ordered
-page, the adapter starts a fresh search after the last row and requests only the remaining
-rows. Empty pages can continue by token. A repeated token fails with `InvalidResponse`.
-Each fresh search can see newer data. If a row moves between the two and comes back twice, the read fails with a
-retryable `Unavailable` error. A page larger than requested is an `InvalidResponse`.
+| Read                                                            | Fetches                                     |
+| --------------------------------------------------------------- | ------------------------------------------- |
+| A limit of 0                                                    | Nothing, without a request                  |
+| A filter that names primary keys, as many as fit the budget     | Those rows, sorted and filtered locally     |
+| An exact filter and cursor, sorted by strings, numbers or dates | Its window, by pages, however large         |
+| A filter Foundry can only approximate, such as `ilike`          | Rows in order until the window fills        |
+| A sort Foundry cannot serve, or rejects                         | Every match by primary key, sorted locally  |
+| No limit                                                        | Every match by primary key                  |
+| Users                                                           | The users an ID lookup, list or search gets |
+
+Anything but the first three counts against the budget, and fails when it runs out. Without a
+limit, the budget is `maxUnboundedRows`; with one, it is `offset + limit` times
+`maxOverfetchFactor`, at most `maxUnboundedRows` and never less than `offset + limit`. The budget
+counts rows fetched, not rows that match: a filter Foundry approximates counts every row it sends.
+It counts the spare rows a replica asks for after a window (up to 32) as part of the window.
+
+Foundry can ignore the page size on continuation requests. After a nonempty page, the adapter
+starts a fresh search after its last row and asks only for what is left. Empty pages continue by
+token. A repeated token fails with `InvalidResponse`. Each fresh search can see newer data: if a row
+moves between two and comes back twice, the read fails with a retryable `Unavailable` error. A page
+larger than requested is an `InvalidResponse`.
 
 Foundry sorts strings by UTF-16 code unit and filters ranges by code point. The two disagree
-about characters from U+D800 up, so a page that starts after such a value could skip or repeat
-rows. Read from the start instead, with a limit that counts the rows before the cursor, and drop
-those rows. By default the adapter reads them again itself and logs a warning.
+about characters from U+D800 up, so a page cannot start exactly after a row holding one in its
+sort. A request with such a cursor reads the rows before it again, within the budget. A page that
+ends on one goes on by token when a whole page of the size it first asked for fits the budget,
+and fails otherwise.
 
-Whether a string struct field can be compared exactly depends on its Selectable render hint. If
-the hint lookup fails temporarily, the next read retries it. A confirmed absence of the
-hint requires changing the field or query.
+Whether a string struct field can be compared exactly depends on its Selectable render hint. A
+filter on one without the hint, or while the hint lookup fails, reads rows Foundry approximates
+and counts them against the budget. If a temporary lookup failure prevents a read from
+fitting, retrying checks the metadata again immediately. A sign-in failure remains
+`Unauthenticated` when the read depends on that metadata.
 
-A custom users integration is trusted with a limit only when its `maxRows` says how many users a
-query fetches. `createFoundryUsersIntegration` provides it.
+The users integration's `loadSubset` receives the budget as `maxRows`. `createFoundryUsersIntegration`
+stops fetching once it has more users than that; a custom integration that ignores it still fails
+such a read, after fetching them.

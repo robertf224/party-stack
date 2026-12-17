@@ -13,7 +13,6 @@ export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
-import type { BoundedWindowPolicies } from "../tanstack/boundedWindows.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
@@ -31,7 +30,6 @@ import type { Runtime } from "@party-stack/runtime";
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
 export type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 export type { OntologyCollection } from "./objects/types.js";
-export type { BoundedWindowPolicies, BoundedWindowPolicy } from "../tanstack/boundedWindows.js";
 
 export type LiveOntologyWriteVisibility = "confirmed" | "optimistic";
 
@@ -188,11 +186,20 @@ interface LiveOntologySettings<Context extends Record<string, unknown>> {
      */
     onDefinitionChange?: "reset" | "error";
     /**
-     * Fail live queries on `objects` whose limit cannot be passed to the source, such as a locale
-     * sort or a computed filter, instead of loading every matching row. Pass a record to set it by
-     * object type. Defaults to the source's own `requireBoundedWindows`, over RPC too.
+     * How many rows a live query on `objects` may load to answer itself, as a multiple of its own
+     * `offset + limit`, when the source cannot apply its sort or filter. At least 1; never more
+     * than `maxUnboundedRows` unless the query asks for more. A query that needs more fails with
+     * `NotImplemented`. Defaults to the source's own `readLimits` (over RPC too), else `Infinity`.
      */
-    requireBoundedWindows?: BoundedWindowPolicies;
+    maxOverfetchFactor?: number;
+    /**
+     * How many rows a live query on `objects` may load when it has no limit, or none the source
+     * can apply. A nonnegative integer, or `Infinity` to load every matching row. Defaults to the
+     * source's own `readLimits` (over RPC too), such as a Foundry backend's 10,000, else
+     * `Infinity`. Rows named by primary key and windows the source sorts and filters itself
+     * always load. See `read-limits.md`.
+     */
+    maxUnboundedRows?: number;
     /** Attach parent diagnostics, including for committed-only clients.
      * The endpoint must permit internal diagnostics for this caller.
      */

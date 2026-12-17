@@ -47,7 +47,8 @@ import type { Cursor, Filter, Key, Order, Query } from "@party-stack/ontology-st
  * filters compare by code point instead, so a cursor bound holding a character at U+D800 or
  * later is not sent (`subsetFilter.ts`); the window is then read as for a superset filter.
  *
- * `boundedWindow.ts` reads a window under `requireBoundedWindows`, where none of that is allowed.
+ * That is how a read with no row budget goes (`ReadLimits` of `Infinity`). Under a budget,
+ * `boundedWindow.ts` reads windows instead, and never more rows than the budget allows.
  */
 
 /** Property types whose decoded values storage orders the way Foundry does. */

@@ -1,36 +1,11 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { readBudget, readLimitExceeded } from "@party-stack/ontology-backend";
 import { fieldValues } from "@party-stack/ontology-storage";
 import { IR } from "@tanstack/db";
 import { analyzeOntologySubset, analyzeStorageSubset } from "./subset.js";
+import type { BackendError, ReadLimits } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Filter } from "@party-stack/ontology-storage";
 import type { LoadSubsetOptions } from "@tanstack/db";
-
-/**
- * Which reads a live collection fails instead of loading every row their filter matches.
- *
- * - `false`: none. A limit the source cannot be given is applied locally, after a full read.
- * - `true`: reads of a query with a limit. TanStack DB removes the limit itself, before the
- *   collection sees the read, from a query with `fn.where`, a computed or custom sort, an inner
- *   join, grouping or `distinct`. Those reads look unlimited, so this does not catch them.
- * - `"all-reads"`: also every read without a limit, unless its filter names primary keys. For a
- *   type too large to ever load in full.
- */
-export type BoundedWindowPolicy = boolean | "all-reads";
-/** One policy for every object type, or a policy by object type name. */
-export type BoundedWindowPolicies = BoundedWindowPolicy | Readonly<Record<string, BoundedWindowPolicy>>;
-
-/** The policy for one object type. A type the record leaves out uses `fallback`. */
-export const boundedWindowPolicy = (
-    policies: BoundedWindowPolicies | undefined,
-    objectType: string,
-    fallback: BoundedWindowPolicy = false
-): BoundedWindowPolicy =>
-    typeof policies !== "object"
-        ? (policies ?? fallback)
-        : Object.hasOwn(policies, objectType)
-          ? policies[objectType]!
-          : fallback;
 
 /** The most rows a filter can match because it names their primary keys, or Infinity. */
 const namedRows = (filter: Filter | undefined, primaryKey: string): number => {
@@ -119,81 +94,93 @@ export type BoundedRead =
     | { readonly kind: "load" }
     /** It asks for no rows. */
     | { readonly kind: "nothing" }
-    /** Fail it before anything is read. */
-    | { readonly kind: "refuse"; readonly error: BackendError }
-    /** Load up to one row more than `rows`, and fail it if there are that many. */
-    | { readonly kind: "at-most"; readonly rows: number; readonly error: BackendError };
+    /** Load at most one row more than `rows`, and fail with `error` if there are that many, then
+     * or later. */
+    | { readonly kind: "at-most"; readonly rows: number; readonly error: () => BackendError };
 
 /**
- * Plans reads under a policy, before they become demand. The plan depends on the query alone,
- * never on what is cached, so a list does not work or fail by what else is on screen.
+ * Plans a collection's reads under its read limits, before they become demand. The plan depends
+ * on the query alone, never on what is cached, so a list does not work or fail by what else is
+ * on screen.
  *
- * TanStack DB follows a limited query's reads with ones that carry no limit: rows that tie with
- * the window's last one, for a query with a join, and every matching row after a read fails or a
- * shown row moves while the first one loads. They come from the same subscription, so its limit
- * is remembered, and holds for them too.
+ * A read the source can answer exactly loads as it is: a window it filters and sorts itself, or
+ * primary keys that fit the budget. Any other read is an `at-most` read of its budget: its
+ * filter's rows, as far as the source can send that filter, which TanStack DB then filters, sorts
+ * and limits locally. With a budget of Infinity, it loads as it is.
+ *
+ * The budget counts the query's own `offset + limit`, not the spare rows the replica adds to a
+ * window. TanStack DB follows a limited query's reads with ones that carry no limit: rows that tie
+ * with the window's last one, for a query with a join, and every matching row after a read fails or
+ * a shown row moves while the first one loads. They come from the same subscription, so its
+ * limit is remembered, and holds for them too.
  */
 export function makeBoundedReads(options: {
     readonly ir: OntologyIR;
     readonly objectType: string;
-    readonly policy: BoundedWindowPolicy;
+    readonly limits: ReadLimits;
 }): (requested: LoadSubsetOptions) => BoundedRead {
-    const { ir, objectType, policy } = options;
+    const { ir, objectType, limits } = options;
     const primaryKey = ir.objectTypes.find((type) => type.name === objectType)?.primaryKey;
     const windows = new WeakMap<object, { readonly rows: number; readonly request: LoadSubsetOptions }>();
-    const refusal = (message: string, retryable = false) =>
-        new BackendError({
+    const exceeded = (budget: number, reason: string, retryable?: boolean) =>
+        readLimitExceeded({
             operation: "ontology.collection",
-            kind: retryable ? "Unavailable" : "NotImplemented",
+            subject: `Loading ${objectType}`,
+            budget,
+            limits,
+            reason,
             retryable,
-            message: `requireBoundedWindows does not allow ${message}`,
         });
     return (requested) => {
-        if (!policy) return { kind: "load" };
         const { limit, subscription } = requested;
         if (limit === 0) return { kind: "nothing" };
         const previous = subscription && windows.get(subscription);
         const window = limit === undefined ? previous : undefined;
         const rows = limit === undefined ? (window?.rows ?? Infinity) : limit + (requested.offset ?? 0);
         if (limit !== undefined && subscription)
-            windows.set(subscription, {
-                // A later page asks for fewer rows than the whole window.
-                rows: previous && previous.rows !== Infinity ? Math.max(previous.rows, rows) : rows,
-                request: requested,
-            });
-        if (rows === Infinity && policy !== "all-reads") return { kind: "load" };
+            // A later page asks for fewer rows than the whole window.
+            windows.set(subscription, { rows: Math.max(previous?.rows ?? 0, rows), request: requested });
         const analysis = analyzeStorageSubset(requested, ir, objectType);
         if (limit !== undefined && analysis.orderedWindowExact) return { kind: "load" };
         const named = primaryKey ? namedRows(analysis.query.where, primaryKey) : Infinity;
-        if (named !== Infinity && named <= rows) return { kind: "load" };
+        const budget = readBudget(limits, rows !== Infinity ? rows : named);
+        if (budget === Infinity || named <= budget) return { kind: "load" };
         if (rows === Infinity)
             return {
-                kind: "refuse",
-                error: refusal(
-                    `a read of every matching ${objectType} row. Add a limit with a stored sort and filter, or filter by primary key.`
-                ),
+                kind: "at-most",
+                rows: budget,
+                error: () =>
+                    exceeded(
+                        budget,
+                        `A list of ${objectType} without a limit reads every row its filter matches. Add a limit with a stored sort and filter, filter by primary key, narrow its filter, or raise maxUnboundedRows.`
+                    ),
             };
         if (window) {
-            const tied = requested.where !== window.request.where;
             const sort = window.request.orderBy?.[0]?.expression;
             return {
                 kind: "at-most",
-                rows,
-                error: tied
-                    ? refusal(
-                          `a limited list of ${objectType} to load more rows than its limit, and more than ${rows} may tie with its last row on "${sort && compared(sort)}". Sort first by a property whose values differ.`
-                      )
-                    : refusal(
-                          `a limited list of ${objectType} to fall back to every matching row, after a read failed or a row moved while it loaded. Open the list again.`,
-                          true
-                      ),
+                rows: budget,
+                error: () =>
+                    requested.where !== window.request.where
+                        ? exceeded(
+                              budget,
+                              `A limited list of ${objectType} also loads the rows that tie with its last row on "${sort && compared(sort)}". Sort first by a property whose values differ.`
+                          )
+                        : exceeded(
+                              budget,
+                              `A limited list of ${objectType} falls back to every matching row after a read failed or a row moved while it loaded. Open the list again.`,
+                              true
+                          ),
             };
         }
         return {
-            kind: "refuse",
-            error: refusal(
-                `a limited list of ${objectType} to load every matching row. ${obstacle(requested, ir, objectType)}`
-            ),
+            kind: "at-most",
+            rows: budget,
+            error: () =>
+                exceeded(
+                    budget,
+                    `A limited list of ${objectType} reads every row its filter matches to apply its limit itself. ${obstacle(requested, ir, objectType)} Or narrow its filter.`
+                ),
         };
     };
 }
