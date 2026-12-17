@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { o } from "../ir/generated/builders.js";
-import { getTargetValueType, resolveType, unwrapValueType } from "./types.js";
+import { getTargetValueType, hasAttachments, resolveType, unwrapValueType } from "./types.js";
 import type { OntologyIR } from "../ir/generated/types.js";
+
+it("detects attachments through recursive named types without following cycles forever", () => {
+    const node = o.ref({ name: "Node" });
+    const children = { name: "children", displayName: "Children", type: o.list({ elementType: node }) };
+    const file = { name: "file", displayName: "File", type: o.optional({ type: o.attachment({}) }) };
+    expect(hasAttachments(node, new Map([["Node", o.struct({ fields: [children] })]]))).toBe(false);
+    expect(hasAttachments(node, new Map([["Node", o.struct({ fields: [children, file] })]]))).toBe(true);
+});
 
 describe("unwrapValueType", () => {
     it("unwraps nested optional and list wrappers", () => {

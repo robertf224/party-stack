@@ -1,6 +1,38 @@
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
+/** Whether a value can contain an attachment, following named types but leaving encrypted data opaque. */
+export function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
+    const seen = new Set<string>();
+    function visit(type: TypeDef): boolean {
+        switch (type.kind) {
+            case "attachment":
+                return true;
+            case "ref": {
+                if (seen.has(type.value.name)) return false;
+                seen.add(type.value.name);
+                const next = types.get(type.value.name);
+                return next ? visit(next) : false;
+            }
+            case "optional":
+                return visit(type.value.type);
+            case "list":
+                return visit(type.value.elementType);
+            case "map":
+                return visit(type.value.valueType);
+            case "struct":
+                return type.value.fields.some((field) => visit(field.type));
+            case "union":
+                return type.value.variants.some((variant) => visit(variant.type));
+            case "result":
+                return visit(type.value.okType) || visit(type.value.errType);
+            default:
+                return false;
+        }
+    }
+    return visit(type);
+}
+
 export function unwrapType(type: TypeDef): { type: TypeDef; isOptional: boolean } {
     if (type.kind === "optional") {
         return { type: type.value.type, isOptional: true };

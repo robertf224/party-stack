@@ -242,7 +242,7 @@ export function makeOntologyStorage(
                     );
                 const input = yield* key(object, primaryKey);
                 yield* guard;
-                if (options?.blobs)
+                if (options?.blobs && definition.hasAttachments)
                     yield* options.blobs
                         .in(tx)
                         .retain(
@@ -259,7 +259,7 @@ export function makeOntologyStorage(
                 const definition = yield* store(object);
                 yield* guard;
                 const selected = yield* key(object, input);
-                if (options?.blobs)
+                if (options?.blobs && definition.hasAttachments)
                     yield* options.blobs
                         .in(tx)
                         .release(JSON.stringify(["object", model.namespace, object.name, selected]))

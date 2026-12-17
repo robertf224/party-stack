@@ -1,7 +1,7 @@
 import { pascalCase } from "change-case";
 import { CodeBlockWriter, Project, Writers, type WriterFunction } from "ts-morph";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
-import { unwrapType } from "../utils/types.js";
+import { hasAttachments, unwrapType } from "../utils/types.js";
 import { buildJsDocs } from "./utils/buildJsDocs.js";
 import type {
     OntologyIR,
@@ -40,39 +40,6 @@ interface GenerateTypeContext {
     objectTypes?: ReadonlyMap<string, ObjectTypeDef>;
     types?: ReadonlyMap<string, TypeDef>;
     attachmentInputs?: boolean;
-}
-
-function hasAttachments(
-    type: TypeDef,
-    types: ReadonlyMap<string, TypeDef>,
-    seen = new Set<string>()
-): boolean {
-    switch (type.kind) {
-        case "attachment":
-            return true;
-        case "ref": {
-            if (seen.has(type.value.name)) return false;
-            const next = types.get(type.value.name);
-            return next ? hasAttachments(next, types, new Set([...seen, type.value.name])) : false;
-        }
-        case "optional":
-            return hasAttachments(type.value.type, types, seen);
-        case "list":
-            return hasAttachments(type.value.elementType, types, seen);
-        case "map":
-            return hasAttachments(type.value.valueType, types, seen);
-        case "struct":
-            return type.value.fields.some((field) => hasAttachments(field.type, types, seen));
-        case "union":
-            return type.value.variants.some((variant) => hasAttachments(variant.type, types, seen));
-        case "result":
-            return (
-                hasAttachments(type.value.okType, types, seen) ||
-                hasAttachments(type.value.errType, types, seen)
-            );
-        default:
-            return false;
-    }
 }
 
 export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {}): string {

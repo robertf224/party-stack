@@ -230,6 +230,18 @@ const ir: OntologyIR = {
                 { name: "count", displayName: "Count", type: o.integer({}) },
             ],
         },
+        // A different type uses attachments. Counter writes must still avoid the
+        // predicate lock on the shared blob roots table while another write is open.
+        {
+            name: "Document",
+            displayName: "Document",
+            pluralDisplayName: "Documents",
+            primaryKey: "id",
+            properties: [
+                { name: "id", displayName: "ID", type: o.string({}) },
+                { name: "file", displayName: "File", type: o.attachment({}) },
+            ],
+        },
     ],
     actionTypes: [
         {
