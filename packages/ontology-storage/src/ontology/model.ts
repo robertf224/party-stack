@@ -1,5 +1,6 @@
 import { cloneDefinition } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { hasAttachments } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
 import { configurationError, type OntologyStorageError } from "../errors.js";
 import { Table, type Key } from "../model.js";
@@ -30,6 +31,7 @@ type ObjectsFor<IR extends OntologyIR, C extends ObjectCodecs> = {
     readonly [N in keyof C & string]: ObjectStore<C[N]["Type"], ObjectKey<IR, N, C[N]["Type"]>>;
 };
 export interface CompiledObject {
+    readonly hasAttachments: boolean;
     readonly table: Table<Record<string, unknown>>;
     readonly key: (input: unknown) => Key;
     readonly encode: (value: unknown) => Record<string, unknown>;
@@ -134,6 +136,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                 Object.keys(schemas).some((name) => !names.has(name))
             )
                 throw new TypeError("Object codecs must match the ontology object types exactly.");
+            const types = new Map(ir.types.map(({ name, type }) => [name, type]));
             const stores = new Map<ObjectStore<unknown>, CompiledObject>();
             const objects = Object.fromEntries(
                 ir.objectTypes.map((definition) => {
@@ -152,6 +155,9 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                         [ObjectTypeId]: undefined,
                     }) as unknown as ObjectStore<unknown>;
                     stores.set(object, {
+                        // Even an empty value can release previous roots. Skip root queries only
+                        // when the schema rules out attachments for every row of this object type.
+                        hasAttachments: definition.properties.some(({ type }) => hasAttachments(type, types)),
                         key,
                         table: Table.make({
                             name: JSON.stringify(["ontology", options.namespace, "object", definition.name]),
