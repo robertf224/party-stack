@@ -144,8 +144,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
      *
      * Pass a typed query from the generated `query`, or a record of them to run together, and it
      * resolves to their result type, requiring the inputs they read. A Query IR document resolves
-     * to its selected values. A standalone `.distinct(...)` read reports exact scalar choices
-     * and whether the requested limit left more choices, or why exact grouping was unavailable.
+     * to its selected values.
      */
     query: {
         <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(

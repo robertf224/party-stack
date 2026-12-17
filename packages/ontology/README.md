@@ -99,42 +99,71 @@ therefore costs one extra read of up to the limit plus headroom.
 
 ## Distinct property values
 
-End a typed query with `.distinct(...)` for a one-time list of choices from a
-string, number or boolean property on a named object type. Pass it to
-`ontology.query`, include it in a batch, or select it inside a parent query.
-It is not available after `.orderBy()` or `.offset()`, or on a `related(...)`
-source. Use `.groupBy()` directly there.
-It uses the same exact grouping as `groupBy` and `select`, with the predicate
-applied before grouping. Use the generated `query` for your ontology.
+`.distinct(key)` lists the different values of a string, number or boolean key
+among a query's rows, like SQL's `SELECT DISTINCT`. Filter with `.where()`
+before it and limit the values after it. It runs as one exact grouped query, so
+it resolves to the same array of values on its own, in a record of queries and
+selected in another query, including over a link. Use the generated `query` for
+your ontology.
 
 ```ts
-import { eq } from "@party-stack/ontology/query";
+import { eq, related } from "@party-stack/ontology/query";
 import { query } from "./generated/query.js";
 
 const statuses = query
     .from({ task: "Task" })
     .where(({ task }) => eq(task.done, false))
-    .limit(50)
-    .distinct(({ task }) => task.status);
+    .distinct(({ task }) => task.status)
+    .limit(51);
 
-const result = await ontology.query(statuses, { signal });
-if (result.status === "exact") showOptions(result.values, result.complete);
-else useAlternativeQuery(result.reason);
+// values: (string | undefined)[]
+const values = await ontology.query(statuses, { signal });
+showOptions(values.slice(0, 50), { more: values.length > 50 });
+
+const projects = query.from({ project: "Project" }).select(({ project }) => ({
+    id: project.id,
+    statuses: query.from({ task: related(project, "tasks") }).distinct(({ task }) => task.status),
+}));
+const both = await ontology.query({ statuses, projects }, { signal });
 ```
 
-Values default to ascending order, with missing values represented by
-`undefined` and placed last. Pass `{ direction: "desc", nulls: "first" }` as
-the second argument of `.distinct()` to change the order. Use `.groupBy()`
-for more complex ordering or offsets. Omit `.limit()` for all values.
+Values are ascending, with the missing value last. Pass
+`{ direction: "desc", nulls: "first" }` as the second argument of `.distinct()`
+to change the order. An absent value and `null` are one missing value,
+`undefined`. A required key has no missing value, so its type has none.
 
-A limit bounds the returned values. `complete` is true when no other value
-exists, counting absent and `null` as one missing value. For example, `"A"`, an
-absent value and `null` are complete at a limit of two. The query asks for two groups
-past the limit to decide this, because those are separate groups to a source.
-Providers may still need to aggregate the entire matching set.
+`.limit(n)` returns at most `n` values. To learn whether there are more, ask for
+one more than you show, as above. Without a limit the result holds every
+value. The limit goes after `.distinct()`: `.limit()`, `.orderBy()` and
+`.offset()` before it would apply to rows, so `.distinct()` isn't available
+after them. Use `.groupBy()` for other orders, offsets or aggregates. The query
+reads one group past its limit, because a source groups absent and `null`
+separately. Providers may still aggregate every matching row.
 
-For a standalone read, unsupported grouping and inexact answers return
-`status: "unsupported"`. In a batch or a nested selection they reject the whole
-query, so its type has only the exact result and needs no status check. Invalid
-requests, authorization failures, cancellations and transport errors always
-propagate.
+The values are never partial. A source that can't group the query exactly fails
+the read, alone, in a batch or nested. A source without native grouping fails
+with `NotImplemented`. A provider that estimates or leaves out groups fails with
+`InvalidResponse` and an issue whose code is `inexactAggregateIssue`, which
+remains across RPC. Invalid requests, permission errors, cancellations and
+transport errors reject as usual.
+
+```ts
+import { inexactAggregateIssue, type BackendError } from "@party-stack/ontology";
+
+async function statusOptions(signal: AbortSignal) {
+    try {
+        return await ontology.query(statuses, { signal });
+    } catch (error) {
+        const { kind, issues } = error as Partial<BackendError>;
+        if (kind === "NotImplemented" || issues?.some(({ code }) => code === inexactAggregateIssue))
+            return localOptions();
+        throw error;
+    }
+}
+```
+
+Distinct values group rows; they don't identify one. A unique lookup is a
+different operation: a filter whose related row is fixed by a unique key can be
+resolved first and applied as an equality, as Zero's scalar subqueries do.
+`.distinct()` makes no uniqueness assumption, and any number of rows can share
+a value.

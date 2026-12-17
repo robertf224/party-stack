@@ -155,27 +155,45 @@ test("LiveOntology.query runs a grouped query once through its server, without s
             const choices = query({ inputs: { state: o.string({}) } })
                 .from({ task: "Task" })
                 .where(({ task, $inputs }) => eq(task.status, $inputs.state))
-                .limit(1)
-                .distinct(({ task }) => task.points);
+                .distinct(({ task }) => task.points)
+                .limit(1);
+            // The open tasks have two values; the limit keeps the first.
             const points = await live.query(choices, { inputs: { state: "open" } });
-            expect(points).toEqual({ status: "exact", values: [1], complete: false });
-            if (points.status === "exact")
-                expectTypeOf(points.values).toEqualTypeOf<readonly (number | undefined)[]>();
+            expect(points).toEqual([1]);
+            expectTypeOf(points).toEqualTypeOf<(number | undefined)[]>();
             // @ts-expect-error A distinct read still requires the inputs declared by the filter.
             await expect(live.query(choices)).rejects.toMatchObject({ kind: "InvalidRequest" });
-            expect(await live.query(from({ task: "Task" }).distinct(({ task }) => task.status))).toEqual({
-                status: "exact",
-                values: ["done", "open"],
-                complete: true,
-            });
+            expect(
+                await live.query(
+                    from({ task: "Task" }).distinct(({ task }) => task.points, { direction: "desc" })
+                )
+            ).toEqual([5, 2, 1, undefined]);
             const batch = await live.query(
                 {
                     choices,
+                    statuses: from({ task: "Task" }).distinct(({ task }) => task.status),
+                    projects: from({ project: "Project" })
+                        .orderBy(({ project }) => project.id)
+                        .select(({ project }) => ({
+                            id: project.id,
+                            points: from({ task: related(project, "tasks") }).distinct(
+                                ({ task }) => task.points
+                            ),
+                        })),
                     summary: from({ task: "Task" }).aggregate(() => ({ total: count() })),
                 },
                 { inputs: { state: "open" } }
             );
-            expect(batch).toEqual({ choices: points, summary: { total: 4 } });
+            expectTypeOf(batch.statuses).toEqualTypeOf<string[]>();
+            expect(batch).toEqual({
+                choices: [1],
+                statuses: ["done", "open"],
+                projects: [
+                    { id: "p", points: [1, 5] },
+                    { id: "q", points: [2] },
+                ],
+                summary: { total: 4 },
+            });
             const totals = await live.query({
                 totals: from({ task: "Task" }).aggregate(({ task }) => ({
                     count: count(),
