@@ -14,6 +14,12 @@ describe("Expo icon adapter", () => {
         expect(getExpoSymbol("ticket")).not.toHaveProperty("web");
     });
 
+    it("distinguishes directional markers, triangles and globes on both platforms", () => {
+        expect(getExpoSymbol("navigation")).toEqual({ ios: "location.fill", android: "navigation" });
+        expect(getExpoSymbol("triangle")).toEqual({ ios: "triangle.fill", android: "change_history" });
+        expect(getExpoSymbol("globe")).toEqual({ ios: "globe", android: "public" });
+    });
+
     it("uses reviewed native mappings without filling explicit gaps", () => {
         expect(getExpoSymbol("activity")).toEqual({
             ios: "waveform.path.ecg",

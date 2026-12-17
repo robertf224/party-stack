@@ -5,6 +5,8 @@ describe("Lucide icon adapter", () => {
     it("maps universal concepts to typed Lucide names", () => {
         expect(getLucideIconName("airplane")).toBe("plane");
         expect(getLucideIconName("ticket")).toBe("ticket");
+        expect(getLucideIconName("navigation")).toBe("navigation");
+        expect(getLucideIconName("triangle")).toBe("triangle");
         expect(getLucideIconName("notification")).toBe("bell-dot");
         expect(getLucideIconName("tools")).toBe("wrench");
     });
