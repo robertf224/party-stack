@@ -53,7 +53,7 @@ const geolocationOf = (options: ExpoRuntimeOptions) =>
 
 export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntimeOptions = {}) {
     const { owner, namespace } = yield* RuntimePartition;
-    const links = yield* makeExpoNetworkLinks();
+    const networkLinks = yield* makeExpoNetworkLinks();
     if (options.storage === "memory") {
         const materials = new Map<string, string>();
         const secrets: KeyMaterialStore = {
@@ -73,7 +73,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
             encryptionKeyring: yield* makeKeyMaterialStoreKeyring(secrets, nativeKeyCodec),
             browserAuthentication: createExpoBrowserAuthentication(),
             geolocation: geolocationOf(options),
-            links,
+            networkLinks,
             capacity: { memory: Effect.succeed(undefined), storage: Effect.succeed(undefined) },
         });
     }
@@ -109,7 +109,7 @@ export const make = Effect.fn("ExpoRuntime.make")(function* (options: ExpoRuntim
         browserAuthentication: createExpoBrowserAuthentication(),
         geolocation: geolocationOf(options),
         encryptionKeyring,
-        links,
+        networkLinks,
 
         tables: ownedTables,
         destroy: Effect.gen(function* () {

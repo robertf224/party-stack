@@ -1,19 +1,20 @@
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect } from "effect";
 import { noNetworkLinks } from "./NetworkConnectivity.js";
+import { RuntimeError } from "./RuntimeError.js";
 import { RuntimePartition } from "./RuntimePartition.js";
+import { makeScheduler } from "./scheduling.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
+import type { SchedulerService } from "./Scheduler.js";
 import type { RuntimeOptions, BrowserAuthentication, NetworkLinks } from "./types.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
-export class RuntimeError extends Schema.TaggedError<RuntimeError>()("RuntimeError", {
-    operation: Schema.String,
-    cause: Schema.Defect(),
-}) {}
+export { RuntimeError };
 /** Acquired platform capabilities and application-boundary bridges, owned by an Effect Scope. */
 export interface RuntimeService {
+    readonly scheduler: SchedulerService;
     readonly capacity?: ResourceCapacity;
     /** Context-derived partition key; identity selection uses Connect's userId separately. */
     readonly owner: string;
@@ -25,7 +26,7 @@ export interface RuntimeService {
     readonly tables: TablesService;
     readonly encryptionKeyring?: EncryptionKeyringService;
     /** The device's links (Wi-Fi, cellular, ...) and the networks they reach. */
-    readonly links: NetworkLinks;
+    readonly networkLinks: NetworkLinks;
     readonly bytes: BlobBytesService;
 }
 export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-stack/runtime/Runtime") {
@@ -41,8 +42,9 @@ export class Runtime extends Context.Service<Runtime, RuntimeService>()("@party-
             destroy: adapter.destroy ?? Effect.void,
             tables: adapter.tables,
             encryptionKeyring: adapter.encryptionKeyring,
-            links: adapter.links ?? noNetworkLinks,
+            networkLinks: adapter.networkLinks ?? noNetworkLinks,
             bytes: adapter.blobBytes,
+            scheduler: yield* makeScheduler(adapter.tables, adapter.alarm),
         });
         return service;
     });

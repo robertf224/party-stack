@@ -47,7 +47,10 @@ Effect.runFork(
             }).pipe(
                 Effect.provideService(Runtime, {
                     ...runtime,
-                    links: singleNetworkLink(connectivity, () => ({ kind: "unknown", networks: [INTERNET] })),
+                    networkLinks: singleNetworkLink(connectivity, () => ({
+                        kind: "unknown",
+                        networks: [INTERNET],
+                    })),
                 })
             );
             const server = yield* serveOntologyWorker({

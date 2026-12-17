@@ -1,3 +1,4 @@
+import type { MakeAlarm } from "./Alarm.js";
 import type { BrowserAuthenticationError } from "./BrowserAuthenticationError.js";
 import type { ResourceCapacity } from "./capacity.js";
 import type { Geolocation } from "./Geolocation.js";
@@ -59,7 +60,7 @@ export interface RuntimeOptions {
     readonly capacity?: ResourceCapacity;
     blobBytes: BlobBytesService;
     /** The links the platform monitors. A network no link reaches is treated as available. */
-    links?: NetworkLinks;
+    networkLinks?: NetworkLinks;
     browserAuthentication?: BrowserAuthentication;
     /** Device location, where the platform provides it. */
     geolocation?: Geolocation;
@@ -67,6 +68,8 @@ export interface RuntimeOptions {
     /** Acquired by the platform layer in its scope, including explicit memory tables. */
     tables: TablesService;
     destroy?: Effect.Effect<void, RuntimeError>;
+    /** Omit for a while-running timer. A supplied alarm must bind successfully at scheduler start. */
+    alarm?: MakeAlarm;
 }
 
 export type RuntimeAcquisitionError = RuntimeError | OntologyStorageError | EncryptionError;
