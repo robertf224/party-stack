@@ -178,7 +178,11 @@ function foundry(data: readonly Stored[], provider: Provider = {}) {
             const refused = body.orderBy?.fields.find((term) => provider.unsortable?.includes(term.field));
             if (refused)
                 throw { errorName: "PropertiesNotSortable", parameters: { properties: [refused.field] } };
-            const found = rows.filter((row) => matches(row, body.objectSet.where));
+            // Model a keyed lookup without making the stand-in scan thousands of IDs for every row.
+            const where = body.objectSet.where;
+            const ids =
+                where?.type === "in" && where.field === "id" ? new Set<unknown>(where.value) : undefined;
+            const found = rows.filter((row) => (ids ? ids.has(row.id) : matches(row, where)));
             found.sort((a, b) => {
                 for (const term of body.orderBy?.fields ?? []) {
                     const order = sorted(a[term.field], b[term.field]);
@@ -354,7 +358,9 @@ test("a read without a limit fetches at most one row more than maxUnboundedRows"
             [1, undefined, 1],
         ]
     );
-    // Primary keys ask for their own rows.
+});
+
+test("a read naming primary keys can exceed the unbounded cap without a limit", async () => {
     const named = foundry(tasks(12_000));
     const where = inArray(
         field("id"),
