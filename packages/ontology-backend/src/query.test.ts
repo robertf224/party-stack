@@ -1443,15 +1443,13 @@ describe("filtering an ordered window through a link", () => {
                 })),
             };
             const { source, calls } = reader(data);
-            const reference = reader(data).source;
+            // Check the exact output and read sequence on this multi-page fixture.
+            // The generated tests below compare both directions with the row-by-row interpreter.
             const run = (query: QueryDocument) =>
                 Effect.gen(function* () {
                     calls.length = 0;
                     const answer = yield* executeQuery(query, { reader: { ...source, ...ungrouped } });
-                    expect(answer.value).toEqual(
-                        (yield* executeQuery(query, { reader: reference, strategy: "reference" })).value
-                    );
-                    return ids(answer.value);
+                    return answer.value;
                 });
             const rare = (flip?: boolean) =>
                 issues(
@@ -1462,7 +1460,7 @@ describe("filtering an ordered window through a link", () => {
                     { limit: 4 }
                 );
             // Issue 388 names a project that does not exist.
-            const expected = ["0582", "0485", "0291", "0194"];
+            const expected = { issues: ["0582", "0485", "0291", "0194"].map((id) => ({ id })) };
             expect(yield* run(rare())).toEqual(expected);
             expect(reads(calls, 2)).toEqual(["Issue 17", "Project 17", "Project 6"]);
             // Every project in the region first, then the issues of each chunk of keys, merged in order.
@@ -1470,10 +1468,10 @@ describe("filtering an ordered window through a link", () => {
             expect(reads(calls)).toEqual(["Project 256", "Project 256", "Issue 4", "Issue 4"]);
             const one = (flip?: boolean) =>
                 issues(project(eq(field("p", "id"), literal("291")), flip), { limit: 1 });
-            expect(yield* run(one())).toEqual(["0291"]);
+            expect(yield* run(one())).toEqual({ issues: [{ id: "0291" }] });
             expect(reads(calls)).toEqual(["Project 1", "Issue 1"]);
             // The roots first, though the parent is known: ordered pages of issues, each checked.
-            expect(yield* run(one(false))).toEqual(["0291"]);
+            expect(yield* run(one(false))).toEqual({ issues: [{ id: "0291" }] });
             expect(reads(calls).slice(0, 2)).toEqual(["Issue 17", "Project 17"]);
             expect(reads(calls).filter((read) => read.startsWith("Issue"))).toEqual([
                 "Issue 17",
