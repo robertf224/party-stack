@@ -56,9 +56,11 @@ export const aggregateSubset = (
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
 const subsetReader = (
     ir: OntologyIR,
-    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">
+    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">,
+    loadProjection?: QueryReader["loadProjection"]
 ): QueryReader => ({
     ir,
+    loadProjection,
     ...(backend.aggregateSubset && {
         aggregateSubset: (objectType, query) => backend.aggregateSubset!(aggregateSubset(objectType, query)),
     }),
@@ -127,9 +129,11 @@ export function makeOntologyBackend(
         readonly ir: OntologyIR;
         readonly context?: Record<string, unknown>;
         readonly query?: OntologyBackendService["query"];
+        /** Used only by the default finite query executor. Replica reads always use loadSubset. */
+        readonly loadProjection?: QueryReader["loadProjection"];
     }
 ): OntologyBackendService {
-    const { ir, context, query, ...provider } = options;
+    const { ir, context, query, loadProjection, ...provider } = options;
     const fill = fillWindow(ir, context, provider.loadSubset);
     const backend: Omit<OntologyBackendService, "query"> = {
         ...provider,
@@ -142,7 +146,7 @@ export function makeOntologyBackend(
                     )
                 ),
     };
-    const reader = subsetReader(ir, backend);
+    const reader = subsetReader(ir, backend, loadProjection);
     return {
         ...backend,
         query:

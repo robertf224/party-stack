@@ -2,6 +2,7 @@ import {
     fromSalesforceLightningIconName,
     getSalesforceActionIconName,
 } from "@party-stack/icons-salesforce-lightning";
+import { actionObjectTypes, type ActionType as MetaActionType } from "@party-stack/ontology-spec/meta";
 import { salesforceActionMeta } from "../actionMetadata.js";
 import {
     salesforceFlowActionTypeId,
@@ -9,7 +10,6 @@ import {
     toOntologyActionTypeName,
 } from "../utils/ids.js";
 import { convertSalesforceInvocableParameterType } from "./convertMetaTypeDef.js";
-import type { ActionType as MetaActionType } from "@party-stack/ontology-spec/meta";
 import type {
     SalesforceInvocableActionDescribe,
     SalesforceSObjectDescribe,
@@ -25,7 +25,7 @@ function convertSalesforceInvocableMetaActionType(
     kind: "flow" | "standard",
     sObjectDescribes: ReadonlyMap<string, SalesforceSObjectDescribe> = new Map()
 ): MetaActionType {
-    return {
+    const action: MetaActionType = {
         id,
         meta: salesforceActionMeta({
             kind,
@@ -48,6 +48,7 @@ function convertSalesforceInvocableMetaActionType(
         })),
         logic: [],
     };
+    return { ...action, ...actionObjectTypes(action) };
 }
 
 export function convertSalesforceMetaActionType(

@@ -51,6 +51,8 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
         expect(actions.map((action) => action.name)).toEqual(["createTask", "updateTask", "deleteTask"]);
         expect(actions[0]).toMatchObject({
             id: "salesforce:crud:create:Task",
+            inputObjectTypes: [],
+            createdObjectTypes: ["Task"],
             meta: {
                 salesforce: {
                     kind: "crud",
@@ -96,6 +98,8 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
         });
         expect(actions[1]).toMatchObject({
             id: "salesforce:crud:update:Task",
+            inputObjectTypes: ["Task"],
+            updatedObjectTypes: ["Task"],
             meta: {
                 salesforce: {
                     kind: "crud",
@@ -127,6 +131,8 @@ describe("synthesizeSalesforceCrudActionTypes", () => {
         });
         expect(actions[2]).toMatchObject({
             id: "salesforce:crud:delete:Task",
+            inputObjectTypes: ["Task"],
+            deletedObjectTypes: ["Task"],
             meta: {
                 salesforce: {
                     kind: "crud",

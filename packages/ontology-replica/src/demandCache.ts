@@ -1,5 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { Effect, MutableHashMap, Option, RcMap, Semaphore } from "effect";
+import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { Scope } from "effect";
 
 export interface DemandRefreshPolicy {
@@ -45,6 +46,17 @@ export interface DemandPolicy {
      * replicas of a SharedWorker owner, do not fetch from the network and ignore it.
      */
     readonly maxConcurrentLoads?: number;
+    /**
+     * Let a reader of a cold, ordered window fetch it alongside an earlier unbounded
+     * download. By default it waits and reuses that download. Configure this on the
+     * replica that fetches from the backend, for sources without a change journal.
+     *
+     * The predicate sees the leading request including offset rows and window headroom,
+     * and any proposed cursor extension. Only approve shapes the backend can bound
+     * without falling back to a scan. Set separate read limits at the backend.
+     * Identical demands still share a load and `maxConcurrentLoads` still applies.
+     */
+    readonly canLoadWindowIndependently?: (request: CompiledSubset) => boolean;
 }
 
 /** One lease owner for all replica consumers, including cached-proxy requests. */

@@ -4,8 +4,9 @@ import {
     withDefinitionIds,
     withoutDefaultIds,
 } from "@party-stack/ontology-spec";
-import metaOntology from "@party-stack/ontology-spec/meta";
+import metaOntology, { actionObjectTypes } from "@party-stack/ontology-spec/meta";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import ontologySchema from "@party-stack/ontology-spec/schema";
 import { and, inArray, field, evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect, Stream } from "effect";
 import { makeOntologyBackend } from "./query.js";
@@ -90,11 +91,15 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
     backend: Pick<OntologyBackendService, "query">,
     options: PullOptions = {}
 ) {
+    // Action rows also expose derived search fields. Pull only the fields in the definition.
+    const action = ontologySchema.types.find((type) => type.name === "ActionTypeDef")!.type;
+    if (action.kind !== "struct") throw new Error("ActionTypeDef must be a struct.");
     const select = (objectType: string, scan: Parameters<typeof objectSubset>[1]) => ({
         ...objectSubset(objectType, scan),
-        select: metaOntology.objectTypes
-            .find((type) => type.name === objectType)!
-            .properties.map((property) => q.selectField(property.name, q.field("row", property.name))),
+        select: (objectType === "ActionType"
+            ? action.value.fields
+            : metaOntology.objectTypes.find((type) => type.name === objectType)!.properties
+        ).map((property) => q.selectField(property.name, q.field("row", property.name))),
     });
     const { objectTypeNames, actionTypeNames, functionNames } = options;
     const result = yield* backend.query({
@@ -134,7 +139,7 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
             q.sub("valueTypes", select("ValueType", {})),
         ],
     });
-    // A projection reads every meta property; one a row does not set is absent, not undefined.
+    // A projected property a row does not set is absent, not undefined.
     const rows = <A>(value: unknown) =>
         (value as Record<string, unknown>[]).map(
             (row) => Object.fromEntries(Object.entries(row).filter(([, field]) => field !== undefined)) as A
@@ -319,6 +324,11 @@ export function makeMetadataBackend(
 ): OntologyBackendService {
     // Meta rows always carry ids; a definition without them is given its defaults.
     ir = withDefinitionIds(cloneDefinition(ir));
+    const valueTypes = new Map(ir.types.map(({ name, type }) => [name, type]));
+    const actionTypes = ir.actionTypes.map((action) => ({
+        ...action,
+        ...actionObjectTypes(action, valueTypes),
+    }));
 
     return makeOntologyBackend({
         ir: metaOntology,
@@ -341,7 +351,7 @@ export function makeMetadataBackend(
                         ObjectType: ir.objectTypes,
                         ValueType: ir.types,
                         LinkType: ir.linkTypes,
-                        ActionType: ir.actionTypes,
+                        ActionType: actionTypes,
                         Function: ir.functions,
                     };
                     const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
