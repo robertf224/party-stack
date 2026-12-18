@@ -1,10 +1,11 @@
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
@@ -38,7 +39,7 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
         Effect.scoped(
             Effect.gen(function* () {
                 let executions = 0;
-                const authority = yield* makeOwnedBackend({
+                const authority = yield* ownedFixture({
                     namespace: "owner-loss-authority",
                     ir,
                     tables: yield* Memory.make(),

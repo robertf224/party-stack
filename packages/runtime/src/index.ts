@@ -23,6 +23,8 @@ export type {
     RuntimeAcquisitionError,
 } from "./types.js";
 export * from "./Runtime.js";
+export { makeProcessAlarm, type Alarm, type MakeAlarm, type WakeGuarantee } from "./Alarm.js";
+export { Scheduler, type DeadlineSource, type SchedulerService } from "./Scheduler.js";
 
 export {
     makeKeyMaterialStoreKeyring,

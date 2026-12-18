@@ -2,6 +2,11 @@ import { inputAttachmentTypes } from "./attachmentTypes.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 import type { OntologyAttachmentCreateTarget } from "./targets.js";
 
+/** Whether a value can contain an attachment, following named types but leaving encrypted data opaque. */
+export function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
+    return !inputAttachmentTypes(type, types).next().done;
+}
+
 export function unwrapType(type: TypeDef): { type: TypeDef; isOptional: boolean } {
     if (type.kind === "optional") {
         return { type: type.value.type, isOptional: true };

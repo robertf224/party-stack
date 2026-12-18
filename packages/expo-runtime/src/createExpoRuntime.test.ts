@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { byteChunkSize } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime, Runtimes, collectByteBlob } from "@party-stack/runtime";
 import { RuntimePartition } from "@party-stack/runtime";
@@ -158,6 +159,44 @@ describe("createExpoRuntime", () => {
         expect(calls.at(-1)).toMatch(/^sync COMMIT/i);
     });
 
+    it("reads memory attachments once per playback and emits independently backed chunks", async () => {
+        const data = Uint8Array.from({ length: 2 * byteChunkSize + 11 }, (_, index) => index % 251);
+        const file = new File([data], "photo.jpg", { type: "image/jpeg" });
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const runtimes = yield* Runtimes;
+                    const { bytes } = yield* runtimes.acquire({ owner: "device", namespace: "photos" });
+                    yield* bytes.write("photo", file);
+                    const stream = vi.spyOn(Blob.prototype, "stream");
+                    const read = vi.spyOn(Blob.prototype, "bytes");
+                    try {
+                        const source = yield* bytes.read("photo");
+                        if (!source) return yield* Effect.die("Missing photo");
+                        expect(source).toMatchObject({ size: data.length, type: file.type, name: file.name });
+                        expect(read).not.toHaveBeenCalled();
+                        for (let playback = 1; playback <= 2; playback++) {
+                            const chunks = yield* Stream.runCollect(source.stream);
+                            expect(stream).not.toHaveBeenCalled();
+                            expect(read).toHaveBeenCalledTimes(playback);
+                            expect(chunks.map((chunk) => chunk.buffer.byteLength)).toEqual([
+                                byteChunkSize,
+                                byteChunkSize,
+                                11,
+                            ]);
+                            expect(Buffer.concat(chunks).equals(data)).toBe(true);
+                        }
+                    } finally {
+                        read.mockRestore();
+                        stream.mockRestore();
+                    }
+                    yield* bytes.delete("photo");
+                    expect(yield* bytes.read("photo")).toBeUndefined();
+                }).pipe(Effect.provide(expoRuntime({ storage: "memory" })))
+            )
+        );
+    });
+
     it("reports live device storage capacity without inventing available memory", async () => {
         const runtime = await acquireRuntime(createExpoRuntime("owner", "capacity"));
         try {
@@ -290,7 +329,7 @@ it("public memory runtime retains native capabilities without acquiring persiste
                 const same = yield* runtimes.acquire({ owner: "device", namespace: "connect" });
                 const other = yield* runtimes.acquire({ owner: "device", namespace: "notes" });
                 expect(first).toBe(same);
-                expect(yield* first.links.current).toMatchObject([
+                expect(yield* first.networkLinks.current).toMatchObject([
                     { available: true, networks: ["internet"] },
                 ]);
                 expect(first.browserAuthentication).toBeDefined();

@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -57,7 +57,7 @@ const pending: PendingAction = {
 
 const setup = Effect.gen(function* () {
     const runtime = yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });
-    const backend = yield* makeOwnedBackend({
+    const backend = yield* ownedFixture({
         ir,
         namespace: "source",
         tables: yield* Memory.make(),
@@ -154,7 +154,7 @@ test("a dynamic replica reopens its partition offline, without reading its metad
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "source",
                     tables: yield* Memory.make(),
@@ -218,7 +218,7 @@ test("a dynamic replica's first open reads only the descriptor before its metada
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "source",
                     tables: yield* Memory.make(),

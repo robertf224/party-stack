@@ -80,6 +80,7 @@ export const BlueprintIconNames = {
     moon: "moon",
     "more-horizontal": "more",
     "more-vertical": "more",
+    navigation: "geolocation",
     notification: "notifications",
     package: "box",
     pause: "pause",
@@ -108,6 +109,7 @@ export const BlueprintIconNames = {
     tag: "tag",
     ticket: undefined,
     tools: "build",
+    triangle: "symbol-triangle-up",
     upload: "upload",
     video: "mobile-video",
     warning: "warning-sign",
@@ -131,6 +133,25 @@ for (const [name, blueprintName] of Object.entries(BlueprintIconNames)) {
     universalNamesByBlueprint.set(blueprintName, names);
 }
 
+// Accept alternate Blueprint names on input while keeping the default output
+// for each concept stable. Preserve the original spelling in the descriptor.
+const blueprintAliases = new Map<string, IconName>([
+    ["arrow-ccw-clock", "history"],
+    ["building", "building"],
+    ["earth", "globe"],
+    ["file", "document"],
+    ["globe", "globe"],
+    ["house", "home"],
+    ["location-pin", "location"],
+    ["navigation-arrow", "navigation"],
+    ["shield-badge", "award"],
+    ["symbol-circle", "circle"],
+    ["user", "person"],
+    ["user-circle", "person"],
+    ["users", "people"],
+    ["waveform", "activity"],
+]);
+
 export interface BlueprintIconMeta extends Record<string, unknown> {
     blueprint: {
         name: string;
@@ -139,8 +160,9 @@ export interface BlueprintIconMeta extends Record<string, unknown> {
 
 export function fromBlueprintIconName(name: string): IconDescriptor | undefined {
     const universalNames = universalNamesByBlueprint.get(name as BlueprintIconName);
-    const canonicalName = universalNames?.[0];
-    if (!canonicalName || universalNames.length !== 1) {
+    if (universalNames && universalNames.length !== 1) return undefined;
+    const canonicalName = universalNames?.[0] ?? blueprintAliases.get(name);
+    if (!canonicalName) {
         return undefined;
     }
     return {

@@ -1,6 +1,7 @@
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { field } from "@party-stack/ontology-storage";
+import { Runtime, type RuntimeService } from "@party-stack/runtime";
 import { Context, Effect } from "effect";
 import { connectOntology } from "../spec/index.js";
 import { connectError, type ConnectError } from "./errors.js";
@@ -16,7 +17,6 @@ import type {
 import type { OwnedReadTransaction, OwnedStorageTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Query } from "@party-stack/ontology-storage";
-import type { TablesService } from "@party-stack/ontology-storage/tables";
 
 type Records = {
     ServiceInstance: ServiceInstanceRecord;
@@ -39,7 +39,7 @@ export interface ConnectStore {
 
 /** Additional application properties are validated and preserved by the compiled ontology. */
 export const makeConnectPersistence = Effect.fn("Connect.persistence")(function* (options: {
-    tables: TablesService;
+    runtime: RuntimeService;
     namespace: string;
     ir?: OntologyIR;
     maintenance?: false | { readonly intervalMs?: number };
@@ -72,14 +72,14 @@ export const makeConnectPersistence = Effect.fn("Connect.persistence")(function*
             ),
     });
     const backend = yield* makeOwnedBackend({
-        ...options,
+        maintenance: options.maintenance,
         // Version 4 adds each connection's status reason; version 3 added per-application
         // OAuth scopes. Import earlier records below; credential encryption uses
         // options.namespace, so handles retain their AAD.
         namespace: JSON.stringify([options.namespace, "connect", 4]),
         ir,
         mutators: {},
-    });
+    }).pipe(Effect.provideService(Runtime, options.runtime));
     // Each persistence instance has its own transaction binding. Nested calls compose;
     // concurrent effects and different Connect authorities never share a transaction.
     const CurrentTransaction = Context.Service<OwnedStorageTransaction>(
@@ -134,7 +134,9 @@ export const makeConnectPersistence = Effect.fn("Connect.persistence")(function*
                     tx.ensureIndex(name, { name: property, field: field(property) })
                 )
             );
-    yield* protect(migrateConnectCredentials({ ...options, ir, store }));
+    yield* protect(
+        migrateConnectCredentials({ tables: options.runtime.tables, namespace: options.namespace, ir, store })
+    );
     return { store, backend };
 });
 

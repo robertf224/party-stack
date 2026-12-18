@@ -87,7 +87,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
             namespace: options.id ?? runtime.namespace,
             tables: runtime.tables,
             blobs,
-            network: networkConnectivity(runtime.links, connection.backend.networks),
+            network: networkConnectivity(runtime.networkLinks, connection.backend.networks),
             capacity: runtime.capacity,
             encrypted: connection.backend.encrypted,
             encryptionKeyring: runtime.encryptionKeyring,
@@ -109,7 +109,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (options: Replica
             authentication: options.authentication,
             onDefinitionChange: "reset",
             tables: runtime.tables,
-            network: networkConnectivity(runtime.links, definition.meta.networks),
+            network: networkConnectivity(runtime.networkLinks, definition.meta.networks),
             capacity: runtime.capacity,
         }),
         definition.select

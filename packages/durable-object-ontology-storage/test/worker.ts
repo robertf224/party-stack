@@ -1,10 +1,12 @@
-import { createLiveOntology, makeStorageOntologyBackend } from "@party-stack/ontology";
+import { createLiveOntology } from "@party-stack/ontology";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import {
     runSQLiteOntologyConformanceCase,
     sqliteOntologyConformanceIR,
     type SQLiteOntologyConformanceCaseId,
 } from "@party-stack/ontology/testing/sqlite";
 import { makeSQLiteTestBackend } from "@party-stack/ontology/testing/sqliteBackend";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Effect } from "effect";
@@ -75,11 +77,21 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                                       ontologyId: "ontology",
                                   }),
                         });
-                        const backend = yield* makeStorageOntologyBackend({
+                        const runtime = yield* Runtime.make({
+                            tables: storage.tables,
+                            blobBytes: storage.bytes,
+                        }).pipe(
+                            Effect.provideService(RuntimePartition, {
+                                owner: "fixture",
+                                namespace: "ontology",
+                            })
+                        );
+                        const backend = yield* makeOwnedBackend({
                             ir: sqliteOntologyConformanceIR,
                             namespace: "ontology",
-                            ...storage,
-                        });
+                            blobs: storage.blobs,
+                            maintenance: false,
+                        }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.acquireRelease(
                             Effect.promise(() =>
                                 createLiveOntology({

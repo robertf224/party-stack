@@ -36,7 +36,7 @@ export type {
     Cursor,
     Query,
 } from "./model.js";
-export { Tables } from "./tables.js";
+export { Tables, beforeCommit, afterCommit } from "./tables.js";
 export type {
     TablesService,
     Transaction,

@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -291,7 +291,7 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
             const inspectActions = outboxMode !== "unobserved";
             const entered = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
-            const upstream = yield* makeOwnedBackend({
+            const upstream = yield* ownedFixture({
                 ir: definition,
                 namespace: "capture-upstream",
                 tables: yield* Memory.make(),
@@ -388,7 +388,7 @@ it.live("a pending edit in a watched outbox survives replacement during capture"
 const ackDuringUpdate = (stalled: boolean) =>
     Effect.scoped(
         Effect.gen(function* () {
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 ir,
                 namespace: "ack-upstream",
                 tables: yield* Memory.make(),
@@ -479,7 +479,7 @@ it.effect("a stalled view change cannot indefinitely hold an installed delivery'
 it.effect("releasing an unfinished subset advances the child view while the parent reads its page", () =>
     Effect.scoped(
         Effect.gen(function* () {
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 ir,
                 namespace: "release-upstream",
                 tables: yield* Memory.make(),
@@ -559,7 +559,7 @@ it.effect("releasing an unfinished subset advances the child view while the pare
 const interruptWorkerRead = () =>
     Effect.scoped(
         Effect.gen(function* () {
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 ir,
                 namespace: "interrupt-source",
                 tables: yield* Memory.make(),

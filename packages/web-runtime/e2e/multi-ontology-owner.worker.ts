@@ -8,7 +8,7 @@ import {
 } from "@party-stack/connect";
 import { connectOntology } from "@party-stack/connect/spec";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer, type OntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { o } from "@party-stack/ontology-spec";
@@ -144,7 +144,7 @@ const server = Effect.gen(function* () {
                         namespace: selection.ontologyId,
                         context: { user: session.userId },
                         authentication: session.authentication,
-                        backend: yield* makeOwnedBackend({
+                        backend: yield* ownedFixture({
                             namespace: selection.ontologyId,
                             ir,
                             tables: authority,

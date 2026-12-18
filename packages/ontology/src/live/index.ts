@@ -6,4 +6,4 @@ export * from "./mutators/types.js";
 export { createReadTx } from "./mutators/createReadTx.js";
 export * from "./outbox/types.js";
 
-export * from "./storageBackend.js";
+export * from "./adaptSdkHandlers.js";

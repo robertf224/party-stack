@@ -1,7 +1,7 @@
 import { makeConnectManager, connectPublicOntologyIR, ConnectError } from "@party-stack/connect";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
@@ -105,7 +105,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                     ],
                     startMaintenance: false,
                 }).pipe(Effect.provideService(Runtime, runtime));
-                const data = yield* makeOwnedBackend({
+                const data = yield* ownedFixture({
                     tables: yield* Memory.make(),
                     namespace: "issues",
                     ir: issuesIR,

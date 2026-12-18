@@ -1,5 +1,5 @@
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { setAtPath } from "@party-stack/ontology-spec/utils";
+import { contextPartition, setAtPath } from "@party-stack/ontology-spec/utils";
 import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
 import {
     makeOntologyStorage,
@@ -10,9 +10,18 @@ import {
     or,
     indexesForQuery,
 } from "@party-stack/ontology-storage";
-import { digestBytes, byteSource } from "@party-stack/ontology-storage/blobs";
+import {
+    byteSource,
+    digestBytes,
+    makeBlobStorage,
+    scopedByteSource,
+    sliceByteSource,
+} from "@party-stack/ontology-storage/blobs";
+import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { Table, gt } from "@party-stack/ontology-storage/tables";
+import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
+import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecutionContext } from "./policy.js";
@@ -25,16 +34,19 @@ import {
     BackendError,
     ActionReceiptSchema,
     BackendCommitSchema,
+    makePropertyDecryption,
 } from "./index.js";
 import type { DeliveryPolicy } from "./delivery.js";
 import type {
     ActionRequest,
     ActionReceipt,
+    AttachmentUpload,
     BackendCommit,
     ObjectChange,
     OntologyBackendService,
 } from "./index.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { attachment } from "@party-stack/ontology-spec/values";
 import type {
     Index,
     Key,
@@ -43,6 +55,7 @@ import type {
     ReadStorageTransaction,
     StorageTransaction,
 } from "@party-stack/ontology-storage";
+import type { BlobStorageOptions, BlobStorageService, ByteInput } from "@party-stack/ontology-storage/blobs";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
@@ -86,11 +99,15 @@ export interface OwnedStorageService {
         body: (tx: OwnedStorageTransaction) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | BackendError, R>;
 }
-export interface OwnedBackendOptions {
+/** The core's options: rows, actions, journal, receipts and delivery over tables. */
+interface OwnedCoreOptions {
+    /** The execution context when a caller supplies none, such as a single-user owner's. */
+    readonly context?: Record<string, unknown>;
     readonly namespace: string;
     readonly ir: OntologyIR;
     readonly tables: TablesService;
-    readonly blobs?: import("@party-stack/ontology-storage/blobs").BlobStorageService;
+    /** Reuse an existing authoritative store for this namespace when supplied. */
+    readonly blobs?: BlobStorageService;
     /** Explicit authority scope; otherwise use the authenticated partition, or system for trusted unbound calls. */
     readonly actionScope?: string;
     readonly delivery?: DeliveryPolicy;
@@ -98,10 +115,6 @@ export interface OwnedBackendOptions {
     readonly history?: { readonly maxCommits?: number; readonly maxAgeMs?: number };
     /** Infinity retains results indefinitely; finite windows bound idempotency. */
     readonly resultRetentionMs?: number;
-    /** Owner-scoped sweep, every 60 seconds by default. False leaves scheduling to
-     * an external owner (for example a DO alarm); maintenance remains callable.
-     */
-    readonly maintenance?: false | { readonly intervalMs?: number };
     readonly mutators: Readonly<
         Record<
             string,
@@ -124,7 +137,7 @@ export interface OwnedBackendOptions {
         invocation: ActionRequest
     ) => Effect.Effect<Effect.Effect<void, BackendError>, BackendError>;
 }
-export interface OwnedBackendService extends OntologyBackendService {
+interface OwnedCoreService extends OntologyBackendService {
     readonly storage: OwnedStorageService;
 }
 const selectionIdentity = Table.make<unknown>({ name: "delivery-selection" });
@@ -166,10 +179,13 @@ interface ChangeTarget {
     readonly key: Key;
 }
 
-/** Authoritative local backend with atomic mutation batches, durable receipts, and a pull journal. */
-export const makeOwnedBackend = Effect.fnUntraced(function* (
-    options: OwnedBackendOptions
-): Effect.fn.Return<OwnedBackendService, BackendError, Scope.Scope> {
+/**
+ * The authoritative core: atomic mutation batches, durable receipts and a pull journal over
+ * tables. The outer constructor registers its maintenance once.
+ */
+const makeOwnedCore = Effect.fnUntraced(function* (
+    options: OwnedCoreOptions
+): Effect.fn.Return<OwnedCoreService, BackendError, Scope.Scope> {
     const schemas = yield* Effect.try({
         try: () => compileEffectSchemas(options.ir),
         catch: (cause) => fault("definition", "InvalidConfiguration", "Invalid ontology definition.", cause),
@@ -181,6 +197,15 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
     const model = yield* boundary(
         makeStorageModel({ namespace: options.namespace, ir: options.ir, schemas: objectSchemas })
     );
+    // The backend owns the default context. An authenticated request always wins.
+    const withHandlerContext = <A, E>(effect: Effect.Effect<A, E>) =>
+        options.context
+            ? Effect.flatMap(CurrentExecutionContext, (current) =>
+                  current === undefined
+                      ? Effect.provideService(effect, CurrentExecutionContext, options.context)
+                      : effect
+              )
+            : effect;
     const storage = makeOntologyStorage(model, options.tables, { blobs: options.blobs });
     const tables = options.tables;
     const deliveries = yield* makeDeliveryManager({ tables, namespace: options.namespace });
@@ -202,7 +227,6 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
             "Journal retention requires a positive commit bound."
         );
     const resultRetentionMs = options.resultRetentionMs ?? 7 * 24 * 60 * 60 * 1000;
-    const maintenanceIntervalMs = yield* maintenanceInterval(options.maintenance);
     if (resultRetentionMs <= 0 || Number.isNaN(resultRetentionMs))
         return yield* fault("retention", "InvalidConfiguration", "Result retention must be positive.");
     if (
@@ -580,7 +604,9 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                 issues,
             });
         const { tx, changes } = mutation(native);
-        const returned = yield* mutator({ ...tx, ...permittedRead }, { ...invocation, parameters });
+        const returned = yield* withHandlerContext(
+            mutator({ ...tx, ...permittedRead }, { ...invocation, parameters })
+        );
         const resultSchema = schemas.actionReturnSchemas[invocation.name];
         const result = resultSchema
             ? yield* Schema.encodeEffect(Schema.toCodecJson(resultSchema))(returned).pipe(
@@ -732,7 +758,6 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
         }
     );
     const maintenance = collectGarbage.pipe(Effect.andThen(deliveries.collectGarbage), Effect.asVoid);
-    yield* scheduleMaintenance(maintenance, maintenanceIntervalMs);
     return {
         name: "owned",
         storage: trustedStorage,
@@ -896,7 +921,7 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
                         const permittedRead = authorize
                             ? yield* authorize(read(native), name, parsed)
                             : read(native);
-                        const result = yield* handler(permittedRead, parsed);
+                        const result = yield* withHandlerContext(handler(permittedRead, parsed));
                         return yield* Schema.decodeUnknownEffect(
                             Schema.toEncoded(schemas.functionReturnSchemas[name]!)
                         )(result).pipe(
@@ -950,4 +975,280 @@ export const makeOwnedBackend = Effect.fnUntraced(function* (
         attachments: options.attachments,
         encrypted: options.encrypted,
     };
+});
+
+export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators" | "namespace" | "tables"> {
+    /** Defaults to the runtime partition's namespace. */
+    readonly namespace?: string;
+    /** Only supply when the host can distinguish live byte owners from dead ones. */
+    readonly ownerLiveness?: Pick<BlobStorageOptions, "registerOwner" | "isOwnerAlive">;
+    /** Code for actions; actions with declarative logic run without one. */
+    readonly mutators?: OwnedCoreOptions["mutators"];
+    /**
+     * Periodic maintenance, every 60 seconds by default: journal, receipts and delivery state,
+     * and, with `blobs`, unreferenced attachment bytes (at most `limit` per pass, after
+     * `orphanGraceMs`). Set to false for manual collection only.
+     */
+    readonly maintenance?:
+        | false
+        | { readonly intervalMs?: number; readonly orphanGraceMs?: number; readonly limit?: number };
+}
+
+export interface OwnedBackendService extends OwnedCoreService {
+    readonly blobs: BlobStorageService;
+    readonly resolveActionParameters: NonNullable<OntologyBackendService["resolveActionParameters"]>;
+    /** One maintenance pass now: rows, receipts, delivery state and attachment bytes. Returns
+     * how many attachments it collected. */
+    readonly collectGarbage: (options?: {
+        readonly orphanGraceMs?: number;
+        readonly limit?: number;
+    }) => Effect.Effect<number, BackendError>;
+}
+
+const ownedFailure = (cause: unknown) => classifyBackendFailure("owned-backend", cause);
+const ownedBoundary = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.mapError(ownedFailure));
+
+/** Acquire the authority in the host's scope. Start its shared scheduler after
+ * installing all backends and other deadline sources. */
+export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (options: OwnedBackendOptions) {
+    const runtime = yield* Runtime;
+    const { tables, encryptionKeyring, scheduler } = runtime;
+    const namespace = options.namespace ?? runtime.namespace;
+    const blobs =
+        options.blobs ??
+        (yield* ownedBoundary(
+            makeBlobStorage({
+                namespace,
+                tables,
+                bytes: runtime.bytes,
+                ...options.ownerLiveness,
+                attachmentBytesRetentionMode: "authoritative",
+            })
+        ));
+    const maintenancePolicy = options.maintenance;
+    const interval = yield* maintenanceInterval(maintenancePolicy);
+    const actionScope = yield* Effect.try({
+        try: () =>
+            options.actionScope ??
+            (options.context ? contextPartition(options.ir, options.context) : undefined),
+        catch: (cause) =>
+            new BackendError({
+                operation: "owned-backend",
+                kind: "InvalidConfiguration",
+                message: "Invalid action identity partition.",
+                retryable: false,
+                cause: Redacted.make(cause),
+            }),
+    });
+    yield* ownedBoundary(blobs.recover);
+    const stage = Effect.fn("OwnedBackend.stageAttachment")(function* (
+        blobStorage: BlobStorageService,
+        attachment: attachment,
+        blob: ByteInput
+    ) {
+        const stored = yield* ownedBoundary(blobStorage.metadata(attachment.id));
+        if (stored?.byteKey) {
+            const existing = yield* ownedBoundary(
+                Effect.scoped(
+                    blobStorage
+                        .readScoped(attachment.id)
+                        .pipe(
+                            Effect.flatMap((source) =>
+                                source ? digestBytes(source) : Effect.succeed(undefined)
+                            )
+                        )
+                )
+            );
+            if (!existing || existing !== (yield* ownedBoundary(digestBytes(blob))))
+                return yield* new BackendError({
+                    operation: "attachment.stage",
+                    kind: "Conflict",
+                    message: "An attachment ID was reused for different bytes.",
+                    retryable: false,
+                });
+        } else yield* ownedBoundary(blobStorage.stage(attachment.id, blob));
+        return { ...attachment, type: byteSource(blob).type };
+    });
+    const attachments = (blobStorage: BlobStorageService): OntologyBackendService["attachments"] => ({
+        stage: (attachment, blob) => stage(blobStorage, attachment, blob),
+        read: (attachment, range) =>
+            scopedByteSource(
+                ownedBoundary(
+                    Effect.gen(function* () {
+                        const metadata = yield* blobStorage.metadata(attachment.id);
+                        if (!metadata?.byteKey)
+                            return yield* new BackendError({
+                                operation: "attachment.read",
+                                kind: "NotFound",
+                                message: "Attachment not found.",
+                                retryable: false,
+                            });
+                        const offset = range?.offset ?? 0;
+                        const length = range?.length;
+                        if (
+                            !Number.isSafeInteger(offset) ||
+                            offset < 0 ||
+                            (length !== undefined && (!Number.isSafeInteger(length) || length < 0))
+                        )
+                            return yield* new BackendError({
+                                operation: "attachment.read",
+                                kind: "InvalidRequest",
+                                message: "Invalid attachment range.",
+                                retryable: false,
+                            });
+                        return {
+                            type: metadata.type ?? "application/octet-stream",
+                            name: metadata.name ?? undefined,
+                            size:
+                                metadata.size === undefined
+                                    ? undefined
+                                    : Math.min(Math.max(0, metadata.size - offset), length ?? Infinity),
+                            stream: Stream.unwrap(
+                                Effect.gen(function* () {
+                                    const content = yield* blobStorage.readScoped(attachment.id);
+                                    if (!content)
+                                        return yield* new BackendError({
+                                            operation: "attachment.read",
+                                            kind: "NotFound",
+                                            message: "Attachment bytes are unavailable.",
+                                            retryable: false,
+                                        });
+                                    return sliceByteSource(content, offset, length).stream;
+                                })
+                            ),
+                        };
+                    })
+                )
+            ),
+        metadata: (attachment) =>
+            ownedBoundary(
+                Effect.gen(function* () {
+                    const record = yield* blobStorage.metadata(attachment.id);
+                    if (!record || record.size === undefined || record.type === undefined)
+                        return yield* new BackendError({
+                            operation: "attachment.metadata",
+                            kind: "NotFound",
+                            message: "Attachment not found.",
+                            retryable: false,
+                        });
+                    return { size: record.size, type: record.type, name: record.name ?? attachment.id };
+                })
+            ),
+    });
+    const core: OwnedCoreService = yield* makeOwnedCore({
+        namespace,
+        context: options.context,
+        delivery: options.delivery,
+        history: options.history,
+        resultRetentionMs: options.resultRetentionMs,
+        ir: options.ir,
+        tables,
+        blobs,
+        encrypted:
+            options.encrypted ??
+            (encryptionKeyring
+                ? makePropertyDecryption({
+                      ir: options.ir,
+                      get: (type, key) => core.storage.read((tx) => tx.get(type, key)),
+                      decrypt: (handle) =>
+                          makeEncryptedValues(namespace, encryptionKeyring)
+                              .decrypt(Schema.Unknown, handle)
+                              .pipe(
+                                  Effect.mapError(
+                                      () =>
+                                          new BackendError({
+                                              operation: "decrypt",
+                                              kind: "Unavailable",
+                                              retryable: false,
+                                              message: "Encrypted value is unavailable.",
+                                          })
+                                  )
+                              ),
+                  })
+                : undefined),
+        actionScope,
+        mutators: {
+            ...Object.fromEntries(
+                options.ir.actionTypes
+                    .filter((action) => action.logic.length)
+                    .map((action) => [
+                        action.name,
+                        (tx: OwnedTransaction, invocation: ActionRequest) =>
+                            Effect.flatMap(CurrentExecutionContext, (context) =>
+                                executeAction({
+                                    ir: options.ir,
+                                    tx,
+                                    request: invocation,
+                                    context,
+                                }).pipe(Effect.map((execution) => execution.result))
+                            ),
+                    ])
+            ),
+            ...options.mutators,
+        },
+        functions: options.functions,
+        prepareUploads:
+            options.prepareUploads ??
+            Effect.fn("OwnedBackend.prepareUploads")((invocation) =>
+                Effect.succeed(
+                    ownedBoundary(
+                        Effect.forEach(
+                            invocation.attachmentUploads ?? [],
+                            (upload) =>
+                                blobs.in(tables).bindRemoteId(upload.attachment.id, upload.attachment.id),
+                            { discard: true }
+                        )
+                    )
+                )
+            ),
+        attachments: options.attachments ?? attachments(blobs),
+    });
+
+    const bounds = maintenancePolicy === false ? {} : maintenancePolicy;
+    const collectAttachments = (pass?: { readonly orphanGraceMs?: number; readonly limit?: number }) =>
+        ownedBoundary(
+            blobs.collectGarbage({
+                olderThanMs: 0,
+                orphanGraceMs: pass?.orphanGraceMs ?? bounds?.orphanGraceMs,
+                limit: pass?.limit ?? bounds?.limit,
+            })
+        );
+    const collectGarbage: OwnedBackendService["collectGarbage"] = (pass) =>
+        core.maintenance!.pipe(Effect.andThen(collectAttachments(pass)));
+    const maintenance = Effect.asVoid(collectGarbage());
+    yield* scheduleMaintenance({ tables, namespace, scheduler }, maintenance, interval);
+    const service: OwnedBackendService = {
+        ...core,
+        maintenance,
+        query: (document, settings) =>
+            Effect.flatMap(CurrentExecutionContext, (context) =>
+                core
+                    .query(document, settings)
+                    .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
+            ),
+        // Incoming HTTP sources may be one-shot. Owned storage accepts bytes into its final
+        // byte store first; fingerprinting and retries reopen that store.
+        applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
+            if (options.prepareUploads || !invocation.attachmentUploads?.length)
+                return yield* core.applyAction(invocation);
+            const uploads: AttachmentUpload[] = [];
+            for (const upload of invocation.attachmentUploads) {
+                yield* stage(blobs, upload.attachment, upload.blob);
+                uploads.push({ ...upload, blob: yield* core.attachments!.read(upload.attachment) });
+            }
+            return yield* core.applyAction({ ...invocation, attachmentUploads: uploads });
+        }, Effect.scoped),
+        resolveActionParameters: Effect.fn("OwnedBackend.resolveParameters")(function* (
+            name: string,
+            parameters: Record<string, unknown>
+        ) {
+            const context = (yield* CurrentExecutionContext) ?? options.context;
+            return yield* core.storage.read((read) =>
+                resolveReadActionParameters({ ir: options.ir, read, name, parameters, context })
+            );
+        }),
+        blobs,
+        collectGarbage,
+    };
+    return service;
 });

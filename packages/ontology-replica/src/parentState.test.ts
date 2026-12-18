@@ -1,9 +1,9 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { clientRegistry } from "@party-stack/ontology-backend/clients";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -815,7 +815,7 @@ test("an expired parent session renews without losing queued work or reusing its
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "expired-parent",
                     ir,
                     tables: yield* Memory.make(),

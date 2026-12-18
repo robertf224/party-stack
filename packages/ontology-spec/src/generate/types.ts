@@ -1,8 +1,7 @@
 import { pascalCase } from "change-case";
 import { CodeBlockWriter, Project, Writers, type WriterFunction } from "ts-morph";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
-import { inputAttachmentTypes } from "../utils/attachmentTypes.js";
-import { unwrapType } from "../utils/types.js";
+import { hasAttachments, unwrapType } from "../utils/types.js";
 import { buildJsDocs } from "./utils/buildJsDocs.js";
 import type {
     OntologyIR,
@@ -46,10 +45,6 @@ interface GenerateTypeContext {
     types?: ReadonlyMap<string, TypeDef>;
     attachmentInputs?: boolean;
     inputAliases?: InputAliases;
-}
-
-function hasAttachments(type: TypeDef, types: ReadonlyMap<string, TypeDef>): boolean {
-    return !inputAttachmentTypes(type, types).next().done;
 }
 
 export function generateForTypeDef(type: TypeDef, ctx: GenerateTypeContext = {}): string {

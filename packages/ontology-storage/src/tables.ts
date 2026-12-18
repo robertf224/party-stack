@@ -1150,6 +1150,35 @@ function transaction(
         storedBytes: (tables) => guarded(api.storedBytes(tables)),
     };
 }
+/**
+ * Enlist local, rollback-safe work in the current write attempt. Return false
+ * when there is no writable transaction on this service. Repeated enrollment
+ * of the same Effect coalesces. A failure aborts the entire transaction.
+ */
+export const beforeCommit = (
+    tables: TablesService,
+    prepare: Effect.Effect<void, unknown>
+): Effect.Effect<boolean> =>
+    Effect.map(CurrentTransactions, (active) => {
+        const state = active.get(tables[TransactionIdentity] ?? tables);
+        if (!state?.writable) return false;
+        (state.beforeCommit ??= new Set()).add(prepare);
+        return true;
+    });
+
+/**
+ * Run a notification after this service's active transaction commits, or immediately
+ * outside a transaction. The same Effect is coalesced within a transaction attempt.
+ * Only for repeatable notifications. Persist any required work in the transaction.
+ */
+export const afterCommit = (tables: TablesService, notify: Effect.Effect<void>): Effect.Effect<void> =>
+    Effect.flatMap(CurrentTransactions, (active) => {
+        const state = active.get(tables[TransactionIdentity] ?? tables);
+        if (!state) return notify;
+        (state.afterCommit ??= new Set()).add(notify);
+        return Effect.void;
+    });
+
 export function makeTables(driver: Driver): TablesService {
     const identity = Symbol();
     const run = Effect.fnUntraced(function* <A, E, R>(
@@ -1164,19 +1193,33 @@ export function makeTables(driver: Driver): TablesService {
                     "Nested transaction boundaries are unsupported; compose service operations within the current transaction."
                 )
             );
-        return yield* driver.transaction(mode, (raw) =>
-            Effect.suspend(() => {
-                let open = true;
-                const tx = transaction(raw, mode === "readwrite", () => open, identity);
-                return provideTransaction(identity, tx, mode === "readwrite", () => body(tx)).pipe(
-                    Effect.onExit(() =>
-                        Effect.sync(() => {
-                            open = false;
-                        })
-                    )
-                );
-            })
-        );
+        // A driver may replay its callback. Carry only the committed attempt's
+        // notifications out of the driver, after it has released its locks.
+        const committed = yield* driver
+            .transaction(mode, (raw) =>
+                Effect.suspend(() => {
+                    let open = true;
+                    const tx = transaction(raw, mode === "readwrite", () => open, identity);
+                    return provideTransaction(identity, tx, mode === "readwrite", (state) =>
+                        body(tx).pipe(Effect.map((value) => ({ value, state })))
+                    ).pipe(
+                        Effect.onExit(() =>
+                            Effect.sync(() => {
+                                open = false;
+                            })
+                        )
+                    );
+                })
+            )
+            .pipe(
+                Effect.onExit((exit) => {
+                    if (Exit.isFailure(exit) || !exit.value.state.afterCommit) return Effect.void;
+                    return Effect.forEach(exit.value.state.afterCommit, (notify) => notify, {
+                        discard: true,
+                    });
+                })
+            );
+        return committed.value;
     });
     const operation = <A>(
         mode: "readonly" | "readwrite",

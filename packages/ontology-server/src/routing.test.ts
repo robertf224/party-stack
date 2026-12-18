@@ -1,8 +1,8 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { BackendError, projectBackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -41,7 +41,7 @@ const query = {
     ],
 };
 const setup = Effect.fnUntraced(function* (id: string) {
-    const backend = yield* makeOwnedBackend({
+    const backend = yield* ownedFixture({
         namespace: id,
         ir,
         tables: yield* Memory.make(),
@@ -616,7 +616,7 @@ test("replica routes require internal access for every caller", async () => {
 });
 
 test("access and authentication are settings of the route, not of what it opens", () => {
-    const backend = undefined as unknown as Effect.Success<ReturnType<typeof makeOwnedBackend>>;
+    const backend = undefined as unknown as Effect.Success<ReturnType<typeof ownedFixture>>;
     void (() =>
         makeOntologyServer({
             routes: {

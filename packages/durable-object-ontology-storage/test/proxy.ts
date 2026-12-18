@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { makeOntologyHttpClient } from "@party-stack/ontology-server/rpc/http";
@@ -40,7 +40,7 @@ export const runProxyScenario = Effect.fnUntraced(function* (
         loads = 0,
         forwards = 0;
     let loseReply = true;
-    const upstream = yield* makeOwnedBackend({
+    const upstream = yield* ownedFixture({
         namespace: "upstream",
         ir,
         tables,

@@ -31,7 +31,7 @@ export const migrateTrackerConnections = Effect.fn("Tracker.migrateConnections")
         FOUNDRY_CLIENT_ID,
     ]);
     const oldValues = yield* runtimeCredentialValues(foundry, namespace);
-    const previous = yield* makeConnectStore({ tables: foundry.tables, namespace });
+    const previous = yield* makeConnectStore({ runtime: foundry, namespace, maintenance: false });
     while (true) {
         const rows = yield* previous.load("OAuthConnection", { limit: 100 });
         for (const row of rows) {

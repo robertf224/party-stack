@@ -1,7 +1,8 @@
 import { unauthenticated, type BackendError } from "@party-stack/ontology-backend";
 import { validate } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Clock, Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -12,7 +13,11 @@ import { makeServiceConnections } from "./serviceConnections.js";
 import type { ServiceConnector } from "./ServiceConnector.js";
 
 const setup = Effect.fnUntraced(function* (services: readonly ServiceConnector[]) {
-    const tables = yield* Memory.make();
+    const runtime = yield* makeTestRuntime({
+        owner: "test",
+        namespace: "connect",
+        blobBytes: new MemoryBlobBytesStore(),
+    });
     const key = yield* Effect.promise(() =>
         crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
     );
@@ -21,7 +26,7 @@ const setup = Effect.fnUntraced(function* (services: readonly ServiceConnector[]
         get: () => Effect.succeed(key),
     });
     return yield* makeConnectBackend({
-        tables,
+        runtime,
         namespace: "services",
         values: { ...values, evict: () => Effect.void },
         services,

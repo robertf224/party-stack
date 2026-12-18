@@ -1,8 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { IconNames, type IconName } from "@party-stack/icons";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import { IconNameOptions as irIcons } from "../ir/generated/constants.js";
 import canonicalOntology from "../ir/schema.js";
+import { IconNameOptions as metaIcons } from "./generated/constants.js";
 import metaOntology from "./ontology.js";
+import type { IconName as IrIconName } from "../ir/generated/types.js";
+import type { IconName as MetaIconName } from "./generated/types.js";
 
 describe("meta ontology runtime fields", () => {
+    it("keeps generated IR and metadata icon names in sync with the icon vocabulary", () => {
+        expectTypeOf<IrIconName>().toEqualTypeOf<IconName>();
+        expectTypeOf<MetaIconName>().toEqualTypeOf<IconName>();
+        expect(irIcons.map(({ value }) => value)).toEqual(IconNames);
+        expect(metaIcons.map(({ value }) => value)).toEqual(IconNames);
+    });
+
     it("gives definitions an optional provider id and preserves presentation metadata", () => {
         const objectType = canonicalOntology.types.find((type) => type.name === "ObjectTypeDef");
         const property = canonicalOntology.types.find((type) => type.name === "PropertyDef");

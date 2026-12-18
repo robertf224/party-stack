@@ -1,5 +1,5 @@
 // Generic local prediction benchmark. No network, browser, framework or app data.
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
@@ -44,7 +44,7 @@ for (const history of [false, true])
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: "authority",
                         ir,
                         tables: yield* memoryTables(),

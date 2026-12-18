@@ -43,13 +43,11 @@ import { o } from "@party-stack/ontology-spec";
 import { betterAuth } from "better-auth";
 import { Effect } from "effect";
 
-// Run inside the application's Effect Scope; tables and ir are supplied by it.
+// The host provides Runtime and starts its scheduler after acquiring backends.
 const openAuth = Effect.fn("App.openAuth")(function* () {
     const backend = yield* makeOwnedBackend({
         namespace: "auth",
         ir,
-        tables,
-        mutators: {},
     });
     const database = yield* makeBetterAuthStorage({
         storage: backend.storage,

@@ -19,7 +19,8 @@ For example, inside a scoped Effect with Alchemy's RuntimeContext available:
 
 ```ts
 import { makeDurableObjectOntologyStorage, makeR2Bytes } from "@party-stack/durable-object-ontology-storage";
-import { makeStorageOntologyBackend } from "@party-stack/ontology";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Effect } from "effect";
 import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 import type { DurableObjectSQLiteStorage } from "@party-stack/durable-object-ontology-storage";
@@ -38,11 +39,12 @@ export const openPrimaryBackend = Effect.fn("Project.openPrimaryBackend")(functi
         ontologyId: "primary",
         bytes,
     });
-    return yield* makeStorageOntologyBackend({
-        ir,
-        namespace: "primary",
-        ...storage,
-    });
+    const runtime = yield* Runtime.make({ tables: storage.tables, blobBytes: bytes }).pipe(
+        Effect.provideService(RuntimePartition, { owner: installationId, namespace: "primary" })
+    );
+    return yield* makeOwnedBackend({ ir, blobs: storage.blobs, maintenance: false }).pipe(
+        Effect.provideService(Runtime, runtime)
+    );
 });
 ```
 

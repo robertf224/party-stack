@@ -1,6 +1,7 @@
 import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeStorageBackend, type StorageBackendOptions } from "@party-stack/ontology-backend/storage";
+import { makeOwnedBackend, type OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Effect } from "effect";
 import { makeDurableObjectOntologyStorage } from "../index.js";
 import { makeR2Bytes } from "../r2.js";
@@ -17,8 +18,8 @@ export interface AlchemyOntologyOptions {
     /** Authority-owned key service; can use Workers secrets or an external key-management service. */
     readonly encryptionKeyring?: EncryptionKeyringService;
     readonly context?: Record<string, unknown>;
-    readonly mutators?: StorageBackendOptions["mutators"];
-    readonly functions?: StorageBackendOptions["functions"];
+    readonly mutators?: OwnedBackendOptions["mutators"];
+    readonly functions?: OwnedBackendOptions["functions"];
 }
 const failure = (cause: unknown) =>
     cause instanceof BackendError
@@ -49,13 +50,20 @@ export const makeAlchemyOntology = Effect.fn("AlchemyOntology.make")(function* (
             bytes,
         })
     );
-    const backend = yield* makeStorageBackend({
+    const runtime = yield* Runtime.make({
+        tables,
+        blobBytes: bytes,
+        capacity,
+        encryptionKeyring: options.encryptionKeyring,
+    }).pipe(
+        Effect.provideService(RuntimePartition, { owner: state.id.toString(), namespace: options.ontologyId })
+    );
+    const backend = yield* makeOwnedBackend({
         ...options,
         namespace: options.ontologyId,
         // DO alarms own maintenance; an in-memory interval must not prevent hibernation.
         maintenance: false,
-        tables,
         blobs,
-    });
+    }).pipe(Effect.provideService(Runtime, runtime));
     return { backend, blobs, capacity, collectGarbage: backend.collectGarbage() };
 });

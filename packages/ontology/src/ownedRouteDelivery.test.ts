@@ -1,17 +1,17 @@
 import { DatabaseSync } from "node:sqlite";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { makeBlobStorage, type BlobStorageService } from "@party-stack/ontology-storage/blobs";
-import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { MemoryRuntime, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
 import { makeStorage, type SQLiteDatabase } from "@party-stack/sql-ontology-storage/sqlite";
 import { queryOnce } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
-import { makeStorageOntologyBackend } from "./live/storageBackend.js";
 import { workerClient } from "./worker.js";
 
 const record = (name: string) => ({
@@ -36,14 +36,18 @@ const ir: OntologyIR = {
     objectTypes: [record("Preference"), record("Workspace")],
 };
 
-type Storage = { readonly tables: Runtime["Service"]["tables"]; readonly blobs: BlobStorageService };
+type Storage = {
+    readonly bytes: Runtime["Service"]["bytes"];
+    readonly tables: Runtime["Service"]["tables"];
+    readonly blobs: BlobStorageService;
+};
 const memoryStorage = (runtime: Runtime["Service"]) =>
     makeBlobStorage({
         namespace: runtime.namespace,
         tables: runtime.tables,
         bytes: runtime.bytes,
         attachmentBytesRetentionMode: "authoritative",
-    }).pipe(Effect.map((blobs): Storage => ({ tables: runtime.tables, blobs })));
+    }).pipe(Effect.map((blobs): Storage => ({ tables: runtime.tables, bytes: runtime.bytes, blobs })));
 /** Device storage: SQLite through the same bridge a native database uses. */
 const sqliteStorage = (db: DatabaseSync) =>
     makeStorage(
@@ -56,8 +60,12 @@ const sqliteStorage = (db: DatabaseSync) =>
 
 const openServer = (storage: Effect.Effect<Storage, unknown, Scope.Scope>, seed: boolean) =>
     Effect.gen(function* () {
-        const { tables, blobs } = yield* storage;
-        const backend = yield* makeStorageOntologyBackend({ ir, namespace: "local", tables, blobs });
+        const { tables, blobs, bytes } = yield* storage;
+        const runtime = yield* Runtime.make({ tables, blobBytes: bytes }).pipe(
+            Effect.provideService(RuntimePartition, { owner: "test", namespace: "local" })
+        );
+        const backend = yield* makeOwnedBackend({ ir, blobs }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
         if (seed)
             yield* backend.storage.transaction((tx) => tx.put("Preference", { id: "theme", label: "dark" }));
         return yield* makeOntologyServer({

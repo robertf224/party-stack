@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
@@ -27,7 +27,7 @@ const ir: OntologyIR = {
     ],
 };
 const owned = Effect.gen(function* () {
-    return yield* makeOwnedBackend({
+    return yield* ownedFixture({
         ir,
         namespace: "watch-acquisition",
         tables: yield* Memory.make(),

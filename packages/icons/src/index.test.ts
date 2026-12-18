@@ -6,6 +6,8 @@ describe("universal icon vocabulary", () => {
         expect(IconNames.length).toBeGreaterThan(100);
         expect(isIconName("airplane")).toBe(true);
         expect(isIconName("ticket")).toBe(true);
+        expect(isIconName("navigation")).toBe(true);
+        expect(isIconName("triangle")).toBe(true);
         expect(isIconName("academic-cap")).toBe(false);
     });
 

@@ -1,8 +1,8 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -56,7 +56,7 @@ test("offline enqueue, restart, ordered rebase and reconnect never require netwo
             Effect.gen(function* () {
                 const server = yield* Memory.make();
                 const local = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "server",
                     ir,
                     tables: server,
@@ -131,7 +131,7 @@ test("rejected replay is atomic and leaves earlier pending projections intact", 
         Effect.scoped(
             Effect.gen(function* () {
                 const tables = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "server",
                     ir,
                     tables: yield* Memory.make(),
@@ -162,7 +162,7 @@ test("ambiguous non-deduplicated actions survive restart without automatic dupli
         Effect.scoped(
             Effect.gen(function* () {
                 const tables = yield* Memory.make();
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "server",
                     ir,
                     tables: yield* Memory.make(),
@@ -206,7 +206,7 @@ test("bounded GC advances past pinned candidates and honors persisted reader lea
         Effect.scoped(
             Effect.gen(function* () {
                 const tables = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "gc-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -242,7 +242,7 @@ test("historical journal pages cannot regress a newer coordinated subset snapsho
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const server = yield* makeOwnedBackend({
+                const server = yield* ownedFixture({
                     namespace: "snapshot-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -326,7 +326,7 @@ test("a deduplicated receipt already behind the local journal head settles witho
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "old-receipt-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -370,7 +370,7 @@ test("reordered nested invocation fields retain the same durable identity", asyn
                     namespace: "canonical-local",
                     ir,
                     tables: yield* Memory.make(),
-                    backend: yield* makeOwnedBackend({
+                    backend: yield* ownedFixture({
                         namespace: "canonical-server",
                         ir,
                         tables: yield* Memory.make(),
@@ -405,7 +405,7 @@ test("scoped watcher hints replace idle snapshot polling and repair invalidation
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const server = yield* makeOwnedBackend({
+                const server = yield* ownedFixture({
                     namespace: "watcher-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -489,8 +489,8 @@ test("another principal's colliding journal invocation ID cannot acknowledge our
                     tables: serverTables,
                     mutators: { increment: execute },
                 };
-                const alice = yield* makeOwnedBackend({ ...options, actionScope: "alice" });
-                const bob = yield* makeOwnedBackend({ ...options, actionScope: "bob" });
+                const alice = yield* ownedFixture({ ...options, actionScope: "alice" });
+                const bob = yield* ownedFixture({ ...options, actionScope: "bob" });
                 const invocation = { id: "principal-local-id", name: "increment", parameters: {} };
                 yield* alice.applyAction(invocation);
                 let dispatches = 0;
@@ -525,7 +525,7 @@ test("journal-maintained whole-collection coverage satisfies new primary-key and
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "coverage-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -586,7 +586,7 @@ test("watch-only filtered snapshots repair rows that leave a filter without trea
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const server = yield* makeOwnedBackend({
+                const server = yield* ownedFixture({
                     namespace: "filtered-watcher-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -668,7 +668,7 @@ test("primary-key coverage includes known absence and stays current through jour
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "pk-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -719,7 +719,7 @@ test("a confirmed key reuses subset coverage until garbage collection invalidate
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "key-coverage-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -773,7 +773,7 @@ test("bounded coverage is not whole-collection coverage and idle journal windows
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "window-server",
                     ir,
                     tables: yield* Memory.make(),
@@ -827,7 +827,7 @@ test("expired journal history rebuilds selected base while preserving and execut
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "history-reset",
                     ir,
                     tables: yield* Memory.make(),
@@ -1270,7 +1270,7 @@ test("warm demand coverage checks share one read snapshot before yielding the pu
         Effect.scoped(
             Effect.gen(function* () {
                 const local = yield* Memory.make();
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "coverage-read-batching",
                     ir,
                     tables: yield* Memory.make(),

@@ -1,7 +1,8 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { o, validate } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Clock, Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
@@ -14,7 +15,11 @@ test("Connect actions use journaled ontology state and return no credentials", a
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const tables = yield* Memory.make();
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
                 const key = yield* Effect.promise(() =>
                     crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
                 );
@@ -24,7 +29,7 @@ test("Connect actions use journaled ontology state and return no credentials", a
                 });
                 let exchanges = 0;
                 const { backend, store } = yield* makeConnectBackend({
-                    tables,
+                    runtime,
                     namespace: "connect-backend",
                     values: { ...values, evict: () => Effect.void },
                     oauth: () =>
@@ -151,7 +156,11 @@ test("application workflows require declared actions and validate parameters and
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const tables = yield* Memory.make();
+                const runtime = yield* makeTestRuntime({
+                    owner: "test",
+                    namespace: "connect",
+                    blobBytes: new MemoryBlobBytesStore(),
+                });
                 const key = yield* Effect.promise(() =>
                     crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])
                 );
@@ -162,7 +171,7 @@ test("application workflows require declared actions and validate parameters and
                     }),
                     evict: () => Effect.void,
                 };
-                const options = { tables, namespace: "workflow", values, maintenance: false as const };
+                const options = { runtime, namespace: "workflow", values, maintenance: false as const };
                 for (const name of ["undeclared", "beginAuthorization"]) {
                     expect(
                         yield* Effect.result(

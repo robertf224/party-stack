@@ -52,9 +52,9 @@
             "types": "./lib/subset.d.ts",
             "default": "./lib/subset.js"
         },
-        "./storage": {
-            "types": "./lib/storage.d.ts",
-            "default": "./lib/storage.js"
+        "./testing": {
+            "types": "./lib/testing.d.ts",
+            "default": "./lib/testing.js"
         },
         "./meta": {
             "types": "./lib/meta.d.ts",
@@ -64,6 +64,7 @@
     "dependencies": {
         "@party-stack/ontology-spec": "workspace:*",
         "@party-stack/ontology-storage": "workspace:*",
+        "@party-stack/runtime": "workspace:*",
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {

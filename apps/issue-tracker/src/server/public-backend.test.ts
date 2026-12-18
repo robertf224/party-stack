@@ -1,7 +1,7 @@
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
 import { o, type OntologyIR } from "@party-stack/ontology";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { field, ilike } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -32,7 +32,7 @@ it("searches canonical profiles and projects snapshots and journal changes befor
     await Effect.runPromise(
         Effect.gen(function* () {
             const tables = yield* Memory.make();
-            const owned = yield* makeOwnedBackend({
+            const owned = yield* ownedFixture({
                 namespace: "public-profile",
                 ir: full,
                 tables,
@@ -77,7 +77,7 @@ it("publishes real Better Auth sign-up as a public User change while hiding acco
         Effect.scoped(
             Effect.gen(function* () {
                 const tables = yield* Memory.make();
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     namespace: "auth-public-profile",
                     ir: serverOntology,
                     tables,
@@ -147,7 +147,7 @@ it("constructs the real authenticated policy server and exposes its projected de
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const owned = yield* makeOwnedBackend({
+                const owned = yield* ownedFixture({
                     ir: serverOntology,
                     namespace: "policy-startup",
                     tables: yield* Memory.make(),
