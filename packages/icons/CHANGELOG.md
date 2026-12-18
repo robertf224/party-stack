@@ -1,5 +1,11 @@
 # @party-stack/icons
 
+## 0.3.0
+
+### Minor Changes
+
+- 4c8c912: Add navigation and triangle icons, recognize alternate Blueprint names for common map, people and activity icons, and preserve source names on round trips.
+
 ## 0.2.2
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # @party-stack/node-runtime
 
+## 0.4.18
+
+### Patch Changes
+
+- Updated dependencies [4dc0dce]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/runtime@0.8.0
+    - @party-stack/ontology-storage@0.7.0
+    - @party-stack/sql-ontology-storage@0.5.0
+
 ## 0.4.17
 
 ### Patch Changes

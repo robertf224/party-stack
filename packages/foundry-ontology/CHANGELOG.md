@@ -1,5 +1,31 @@
 # @party-stack/foundry-ontology
 
+## 0.24.0
+
+### Minor Changes
+
+- 8728691: Foundry actions are now applied with their request ID as Foundry's `idempotencyKey`, so a retried action is applied at most once, and the Foundry backend declares `supportsIdempotency`. A replica now retries an action whose outcome is unknown, such as one interrupted by a timeout, instead of blocking it until someone acknowledges it. When an earlier attempt already applied the action (`ApplyActionAlreadyCompleted`), the action commits and every modeled type is read back. When an earlier attempt is still running (`ApplyActionAlreadyStarted`), the action is retried. A request ID that isn't a UUID is sent as a UUID derived from it. The OSDK packages move to their latest versions, and the new Foundry parameter and function types (time series references, interface object sets, principals, vectors and others) are read into the meta ontology.
+- 42bc399: Pass a `File`, `Blob` or reusable handle to a function's attachment parameters, including list elements and struct fields. Function inputs share action validation and multipart HTTP transport. Workers stream uploads with the call. Use the `functionParameter` target to stage a reusable file when the parameter has one attachment type. Regenerate ontology types to use the new input signatures. Function calls accept an optional abort signal.
+
+    Backends can consume byte sources in the optional third argument to `executeFunction`. Foundry queries receive attachment IDs or media references and can reuse IDs from action receipts. Use separate handles for attachment and media fields. Foundry doesn't yet encode attachments inside unions or results.
+
+### Patch Changes
+
+- Updated dependencies [8728691]
+- Updated dependencies [42bc399]
+- Updated dependencies [4c8c912]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/foundry-client@0.4.2
+    - @party-stack/ontology-spec@0.11.0
+    - @party-stack/ontology-backend@0.11.0
+    - @party-stack/ontology@0.30.0
+    - @party-stack/icons-blueprint@0.3.0
+    - @party-stack/runtime@0.8.0
+    - @party-stack/ontology-storage@0.7.0
+    - @party-stack/connect@0.6.0
+
 ## 0.23.3
 
 ### Patch Changes

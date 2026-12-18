@@ -1,5 +1,30 @@
 # @party-stack/issue-tracker
 
+## 0.2.56
+
+### Patch Changes
+
+- Updated dependencies [8728691]
+- Updated dependencies [42bc399]
+- Updated dependencies [4c8c912]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/foundry-ontology@0.24.0
+    - @party-stack/ontology-spec@0.11.0
+    - @party-stack/ontology-backend@0.11.0
+    - @party-stack/ontology-replica@0.12.0
+    - @party-stack/ontology-server@0.17.0
+    - @party-stack/ontology@0.30.0
+    - @party-stack/runtime@0.8.0
+    - @party-stack/ontology-storage@0.7.0
+    - @party-stack/web-runtime@0.6.12
+    - @party-stack/connect@0.6.0
+    - @party-stack/sql-ontology-storage@0.5.0
+    - @party-stack/better-auth@0.6.3
+    - @party-stack/ontology-devtools@0.10.3
+    - @party-stack/ontology-react@0.5.3
+
 ## 0.2.55
 
 ### Patch Changes
