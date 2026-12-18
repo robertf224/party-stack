@@ -1,5 +1,17 @@
 # @party-stack/web-runtime
 
+## 0.6.12
+
+### Patch Changes
+
+- 4dc0dce: Rename `links` to `networkLinks` on the runtime service, runtime options and test fixtures. Pass `networkLinks` to `Runtime.make` and read `runtime.networkLinks` to monitor device connectivity.
+- Updated dependencies [4dc0dce]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/runtime@0.8.0
+    - @party-stack/ontology-storage@0.7.0
+    - @party-stack/indexeddb-ontology-storage@0.2.18
+
 ## 0.6.11
 
 ### Patch Changes

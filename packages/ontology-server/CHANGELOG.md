@@ -1,5 +1,26 @@
 # @party-stack/ontology-server
 
+## 0.17.0
+
+### Minor Changes
+
+- 42bc399: Pass a `File`, `Blob` or reusable handle to a function's attachment parameters, including list elements and struct fields. Function inputs share action validation and multipart HTTP transport. Workers stream uploads with the call. Use the `functionParameter` target to stage a reusable file when the parameter has one attachment type. Regenerate ontology types to use the new input signatures. Function calls accept an optional abort signal.
+
+    Backends can consume byte sources in the optional third argument to `executeFunction`. Foundry queries receive attachment IDs or media references and can reuse IDs from action receipts. Use separate handles for attachment and media fields. Foundry doesn't yet encode attachments inside unions or results.
+
+### Patch Changes
+
+- Updated dependencies [42bc399]
+- Updated dependencies [4c8c912]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/ontology-spec@0.11.0
+    - @party-stack/ontology-backend@0.11.0
+    - @party-stack/ontology-replica@0.12.0
+    - @party-stack/runtime@0.8.0
+    - @party-stack/ontology-storage@0.7.0
+
 ## 0.16.8
 
 ### Patch Changes

@@ -1,5 +1,18 @@
 # @party-stack/duckdb-ontology
 
+## 0.1.8
+
+### Patch Changes
+
+- Updated dependencies [42bc399]
+- Updated dependencies [4c8c912]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/ontology-spec@0.11.0
+    - @party-stack/ontology-backend@0.11.0
+    - @party-stack/ontology-storage@0.7.0
+    - @party-stack/ontology-sql@0.1.7
+
 ## 0.1.7
 
 ### Patch Changes

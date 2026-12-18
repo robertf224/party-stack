@@ -1,5 +1,26 @@
 # @party-stack/ontology-storage
 
+## 0.7.0
+
+### Minor Changes
+
+- 4dc0dce: Runtime.make now requires a Scope and provides one scheduler per partition. Register deadline sources, then start the scheduler to share a native alarm or the default process timer. Sources retain their own deadlines and recovery state.
+
+    Use scheduler.refresh after editing a deadline. The scheduler enlists one alarm update before the write commits. Adapters preserve the previous alarm on rollback. The default process timer uses afterCommit to install the physical wake.
+
+### Patch Changes
+
+- 1d51d10: Use makeOwnedBackend from /owned with a Runtime in scope. This replaces the storage constructor and removes the /storage entry point. Replace makeStorageOntologyBackend with makeOwnedBackend({ ir, ...adaptSdkHandlers({ ir, mutators, functions }) }). Omit the adapter for declarative actions. Start the scheduler once after installing all sources. Owned GC keeps its progress across restarts.
+
+    SQLite storage now exposes its byte service for runtime construction. Supply a runtime to low-level Connect store and backend constructors in place of Tables.
+
+    Use hasAttachments from ontology-spec/utils to skip blob root queries for object types without attachments. This keeps independent PostgreSQL writes concurrent.
+
+- Updated dependencies [42bc399]
+- Updated dependencies [4c8c912]
+- Updated dependencies [1d51d10]
+    - @party-stack/ontology-spec@0.11.0
+
 ## 0.6.1
 
 ### Patch Changes

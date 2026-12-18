@@ -1,5 +1,13 @@
 # @party-stack/icons-salesforce-lightning
 
+## 0.2.3
+
+### Patch Changes
+
+- 4c8c912: Add navigation and triangle icons, recognize alternate Blueprint names for common map, people and activity icons, and preserve source names on round trips.
+- Updated dependencies [4c8c912]
+    - @party-stack/icons@0.3.0
+
 ## 0.2.2
 
 ### Patch Changes

@@ -1,5 +1,27 @@
 # @party-stack/expo-runtime
 
+## 1.0.12
+
+### Patch Changes
+
+- ccc0ea1: Read cached attachments in the persistent Expo runtime with bounded, read-only file handles. A handle that fails to close no longer affects the read's result.
+
+    Creating an unnamed attachment again under the same ID no longer fails with a conflict. The store reported its hashed filename as the attachment's name. Files whose type Expo can't determine are now reported as `application/octet-stream`.
+
+    The file store can also look up a local URI by storage key without streaming bytes through JavaScript. Look up the URI for each use because storage may delete the file after release, eviction or replacement. The attachment ID lookup in #333 checks retention before resolving the URI.
+
+- 7fdce6c: Read cached attachments in Expo's memory runtime once per playback and emit bounded chunks. This avoids copying the full attachment for each chunk on Hermes.
+- 4dc0dce: Rename `links` to `networkLinks` on the runtime service, runtime options and test fixtures. Pass `networkLinks` to `Runtime.make` and read `runtime.networkLinks` to monitor device connectivity.
+- Updated dependencies [42bc399]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/ontology-backend@0.11.0
+    - @party-stack/ontology-server@0.17.0
+    - @party-stack/runtime@0.8.0
+    - @party-stack/ontology-storage@0.7.0
+    - @party-stack/sql-ontology-storage@0.5.0
+
 ## 1.0.11
 
 ### Patch Changes

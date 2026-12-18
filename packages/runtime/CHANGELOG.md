@@ -1,5 +1,21 @@
 # @party-stack/runtime
 
+## 0.8.0
+
+### Minor Changes
+
+- 4dc0dce: Runtime.make now requires a Scope and provides one scheduler per partition. Register deadline sources, then start the scheduler to share a native alarm or the default process timer. Sources retain their own deadlines and recovery state.
+
+    Use scheduler.refresh after editing a deadline. The scheduler enlists one alarm update before the write commits. Adapters preserve the previous alarm on rollback. The default process timer uses afterCommit to install the physical wake.
+
+- 4dc0dce: Rename `links` to `networkLinks` on the runtime service, runtime options and test fixtures. Pass `networkLinks` to `Runtime.make` and read `runtime.networkLinks` to monitor device connectivity.
+
+### Patch Changes
+
+- Updated dependencies [4dc0dce]
+- Updated dependencies [1d51d10]
+    - @party-stack/ontology-storage@0.7.0
+
 ## 0.7.11
 
 ### Patch Changes
