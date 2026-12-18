@@ -11,7 +11,26 @@ const ir: OntologyIR = {
     types: [],
     objectTypes: [],
     linkTypes: [],
-    functions: [],
+    functions: [
+        {
+            name: "read",
+            displayName: "Read",
+            parameters: [
+                {
+                    name: "files",
+                    displayName: "Files",
+                    type: o.list({
+                        elementType: o.attachment({
+                            constraint: {
+                                content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }),
+                            },
+                        }),
+                    }),
+                },
+            ],
+            returnType: o.string({}),
+        },
+    ],
     actionTypes: [
         {
             name: "save",
@@ -37,7 +56,9 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         )
     );
     const committed = vi.fn();
+    const executed = vi.fn();
     const calls: string[] = [];
+    let definition = ir;
     let allowed = true;
     const authorize = vi.fn(() =>
         allowed
@@ -58,7 +79,23 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         sourceId: "provider",
         supportsIdempotency: false,
         loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-        executeFunction: () => Effect.succeed(undefined),
+        executeFunction: (_name, parameters, uploads) =>
+            Effect.gen(function* () {
+                if (parameters.ignore) return yield* Effect.as(Effect.sleep(10), "ignored");
+                const sizes = [];
+                const targets = [];
+                for (const { blob, target } of uploads ?? []) {
+                    targets.push(target?.constraint?.content?.kind);
+                    const source = {
+                        type: "image/png",
+                        stream: byteChunks(blob).pipe(Stream.tap(() => Deferred.succeed(first, undefined))),
+                    };
+                    const value = yield* collectByteBlob(source).pipe(Effect.orDie);
+                    sizes.push(value.size);
+                }
+                executed(targets);
+                return sizes.join(",");
+            }),
         attachments: {
             stage,
             read: () => Effect.die("Unexpected read"),
@@ -105,7 +142,7 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
                     calls.push(request.headers.get("content-type") ?? "");
                     const handler = yield* makeOntologyHttpHandler({
                         enableRealtime: true,
-                        ir,
+                        ir: definition,
                         backend,
                         authorize,
                     });
@@ -125,8 +162,12 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         finish,
         stage,
         committed,
+        executed,
         calls,
         authorize,
+        changeSchema: () => {
+            definition = { ...ir, functions: [] };
+        },
         deny: () => {
             allowed = false;
         },
@@ -269,6 +310,119 @@ test("multipart failures preserve safe issues for visible action parameters", as
                     failure: { kind: "ValidationFailed", issues: [issue] },
                 });
                 expect(committed).not.toHaveBeenCalled();
+            })
+        )
+    );
+});
+
+test("a stateless function receives multiple uploads in one multipart request without staging", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { client, calls, stage, executed } = yield* setup();
+                const files = [{ id: "a" }, { id: "b" }];
+                const result = yield* client.executeFunction(
+                    "read",
+                    { files },
+                    files.map((attachment, i) => ({
+                        attachment,
+                        blob: new Blob([new Uint8Array(i + 1)], { type: "image/png" }),
+                    }))
+                );
+                expect(result).toBe("1,2");
+                expect(executed).toHaveBeenCalledExactlyOnceWith(["image", "image"]);
+                expect(stage).not.toHaveBeenCalled();
+                expect(calls.filter((type) => type.startsWith("multipart/form-data"))).toHaveLength(1);
+            })
+        )
+    );
+});
+
+test("multipart functions reject unrelated IDs and invalid media before dispatch", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { client, executed } = yield* setup();
+                for (const [id, type] of [
+                    ["unknown", "image/png"],
+                    ["a", "application/pdf"],
+                ] as const) {
+                    const result = yield* Effect.result(
+                        client.executeFunction("read", { files: [{ id: "a" }] }, [
+                            { attachment: { id }, blob: new Blob(["file"], { type }) },
+                        ])
+                    );
+                    expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidRequest" } });
+                }
+                expect(executed).not.toHaveBeenCalled();
+            })
+        )
+    );
+});
+
+test("multipart functions reauthorize before releasing the last image", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { client, first, finish, deny, executed } = yield* setup();
+                const stream = Stream.concat(
+                    Stream.succeed(new Uint8Array(4096)),
+                    Stream.fromEffect(Deferred.await(finish).pipe(Effect.as(new Uint8Array([1]))))
+                );
+                const fiber = yield* Effect.forkScoped(
+                    Effect.result(
+                        client.executeFunction("read", { files: [{ id: "a" }] }, [
+                            { attachment: { id: "a" }, blob: { stream, type: "image/png" } },
+                        ])
+                    )
+                );
+                yield* Deferred.await(first);
+                deny();
+                yield* Deferred.succeed(finish, undefined);
+                expect(yield* Fiber.join(fiber)).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "Forbidden" },
+                });
+                expect(executed).not.toHaveBeenCalled();
+            })
+        )
+    );
+});
+
+test("multipart calls use the same accepted definition as ordinary function calls", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { client, changeSchema, executed } = yield* setup();
+                const file = { id: "file" };
+                changeSchema();
+                const result = yield* Effect.result(
+                    client.executeFunction("read", { files: [file] }, [
+                        { attachment: file, blob: new Blob(["png"], { type: "image/png" }) },
+                    ])
+                );
+                expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "SchemaMismatch" } });
+                expect(executed).not.toHaveBeenCalled();
+            })
+        )
+    );
+});
+
+test("a provider cannot report success while skipping the final size check", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { client } = yield* setup();
+                const file = { id: "file" };
+                const result = yield* Effect.result(
+                    client.executeFunction("read", { files: [file], ignore: true }, [
+                        {
+                            attachment: file,
+                            blob: { type: "image/png", size: 1000, stream: Stream.make(new Uint8Array(2)) },
+                        },
+                    ])
+                );
+                expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidRequest" } });
             })
         )
     );

@@ -15,6 +15,7 @@ import {
     protocolValueCodec,
 } from "@party-stack/ontology-backend/protocol";
 import { ReplicaStatusSchema, makeReplicaMonitor } from "@party-stack/ontology-replica";
+import { resolveFunctionUploads } from "@party-stack/ontology-replica/attachments";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { getTargetValueType } from "@party-stack/ontology-spec/utils";
 import { withObjectSources } from "@party-stack/ontology-storage";
@@ -25,11 +26,14 @@ import {
     scopedByteSource,
     type ByteSource,
 } from "@party-stack/ontology-storage/blobs";
-import { Effect, Exit, Option, Queue, Schema, Sink, Stream, Fiber, Scope, Layer } from "effect";
+import { Deferred, Effect, Exit, Option, Queue, Schema, Sink, Stream, Fiber, Scope, Layer } from "effect";
 import { Rpc, RpcGroup, RpcClient } from "effect/rpc";
 import {
     Attachment,
     Target,
+    FunctionRequest,
+    FunctionResult,
+    uploadFiles,
     AttachmentTransferRpcs,
     attachmentTransferHandlers,
     splitAttachmentChunk,
@@ -118,8 +122,8 @@ const HelperRpcs = RpcGroup.make(
         error: BackendError,
     }),
     Rpc.make("ExecuteFunction", {
-        payload: protocolValueCodec(Schema.Struct({ name: Schema.NonEmptyString, parameters: Parameters })),
-        success: protocolValueCodec(Schema.Unknown),
+        payload: FunctionRequest,
+        success: FunctionResult,
         error: BackendError,
     }),
     Rpc.make("ResolveActionParameters", {
@@ -302,6 +306,19 @@ export const ontologyAttachmentHandlers = <R>(
             if (!options.replica) return yield* missing("ReadAttachment");
             return yield* options.replica.attachments.source(attachment);
         }),
+});
+
+/** Resolve targets using the served definition, never metadata asserted by the caller. */
+export const executeUploadedFunction = Effect.fnUntraced(function* <R>(
+    options: OntologyOperationOptions<R>,
+    request: typeof FunctionRequest.Type,
+    uploads: readonly import("@party-stack/ontology-backend").AttachmentUpload[]
+) {
+    yield* options.ready ?? Effect.void;
+    const ir = options.ir ?? options.replica?.ir;
+    if (!ir || !options.backend) return yield* missing("ExecuteFunction");
+    const resolved = yield* resolveFunctionUploads(ir, request.name, request.parameters, uploads);
+    return yield* options.backend.executeFunction(request.name, request.parameters, resolved);
 });
 
 export const ontologyOperationHandlers = <R>(
@@ -538,6 +555,9 @@ export const ontologyOperationHandlers = <R>(
         Layer.merge(
             attachmentTransferHandlers({
                 ...options.attachmentTransfers,
+                authorizeFunction: (request, headers) =>
+                    authorize({ operation: "ExecuteFunction", ...request }, headers),
+                executeFunction: (request, uploads) => executeUploadedFunction(options, request, uploads),
                 authorizeUpload: (request, headers) =>
                     authorize(
                         {
@@ -580,10 +600,7 @@ export interface OntologyOperationsClient {
         value: import("@party-stack/ontology-spec/values").Encrypted,
         options?: { cache?: boolean }
     ) => Effect.Effect<unknown, BackendError>;
-    readonly executeFunction: (
-        name: string,
-        parameters: Record<string, unknown>
-    ) => Effect.Effect<unknown, BackendError>;
+    readonly executeFunction: import("@party-stack/ontology-backend").OntologyBackendService["executeFunction"];
     readonly resolveActionParameters: (
         name: string,
         parameters: Record<string, unknown>
@@ -655,54 +672,66 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
         },
     };
     yield* Effect.addFinalizer(() => (watcher ? Fiber.interrupt(watcher).pipe(Effect.asVoid) : Effect.void));
+    const sendFiles = Effect.fnUntraced(function* (uploadId: string, files: readonly ByteInput[]) {
+        let sequence = 0;
+        for (const file of files) {
+            yield* Stream.runForEach(byteChunks(file).pipe(Stream.mapError(failure)), (chunk) =>
+                Effect.forEach(
+                    splitAttachmentChunk(chunk),
+                    (bytes) =>
+                        client.WriteAttachmentChunk({ uploadId, sequence: sequence++, bytes, end: false }),
+                    { discard: true }
+                )
+            );
+            yield* client.WriteAttachmentChunk({
+                uploadId,
+                sequence: sequence++,
+                bytes: new Uint8Array(0),
+                end: true,
+            });
+        }
+    });
+    // Keep reading responses while writing chunks. A provider can reject the request
+    // before it reads any bytes, even when the caller's byte source is stalled.
+    const transfer = <A extends { kind: "ready"; uploadId: string } | { kind: "complete" }, E>(
+        events: Stream.Stream<A, E>,
+        files: readonly ByteInput[]
+    ) =>
+        Effect.gen(function* () {
+            const ready = yield* Deferred.make<string>();
+            const response = events.pipe(
+                Stream.tap((event) =>
+                    event.kind === "ready" ? Deferred.succeed(ready, event.uploadId) : Effect.void
+                ),
+                Stream.runLast,
+                Effect.mapError(failure)
+            );
+            const send = Deferred.await(ready).pipe(
+                Effect.flatMap((id) => sendFiles(id, files)),
+                Effect.andThen(Effect.never),
+                Effect.mapError(failure),
+                // A late write can hit a closed queue while the original server error is in flight.
+                Effect.catch((error) =>
+                    error.operation === "attachment.transfer.closed" ? Effect.never : Effect.fail(error)
+                )
+            );
+            const last = yield* Effect.raceFirst(response, send);
+            const complete = (event: A): event is Extract<A, { kind: "complete" }> =>
+                event.kind === "complete";
+            if (Option.isNone(last) || !complete(last.value))
+                return yield* missing("completed attachment transfer");
+            return last.value;
+        });
     const attachments: ProtocolAttachments = {
         create: (input, opts) =>
             Effect.gen(function* () {
                 const blob = attachmentByteSource(input);
-                const attachment = yield* Effect.gen(function* () {
-                    let result: Schema.Schema.Type<typeof Attachment> | undefined;
-                    yield* Stream.runForEach(
-                        client.CreateAttachment({
-                            size: blob.size,
-                            type: blob.type,
-                            name: blob.name,
-                            ...opts,
-                        }),
-                        (event) =>
-                            Effect.gen(function* () {
-                                if (event.kind === "complete") {
-                                    result = event.attachment;
-                                    return;
-                                }
-                                let sequence = 0;
-                                yield* Stream.runForEach(
-                                    byteChunks(blob).pipe(Stream.mapError(failure)),
-                                    (chunk) =>
-                                        Effect.forEach(
-                                            splitAttachmentChunk(chunk),
-                                            (bytes) =>
-                                                client.WriteAttachmentChunk({
-                                                    uploadId: event.uploadId,
-                                                    sequence: sequence++,
-                                                    bytes,
-                                                    end: false,
-                                                }),
-                                            { discard: true }
-                                        )
-                                );
-                                yield* client.WriteAttachmentChunk({
-                                    uploadId: event.uploadId,
-                                    sequence,
-                                    bytes: new Uint8Array(0),
-                                    end: true,
-                                });
-                            })
-                    );
-                    if (!result) return yield* missing("completed attachment transfer");
-                    return result;
-                });
+                const { attachment } = yield* transfer(
+                    client.CreateAttachment({ size: blob.size, type: blob.type, name: blob.name, ...opts }),
+                    [blob]
+                );
                 return { attachment };
-            }).pipe(Effect.mapError(failure)),
+            }),
         source: (attachment) =>
             scopedByteSource(
                 Effect.gen(function* () {
@@ -780,8 +809,14 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             ),
         deleteLocalData: client.DeleteLocalData().pipe(Effect.mapError(failure)),
         releaseOwner: client.ReleaseOwner(undefined, { discard: true }).pipe(Effect.mapError(failure)),
-        executeFunction: (name, parameters) =>
-            client.ExecuteFunction({ name, parameters }).pipe(Effect.mapError(failure)),
+        executeFunction: (name, parameters, uploads) => {
+            const request = { name, parameters };
+            if (!uploads?.length) return client.ExecuteFunction(request).pipe(Effect.mapError(failure));
+            return transfer(
+                client.ExecuteFunctionWithUploads({ request, files: uploadFiles(uploads) }),
+                uploads.map((upload) => upload.blob)
+            ).pipe(Effect.map((event) => event.result));
+        },
         resolveActionParameters: (name, parameters) =>
             client.ResolveActionParameters({ name, parameters }).pipe(Effect.mapError(failure)),
         validate: (name, parameters, knownParameters) =>

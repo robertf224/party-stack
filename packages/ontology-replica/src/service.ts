@@ -13,7 +13,11 @@ import {
 import { Effect, Stream, Scope } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
-import { prepareActionParameters, uploadAllowanceMs } from "./attachments/prepare.js";
+import {
+    prepareActionParameters,
+    prepareFunctionParameters,
+    uploadAllowanceMs,
+} from "./attachments/prepare.js";
 import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
@@ -723,9 +727,25 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           message: "This replica has no query backend.",
                       })
                   ),
-        executeFunction: (name, parameters) =>
+        executeFunction: (name, parameters, attachmentUploads) =>
             options.backend
-                ? options.backend.executeFunction(name, parameters)
+                ? // Staged byte sources stay open while the call reads them.
+                  Effect.scoped(
+                      Effect.flatMap(
+                          prepareFunctionParameters({
+                              ir: options.ir,
+                              functionName: name,
+                              parameters,
+                              blobManager: manager,
+                              attachmentUploads,
+                          }),
+                          ({ parameters: normalized, attachmentUploads: uploads }) => {
+                              return uploads.length
+                                  ? options.backend!.executeFunction(name, normalized, uploads)
+                                  : options.backend!.executeFunction(name, normalized);
+                          }
+                      )
+                  )
                 : Effect.fail(
                       new BackendError({
                           operation: "executeFunction",

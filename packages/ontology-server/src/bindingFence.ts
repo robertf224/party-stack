@@ -11,7 +11,7 @@ export const expectedContextHeader = "x-party-stack-expected-context";
 export const expectedDefinitionHeader = "x-party-stack-expected-definition";
 const contractHashes = new WeakMap<OntologyIR, string>();
 /** Hashed once per definition: every fenced request compares against it. */
-const contractHash = (ir: OntologyIR) => {
+export const contractHash = (ir: OntologyIR) => {
     const known = contractHashes.get(ir);
     return known !== undefined
         ? Effect.succeed(known)
@@ -25,10 +25,14 @@ const contextIdentity = (context: Record<string, unknown> | undefined) =>
     encodeURIComponent(identity.encode(context ?? {}));
 
 /** Expectations constrain the already authenticated binding; they never grant authority. */
-export const expectedBindingHeaders = (binding: {
-    readonly sourceId: string;
-    readonly context?: Record<string, unknown>;
-}): Record<string, string> => ({
+export const expectedBindingHeaders = (
+    binding: {
+        readonly sourceId: string;
+        readonly context?: Record<string, unknown>;
+    },
+    schemaHash?: string
+): Record<string, string> => ({
+    ...(schemaHash !== undefined ? { [expectedDefinitionHeader]: schemaHash } : {}),
     [expectedSourceHeader]: encodeURIComponent(binding.sourceId),
     [expectedContextHeader]: contextIdentity(binding.context),
 });

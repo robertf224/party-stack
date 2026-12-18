@@ -1,3 +1,4 @@
+import { foundryAttachmentMeta } from "./foundryAttachmentMetadata.js";
 import type { QueryDataType, QueryParameterV2, QueryTypeV2 } from "@osdk/foundry.ontologies";
 import type { FunctionParameterDef, TypeDef } from "@party-stack/ontology-spec";
 import type { Function as MetaFunction } from "@party-stack/ontology-spec/meta";
@@ -33,7 +34,7 @@ function timestampType(): TypeDef {
 function attachmentType(type: "attachment" | "media"): TypeDef {
     return {
         kind: "attachment",
-        value: { meta: { type } },
+        value: { meta: foundryAttachmentMeta(type) },
     };
 }
 

@@ -106,26 +106,30 @@ type OptionalFieldNames<Fields> =
             : never
         : never;
 
-type InferStructFields<Fields, Ontology> =
+type InferStructFields<Fields, Ontology, AttachmentInput = never> =
     StructField<Fields> extends never
         ? Record<never, never>
         : FlattenObject<
               {
-                  [Name in RequiredFieldNames<Fields>]: InferType<FieldType<Fields, Name>, Ontology>;
+                  [Name in RequiredFieldNames<Fields>]: InferValue<
+                      FieldType<Fields, Name>,
+                      Ontology,
+                      AttachmentInput
+                  >;
               } & {
                   [Name in OptionalFieldNames<Fields>]?: TypeValue<FieldType<Fields, Name>> extends {
                       readonly type: infer Inner;
                   }
-                      ? InferType<Inner, Ontology>
+                      ? InferValue<Inner, Ontology, AttachmentInput>
                       : never;
               }
           >;
 
-type InferUnionVariant<Variant, Ontology> = Variant extends {
+type InferUnionVariant<Variant, Ontology, AttachmentInput> = Variant extends {
     readonly name: infer Name extends string;
     readonly type: infer Type;
 }
-    ? { kind: Name; value: InferType<Type, Ontology> }
+    ? { kind: Name; value: InferValue<Type, Ontology, AttachmentInput> }
     : never;
 
 type ObjectPrimaryKey<ObjectType> = ObjectType extends {
@@ -163,7 +167,7 @@ type InferAttachment<Value> = Value extends {
         : attachment
     : attachment;
 
-type InferByKind<Type, Ontology> = {
+type InferByKind<Type, Ontology, AttachmentInput> = {
     string: InferString<TypeValue<Type>>;
     boolean: boolean;
     integer: integer;
@@ -172,45 +176,50 @@ type InferByKind<Type, Ontology> = {
     date: date;
     timestamp: timestamp;
     geopoint: geopoint;
-    attachment: InferAttachment<TypeValue<Type>>;
+    attachment: InferAttachment<TypeValue<Type>> | AttachmentInput;
     objectReference: InferObjectReference<TypeValue<Type>, Ontology>;
     unknown: unknown;
     list: TypeValue<Type> extends { readonly elementType: infer ElementType }
-        ? Array<InferType<ElementType, Ontology>>
+        ? Array<InferValue<ElementType, Ontology, AttachmentInput>>
         : never;
     map: TypeValue<Type> extends { readonly valueType: infer ValueType }
-        ? Record<string, InferType<ValueType, Ontology>>
+        ? Record<string, InferValue<ValueType, Ontology, AttachmentInput>>
         : never;
     struct: TypeValue<Type> extends { readonly fields: infer Fields }
-        ? InferStructFields<Fields, Ontology>
+        ? InferStructFields<Fields, Ontology, AttachmentInput>
         : never;
     union: TypeValue<Type> extends { readonly variants: infer Variants }
-        ? InferUnionVariant<ArrayElement<Variants>, Ontology>
+        ? InferUnionVariant<ArrayElement<Variants>, Ontology, AttachmentInput>
         : never;
     optional: TypeValue<Type> extends { readonly type: infer Inner }
-        ? InferType<Inner, Ontology> | undefined
+        ? InferValue<Inner, Ontology, AttachmentInput> | undefined
         : never;
     result: TypeValue<Type> extends { readonly okType: infer OkType; readonly errType: infer ErrType }
-        ? Result<InferType<OkType, Ontology>, InferType<ErrType, Ontology>>
+        ? Result<
+              InferValue<OkType, Ontology, AttachmentInput>,
+              InferValue<ErrType, Ontology, AttachmentInput>
+          >
         : never;
     encrypted: TypeValue<Type> extends { readonly type: infer Inner }
         ? Encrypted<InferType<Inner, Ontology>>
         : never;
     ref: TypeValue<Type> extends { readonly name: infer Name extends PropertyKey }
-        ? InferNamedTypeByName<Ontology, Name>
+        ? InferNamedTypeByName<Ontology, Name, AttachmentInput>
         : never;
 };
 
-export type InferType<Type, Ontology = never> =
-    TypeKind<Type> extends keyof InferByKind<Type, Ontology>
-        ? InferByKind<Type, Ontology>[TypeKind<Type>]
+export type InferType<Type, Ontology = never> = InferValue<Type, Ontology, never>;
+
+type InferValue<Type, Ontology, AttachmentInput> =
+    TypeKind<Type> extends keyof InferByKind<Type, Ontology, AttachmentInput>
+        ? InferByKind<Type, Ontology, AttachmentInput>[TypeKind<Type>]
         : never;
 
-type InferNamedTypeByName<Ontology, Name extends PropertyKey> =
+type InferNamedTypeByName<Ontology, Name extends PropertyKey, AttachmentInput> =
     NamedTypeByName<Ontology, Name> extends { readonly type: infer Type }
-        ? InferType<Type, Ontology>
+        ? InferValue<Type, Ontology, AttachmentInput>
         : ObjectTypeByName<Ontology, Name> extends { readonly properties: infer Properties }
-          ? InferStructFields<Properties, Ontology>
+          ? InferStructFields<Properties, Ontology, AttachmentInput>
           : never;
 
 export type InferNamedType<Type, Ontology = never> = Type extends { readonly type: infer TypeDef }
@@ -295,63 +304,17 @@ type FunctionReturnType<FunctionType> = FunctionType extends { readonly returnTy
     ? ReturnType
     : never;
 
-type FunctionParameter<Parameters> = ArrayElement<Parameters>;
-
-type FunctionParameterName<Parameter> = Parameter extends { readonly name: infer Name extends PropertyKey }
-    ? Name
-    : never;
-
-type FunctionParameterByName<Parameters, Name extends PropertyKey> = Extract<
-    FunctionParameter<Parameters>,
-    { readonly name: Name }
->;
-
-type FunctionParameterType<Parameters, Name extends PropertyKey> =
-    FunctionParameterByName<Parameters, Name> extends { readonly type: infer Type } ? Type : never;
-
-type RequiredFunctionParameterNames<Parameters> =
-    FunctionParameter<Parameters> extends infer Parameter
-        ? Parameter extends { readonly type: infer Type }
-            ? Type extends { readonly kind: "optional" }
-                ? never
-                : FunctionParameterName<Parameter>
-            : never
-        : never;
-
-type OptionalFunctionParameterNames<Parameters> =
-    FunctionParameter<Parameters> extends infer Parameter
-        ? Parameter extends { readonly type: infer Type }
-            ? Type extends { readonly kind: "optional" }
-                ? FunctionParameterName<Parameter>
-                : never
-            : never
-        : never;
-
-type InferFunctionParameter<Parameters, Name extends PropertyKey, Ontology> =
-    FunctionParameterType<Parameters, Name> extends infer Type
-        ? Type extends { readonly kind: "optional"; readonly value: { readonly type: infer Inner } }
-            ? InferType<Inner, Ontology>
-            : InferType<Type, Ontology>
-        : never;
-
-type InferFunctionParameters<Parameters, Ontology> =
-    FunctionParameter<Parameters> extends never
-        ? Record<never, never>
-        : FlattenObject<
-              {
-                  [Name in RequiredFunctionParameterNames<Parameters>]: InferFunctionParameter<
-                      Parameters,
-                      Name,
-                      Ontology
-                  >;
-              } & {
-                  [Name in OptionalFunctionParameterNames<Parameters>]?: InferFunctionParameter<
-                      Parameters,
-                      Name,
-                      Ontology
-                  >;
-              }
-          >;
+// Function parameters have the same optionality as struct fields. Only the
+// caller's view admits unmaterialized files, never handlers or return values.
+type InferFunction<
+    FunctionType,
+    Ontology,
+    Parameters = InferStructFields<FunctionParameters<FunctionType>, Ontology>,
+    Inputs = InferStructFields<FunctionParameters<FunctionType>, Ontology, Blob>,
+> = {
+    parameters: Parameters;
+    returnType: InferType<FunctionReturnType<FunctionType>, Ontology>;
+} & (Inputs extends Parameters ? {} : { inputParameters: Inputs });
 
 export type InferOntology<Ontology> = {
     context: Ontology extends { readonly context: { readonly type: infer ContextType } }
@@ -369,10 +332,7 @@ export type InferOntology<Ontology> = {
         };
     };
     functions: {
-        [Name in FunctionName<Ontology>]: {
-            parameters: InferFunctionParameters<FunctionParameters<FunctionByName<Ontology, Name>>, Ontology>;
-            returnType: InferType<FunctionReturnType<FunctionByName<Ontology, Name>>, Ontology>;
-        };
+        [Name in FunctionName<Ontology>]: InferFunction<FunctionByName<Ontology, Name>, Ontology>;
     };
 } & OntologyDefinition;
 

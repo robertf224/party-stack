@@ -178,6 +178,8 @@ export const replicaServerBackend = (
                     }))
                 ),
         },
+        // Reusable handles may have been staged here. Keep call-supplied uploads transient.
+        executeFunction: (...call) => replica.executeFunction(...call),
         applyAction: (invocation) =>
             Effect.gen(function* () {
                 for (const upload of invocation.attachmentUploads ?? [])

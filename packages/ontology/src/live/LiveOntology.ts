@@ -49,10 +49,14 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
+export interface LiveOntologyCallOptions {
+    /** Aborting stops waiting and cancels the call at its source, where the source can. */
+    readonly signal?: AbortSignal;
+}
 export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
-> = (parameters: Parameters) => Promise<Return>;
+> = (parameters: Parameters, options?: LiveOntologyCallOptions) => Promise<Return>;
 
 export type LiveOntologyObjects<
     ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
@@ -60,19 +64,23 @@ export type LiveOntologyObjects<
     readonly [ObjectTypeName in keyof ObjectTypes]: OntologyCollection<ObjectTypes[ObjectTypeName]>;
 };
 
+type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call extends {
+    inputParameters: infer Input extends Record<string, unknown>;
+}
+    ? Input
+    : Call["parameters"];
+
 export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTypes"]> = {
     [ActionTypeName in keyof ActionTypes]: LiveOntologyAction<
         ActionTypes[ActionTypeName]["parameters"],
         ActionTypes[ActionTypeName] extends { returnType: infer Return } ? Return : unknown,
-        ActionTypes[ActionTypeName] extends { inputParameters: infer Input extends Record<string, unknown> }
-            ? Input
-            : ActionTypes[ActionTypeName]["parameters"]
+        CallInputs<ActionTypes[ActionTypeName]>
     >;
 };
 
 export type LiveOntologyFunctions<Functions extends OntologyDefinition["functions"]> = {
     [FunctionName in keyof Functions]: LiveOntologyFunction<
-        Functions[FunctionName]["parameters"],
+        CallInputs<Functions[FunctionName]>,
         Functions[FunctionName]["returnType"]
     >;
 };

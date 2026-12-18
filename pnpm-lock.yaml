@@ -1570,6 +1570,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/ontology-server':
+        specifier: workspace:*
+        version: link:../ontology-server
       '@tanstack/db':
         specifier: 1.0.0-rc.1.8
         version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
