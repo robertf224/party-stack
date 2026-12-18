@@ -35,7 +35,7 @@ export const runProxyScenario = Effect.fnUntraced(function* (
     storage: DurableObjectRuntimeStorage,
     kind: "proxy" | "cached-proxy"
 ) {
-    const { runtime } = yield* makeDurableObjectRuntime({ storage, owner: "proxy-test", namespace: "cache" });
+    const runtime = yield* makeDurableObjectRuntime({ storage, owner: "proxy-test", namespace: "cache" });
     let executions = 0,
         loads = 0,
         forwards = 0;

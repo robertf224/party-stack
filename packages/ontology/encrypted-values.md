@@ -85,10 +85,10 @@ keys), above the storage/backend packages. Browser key persistence requires the
 explicit `persistEncryptionKeys` opt-in. Same-origin code can use a persisted key;
 non-extractability does not protect against compromised application code.
 
-Owned backend construction accepts `encryptionKeyring`. Cloudflare uses Workers
+Owned backends read `encryptionKeyring` from the runtime. Cloudflare uses Workers
 WebCrypto, without Node filesystem/keychain APIs. `OntologyDurableObject` provisions
 a stable random 256-bit key in Cloudflare Secrets Store via Alchemy unless a custom
-keyring is supplied. Alchemy deployment state retains the generated secret; protect
+keyring or versioned secrets are supplied. Alchemy deployment state retains the generated secret; protect
 that state and the secret resource. Deleting/replacing the key without a rotation
 plan makes existing ciphertext unreadable. The DO helper imports it as a
 non-extractable AES-GCM CryptoKey. The helper also accepts versioned, pre-provisioned

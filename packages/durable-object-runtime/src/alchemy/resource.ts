@@ -2,15 +2,19 @@ import { ReadWriteBucket } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
 import { ReadWriteBucketBinding } from "@alchemy.run/cloudflare/R2/ReadWriteBucketBinding";
 import { ReadSecret, ReadSecretBinding, Secret, Store } from "@alchemy.run/cloudflare/SecretsStore";
 import { DurableObject } from "@alchemy.run/cloudflare/Workers/DurableObject";
+import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
+import { makeOwnedBackend, type OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
+import { Runtime } from "@party-stack/runtime";
 import { Random } from "alchemy/Random";
 import { Stack } from "alchemy/Stack";
-import { Redacted } from "effect";
-import { Effect, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { makeAlchemyOntology } from "./backend.js";
-import type { AlchemyOntologyOptions } from "./backend.js";
+import { claimDurableObjectOntology } from "../identity.js";
+import { makeR2Bytes } from "../r2.js";
+import { makeDurableObjectRuntime } from "../runtime.js";
 import type { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import type { ReadSecretClient } from "@alchemy.run/cloudflare/SecretsStore";
 import type { DurableObjectShape } from "@alchemy.run/cloudflare/Workers/DurableObject";
@@ -26,15 +30,23 @@ export interface AlchemyEncryptionKeys {
     readonly secrets: Readonly<Record<string, Secret | Effect.Effect<Secret, never, PlatformServices>>>;
 }
 
-export interface OwnedOntologyDurableObjectOptions extends Omit<
-    AlchemyOntologyOptions,
-    "bucket" | "ontologyId"
-> {
+export interface OntologyDurableObjectOptions {
+    readonly ir: OwnedBackendOptions["ir"];
+    readonly context?: OwnedBackendOptions["context"];
+    readonly mutators?: OwnedBackendOptions["mutators"];
+    readonly functions?: OwnedBackendOptions["functions"];
+    /** One bounded pass per hour by default. */
+    readonly gc?: OwnedBackendOptions["maintenance"];
+    /** Optional SQLite budget used only for capacity estimates. */
+    readonly storageLimitBytes?: number;
+    /** Overrides the generated key. Mutually exclusive with encryptionKeys. */
+    readonly encryptionKeyring?: EncryptionKeyringService;
+    /** Required R2 binding for attachment bytes. Rows and metadata stay in SQLite. */
     readonly bucket: Bucket | Effect.Effect<Bucket, never, PlatformServices>;
     /** Defaults to the resource name. Instances remain isolated by their DO IDs. */
     readonly ontologyId?: string;
     readonly authenticate: OntologyAuthenticate;
-    /** Opt into downstream watches and replication sessions. */
+    /** Permit clients to watch subsets, read changes and open replication sessions. Defaults to false. */
     readonly enableRealtime?: boolean;
     /** Enables endpoint-wide diagnostics/admin commands. Never bypasses the IR policy. */
     readonly dangerouslyAllowInternalAccess?: OntologyInternalAccess;
@@ -51,11 +63,9 @@ const GC = Schema.Struct({
 });
 
 /** An Alchemy DO resource with native storage, authenticated Effect RPC and a bounded GC alarm. */
-export function OwnedOntologyDurableObject(
+export function OntologyDurableObject(
     name: string,
-    input:
-        | OwnedOntologyDurableObjectOptions
-        | Effect.Effect<OwnedOntologyDurableObjectOptions, never, PlatformServices>
+    input: OntologyDurableObjectOptions | Effect.Effect<OntologyDurableObjectOptions, never, PlatformServices>
 ): Effect.Effect<DurableObject<DurableObjectShape>, never, Worker> {
     return DurableObject<DurableObjectShape>()(
         name,
@@ -121,13 +131,27 @@ export function OwnedOntologyDurableObject(
                     active: Effect.succeed({ id: active, key: keys.get(active)! }),
                     get: (id) => Effect.succeed(keys.get(id)),
                 };
-                const { backend, runtime, alarm } = yield* makeAlchemyOntology({
-                    ...options,
-                    gc,
+                const state = yield* DurableObjectState;
+                const owner = state.id.toString();
+                const ontologyId = options.ontologyId ?? name;
+                const bytes = yield* makeR2Bytes({ bucket, installationId: owner, ontologyId });
+                const runtime = yield* makeDurableObjectRuntime({
+                    storage: state.raw.storage,
+                    owner,
+                    namespace: ontologyId,
+                    storageLimitBytes: options.storageLimitBytes,
                     encryptionKeyring,
-                    bucket,
-                    ontologyId: options.ontologyId ?? name,
+                    bytes,
                 }).pipe(Effect.orDie);
+                yield* claimDurableObjectOntology(runtime.tables, ontologyId).pipe(Effect.orDie);
+                const backend = yield* makeOwnedBackend({
+                    ir: options.ir,
+                    context: options.context,
+                    mutators: options.mutators,
+                    functions: options.functions,
+                    ownerLiveness: exclusiveOwnerLiveness(state.raw.storage),
+                    maintenance: { ...gc, intervalMs: gc.intervalMs ?? 60 * 60_000 },
+                }).pipe(Effect.provideService(Runtime, runtime), Effect.orDie);
                 const server = yield* makeOntologyServer({
                     kind: "owned",
                     backend,
@@ -146,7 +170,7 @@ export function OwnedOntologyDurableObject(
                             yield* Effect.promise(() => handleRequest(webRequest))
                         );
                     }),
-                    alarm: () => alarm.pipe(Effect.orDie),
+                    alarm: () => runtime.alarm.pipe(Effect.orDie),
                 };
             });
         }).pipe(Effect.provide(ReadWriteBucketBinding), Effect.provide(ReadSecretBinding))

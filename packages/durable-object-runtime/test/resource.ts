@@ -17,9 +17,9 @@ import { Redacted } from "effect";
 import { ConfigProvider, Context, Effect, Result, type Scope } from "effect";
 import { FetchHttpClient, HttpEffect } from "effect/http";
 import { TestClock } from "effect/testing";
-import { OwnedOntologyDurableObject } from "../src/alchemy/index.js";
+import { OntologyDurableObject } from "../src/alchemy/index.js";
 import { withTestRuntime } from "./bindings.js";
-import type { OwnedOntologyDurableObjectOptions } from "../src/alchemy/index.js";
+import type { OntologyDurableObjectOptions } from "../src/alchemy/index.js";
 
 // Alchemy's namespace Effect uses Worker as its requirement identifier while
 // resolving the host through the resource's Self key at runtime.
@@ -28,7 +28,11 @@ class TestWorker extends Context.Service<Worker, Effect.Success<typeof Worker>>(
 /** Exercise Alchemy's actual binding/export registration, deferring IO to its instance constructor.
  * The fake host captures declarations only; SQL, R2, alarm storage and RPC run in real workerd.
  */
-const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OwnedOntologyDurableObjectOptions["gc"]) {
+const declare = Effect.fnUntraced(function* (
+    bucket: R2Bucket,
+    gc: OntologyDurableObjectOptions["gc"],
+    enableRealtime?: boolean
+) {
     const runtime = makeWorkerRuntimeContext("resource-test");
     const bindings: Array<{ bindings: readonly { type: string; name: string; className?: string }[] }> = [];
     const host = {
@@ -47,10 +51,11 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OwnedOntology
         bindings: {},
         actions: {},
     };
-    const resource = OwnedOntologyDurableObject("ResourceNotes", {
+    const resource = OntologyDurableObject("ResourceNotes", {
         ir: sqliteOntologyConformanceIR,
         bucket: Bucket.ref("BLOBS"),
         gc,
+        enableRealtime,
         ...(gc?.intervalMs === undefined
             ? {
                   encryptionKeys: {
@@ -129,6 +134,7 @@ export interface ResourceResult {
     bindingRegistered: boolean;
     schemaDeferred: boolean;
     encryptionConfigured: boolean;
+    advertisesChanges: boolean;
     denied: boolean;
     firstAlarm: boolean;
     scheduled: boolean;
@@ -140,15 +146,18 @@ export interface ResourceResult {
 export const runOntologyResource: (
     state: Parameters<typeof fromDurableObjectState>[0],
     bucket: R2Bucket,
-    hourly: boolean
+    hourly: boolean,
+    enableRealtime?: boolean
 ) => Effect.Effect<ResourceResult, BackendError, Scope.Scope> = Effect.fnUntraced(function* (
     state: Parameters<typeof fromDurableObjectState>[0],
     bucket: R2Bucket,
-    hourly: boolean
+    hourly: boolean,
+    enableRealtime?: boolean
 ) {
     const definition = yield* declare(
         bucket,
-        hourly ? { orphanGraceMs: 0 } : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 }
+        hourly ? { orphanGraceMs: 0 } : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 },
+        enableRealtime
     ).pipe(Effect.orDie);
     const schemaBefore = state.storage.sql
         .exec("SELECT name FROM sqlite_master WHERE name = 'party_tables_rows'")
@@ -249,6 +258,7 @@ export const runOntologyResource: (
     const snapshot = yield* restored.backend.loadSubset(objectSubset("Note"));
     return {
         encryptionConfigured: definition.encryptionConfigured(),
+        advertisesChanges: client.backend.changes !== undefined,
         name: definition.namespace.name,
         bindingRegistered: definition.bindings.some((registration) =>
             registration.bindings.some(

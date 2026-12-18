@@ -8,8 +8,11 @@ shares one native alarm. It works with owned backends and replicas.
 
 - Install `@party-stack/durable-object-runtime` and change storage imports to
   `@party-stack/durable-object-runtime/storage`.
-- Import `OwnedOntologyDurableObject` from `@party-stack/durable-object-runtime/alchemy`.
-  The previous factory name `OntologyDurableObject` remains an alias.
+- Import `OntologyDurableObject` from `@party-stack/durable-object-runtime/alchemy`.
+  The resource still hosts an owned ontology and uses R2 for attachment bytes.
+- For a custom host, replace `makeAlchemyOntology` or `makeDurableObjectOntologyStorage`
+  with `makeDurableObjectRuntime` and `makeOwnedBackend` as shown below. Read blobs
+  from `backend.blobs` and call `backend.collectGarbage()` for a manual pass.
 - Keep your resource name, object IDs, ontology ID and R2 bucket unchanged.
   They identify the existing data.
 
@@ -19,8 +22,6 @@ The `/storage` entry point provides:
 
 - `sqlLayer(state.storage)`: Effect `SqlClient` over DO SQLite and native transactions.
 - `makeR2Bytes` / `r2BytesLayer`: `BlobBytes` backed by Alchemy's `ReadWriteBucketClient`.
-- `makeDurableObjectOntologyStorage`: shared SQL Tables and authoritative BlobStorage,
-  with an optional byte service. Omitting `bytes` uses inline SQLite bytes.
 - `destroyDurableObjectOntologyStorage`: whole-installation destruction, after the
   caller closes every storage user inside an exclusive lifecycle gate.
 
@@ -47,7 +48,7 @@ import { Effect, Scope } from "effect";
 
 const open = (state: DurableObjectState) =>
     Effect.gen(function* () {
-        const host = yield* makeDurableObjectRuntime({
+        const runtime = yield* makeDurableObjectRuntime({
             storage: state.storage,
             owner: state.id.toString(),
             namespace: "notes",
@@ -55,9 +56,9 @@ const open = (state: DurableObjectState) =>
         const backend = yield* makeOwnedBackend({
             ir,
             ownerLiveness: exclusiveOwnerLiveness(state.storage),
-        }).pipe(Effect.provideService(Runtime, host.runtime));
-        yield* host.runtime.scheduler.start;
-        return { ...host, backend };
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        return { runtime, backend };
     });
 
 export class Notes extends DurableObject {
@@ -67,7 +68,7 @@ export class Notes extends DurableObject {
     );
 
     override async alarm() {
-        await Effect.runPromise((await this.host).alarm);
+        await Effect.runPromise((await this.host).runtime.alarm);
     }
 }
 ```
@@ -80,8 +81,11 @@ Startup reconciles the slot against registered sources, replacing stale alarms.
 Keep deadline reads local to those Tables. External IO such as R2 writes stays
 outside the transaction. Make a pass safe to repeat.
 
-The default byte store is inline SQLite. Supply `bytes` to use R2, and supply
-`encryptionKeyring` for encrypted properties. The host owns the whole alarm slot.
+The runtime uses inline SQLite bytes when `bytes` is omitted. Use the same byte
+store on every activation. Supply `encryptionKeyring` for encrypted properties.
+The optional `storageLimitBytes` lets `runtime.capacity.storage` estimate remaining
+SQLite space from the database size. It excludes R2 and enforces no quota.
+The host owns the whole alarm slot.
 Closing its scope detaches delivery and preserves any pending native wake.
 
 ## Alchemy construction
@@ -90,11 +94,11 @@ Closing its scope detaches delivery and preserves any pending native wake.
 
 ```ts
 import { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
-import { OwnedOntologyDurableObject } from "@party-stack/durable-object-runtime/alchemy";
+import { OntologyDurableObject } from "@party-stack/durable-object-runtime/alchemy";
 import { authenticateRequest } from "./authorization.js";
 import { ir } from "./ontology.js";
 
-export const Notes = OwnedOntologyDurableObject("Notes", {
+export const Notes = OntologyDurableObject("Notes", {
     ir,
     bucket: Bucket("Attachments"),
     authenticate: authenticateRequest,
@@ -117,6 +121,10 @@ a policy, this explicit opt-in also exposes raw backend capabilities.
 `ontologyId` defaults to the resource name; each DO instance has isolated SQL state
 and its own R2 key prefix.
 
+By default, clients can make ordinary queries and apply actions. Set
+`enableRealtime: true` to also expose authorized watches, change reads and
+replication sessions. This setting has no effect on the GC alarm.
+
 Options may also be an Effect resolved during Alchemy initialization, for example to
 read `Config.Redacted` and construct the authorization function. `context`, `mutators`
 and `functions` pass through to the shared backend. Optional `gc` settings are
@@ -131,16 +139,13 @@ non-extractable AES-GCM key.
 
 The default orphan grace is one hour. Reconstruction uses persisted GC progress.
 The first activation after migration starts the new interval if there is no progress
-row yet. Disabling GC removes a stale wake when no other sources need it.
+row yet.
 
 The [complete Alchemy example](./examples/alchemy/alchemy.run.ts) adds a forwarding
-Worker and Stack. It is an owned server. For custom handlers or replica-server
-composition, `makeAlchemyOntology({ ir, ontologyId, bucket, context, mutators })`
-remains available: acquire it in an Alchemy DO's inner constructor to get the shared
-`backend`, `blobs` and `collectGarbage` Effect. Custom hosts also receive `runtime` and
-`alarm`. Start `runtime.scheduler` after registration and await `alarm` from the
-object's handler to enable scheduled GC. The resource factory wires both automatically.
-Declaring the resource does not deploy it; deployment remains an Alchemy operation.
+Worker and Stack. For a custom replica or proxy, use the same runtime with the
+corresponding backend and server. Start the scheduler after installing sources and
+await `runtime.alarm` in the object's handler. The Alchemy resource handles both
+steps for an owned server.
 
 Rows, attachment references, ID mappings, receipts, and journal entries share SQL
 transactions. R2 IO uses the common write/delete intents. An action validates its
@@ -172,7 +177,7 @@ The default generated key is convenient for initial setup. To own its lifecycle,
 supply pre-provisioned Alchemy Secrets Store resources instead:
 
 ```ts
-export const Notes = OwnedOntologyDurableObject("Notes", {
+export const Notes = OntologyDurableObject("Notes", {
     ir,
     bucket: Bucket("Attachments"),
     authenticate: authenticateRequest,

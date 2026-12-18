@@ -1,15 +1,22 @@
-import { Runtime, RuntimePartition, type RuntimeError, type RuntimeService } from "@party-stack/runtime";
+import {
+    cloudflareCapacity,
+    Runtime,
+    RuntimePartition,
+    type ResourceCapacity,
+    type RuntimeError,
+    type RuntimeService,
+} from "@party-stack/runtime";
 import { makeBytes } from "@party-stack/sql-ontology-storage/sqlite";
 import { make as makeTables } from "@party-stack/sql-ontology-storage/tables";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
-import { durableObjectCapacity } from "./capacity.js";
 import { makeNativeAlarm } from "./nativeAlarm.js";
 import { sqlLayer, type DurableObjectSQLiteStorage } from "./sqlite.js";
 import type { BlobBytesService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 
 export interface DurableObjectRuntimeStorage extends DurableObjectSQLiteStorage {
+    readonly sql: DurableObjectSQLiteStorage["sql"] & { readonly databaseSize: number };
     readonly transaction: NonNullable<DurableObjectSQLiteStorage["transaction"]>;
 }
 
@@ -23,12 +30,12 @@ export interface DurableObjectRuntimeOptions {
     readonly bytes?: BlobBytesService;
     /** Keys for encrypted properties and credentials, such as from Workers secrets. */
     readonly encryptionKeyring?: EncryptionKeyringService;
-    /** SQLite quota for this deployment; omitted quotas remain unknown. */
+    /** Optional SQLite budget for capacity estimates. Does not enforce a limit or count R2 bytes. */
     readonly storageLimitBytes?: number;
 }
 
-export interface DurableObjectRuntimeService {
-    readonly runtime: RuntimeService & { readonly capacity: ReturnType<typeof durableObjectCapacity> };
+export interface DurableObjectRuntime extends RuntimeService {
+    readonly capacity: ResourceCapacity;
     /** Await from the object's alarm handler. Failures propagate for native retry. */
     readonly alarm: Effect.Effect<void, RuntimeError>;
 }
@@ -37,7 +44,10 @@ export interface DurableObjectRuntimeService {
 export const makeDurableObjectRuntime = Effect.fn("DurableObjectRuntime.make")(function* (
     options: DurableObjectRuntimeOptions
 ) {
-    const capacity = durableObjectCapacity(options.storage, options.storageLimitBytes);
+    const capacity = cloudflareCapacity({
+        sql: options.storage.sql,
+        storageLimitBytes: options.storageLimitBytes,
+    });
     const { bind, alarm } = makeNativeAlarm(options.storage);
     const sql = yield* Layer.build(sqlLayer(options.storage));
     const runtime = yield* Effect.gen(function* () {
@@ -53,5 +63,6 @@ export const makeDurableObjectRuntime = Effect.fn("DurableObjectRuntime.make")(f
         Effect.provideContext(sql),
         Effect.provideService(RuntimePartition, { owner: options.owner, namespace: options.namespace })
     );
-    return { runtime: { ...runtime, capacity }, alarm } satisfies DurableObjectRuntimeService;
+    const result: DurableObjectRuntime = { ...runtime, capacity, alarm };
+    return result;
 });

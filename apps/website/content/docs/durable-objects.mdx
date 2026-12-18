@@ -30,12 +30,12 @@ Install `@party-stack/durable-object-runtime`, `@party-stack/ontology-server`,
 Define your IR as in [Run a server](/docs/server#define-objects-and-an-action).
 
 ```ts title="src/ontology-resource.ts"
-import { OwnedOntologyDurableObject } from "@party-stack/durable-object-runtime/alchemy";
+import { OntologyDurableObject } from "@party-stack/durable-object-runtime/alchemy";
 import { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import { ir } from "./ontology";
 import { authenticateRequest } from "./authentication";
 
-export const Notes = OwnedOntologyDurableObject("Notes", {
+export const Notes = OntologyDurableObject("Notes", {
     ir,
     bucket: Bucket("Attachments"),
     authenticate: authenticateRequest,
@@ -46,6 +46,8 @@ export const Notes = OwnedOntologyDurableObject("Notes", {
 context, such as `{ userId }`, and fails for an invalid session. Declare an
 [IR policy](/docs/authorization) for those callers. The factory owns SQLite,
 R2 bytes, encryption keys, HTTP handlers, and garbage-collection alarms.
+Set `enableRealtime: true` to support downstream watches, change reads and
+replication sessions. Ordinary queries and actions work with it off.
 
 Forward requests from an Alchemy Worker:
 
@@ -104,7 +106,7 @@ export const makeCachedProxy = Effect.fn("Project.makeCachedProxy")(function* (
     storage: DurableObjectRuntimeStorage,
     upstreamBackend: OntologyBackendService
 ) {
-    const { runtime } = yield* makeDurableObjectRuntime({
+    const runtime = yield* makeDurableObjectRuntime({
         storage,
         owner: "project",
         namespace: "project-cache",
@@ -123,7 +125,9 @@ export const makeCachedProxy = Effect.fn("Project.makeCachedProxy")(function* (
         ir,
         authenticate: authenticateRequest,
     });
-    return yield* makeOntologyHttpHandler(server);
+    const handleRequest = yield* makeOntologyHttpHandler(server);
+    yield* runtime.scheduler.start;
+    return { runtime, handleRequest };
 });
 ```
 
@@ -131,11 +135,11 @@ Here `upstreamBackend` is an acquired adapter, such as a Foundry backend. This i
 an acquisition excerpt. Your DO owns the scope and handler across requests. The
 IR includes the public policy. The cache is shared; final reads still apply each
 caller's grants. `live: false` leaves work request-driven, and `objects: false`
-disables the background object sweep. To schedule cleanup, register a deadline
-source, start `runtime.scheduler`, and await the runtime host's `alarm` Effect
-from the object's alarm handler.
+disables the background object sweep. Call `handleRequest` from the object's
+`fetch` handler. Register any additional deadline sources before starting the
+scheduler and await `runtime.alarm` from the object's `alarm` handler.
 
-The high-level `OwnedOntologyDurableObject` factory currently creates **owned** servers.
+The high-level `OntologyDurableObject` factory currently creates **owned** servers.
 The cached proxy keeps the upstream backend authoritative and forwards writes.
 A server with the `replica` role also exposes local speculative state and requires
 explicit internal access. Choose the server role separately from runtime placement.

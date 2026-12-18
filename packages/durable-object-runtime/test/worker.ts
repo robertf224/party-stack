@@ -1,5 +1,6 @@
 import { createLiveOntology } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { beforeCommit, Table } from "@party-stack/ontology-storage/tables";
 import {
     runSQLiteOntologyConformanceCase,
@@ -7,15 +8,14 @@ import {
     type SQLiteOntologyConformanceCaseId,
 } from "@party-stack/ontology/testing/sqlite";
 import { makeSQLiteTestBackend } from "@party-stack/ontology/testing/sqliteBackend";
-import { Runtime, RuntimePartition } from "@party-stack/runtime";
+import { Runtime } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Clock, Effect, Scope } from "effect";
-import { makeDurableObjectRuntime, type DurableObjectRuntimeService } from "../src/index.js";
+import { makeDurableObjectRuntime, type DurableObjectRuntime } from "../src/index.js";
 import { NativeAlarm } from "../src/nativeAlarm.js";
 import { r2Prefix } from "../src/r2Keys.js";
 import {
-    makeDurableObjectOntologyStorage,
     makeR2Bytes,
     createDurableObjectSQLiteDatabase,
     destroyDurableObjectOntologyStorage,
@@ -69,9 +69,10 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
             withTestRuntime(
                 Effect.scoped(
                     Effect.gen(function* () {
-                        const storage = yield* makeDurableObjectOntologyStorage({
+                        const runtime = yield* makeDurableObjectRuntime({
                             storage: state.storage,
-                            ontologyId: "ontology",
+                            owner: state.id.toString(),
+                            namespace: "ontology",
                             bytes: inline
                                 ? undefined
                                 : yield* makeR2Bytes({
@@ -80,19 +81,9 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                                       ontologyId: "ontology",
                                   }),
                         });
-                        const runtime = yield* Runtime.make({
-                            tables: storage.tables,
-                            blobBytes: storage.bytes,
-                        }).pipe(
-                            Effect.provideService(RuntimePartition, {
-                                owner: "fixture",
-                                namespace: "ontology",
-                            })
-                        );
                         const backend = yield* makeOwnedBackend({
                             ir: sqliteOntologyConformanceIR,
-                            namespace: "ontology",
-                            blobs: storage.blobs,
+                            ownerLiveness: exclusiveOwnerLiveness(state.storage),
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.acquireRelease(
                             Effect.promise(() =>
@@ -216,7 +207,7 @@ const deadlines = Table.make<{ at: number }>({ name: "test:deadlines" });
 
 export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
     readonly scope = Effect.runSync(Scope.make());
-    readonly host: Promise<DurableObjectRuntimeService>;
+    readonly runtime: Promise<DurableObjectRuntime>;
     runs = 0;
 
     constructor(state: DurableObjectState, environment: TestEnvironment) {
@@ -224,15 +215,15 @@ export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
         const count = () => {
             this.runs++;
         };
-        this.host = state.blockConcurrencyWhile(() =>
+        this.runtime = state.blockConcurrencyWhile(() =>
             Effect.runPromise(
                 Effect.gen(function* () {
-                    const host = yield* makeDurableObjectRuntime({
+                    const runtime = yield* makeDurableObjectRuntime({
                         storage: state.storage,
                         owner: state.id.toString(),
                         namespace: "runtime-alarm",
                     });
-                    const { tables, scheduler } = host.runtime;
+                    const { tables, scheduler } = runtime;
                     const next = Effect.map(tables.get(deadlines, "task"), (row) => row?.at ?? null);
                     yield* scheduler.register("task", {
                         next,
@@ -248,14 +239,14 @@ export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
                         ),
                     });
                     yield* scheduler.start;
-                    return host;
+                    return runtime;
                 }).pipe(Scope.provide(this.scope))
             )
         );
     }
 
     async edit(at: number | null, rollback = false) {
-        const { tables, scheduler } = (await this.host).runtime;
+        const { tables, scheduler } = await this.runtime;
         let staged: number | null | undefined;
         const result = await Effect.runPromise(
             Effect.result(
@@ -283,12 +274,12 @@ export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
     }
 
     async state() {
-        const { tables } = (await this.host).runtime;
+        const { tables } = await this.runtime;
         const row = await Effect.runPromise(tables.get(deadlines, "task"));
         return { runs: this.runs, alarm: await this.ctx.storage.getAlarm(), at: row?.at ?? null };
     }
 
     override async alarm() {
-        await Effect.runPromise((await this.host).alarm);
+        await Effect.runPromise((await this.runtime).alarm);
     }
 }

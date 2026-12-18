@@ -1,9 +1,9 @@
 import { sqliteOntologyConformanceCases } from "@party-stack/ontology/testing/sqlite";
-import { cloudflareCapacity } from "@party-stack/runtime";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
+import { makeDurableObjectRuntime } from "../src/index.js";
 import type { DurableObjectOntologyTest } from "./worker.js";
 
 interface TestEnvironment {
@@ -44,12 +44,22 @@ describe("Durable Object ontology", () => {
 
     it("reports real DO SQLite usage and a shared isolate limit without claiming free heap", async () => {
         await runInDurableObject(createStub(), async (_instance, state) => {
-            const capacity = cloudflareCapacity({
-                sql: state.storage.sql,
-                storageLimitBytes: 1024 * 1024 * 1024,
-            });
-            const memory = await Effect.runPromise(capacity.memory);
-            const storage = await Effect.runPromise(capacity.storage);
+            const { memory, storage } = await Effect.runPromise(
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const runtime = yield* makeDurableObjectRuntime({
+                            storage: state.storage,
+                            owner: state.id.toString(),
+                            namespace: "capacity",
+                            storageLimitBytes: 1024 * 1024 * 1024,
+                        });
+                        return {
+                            memory: yield* runtime.capacity.memory,
+                            storage: yield* runtime.capacity.storage,
+                        };
+                    })
+                )
+            );
             expect(memory).toEqual({ scope: "isolate", limitBytes: 128 * 1024 * 1024 });
             expect(storage?.usedBytes).toBe(state.storage.sql.databaseSize);
             expect(storage?.availableBytes).toBe(1024 * 1024 * 1024 - state.storage.sql.databaseSize);
@@ -80,7 +90,7 @@ describe("Durable Object ontology", () => {
         await expect(first.createAndListNote()).resolves.toEqual(["first"]);
     });
 
-    it("defaults authoritative attachment bytes to R2", async () => {
+    it("stores authoritative attachment bytes in R2 when supplied", async () => {
         await expect(createStub().runR2Backend()).resolves.toEqual({
             content: "r2-content",
             type: "text/plain",
@@ -154,17 +164,24 @@ for (const phase of ["write", "read"] as const) {
     });
 }
 
-for (const hourly of [false, true]) {
-    it(`Alchemy resource factory wires authenticated RPC, durable rows and ${hourly ? "default hourly" : "custom"} GC without a user subclass`, async () => {
+for (const { hourly, enableRealtime } of [
+    { hourly: true, enableRealtime: undefined },
+    { hourly: false, enableRealtime: true },
+]) {
+    it(`Alchemy resource factory wires authenticated RPC, durable rows and ${hourly ? "default hourly" : "custom"} GC with realtime ${enableRealtime ? "enabled" : "off by default"}`, async () => {
         const { ALCHEMY_ONTOLOGY } = env as unknown as {
             ALCHEMY_ONTOLOGY: DurableObjectNamespace<import("./alchemy.js").AlchemyOntologyTest>;
         };
-        const result = await ALCHEMY_ONTOLOGY.get(ALCHEMY_ONTOLOGY.newUniqueId()).runResource(hourly);
+        const result = await ALCHEMY_ONTOLOGY.get(ALCHEMY_ONTOLOGY.newUniqueId()).runResource(
+            hourly,
+            enableRealtime
+        );
         expect(result).toEqual({
             name: "ResourceNotes",
             bindingRegistered: true,
             schemaDeferred: true,
             encryptionConfigured: true,
+            advertisesChanges: enableRealtime === true,
             denied: true,
             firstAlarm: true,
             scheduled: true,

@@ -1,6 +1,6 @@
 export {
     makeDurableObjectRuntime,
     type DurableObjectRuntimeOptions,
-    type DurableObjectRuntimeService,
+    type DurableObjectRuntime,
     type DurableObjectRuntimeStorage,
 } from "./runtime.js";
