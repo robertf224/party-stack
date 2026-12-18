@@ -117,7 +117,7 @@ Configuration:
 
 ```ts
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { Tables } from "@party-stack/ontology-storage/tables";
+import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
 import type { OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 
@@ -126,16 +126,17 @@ export const openOwnedBackend = Effect.fn("App.openOwnedBackend")(function* (
     options: Pick<OwnedBackendOptions, "namespace" | "ir" | "mutators">
 ) {
     const { namespace, ir, mutators } = options;
-    const tables = yield* Tables;
-    return yield* makeOwnedBackend({
+    const runtime = yield* Runtime;
+    const backend = yield* makeOwnedBackend({
         namespace,
         ir,
-        tables,
         mutators,
         resultRetentionMs: 7 * 24 * 60 * 60 * 1_000,
         history: { maxCommits: 10_000, maxAgeMs: 24 * 60 * 60 * 1_000 },
         maintenance: { intervalMs: 60_000 },
     });
+    yield* runtime.scheduler.start;
+    return backend;
 });
 ```
 
@@ -143,13 +144,23 @@ Result retention is measured from completion, independent of journal retention a
 replication delivery expiry. Infinity is supported for results and journal bounds;
 retaining an audit history intentionally consumes storage. Bounded indexed
 `maintenance` expires results, journal history and retained delivery bookkeeping.
-Acquisition requires an Effect Scope. The owned backend starts one periodic sweep
-in that scope (every 60 seconds by default); HTTP and worker bindings add no timers.
-Set `maintenance: false` when an external owner schedules cleanup, then call the
-service's `maintenance` effect from that lifecycle/alarm. The Alchemy DO constructor
-does this automatically through its alarm and composed `collectGarbage` operation.
-`makeStorageBackend` schedules that composed operation, including orphan attachment
-cleanup with the normal grace period; it does not start a second journal timer.
+Acquire a backend in an Effect Scope. A runtime host installs its backends first,
+then starts the shared scheduler. One deadline per backend covers receipts, the
+journal, delivery bookkeeping and orphan attachment bytes.
+
+The runtime supplies Tables, attachment bytes, namespace, keyring and scheduler.
+For recovery of interrupted byte IO, supply `ownerLiveness` only when the host
+can distinguish a dead process from another active owner of the same store.
+GC persists the time of installation or the last successful pass in Tables so
+reopening a backend cannot keep pushing its deadline forward. A late wake runs
+one pass. Interrupted collection can repeat. Set `maintenance: false` for manual
+collection with `backend.collectGarbage()`.
+
+To migrate a host that owns its storage, provide the existing Tables and byte
+service to `Runtime.make`. Pass an existing authoritative blob store as `blobs`
+when opening the backend. This keeps the same metadata, roots and recovery
+policy. The SDK mutator adapter uses the same runtime.
+
 Pending outbox work is not expired by result cleanup.
 
 Idempotency is finite when result retention is finite. Reusing an operation ID after

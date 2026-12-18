@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runExpoWorker } from "@party-stack/expo-worker/runner";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import * as MemoryTables from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -63,7 +63,7 @@ it("serves RPC only after acquiring the owner, rejects an independent host and r
                 })
             );
             const ir = { types: [], objectTypes: [], linkTypes: [], actionTypes: [], functions: [] };
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "worker-test",
                 ir,
                 tables: yield* MemoryTables.make(),

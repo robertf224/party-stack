@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -49,7 +49,7 @@ test("SDK commands start local work before returning their Promise and never run
         Effect.scoped(
             Effect.gen(function* () {
                 const runtime = yield* makeTestRuntime(memoryRuntimeFixture("test", "immediate-command"));
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "immediate-owner",
                     ir,
                     tables: yield* Memory.make(),
@@ -113,7 +113,7 @@ test.each(["incremental", "snapshot"] as const)(
                         })
                     );
                     const runtime = yield* makeTestRuntime(adapter);
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: "controls-server",
                         ir,
                         tables: yield* Memory.make(),
@@ -218,7 +218,7 @@ test.each(["pause", "discard-all"] as const)(
                         })
                     );
                     const runtime = yield* makeTestRuntime(adapter);
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: "rejected-server",
                         ir,
                         tables: yield* Memory.make(),
@@ -368,7 +368,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "view-server",
                     ir,
                     tables: yield* Memory.make(),

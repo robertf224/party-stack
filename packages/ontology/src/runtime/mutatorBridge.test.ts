@@ -1,5 +1,5 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { eq } from "@tanstack/db";
@@ -60,7 +60,7 @@ const ir: OntologyIR = {
     ],
 };
 const setup = Effect.fnUntraced(function* (handler: OntologyMutator) {
-    const backend = yield* makeOwnedBackend({
+    const backend = yield* ownedFixture({
         ir,
         namespace: "bridge",
         tables: yield* Memory.make(),

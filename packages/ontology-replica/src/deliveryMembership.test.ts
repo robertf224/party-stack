@@ -1,4 +1,4 @@
-import { makeOwnedBackend, type OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -8,6 +8,7 @@ import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
+import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
 const ir: OntologyIR = {
     types: [],
@@ -54,7 +55,7 @@ test.each(["committed", "speculative"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const authority = yield* makeOwnedBackend({
+                    const authority = yield* ownedFixture({
                         namespace: `membership-authority-${kind}`,
                         ir,
                         tables: yield* Memory.make(),
@@ -215,7 +216,7 @@ test.each([
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const authority = yield* makeOwnedBackend({
+                const authority = yield* ownedFixture({
                     namespace: `residency-authority-${kind}-${invalidation}`,
                     ir,
                     tables: yield* Memory.make(),

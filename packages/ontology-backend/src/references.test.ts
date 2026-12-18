@@ -2,8 +2,8 @@ import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
-import { makeOwnedBackend } from "./owned.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 
 const ir: OntologyIR = {
     types: [],
@@ -35,7 +35,7 @@ test("reference validation is rechecked in the commit transaction and returns pa
     await Effect.runPromise(
         Effect.gen(function* () {
             let applied = 0;
-            const owned = yield* makeOwnedBackend({
+            const owned = yield* ownedFixture({
                 namespace: "references",
                 ir,
                 tables: yield* Memory.make(),

@@ -1,6 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -30,7 +30,7 @@ const ir = {
 };
 
 const makeBackend = Effect.fnUntraced(function* () {
-    const backend = yield* makeOwnedBackend({
+    const backend = yield* ownedFixture({
         namespace: "local-sdk",
         ir,
         tables: yield* Memory.make(),

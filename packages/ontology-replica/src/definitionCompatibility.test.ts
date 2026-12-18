@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -35,7 +35,7 @@ test("cosmetic definition updates preserve rows, coverage, pin retention and que
             Effect.gen(function* () {
                 const ir = definition("Old");
                 const tables = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "definition-source",
                     tables: yield* Memory.make(),
@@ -107,7 +107,7 @@ test("reopened replicas keep the full definition signature that app storage migr
             Effect.gen(function* () {
                 const ir = definition("Persisted");
                 const tables = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "persisted-source",
                     tables: yield* Memory.make(),
@@ -145,7 +145,7 @@ test("a definition reset keeps queued actions and replays their predictions agai
             Effect.gen(function* () {
                 const ir = definition("Old");
                 const tables = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "reset-source",
                     tables: yield* Memory.make(),
@@ -228,7 +228,7 @@ test("a reset rolls back with a failed open, a changed source is refused, an unr
                             })
                         ),
                 };
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     namespace: "rollback-source",
                     tables: yield* Memory.make(),
@@ -312,7 +312,7 @@ test("a changed provider id resets that type's cached rows; gaining an id does n
                     };
                 };
                 const tables = yield* Memory.make();
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir: withId(),
                     namespace: "id-source",
                     tables: yield* Memory.make(),

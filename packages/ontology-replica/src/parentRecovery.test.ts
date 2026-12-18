@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Clock, Deferred, Effect, Exit, PubSub, Queue, Random, Scope, Stream } from "effect";
@@ -51,7 +51,7 @@ it.effect(
     () =>
         Effect.scoped(
             Effect.gen(function* () {
-                const authority = yield* makeOwnedBackend({
+                const authority = yield* ownedFixture({
                     namespace: "recovery-authority",
                     ir,
                     tables: yield* Memory.make(),
@@ -189,7 +189,7 @@ for (const failureAt of ["semantic", "delivery"] as const)
             () =>
                 Effect.scoped(
                     Effect.gen(function* () {
-                        const authority = yield* makeOwnedBackend({
+                        const authority = yield* ownedFixture({
                             namespace: `ack-recovery-authority-${failureAt}`,
                             ir,
                             tables: yield* Memory.make(),
@@ -286,7 +286,7 @@ for (const failureAt of ["semantic", "delivery"] as const)
         );
 
 const authenticationParent = Effect.fnUntraced(function* () {
-    const authority = yield* makeOwnedBackend({
+    const authority = yield* ownedFixture({
         namespace: "authentication-parent-authority",
         ir,
         tables: yield* Memory.make(),

@@ -1,5 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
@@ -25,7 +25,7 @@ const ir: OntologyIR = {
 };
 const subset = { from: { source: { objectType: "Item" }, binding: "item" } };
 const setup = Effect.fnUntraced(function* () {
-    const owned = yield* makeOwnedBackend({
+    const owned = yield* ownedFixture({
         namespace: "authority",
         ir,
         tables: yield* Memory.make(),

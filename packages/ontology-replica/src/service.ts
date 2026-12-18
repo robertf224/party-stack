@@ -3,6 +3,13 @@ import { executeAction, resolveReadActionParameters } from "@party-stack/ontolog
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
+import {
+    MemoryBlobBytesStore,
+    Runtime,
+    RuntimePartition,
+    type NetworkConnectivity,
+    type ResourceCapacity,
+} from "@party-stack/runtime";
 import { Effect, Stream, Scope } from "effect";
 import { makeActionAttachmentInputs } from "./attachments/inputs.js";
 import { makeBlobManagerFromStorage } from "./attachments/manager.js";
@@ -40,7 +47,6 @@ import type { Key, Row, Query } from "@party-stack/ontology-storage";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
-import type { NetworkConnectivity, ResourceCapacity } from "@party-stack/runtime";
 
 /** A fixed definition. The replica opens under it, and a stored cache written under a different
  * contract is handled by `onDefinitionChange`. */
@@ -498,16 +504,27 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             )
         );
     const pinOwner = yield* Effect.scope;
+    const host = yield* Effect.serviceOption(Runtime);
+    // Low-level replica fixtures can run directly on Tables. Their private
+    // system ontology has no attachment fields or independent timers.
+    const systemRuntime =
+        host._tag === "Some" && host.value.tables === options.tables
+            ? Effect.succeed(host.value)
+            : Runtime.make({ tables: options.tables, blobBytes: new MemoryBlobBytesStore() }).pipe(
+                  Effect.provideService(RuntimePartition, { owner: "replica", namespace: options.namespace })
+              );
     let systemControlOpened = false;
     const systemControl = yield* Effect.cached(
         Scope.provide(
-            makeSystemControl({
-                ...options,
-                engine,
-                live: options.live !== false,
-                attachments: remoteAttachments,
-                usage: Effect.suspend(() => usage),
-            }),
+            Effect.flatMap(systemRuntime, (runtime) =>
+                makeSystemControl({
+                    ...options,
+                    engine,
+                    live: options.live !== false,
+                    attachments: remoteAttachments,
+                    usage: Effect.suspend(() => usage),
+                }).pipe(Effect.provideService(Runtime, runtime))
+            ),
             pinOwner
         ).pipe(
             Effect.tap(() =>

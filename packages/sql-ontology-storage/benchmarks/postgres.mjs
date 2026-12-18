@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as Pg from "@effect/sql-pg/PgClient";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { Effect, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -90,7 +90,7 @@ try {
                             prefix: `bench_${crypto.randomUUID().replaceAll("-", "")}`,
                         });
                         let attempts = 0;
-                        const backend = yield* (strategy === "before" ? oldOwned : makeOwnedBackend)({
+                        const backend = yield* (strategy === "before" ? oldOwned : ownedFixture)({
                             namespace: "benchmark",
                             tables,
                             ir,

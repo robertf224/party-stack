@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { make as makeTables } from "@party-stack/ontology-storage/memory/tables";
 import { betterAuth } from "better-auth";
 import { Effect } from "effect";
@@ -11,7 +11,7 @@ test("the guide's four auth models store a real sign-up and resolve its cookie s
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "auth-guide",
                     ir: authOntology,
                     tables: yield* makeTables(),

@@ -8,8 +8,8 @@ import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { CurrentActionAuthorization, CurrentExecutionContext } from "./policy.js";
-import { makeStorageBackend } from "./storage.js";
-import type { StorageBackendOptions } from "./storage.js";
+import { ownedFixture } from "./testing.js";
+import type { OwnedFixtureOptions } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
@@ -64,7 +64,7 @@ test("fixed storage bindings scope idempotency by the declared context partition
                         delete: () => Effect.void,
                     },
                 });
-                const options: StorageBackendOptions = {
+                const options: OwnedFixtureOptions = {
                     namespace: "partition",
                     ir,
                     tables,
@@ -80,8 +80,8 @@ test("fixed storage bindings scope idempotency by the declared context partition
                             }),
                     },
                 };
-                const a = yield* makeStorageBackend({ ...options, context: { tenant: "a" } });
-                const b = yield* makeStorageBackend({ ...options, context: { tenant: "b" } });
+                const a = yield* ownedFixture({ ...options, context: { tenant: "a" } });
+                const b = yield* ownedFixture({ ...options, context: { tenant: "b" } });
                 expect(yield* a.resolveActionParameters("increment", {})).toEqual({ tenantHint: "a" });
                 expect(
                     yield* a
@@ -97,7 +97,7 @@ test("fixed storage bindings scope idempotency by the declared context partition
                     id: "one",
                     count: 2,
                 });
-                expect(yield* Effect.result(makeStorageBackend({ ...options, context: {} }))).toMatchObject({
+                expect(yield* Effect.result(ownedFixture({ ...options, context: {} }))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "InvalidConfiguration", retryable: false },
                 });
@@ -121,7 +121,7 @@ test("one storage owner preserves partitioned receipts across authenticated bind
                         delete: () => Effect.void,
                     },
                 });
-                const options: StorageBackendOptions = {
+                const options: OwnedFixtureOptions = {
                     namespace: "shared-owner",
                     ir,
                     tables,
@@ -148,15 +148,15 @@ test("one storage owner preserves partitioned receipts across authenticated bind
                                 Effect.succeed({ read, parameters: request.parameters }),
                         })
                     );
-                const fixed = yield* makeStorageBackend({ ...options, context: { tenant: "a" } });
+                const fixed = yield* ownedFixture({ ...options, context: { tenant: "a" } });
                 const action = { id: "same-id", name: "increment", parameters: {} };
                 const existing = yield* bind(fixed.applyAction(action), "a");
-                const shared = yield* makeStorageBackend(options);
+                const shared = yield* ownedFixture(options);
                 expect(yield* bind(shared.applyAction(action), "a")).toEqual(existing);
                 const other = yield* bind(shared.applyAction(action), "b");
                 expect(other.cursor).not.toBe(existing.cursor);
                 expect(yield* bind(shared.applyAction(action), "b")).toEqual(other);
-                const legacy = yield* makeStorageBackend({ ...options, actionScope: "system" });
+                const legacy = yield* ownedFixture({ ...options, actionScope: "system" });
                 const oldAction = { ...action, id: "older-shared-owner" };
                 const oldReceipt = yield* bind(legacy.applyAction(oldAction), "a");
                 expect(yield* bind(shared.applyAction(oldAction), "a")).toEqual(oldReceipt);
@@ -199,7 +199,7 @@ test.each([true, false])(
                                 }),
                         },
                     });
-                    const backend = yield* makeStorageBackend({
+                    const backend = yield* ownedFixture({
                         namespace: "maintenance",
                         ir,
                         tables,

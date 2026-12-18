@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -79,7 +79,7 @@ test("automatic PK queries reuse the initialized unique index, without changing 
                             })
                         ),
                 };
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     namespace: "authority",
                     ir,
                     tables: yield* Memory.make(),
@@ -160,7 +160,7 @@ test.each(["committed", "speculative"] as const)(
                                 })
                             ),
                     };
-                    const backend = yield* makeOwnedBackend({
+                    const backend = yield* ownedFixture({
                         namespace: "authority",
                         ir,
                         tables: yield* Memory.make(),

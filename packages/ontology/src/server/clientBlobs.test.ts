@@ -1,9 +1,5 @@
-import {
-    makeStorageOntologyBackend,
-    o,
-    type OntologyIR,
-    type OntologyMutatorRegistry,
-} from "@party-stack/ontology";
+import { adaptSdkHandlers, o, type OntologyIR, type OntologyMutatorRegistry } from "@party-stack/ontology";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ontologyServerHandlers } from "@party-stack/ontology-server";
 import {
@@ -66,13 +62,12 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     tables: authority.tables,
                     bytes: authority.bytes,
                 });
-                const backend = yield* makeStorageOntologyBackend({
+                const backend = yield* makeOwnedBackend({
                     namespace: "committed",
                     ir,
-                    tables: authority.tables,
                     blobs,
-                    mutators,
-                });
+                    ...adaptSdkHandlers({ ir, mutators }),
+                }).pipe(Effect.provideService(Runtime, authority));
                 const rpc = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
@@ -130,13 +125,12 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     tables: authorityRuntime.tables,
                     bytes: authorityRuntime.bytes,
                 });
-                const owned = yield* makeStorageOntologyBackend({
+                const owned = yield* makeOwnedBackend({
                     namespace: "authority",
                     ir,
-                    tables: authorityRuntime.tables,
                     blobs: authorityBlobs,
-                    mutators,
-                });
+                    ...adaptSdkHandlers({ ir, mutators }),
+                }).pipe(Effect.provideService(Runtime, authorityRuntime));
                 const release = yield* Deferred.make<void>();
                 const first = yield* Deferred.make<void>();
                 let reads = 0;
@@ -299,17 +293,16 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     namespace: "first-submit-authority",
                     blobBytes: new MemoryBlobBytesStore(),
                 });
-                const backend = yield* makeStorageOntologyBackend({
+                const backend = yield* makeOwnedBackend({
                     namespace: "first-submit-authority",
                     ir,
-                    tables: authorityRuntime.tables,
                     blobs: yield* makeBlobStorage({
                         namespace: "first-submit-authority",
                         tables: authorityRuntime.tables,
                         bytes: authorityRuntime.bytes,
                     }),
-                    mutators,
-                });
+                    ...adaptSdkHandlers({ ir, mutators }),
+                }).pipe(Effect.provideService(Runtime, authorityRuntime));
                 const parentBytes = new MemoryBlobBytesStore();
                 const parent = yield* makeReplicaLiveOntology({
                     ir,

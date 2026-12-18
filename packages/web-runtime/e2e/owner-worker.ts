@@ -1,5 +1,5 @@
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { serveOntologyWorker } from "@party-stack/ontology-server/rpc/worker";
@@ -32,7 +32,7 @@ Effect.runFork(
                 Effect.runSync(connectivity.set(message.online));
                 control.postMessage({ id: message.id });
             };
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "authority",
                 ir,
                 tables: runtime.tables,

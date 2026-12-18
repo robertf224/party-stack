@@ -1,11 +1,13 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq as storageEq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Query, eq, toArray } from "@tanstack/db";
 import { Effect, Result } from "effect";
 import { expect, test } from "vite-plus/test";
+import { adaptSdkHandlers } from "../live/adaptSdkHandlers.js";
 import { createReadTx } from "../live/mutators/createReadTx.js";
 import { executeTransactionMutator, withTransactionCollections } from "./transactions.js";
 
@@ -83,7 +85,12 @@ test("mutator queries lazily read transaction-local persisted rows and earlier w
                         },
                     }).pipe(Effect.asVoid),
             };
-            const backend = yield* makeOwnedBackend({ namespace: "transaction-query", ir, tables, mutators });
+            const backend = yield* ownedFixture({
+                namespace: "transaction-query",
+                ir,
+                tables,
+                mutators,
+            });
             yield* Effect.all(
                 Array.from({ length: 5 }, (_, index) =>
                     backend.applyAction({ id: String(index), name: "increment", parameters: {} })
@@ -168,7 +175,7 @@ test("action null clears optional properties while omitted inputs preserve exist
                     operationId: invocation.id,
                     parameters: invocation.parameters,
                 }).pipe(Effect.asVoid);
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 namespace: "null-clear",
                 ir: nullableIR,
                 tables,
@@ -352,4 +359,65 @@ test("transaction joins and limited includes load persisted subsets through TanS
         childCalls.every(({ query }) => query?.where),
         JSON.stringify(calls)
     ).toBe(true);
+});
+
+test("SDK handlers share declarative writes and use the request context before the backend default", async () => {
+    const definition: OntologyIR = {
+        ...ir,
+        functions: [{ name: "actor", displayName: "Actor", parameters: [], returnType: o.string({}) }],
+        actionTypes: ["create", "createAndEdit"].map((name) => ({
+            name,
+            displayName: name,
+            parameters: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            logic: [
+                o.ActionLogicStep.createObject({
+                    objectType: "Counter",
+                    values: [
+                        { property: ["id"], value: o.Expression.inputReference({ name: "id" }) },
+                        { property: ["count"], value: o.Expression.literal({ value: 1 }) },
+                    ],
+                }),
+            ],
+        })),
+    };
+    const actors: unknown[] = [];
+    const handlers = adaptSdkHandlers({
+        ir: definition,
+        mutators: {
+            createAndEdit: async ({ tx, args, context }) => {
+                actors.push(context.actor);
+                await tx.mutate.Counter!.update(String(args.id), { count: 2 });
+            },
+        },
+        functions: { actor: ({ context }) => context.actor },
+    });
+    expect(Object.keys(handlers.mutators)).toEqual(["createAndEdit"]);
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* ownedFixture({
+                    tables: yield* Memory.make(),
+                    namespace: "handlers",
+                    ir: definition,
+                    context: { actor: "default" },
+                    ...handlers,
+                });
+                const asCaller = Effect.provideService(CurrentExecutionContext, { actor: "caller" });
+                const run = (id: string, name: string) =>
+                    backend.applyAction({ id, name, parameters: { id } });
+                yield* run("one", "create");
+                yield* run("two", "createAndEdit");
+                yield* run("three", "createAndEdit").pipe(asCaller);
+                expect(actors).toEqual(["default", "caller"]);
+                expect(yield* backend.executeFunction("actor", {}).pipe(asCaller)).toBe("caller");
+                expect(yield* backend.executeFunction("actor", {})).toBe("default");
+                const counts = yield* backend.storage.read((tx) =>
+                    Effect.forEach(["one", "two", "three"], (id) =>
+                        Effect.map(tx.get("Counter", id), (row) => row?.count)
+                    )
+                );
+                expect(counts).toEqual([1, 2, 2]);
+            })
+        )
+    );
 });

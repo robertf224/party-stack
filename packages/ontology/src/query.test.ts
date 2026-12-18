@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import { count, eq, map, concat, queryBuilder, related, sum } from "@party-stack/ontology-spec/query";
@@ -78,7 +78,7 @@ type TasksOntology = {
 test("LiveOntology.query runs a grouped query once through its server, without syncing rows", async () => {
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
-        const backend = yield* makeOwnedBackend({
+        const backend = yield* ownedFixture({
             namespace: "query",
             ir,
             tables: yield* Memory.make(),

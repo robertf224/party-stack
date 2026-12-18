@@ -594,6 +594,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../../packages/ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
@@ -1950,6 +1953,9 @@ importers:
       '@party-stack/ontology-storage':
         specifier: workspace:*
         version: link:../ontology-storage
+      '@party-stack/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       temporal-polyfill:
         specifier: ^0.3.0
         version: 0.3.0

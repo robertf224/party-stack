@@ -1,6 +1,7 @@
 import { o } from "@party-stack/ontology-spec";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { MemoryBlobBytesStore } from "@party-stack/runtime";
+import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Deferred, Effect, Schema, Scope, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { Temporal } from "temporal-polyfill";
@@ -18,7 +19,6 @@ afterEach(async () => {
 });
 const time = (delta: number) => Temporal.Instant.fromEpochMilliseconds(Date.now() + delta);
 async function fixture(extended = false) {
-    const tables = await run(Memory.make());
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
         "encrypt",
         "decrypt",
@@ -39,7 +39,14 @@ async function fixture(extended = false) {
     }
     const scope = Effect.runSync(Scope.make());
     scopes.push(scope);
-    const store = await run(Scope.provide(makeConnectStore({ tables, namespace: "connect", ir }), scope));
+    const runtime = await run(
+        Scope.provide(
+            makeTestRuntime({ owner: "test", namespace: "connect", blobBytes: new MemoryBlobBytesStore() }),
+            scope
+        )
+    );
+    const tables = runtime.tables;
+    const store = await run(Scope.provide(makeConnectStore({ runtime, namespace: "connect", ir }), scope));
     await run(
         store.put("ServiceInstance", {
             id: "serviceInstance",

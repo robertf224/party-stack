@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -43,7 +43,7 @@ test.each(["committed", "speculative"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const owned = yield* makeOwnedBackend({
+                    const owned = yield* ownedFixture({
                         namespace: `view-repair-${kind}`,
                         ir,
                         tables: yield* Memory.make(),

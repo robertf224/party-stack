@@ -1,8 +1,10 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { makeOwnedBackend, type OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 import { byteIO, byteSource, type ByteInput } from "@party-stack/ontology-storage/blobs";
+import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
 import { Effect } from "effect";
-import { makeStorageOntologyBackend, type StorageOntologyBackendOptions } from "../live/storageBackend.js";
+import { adaptSdkHandlers, type SdkHandlers } from "../live/adaptSdkHandlers.js";
 export interface SQLiteDatabase extends SQLite.SQLiteDatabase {
     prepare(sql: string): SQLite.SQLiteStatement & { get(...parameters: unknown[]): unknown };
     transaction(body: () => void): () => void;
@@ -15,11 +17,12 @@ export interface SQLiteAttachmentBytesStore {
 export interface SQLiteAttachmentStorageOptions {
     external?: { bytes: SQLiteAttachmentBytesStore };
 }
-type Options = Omit<StorageOntologyBackendOptions, "namespace" | "tables" | "blobs"> & {
-    database: SQLiteDatabase;
-    name?: string;
-    attachmentStorage?: SQLiteAttachmentStorageOptions;
-};
+type Options = SdkHandlers &
+    Omit<OwnedBackendOptions, "namespace" | "blobs" | "mutators" | "functions"> & {
+        database: SQLiteDatabase;
+        name?: string;
+        attachmentStorage?: SQLiteAttachmentStorageOptions;
+    };
 export const makeSQLiteTestBackend = Effect.fnUntraced(
     function* (options: Options) {
         const namespace = options.name ?? "sqlite";
@@ -38,7 +41,17 @@ export const makeSQLiteTestBackend = Effect.fnUntraced(
                   }
                 : undefined,
         });
-        return yield* makeStorageOntologyBackend({ ...options, ...storage, namespace });
+        const runtime = yield* Runtime.make({ tables: storage.tables, blobBytes: storage.bytes }).pipe(
+            Effect.provideService(RuntimePartition, { owner: "test", namespace })
+        );
+        const backend = yield* makeOwnedBackend({
+            ...options,
+            ...adaptSdkHandlers(options),
+            blobs: storage.blobs,
+            namespace,
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        return backend;
     },
     Effect.mapError((cause) =>
         cause instanceof BackendError

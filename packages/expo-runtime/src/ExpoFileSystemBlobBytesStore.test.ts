@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyLocalClient } from "@party-stack/ontology-server/rpc/local";
 import { byteChunkSize } from "@party-stack/ontology-storage/blobs";
@@ -175,7 +175,7 @@ describe("ExpoFileSystemBlobBytesStore", () => {
                             tasks: {
                                 kind: "replica",
                                 definition: { kind: "static", ir },
-                                backend: yield* makeOwnedBackend({
+                                backend: yield* ownedFixture({
                                     namespace: "tasks",
                                     ir,
                                     tables: yield* MemoryTables.make(),

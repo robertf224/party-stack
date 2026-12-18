@@ -94,7 +94,7 @@ export const makeConnectManager = Effect.fn("ConnectManager.make")(function* (
     const authority = yield* makeConnectBackend({
         ir: options.ir,
         actionHandlers: options.actionHandlers,
-        tables: runtime.tables,
+        runtime,
         namespace,
         values,
         services: options.services.map((entry) => entry.connector),

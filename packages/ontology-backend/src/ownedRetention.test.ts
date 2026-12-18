@@ -1,11 +1,13 @@
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Table } from "@party-stack/ontology-storage/tables";
+import { afterCommit, Table } from "@party-stack/ontology-storage/tables";
+import { MemoryBlobBytesStore, Runtime, RuntimePartition, type MakeAlarm } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeOwnedBackend } from "./owned.js";
 import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
 import { BackendError } from "./index.js";
 import type { ActionRequest } from "./index.js";
 
@@ -57,7 +59,7 @@ const setup = Effect.fnUntraced(function* (maxCommits?: number) {
             ])
         ),
     };
-    const backend = yield* makeOwnedBackend(options);
+    const backend = yield* ownedFixture(options);
     return { tables, options, backend };
 });
 
@@ -93,7 +95,7 @@ test("failed authority changes and receipts roll back, and successful receipts s
             expect((yield* f.backend.loadSubset(objectSubset("Counter"))).rows).toEqual([]);
             expect((yield* f.backend.changes!.pull({})).commits).toEqual([]);
             const committed = yield* f.backend.applyAction(invocation("good"));
-            const reopened = yield* makeOwnedBackend(f.options);
+            const reopened = yield* ownedFixture(f.options);
             expect(yield* reopened.applyAction(invocation("good"))).toEqual(committed);
             expect((yield* reopened.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
             expect((yield* reopened.changes!.pull({})).commits).toHaveLength(1);
@@ -105,7 +107,7 @@ test("result and journal retention are independent of committed application rows
     await Effect.runPromise(
         Effect.gen(function* () {
             const fixture = yield* setup();
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 ...fixture.options,
                 resultRetentionMs: 100,
                 history: { maxCommits: Infinity, maxAgeMs: 50 },
@@ -155,7 +157,7 @@ test("reducing journal retention drains an old backlog in bounded batches", asyn
                     return fixture.tables.query(table, query);
                 }) as typeof fixture.tables.query,
             };
-            const backend = yield* makeOwnedBackend({
+            const backend = yield* ownedFixture({
                 ...fixture.options,
                 tables,
                 history: { maxCommits: 2 },
@@ -171,7 +173,7 @@ test("reducing journal retention drains an old backlog in bounded batches", asyn
             expect((yield* fixture.tables.query(journal)).map((row) => row.key)).toEqual([450, 451]);
             expect(Math.max(...requests)).toBeLessThanOrEqual(100);
             expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(451);
-            const reopened = yield* makeOwnedBackend({ ...fixture.options, history: { maxCommits: 2 } });
+            const reopened = yield* ownedFixture({ ...fixture.options, history: { maxCommits: 2 } });
             const snapshot = yield* reopened.loadSubset(objectSubset("Counter"));
             expect((yield* reopened.changes!.pull({ cursor: snapshot.cursor })).commits).toEqual([]);
         }).pipe(Effect.scoped)
@@ -188,7 +190,7 @@ test.each([true, false])(
                     const owner = yield* Scope.make();
                     yield* Effect.addFinalizer(() => Scope.close(owner, Exit.void));
                     const backend = yield* Scope.provide(
-                        makeOwnedBackend({
+                        ownedFixture({
                             namespace: "maintenance",
                             ir,
                             tables,
@@ -215,3 +217,80 @@ test.each([true, false])(
         );
     }
 );
+
+test("runtime GC shares the host alarm, keeps its deadline on reopen and advances only due owners", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                let slot: number | null = null;
+                let wake: Parameters<MakeAlarm>[0] = Effect.die("unbound");
+                const bind: MakeAlarm = (handler) =>
+                    Effect.sync(() => {
+                        wake = handler;
+                        return {
+                            guarantee: "best-effort",
+                            get: Effect.sync(() => slot),
+                            set: (at) =>
+                                afterCommit(
+                                    tables,
+                                    Effect.sync(() => {
+                                        slot = at;
+                                    })
+                                ),
+                        };
+                    });
+                const bytes = new MemoryBlobBytesStore();
+                const open = Effect.gen(function* () {
+                    const runtime = yield* Runtime.make({ tables, blobBytes: bytes, alarm: bind }).pipe(
+                        Effect.provideService(RuntimePartition, { owner: "alice", namespace: "a" })
+                    );
+                    const backend = (intervalMs: number, namespace?: string) =>
+                        makeOwnedBackend({
+                            ir,
+                            namespace,
+                            resultRetentionMs: 1,
+                            mutators: { increment: () => Effect.void },
+                            maintenance: { intervalMs, orphanGraceMs: 0 },
+                        }).pipe(Effect.provideService(Runtime, runtime));
+                    const a = yield* backend(1000);
+                    const b = yield* backend(1500, "b");
+                    yield* runtime.scheduler.start;
+                    return { a, b };
+                });
+                const receipts = (ns: string) =>
+                    tables.query(
+                        Table.make({
+                            name: JSON.stringify(["backend", ns, "receipts"]),
+                        })
+                    );
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const { a, b } = yield* open;
+                        yield* a.applyAction(invocation("first"));
+                        yield* b.applyAction(invocation("second"));
+                        yield* a.attachments!.stage!({ id: "orphan" }, new Blob(["data"]));
+                        expect(slot).toBe(1000);
+                    })
+                );
+                yield* TestClock.adjust(750);
+                const { a } = yield* open;
+                expect(slot).toBe(1000);
+                yield* TestClock.adjust(250);
+                // No process timer can run the pass on a host with a native alarm.
+                expect(yield* receipts("a")).toHaveLength(1);
+                expect(yield* a.blobs.metadata("orphan")).toBeDefined();
+                slot = null;
+                yield* wake;
+                expect(yield* receipts("a")).toHaveLength(0);
+                expect(yield* receipts("b")).toHaveLength(1);
+                expect(yield* a.blobs.metadata("orphan")).toBeUndefined();
+                expect(slot).toBe(1500);
+                yield* TestClock.adjust(500);
+                slot = null;
+                yield* wake;
+                expect(yield* receipts("b")).toHaveLength(0);
+                expect(slot).toBe(2000);
+            })
+        ).pipe(Effect.provide(TestClock.layer()))
+    ));

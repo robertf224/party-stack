@@ -1,4 +1,4 @@
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -31,7 +31,7 @@ const query = {
     ],
 };
 const backend = Effect.fnUntraced(function* (namespace: string) {
-    const service = yield* makeOwnedBackend({
+    const service = yield* ownedFixture({
         namespace,
         ir,
         tables: yield* Memory.make(),

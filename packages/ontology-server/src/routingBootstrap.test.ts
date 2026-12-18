@@ -1,7 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
-import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -40,7 +40,7 @@ test("managed routes reopen retained data without a Describe preflight", async (
                 // Keep the memory driver alive between owners to model durable storage.
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
                 yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "notes" });
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "bootstrap-upstream",
@@ -151,7 +151,7 @@ test("a context written in any key order reopens its retained bootstrap offline"
                 const runtimes = yield* Runtimes;
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
                 yield* runtimes.acquire({ owner: contextPartition(accountIr, account), namespace: "notes" });
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir: accountIr,
                     tables: yield* Memory.make(),
                     namespace: "bootstrap-upstream",
@@ -223,7 +223,7 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 // Keep the memory driver alive between owners to model durable storage.
                 yield* runtimes.acquire({ owner: "replica-registry", namespace: "default" });
                 yield* runtimes.acquire({ owner: contextPartition(ir, context), namespace: "notes" });
-                const backend = yield* makeOwnedBackend({
+                const backend = yield* ownedFixture({
                     ir,
                     tables: yield* Memory.make(),
                     namespace: "native-bootstrap",

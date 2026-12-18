@@ -45,7 +45,6 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
     const backend = yield* makeOwnedBackend({
         ir: systemOntology,
-        tables,
         namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
         maintenance: false,
         mutators: {
@@ -109,7 +108,6 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     if ((yield* boundary(tables.keys(legacyRows))).length) {
         const legacy = yield* makeOwnedBackend({
             ir: pinOntology,
-            tables,
             namespace: legacyNamespace,
             maintenance: false,
             mutators: {},

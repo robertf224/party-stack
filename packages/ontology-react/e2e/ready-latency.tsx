@@ -12,7 +12,7 @@ import { Effect } from "effect";
 import { StrictMode, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { executeAction } from "../../ontology-backend/lib/actions.js";
-import { makeOwnedBackend } from "../../ontology-backend/lib/owned.js";
+import { ownedFixture } from "../../ontology-backend/lib/testing.js";
 import { o, type OntologyIR } from "../../ontology-spec/lib/index.js";
 import * as Memory from "../../ontology-storage/lib/memory/tables.js";
 
@@ -98,7 +98,7 @@ const sdk = native
     ? await createLiveOntology<Definition>({
           ir,
           backend: Effect.gen(function* () {
-              return yield* makeOwnedBackend({
+              return yield* ownedFixture({
                   namespace: "generic-owner",
                   ir,
                   tables: yield* Memory.make(),
