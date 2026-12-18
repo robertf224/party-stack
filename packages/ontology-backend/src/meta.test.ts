@@ -1,6 +1,7 @@
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import blog from "@party-stack/ontology-spec/examples/blog";
-import metaOntology from "@party-stack/ontology-spec/meta";
+import metaOntology, { type MetaOntology } from "@party-stack/ontology-spec/meta";
+import { compileQuery, contains, queryBuilder } from "@party-stack/ontology-spec/query";
 import { ontologyDefinitionHash } from "@party-stack/ontology-storage";
 import { Effect, Queue, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -53,6 +54,39 @@ const named: OntologyIR = {
         },
     ],
 };
+
+test("local metadata filters actions by target without adding derived fields to definitions", async () => {
+    const definition: OntologyIR = {
+        ...blog,
+        types: [...blog.types, { name: "PostRef", type: o.objectReference({ objectType: "Post" }) }],
+        actionTypes: [
+            ...blog.actionTypes,
+            {
+                name: "deletePosts",
+                displayName: "Delete posts",
+                parameters: [
+                    {
+                        name: "posts",
+                        displayName: "Posts",
+                        type: o.list({ elementType: o.ref({ name: "PostRef" }) }),
+                    },
+                ],
+                logic: [o.ActionLogicStep.deleteObject({ object: { name: "posts" } })],
+            },
+        ],
+    };
+    const backend = makeMetadataBackend(definition);
+    const query = queryBuilder<MetaOntology>()
+        .from({ action: "ActionType" })
+        .where(({ action }) => contains(action.deletedObjectTypes, "Post"))
+        .select(({ action }) => ({ name: action.name, inputs: action.inputObjectTypes }));
+    const { document, unwrap } = compileQuery(query);
+    expect(unwrap(await Effect.runPromise(backend.query(document)))).toEqual([
+        { name: "deletePosts", inputs: ["Post"] },
+    ]);
+    const pulled = await Effect.runPromise(pull(backend));
+    expect(pulled.actionTypes).toEqual(definition.actionTypes);
+});
 
 test("runtime definition loading includes all entity kinds and their type dependencies", async () => {
     const actual = await Effect.runPromise(loadDefinition(makeMetadataBackend(named)));

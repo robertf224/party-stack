@@ -62,6 +62,10 @@ describe("convertSalesforceMetaActionType", () => {
                 },
             ],
             logic: [],
+            inputObjectTypes: ["User"],
+            createdObjectTypes: [],
+            updatedObjectTypes: [],
+            deletedObjectTypes: [],
         });
     });
 

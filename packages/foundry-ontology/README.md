@@ -83,35 +83,55 @@ do not prevent public action metadata from loading.
 
 ### Previewing actions while the catalog loads
 
-A picker can read one page directly from its authenticated ontology client while a
-replica downloads the complete catalog. Each call makes one search request. A new
-search starts with a fresh signal and no page token.
+Use the existing metadata ontology for a finite query while a pin downloads the
+complete catalog. The backend owns authentication, Foundry filters and pagination.
+Pass a fresh signal for each search and abort superseded requests.
 
 ```ts
-import { readFoundryActionTypePage } from "@party-stack/foundry-ontology/meta";
+import { escapeLike, ilike, like, or, queryBuilder } from "@party-stack/ontology/query";
+import type { MetaOntology } from "@party-stack/ontology";
 
-const { actions, nextPageToken } = await readFoundryActionTypePage(
-    client,
-    { text, pageToken, pageSize: 50 },
-    signal
+const query = queryBuilder<MetaOntology>();
+const pattern = `%${escapeLike(text)}%`;
+const choices = await hostMetaOntology.query(
+    query
+        .from({ action: "ActionType" })
+        .where(({ action }) => or(like(action.name, pattern), ilike(action.displayName, pattern)))
+        .orderBy(({ action }) => action.displayName)
+        .orderBy(({ action }) => action.name)
+        .limit(10)
+        .select(({ action }) => ({ id: action.id, name: action.name, displayName: action.displayName })),
+    { signal }
 );
 ```
 
-The reader checks the literal text against the API name (case sensitive) and
-display name (case insensitive). A provider page can be empty after filtering.
-Follow a fresh `nextPageToken` for the same client and filters until the picker
-has enough choices. Stop on a repeated token and abort obsolete requests.
+The fast path handles direct projections of these three fields and the four
+object-type lists below. Order by display name, optionally followed by name, and
+set a limit. Use `.offset(10).limit(10)` for a second window. Each query starts
+from the beginning of the search. The backend follows empty pages, checks the
+filter locally and reads through ties before applying the offset and limit.
 
-Use `object: { filter: "inputObjectTypeRid", rid }` for input parameters.
-Use `object: { filter: "affectedObjectTypeRid", rid }` to inspect mutation
-rules, then check the operation before limiting the choices. Only the latter
-uses the full-metadata search endpoint, which can omit function-backed actions.
+To narrow the choices, add a `.where()` with the object type's API name.
+Import `contains`, `and`, `eq` and `length` from `@party-stack/ontology/query`.
 
-These previews skip OMS metadata and leave replica coverage untouched. Look up
-the selected action by RID through the metadata backend for complete details.
-Switch to live queries once the pin is ready. Ordered queries can include the
-`name` tie-breaker after `displayName`. The backend reads the entire boundary
-tie before the engine applies the local order.
+```ts
+.where(({ action }) =>
+    and(contains(action.createdObjectTypes, "Task"), eq(length(action.createdObjectTypes), 1))
+)
+```
+
+- `inputObjectTypes` lists references in parameters, including function-backed actions.
+- `createdObjectTypes` keeps one entry per create step. The length check above
+  restricts the result to actions that create exactly one object.
+- `updatedObjectTypes` and `deletedObjectTypes` identify targets by the parameters
+  referenced in the corresponding rules.
+
+Foundry resolves each distinct object name once per request. Positive mutation
+filters can use the full-logic search endpoint. General and input searches use
+ordinary search to retain function-backed actions. Plain name projections skip
+both the logic batch and OMS enrichment. Projected rows never establish replica
+coverage. Read the whole action by ID when selected and use live results when
+the pin is ready.
 
 ## Native backend integration
 

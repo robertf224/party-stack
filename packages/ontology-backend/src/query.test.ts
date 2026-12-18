@@ -5,6 +5,7 @@ import {
     local,
     context,
     contains,
+    count,
     eq,
     and,
     gt,
@@ -25,9 +26,9 @@ import { describe, expect } from "vitest";
 import { makeOwnedBackend } from "./owned.js";
 import { authorizeAction, policyView } from "./policy.js";
 import { executeQuery, queryExecutor, makeOntologyBackend } from "./query.js";
-import { compileObjectSubset } from "./subset.js";
+import { compileObjectSubset, objectSubset } from "./subset.js";
 import type { QueryReader } from "./query.js";
-import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
+import type { OntologyIR, Query, QueryDocument } from "@party-stack/ontology-spec";
 import type { Query as Scan } from "@party-stack/ontology-storage";
 
 const text = o.string({});
@@ -148,6 +149,103 @@ it("backend queries use bound context and keep caller inputs separate", async ()
         failure: { kind: "InvalidResponse" },
     });
 });
+
+it.effect("finite projections read the exact window by source property without changing object reads", () =>
+    Effect.gen(function* () {
+        const issues = [1, 2, 3].map((rank) => ({
+            id: String(rank),
+            projectId: "a",
+            title: `Issue ${rank}`,
+            rank,
+            secret: "private",
+        }));
+        const { calls, source } = reader({ Issue: issues });
+        const projections: (readonly string[])[] = [];
+        const backend = makeOntologyBackend({
+            ir,
+            name: "provider",
+            sourceId: "provider",
+            supportsIdempotency: false,
+            loadProjection: (objectType, query, properties) => {
+                expect(objectType).toBe("Issue");
+                projections.push(properties);
+                if (properties.includes("secret")) return Effect.succeed(undefined);
+                const rows = issues.map(({ secret: _secret, ...value }) => ({ key: value.id, value }));
+                return Effect.succeed(evaluateQuery(rows, query));
+            },
+            loadSubset: (request) =>
+                compileObjectSubset(ir, request).pipe(
+                    Effect.flatMap((subset) => source.loadSubset(subset.objectType, subset.query)),
+                    Effect.map((rows) => ({ rows, complete: true }))
+                ),
+            applyAction: () => Effect.die("unused"),
+            executeFunction: () => Effect.die("unused"),
+        });
+        const query: Query = {
+            from: { source: { objectType: "Issue" }, binding: "i" },
+            where: eq(field("i", "projectId"), literal("a")),
+            orderBy: [{ expression: field("i", "rank"), direction: "desc" }],
+            page: { limit: 1, offset: 1 },
+            select: [selectField("label", field("i", "title")), selectField("title", field("i", "title"))],
+        };
+        const run = (q: Query) => backend.query({ select: [sub("issues", q)] });
+        expect(yield* run(query)).toEqual({ issues: [{ label: "Issue 2", title: "Issue 2" }] });
+        expect(yield* run({ ...query, page: { limit: 0 } })).toEqual({ issues: [] });
+        expect(calls).toHaveLength(0);
+        expect(yield* run({ ...query, select: [selectField("secret", field("i", "secret"))] })).toEqual({
+            issues: [{ secret: "private" }],
+        });
+        expect(calls).toHaveLength(1);
+        expect(backend).not.toHaveProperty("loadProjection");
+        expect((yield* backend.loadSubset(objectSubset("Issue"))).rows[0]?.value).toEqual(issues[0]);
+        expect(projections).toEqual([["title"], ["title"], ["secret"]]);
+    })
+);
+
+it.effect("partial rows cannot supply nested reads, residual expressions or authorization", () =>
+    Effect.gen(function* () {
+        const { source } = reader({ Project: projects, Issue: [] });
+        const full: QueryReader = {
+            ...source,
+            loadProjection: () => Effect.die("A full row was required"),
+        };
+        const query: Query = {
+            from: { source: { objectType: "Project" }, binding: "p" },
+            select: [selectField("title", field("p", "title"))],
+        };
+        const select = (q: Query) => ({ select: [sub("projects", q)] });
+        const run = (q: Query) => executeQuery(select(q), { reader: full });
+        const condition = eq(field("p", "id"), literal("a"));
+        const computed = caseExpression({
+            branches: [{ condition, result: literal("Z") }],
+            else: field("p", "title"),
+        });
+        expect((yield* run({ ...query, where: eq(computed, literal("Z")) })).value.projects).toEqual([
+            { title: "A" },
+        ]);
+        expect((yield* run({ ...query, orderBy: [{ expression: computed }] })).value.projects).toEqual([
+            { title: "B" },
+            { title: "A" },
+        ]);
+        expect((yield* run({ ...query, select: [selectField("row", local("p"))] })).value.projects).toEqual(
+            projects.map((row) => ({ row }))
+        );
+        const nested = yield* executeQuery(document(), { reader: full, context: { user: "user" } });
+        expect(nested.value.projects).toEqual([{ id: "a", issues: [], hasIssues: false }]);
+        const grouped = yield* run({
+            ...query,
+            groupBy: { binding: "g", keys: [] },
+            select: [selectField("total", count(field("p", "title")))],
+        });
+        expect(grouped.value.projects).toEqual([{ total: 2 }]);
+        const existsQuery = { select: [selectField("any", exists(query))] };
+        expect((yield* executeQuery(existsQuery, { reader: full })).value).toEqual({ any: true });
+        const entity = yield* executeQuery(select(query), { reader: full, mode: "entity" });
+        expect(entity.entities[0]?.value).toEqual(projects[0]);
+        const masked = yield* executeQuery(select(query), { reader: full, canReadProperty: () => false });
+        expect(masked.value.projects).toEqual([{}, {}]);
+    })
+);
 
 it("query aliases preserve the source property of attachment and encrypted handles", async () => {
     const definition: OntologyIR = {

@@ -1,4 +1,3 @@
-import { ActionTypesV2 } from "@osdk/foundry.ontologies";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import {
     BackendError,
@@ -7,9 +6,9 @@ import {
 } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
+import { applyQuery } from "@party-stack/ontology-storage/tables";
 import { Effect, Redacted, Schema } from "effect";
 import { foundryContext } from "../context.js";
-import * as AsyncIterable from "../utils/AsyncIterable.js";
 import { convertFoundryMetaActionType } from "./convertMetaActionType.js";
 import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
 import { loadActionTypesByRid, loadActionTypesFullMetadata } from "./loadActions.js";
@@ -22,7 +21,7 @@ import {
 import { getFunctions, listFunctions } from "./loadFunctions.js";
 import { planMetaLookup } from "./planMetaLookup.js";
 import { requestClient } from "./requestClient.js";
-import { actionTypeSearchQuery, planActionTypeWindow, searchActionTypeWindow } from "./searchActionTypes.js";
+import { makeActionTypeSearch, planActionTypeWindow } from "./searchActionTypes.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Query } from "@party-stack/ontology-storage";
@@ -41,8 +40,7 @@ export function makeFoundryMetadataBackend(options: {
                 retryable: false,
             })
         );
-    // Cleared once Foundry's displayName order is seen to disagree with the engine's.
-    let foundryOrderMatches = true;
+    const search = makeActionTypeSearch();
     return makeOntologyBackend({
         ir: metaOntology,
         name: "foundry-metadata",
@@ -51,6 +49,20 @@ export function makeFoundryMetadataBackend(options: {
         applyAction: () => unsupported("applyAction"),
         executeFunction: () => unsupported("executeFunction"),
         refresh: () => ({ pollIntervalMs: options.refetchInterval ?? false }),
+        // Only finite queries can consume partial rows. Replica demand and pins always
+        // go through loadSubset and receive fully enriched action definitions.
+        loadProjection: (objectType, query, properties) => {
+            if (objectType !== "ActionType") return Effect.succeed(undefined);
+            const window = planActionTypeWindow(query, properties);
+            if (!window) return Effect.succeed(undefined);
+            return Effect.tryPromise({
+                try: async (signal) => {
+                    const { candidates } = await search(requestClient(options.client, signal), query, window);
+                    return applyQuery(candidates, query);
+                },
+                catch: (cause) => failure("metadata.searchActionTypes", cause),
+            });
+        },
         loadSubset: Effect.fn("FoundryMetadata.loadSubset")(function* (request: ObjectSubset) {
             const subset = yield* compileObjectSubset(metaOntology, request, undefined);
             const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
@@ -68,25 +80,11 @@ export function makeFoundryMetadataBackend(options: {
                     fulfilledSubset: objectSubset("Ontology"),
                 };
             const candidates = planMetaLookup(subset.query?.where, { name: "name" })?.values;
-            const window =
-                subset.objectType === "ActionType" && foundryOrderMatches
-                    ? planActionTypeWindow(subset.query)
-                    : undefined;
             const loaded = yield* Effect.tryPromise({
                 try: async (signal): Promise<{ values: object[]; fulfilled?: Query; fetched?: number }> => {
                     const client = requestClient(options.client, signal);
                     if (candidates?.length === 0) return { values: [] };
                     if (subset.objectType === "ActionType") {
-                        const windowed = window
-                            ? await searchActionTypeWindow(client, subset.query!, window)
-                            : undefined;
-                        if (window && !windowed) {
-                            foundryOrderMatches = false;
-                            console.warn(
-                                "Foundry ordered action types differently from the local engine; " +
-                                    "action type searches will load every match."
-                            );
-                        }
                         const where = subset.query?.where;
                         const ids =
                             !request.page &&
@@ -94,28 +92,11 @@ export function makeFoundryMetadataBackend(options: {
                             (where?.kind === "eq" || where?.kind === "in")
                                 ? planMetaLookup(where, { id: "id" })?.values
                                 : undefined;
-                        const actions =
-                            windowed?.actions ??
-                            (ids ? await loadActionTypesByRid(client, ids, signal) : undefined) ??
-                            (await AsyncIterable.toArray(
-                                AsyncIterable.fromPagination(
-                                    (pageSize, pageToken: string | undefined) =>
-                                        ActionTypesV2.search(
-                                            client,
-                                            client.ontologyRid,
-                                            {
-                                                where: actionTypeSearchQuery(subset.query?.where),
-                                                pageSize,
-                                                pageToken,
-                                                fuzziness: { type: "off" },
-                                            },
-                                            { preview: true }
-                                        ),
-                                    (page) => page.nextPageToken,
-                                    (page) => page.data,
-                                    100
-                                )
-                            ));
+                        const byRid = ids ? await loadActionTypesByRid(client, ids, signal) : undefined;
+                        const result = byRid
+                            ? undefined
+                            : await search(client, subset.query ?? {}, planActionTypeWindow(subset.query));
+                        const actions = byRid ?? result!.candidates.map(({ action }) => action);
                         // Both reads depend only on the action IDs and API names already returned.
                         const [metadata, oms] = await Promise.all([
                             loadActionTypesFullMetadata(client, actions),
@@ -129,12 +110,12 @@ export function makeFoundryMetadataBackend(options: {
                                 convertFoundryMetaActionType(value, oms.get(value.actionType.rid))
                             ),
                             // The leading window, so a later page of the same search is covered too.
-                            fulfilled: windowed && {
-                                where: subset.query!.where,
-                                orderBy: subset.query!.orderBy,
-                                limit: window!.size,
+                            fulfilled: result?.window && {
+                                where: subset.query?.where,
+                                orderBy: subset.query?.orderBy,
+                                limit: result.window.size,
                             },
-                            fetched: windowed?.fetched,
+                            fetched: result?.fetched,
                         };
                     }
                     if (subset.objectType === "Function") {

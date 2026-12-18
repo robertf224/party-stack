@@ -53,6 +53,15 @@ export interface QueryReader<E> {
         partition: Field,
         query: Scan
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, E>;
+    /** Optional exact read for a flat, finite projection. Return the ordered window with
+     * the selected source properties, primary key and fields read by the filter and order,
+     * or undefined to use loadSubset. These rows never establish object coverage.
+     * Authorization wrappers must omit this unless they preserve all visibility rules. */
+    readonly loadProjection?: (
+        objectType: string,
+        query: Scan,
+        properties: readonly string[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, E>;
     /** Optional native aggregation of one object type, after this reader's filtering.
      * Authorization wrappers must omit this unless their policy leaves every row visible. */
     readonly aggregateSubset?: (
@@ -95,6 +104,18 @@ type Scope = Map<string, unknown>;
 type Aggregate = Extract<Expression, { kind: "count" | "sum" | "avg" | "min" | "max" | "percentile" }>;
 const aggregateKinds = new Set(["count", "sum", "avg", "min", "max", "percentile"]);
 const isAggregate = (e: Expression): e is Aggregate => aggregateKinds.has(e.kind);
+
+function projectedProperties(query: Query): string[] | undefined {
+    const properties = new Set<string>();
+    for (const item of query.select) {
+        if (item.kind !== "field") return;
+        const property = selectedProperty(item.value.expression);
+        if (property?.binding !== query.from.binding) return;
+        properties.add(property.property);
+    }
+    // Grouping may read unselected columns from a scan with an empty selection.
+    return properties.size ? [...properties] : undefined;
+}
 
 /** One finite execution. Readers own snapshot/cancellation guarantees; no state survives the call. */
 export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
@@ -587,6 +608,20 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             };
         const pushedPage = candidate.exact && directOrder && !options.canReadProperty;
         if (pushedPage) Object.assign(scan, q.page);
+        // Only a root projection with no residual expressions can use partial rows.
+        // Lookups, nested queries, EXISTS and policy grants keep their ordinary reader.
+        const properties =
+            pushedPage &&
+            !parent.size &&
+            !allowUncertain &&
+            options.mode !== "entity" &&
+            !q.from.source.ontology &&
+            options.reader.loadProjection
+                ? projectedProperties(q)
+                : undefined;
+        const projected = properties
+            ? yield* options.reader.loadProjection!(objectType(q.from.source), scan, properties)
+            : undefined;
         const prefetched = batched.get(original)?.get(parent);
         const accepted: { row: Row<Record<string, unknown>>; scope: Scope; order: unknown[] }[] = [];
         const compare = (left: unknown[], leftKey: unknown, right: unknown[], rightKey: unknown): number => {
@@ -658,7 +693,9 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             if (low < keep) accepted.splice(low, 0, entry);
             if (accepted.length > keep) accepted.pop();
         });
-        if (paged) {
+        if (projected !== undefined) {
+            for (const row of install(q.from.source, options.reader, projected)) yield* accept(row);
+        } else if (paged) {
             if (!keep) return { rows: accepted, uncertain };
             let after: Scan["after"];
             for (;;) {

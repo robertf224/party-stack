@@ -312,7 +312,7 @@ describe("windowed Foundry action type search", () => {
 
 describe("action type search prefilter", () => {
     it("pushes the literal runs of patterns with wildcards and backslashes", () => {
-        // Storage LIKE treats `\` as a literal, so `\_` is a backslash then any character.
+        // The escaped underscore is literal. Both surrounding runs must still match.
         expect(actionTypeSearchQuery(ilike(field("displayName"), "%create\\_task%"))).toEqual({
             type: "and",
             value: [

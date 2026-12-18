@@ -31,7 +31,13 @@ function lift(
     schema: Pick<OntologyIR, "types">,
     objectTypes: Record<
         string,
-        { name?: string; primaryKey: string; displayName: string; pluralDisplayName: string }
+        {
+            name?: string;
+            primaryKey: string;
+            displayName: string;
+            pluralDisplayName: string;
+            derived?: FieldDef[];
+        }
     >
 ): Pick<OntologyIR, "types" | "objectTypes"> {
     return {
@@ -41,7 +47,13 @@ function lift(
             .map((type) => {
                 if (type.type.kind !== "struct")
                     throw new Error("Can only lift struct type into object type.");
-                const { name, primaryKey, displayName, pluralDisplayName } = objectTypes[type.name]!;
+                const {
+                    name,
+                    primaryKey,
+                    displayName,
+                    pluralDisplayName,
+                    derived = [],
+                } = objectTypes[type.name]!;
                 return {
                     name: name ?? type.name,
                     displayName: displayName,
@@ -49,7 +61,7 @@ function lift(
                     primaryKey,
                     deprecated: type.deprecated,
                     description: type.description,
-                    properties: type.type.value.fields,
+                    properties: [...type.type.value.fields, ...derived],
                 };
             }),
     };
@@ -82,6 +94,31 @@ export default {
                 primaryKey: "name",
                 displayName: "Action type",
                 pluralDisplayName: "Action types",
+                derived: [
+                    {
+                        name: "inputObjectTypes",
+                        displayName: "Input object types",
+                        description: "Object types referenced by the action's input parameters.",
+                    },
+                    {
+                        name: "createdObjectTypes",
+                        displayName: "Created object types",
+                        description: "One object type per create step, in order, including repeats.",
+                    },
+                    {
+                        name: "updatedObjectTypes",
+                        displayName: "Updated object types",
+                        description: "Object types targeted by update steps.",
+                    },
+                    {
+                        name: "deletedObjectTypes",
+                        displayName: "Deleted object types",
+                        description: "Object types targeted by delete steps.",
+                    },
+                ].map((property) => ({
+                    ...property,
+                    type: o.optional({ type: o.list({ elementType: o.string({}) }) }),
+                })),
             },
             FunctionDef: {
                 name: "Function",

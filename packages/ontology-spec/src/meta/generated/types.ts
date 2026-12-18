@@ -818,6 +818,14 @@ export type ActionType = {
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
+    /** Object types referenced by the action's input parameters. */
+    inputObjectTypes?: Array<string>;
+    /** One object type per create step, in order, including repeats. */
+    createdObjectTypes?: Array<string>;
+    /** Object types targeted by update steps. */
+    updatedObjectTypes?: Array<string>;
+    /** Object types targeted by delete steps. */
+    deletedObjectTypes?: Array<string>;
 };
 
 /** A runnable function in the ontology. */

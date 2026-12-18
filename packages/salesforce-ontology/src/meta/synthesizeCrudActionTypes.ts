@@ -1,3 +1,4 @@
+import { actionObjectTypes, type ActionType as MetaActionType } from "@party-stack/ontology-spec/meta";
 import { salesforceActionMeta } from "../actionMetadata.js";
 import {
     salesforceCrudActionTypeId,
@@ -6,7 +7,6 @@ import {
 } from "../utils/ids.js";
 import { convertSalesforceFieldType } from "./convertMetaTypeDef.js";
 import type { TypeDef } from "@party-stack/ontology-spec";
-import type { ActionType as MetaActionType } from "@party-stack/ontology-spec/meta";
 import type { SalesforceFieldDescribe, SalesforceSObjectDescribe } from "@party-stack/salesforce-client";
 
 const COMPOUND_PARENT_TYPES = new Set(["address", "location"]);
@@ -87,6 +87,7 @@ function action(
         displayName: `${verb} ${describe.label}`,
         parameters,
         logic,
+        ...actionObjectTypes({ parameters, logic }),
     };
 }
 

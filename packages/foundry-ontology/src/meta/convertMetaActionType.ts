@@ -1,4 +1,5 @@
 import { fromBlueprintIconName } from "@party-stack/icons-blueprint";
+import { actionObjectTypes } from "@party-stack/ontology-spec/meta";
 import { Temporal } from "temporal-polyfill";
 import { FOUNDRY_CURRENT_USER_CONTEXT_FIELD } from "../context.js";
 import { toOntologyActionTypeName } from "../utils/actionTypeName.js";
@@ -871,5 +872,6 @@ export function convertFoundryMetaActionType(
             ...syntheticParameters.parameters,
         ],
         logic: fullLogicRules,
+        ...actionObjectTypes({ parameters, logic: fullLogicRules }),
     };
 }
