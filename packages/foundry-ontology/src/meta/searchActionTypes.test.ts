@@ -226,6 +226,28 @@ describe("windowed Foundry action type search", () => {
         expect(keys(result.snapshot.rows)).toEqual(["sameA", "sameB"]);
     });
 
+    it("handles the live name tie-breaker across provider pages without loading the whole catalog", async () => {
+        const tied = Array.from({ length: 14 }, (_, i) => actionType(`same-${pad(i)}`, "Same"));
+        const values = [...tied, ...large];
+        foundry(values);
+        const query: Query = {
+            orderBy: [{ field: field("displayName") }, { field: field("name"), direction: "asc" }],
+            limit: 3,
+        };
+        const result = await load(query);
+        expect(keys(result.snapshot.rows)).toEqual(oracle(values, query));
+        expect(result.fulfilled.query).toMatchObject(query);
+        expect(searchRequests()).toHaveLength(2);
+        expect(result.raw.fetchedRows).toBe(tied.length + 1);
+        expect(mocks.getFullMetadataBatch).toHaveBeenCalledOnce();
+        expect(
+            planActionTypeWindow({
+                ...query,
+                orderBy: [{ field: field("displayName") }, { field: field("description") }],
+            })
+        ).toBeUndefined();
+    });
+
     it("falls back to the full scan when Foundry orders display names differently", async () => {
         const mixed = ["apple", "Banana", "cherry", "Date"].map((name) =>
             actionType(name.toLowerCase(), name)

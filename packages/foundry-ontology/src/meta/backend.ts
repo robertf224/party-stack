@@ -21,6 +21,7 @@ import {
 } from "./loadEntities.js";
 import { getFunctions, listFunctions } from "./loadFunctions.js";
 import { planMetaLookup } from "./planMetaLookup.js";
+import { requestClient } from "./requestClient.js";
 import { actionTypeSearchQuery, planActionTypeWindow, searchActionTypeWindow } from "./searchActionTypes.js";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
@@ -73,14 +74,7 @@ export function makeFoundryMetadataBackend(options: {
                     : undefined;
             const loaded = yield* Effect.tryPromise({
                 try: async (signal): Promise<{ values: object[]; fulfilled?: Query; fetched?: number }> => {
-                    const client: OntologyClient = {
-                        ...options.client,
-                        fetch: (input, init) =>
-                            options.client.fetch(input, {
-                                ...init,
-                                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                            }),
-                    };
+                    const client = requestClient(options.client, signal);
                     if (candidates?.length === 0) return { values: [] };
                     if (subset.objectType === "ActionType") {
                         const windowed = window

@@ -9,7 +9,11 @@ import {
     inValues,
 } from "@party-stack/ontology-storage/tables";
 import { toFoundryActionTypeName, toOntologyActionTypeName } from "../utils/actionTypeName.js";
-import type { ActionTypeSearchJsonQueryV2, ActionTypeV2 } from "@osdk/foundry.ontologies";
+import type {
+    ActionTypeSearchJsonQueryV2,
+    ActionTypeV2,
+    SearchActionTypesRequestV2,
+} from "@osdk/foundry.ontologies";
 import type { OntologyClient } from "@party-stack/foundry-client";
 import type { Filter, Query, Row, Scalar } from "@party-stack/ontology-storage";
 
@@ -110,20 +114,36 @@ export interface ActionTypeWindow {
     readonly size: number;
 }
 
-/** A request whose leading window Foundry can produce: ordered by displayName alone, with a
- * filter the adapter can recheck from search results. Without an order the engine ranks by
- * primary key, which Foundry cannot sort by; keyset cursors stay on the full scan. */
+/** Foundry orders by displayName. Live queries can append name as a tie-breaker
+ * when the adapter can recheck the filter using search results alone. An unordered
+ * query sorts by primary key locally. It and keyset cursors stay on the full scan. */
 export function planActionTypeWindow(query: Query | undefined): ActionTypeWindow | undefined {
     if (query?.limit === undefined || query.after) return;
     const [order, ...rest] = query.orderBy ?? [];
-    if (!order || rest.length || order.field.path.length !== 1 || order.field.path[0] !== "displayName")
+    if (!order || order.field.path.length !== 1 || order.field.path[0] !== "displayName") return;
+    if (rest.length > 1 || rest.some(({ field }) => field.path.length !== 1 || field.path[0] !== "name"))
         return;
     if (query.where && !readsSearchFields(query.where)) return;
     return { direction: order.direction ?? "asc", size: (query.offset ?? 0) + query.limit };
 }
 
-const MAX_PAGE_SIZE = 100;
+export const MAX_PAGE_SIZE = 100;
 const MIN_PAGE_SIZE = 10;
+
+export function actionTypeSearchRequest(
+    where: ActionTypeSearchJsonQueryV2 | undefined,
+    direction: "asc" | "desc",
+    pageSize: number,
+    pageToken?: string
+): SearchActionTypesRequestV2 {
+    return {
+        where,
+        orderBy: { field: "actionTypeDisplayName", direction },
+        pageSize,
+        pageToken,
+        fuzziness: { type: "off" },
+    };
+}
 
 /**
  * Reads Foundry's displayName-ordered search until the request's leading window is decided,
@@ -144,7 +164,9 @@ export async function searchActionTypeWindow(
     let fetched = 0;
     if (window.size === 0) return { actions, fetched };
     const where = actionTypeSearchQuery(query.where);
-    const order: Query = { orderBy: query.orderBy };
+    // Foundry can order equal display names arbitrarily. Read the entire boundary
+    // tie and leave any explicit secondary ordering to the local engine.
+    const order: Query = { orderBy: query.orderBy?.slice(0, 1) };
     const visited = new Set<string>();
     let previous: Row<unknown> | undefined;
     let boundary: Row<unknown> | undefined;
@@ -153,13 +175,12 @@ export async function searchActionTypeWindow(
         const page = await ActionTypesV2.search(
             client,
             client.ontologyRid,
-            {
+            actionTypeSearchRequest(
                 where,
-                orderBy: { field: "actionTypeDisplayName", direction: window.direction },
-                pageSize: Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, window.size - actions.length + 1)),
-                pageToken,
-                fuzziness: { type: "off" },
-            },
+                window.direction,
+                Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, window.size - actions.length + 1)),
+                pageToken
+            ),
             { preview: true }
         );
         for (const actionType of page.data) {

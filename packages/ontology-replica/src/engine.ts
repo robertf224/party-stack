@@ -2175,12 +2175,17 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                       },
         };
     });
+    const windowRequestFor = (subset: CompiledSubset, prefix: Query, headroom: number) => ({
+        ...subset,
+        query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix,
+    });
+    type WindowReuse = boolean | NonNullable<DemandPolicy["canLoadWindowIndependently"]>;
     const prepareSnapshot = (
         subset: CompiledSubset,
         keys?: readonly Key[],
         requireComplete = false,
         reason: ReplicaLoad["reason"] = "demand",
-        reuseWindow = false
+        reuseWindow: WindowReuse = false
     ) =>
         Effect.suspend(() => {
             const sequences = [beginFetch()];
@@ -2200,7 +2205,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         keys: readonly Key[] | undefined,
         requireComplete: boolean,
         reason: ReplicaLoad["reason"],
-        reuseWindow: boolean
+        reuseWindow: WindowReuse
     ) {
         const sequence = sequences[0]!;
         const backend = yield* backendEffect;
@@ -2232,15 +2237,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             prefix.limit > 0 &&
             primaryKeyLookup(prefix, definitions.get(subset.objectType)!.primaryKey) === undefined;
         const headroom = windowRequest ? windowHeadroom(prefix.limit!) : 0;
-        const request = prefix
-            ? { ...subset, query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix }
-            : subset;
+        const request = prefix ? windowRequestFor(subset, prefix, headroom) : subset;
         let extension: Effect.Success<ReturnType<typeof planWindow>>;
         let resolved: Effect.Success<ReturnType<typeof loadSubset>> | undefined;
         if (reuseWindow && reason === "demand" && windowRequest && prefix.orderBy?.length) {
             extension = yield* boundary(
                 tables.read((tx) => planWindow(tx, backend, subset.objectType, prefix, headroom))
             );
+            // A backend may bound the leading window but fall back to a scan for a seek.
+            if (extension?.tail && typeof reuseWindow === "function" && !reuseWindow(extension.tail))
+                extension = undefined;
             if (extension) {
                 const { keys: retained, tail } = extension;
                 // Install only new rows. Replaying the prefix would overwrite edits
@@ -3595,6 +3601,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         settled: boolean;
         // A reader is waiting for it; set when one joins, for its later fetches.
         foreground: boolean;
+        // A pass can have started waiting on a covering download before its reader arrived.
+        reader?: Deferred.Deferred<void>;
         fiber?: Fiber.Fiber<unknown>;
     };
     const loadTasks = new Map<string, LoadTask>();
@@ -3608,30 +3616,52 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         Effect.gen(function* () {
             const type = demand.subset.objectType;
             // Earlier loads that may prove this one: wait for them, then ask.
-            const reuse = Effect.gen(function* () {
+            const wait = Effect.gen(function* () {
                 yield* Effect.annotateCurrentSpan("stage", "waiting-for-covering-load");
                 yield* Effect.forEach(before, (other) => Effect.exit(Deferred.await(other.done)), {
                     discard: true,
                 });
-                return yield* renewProofs(type, demand);
             });
             const settled = Effect.sync(() => {
                 task.settled = true;
             });
-            // A primary-key lookup first takes what has already landed: a row a maintained subset
-            // of its type holds proves it. One that nothing serves yet then fetches its row
-            // without waiting even for a covering load (its row is one small request, and a list
-            // can take long); fetch stamps keep the installs correct in either order. One already
-            // served (stale) blocks no reader, so it waits for a covering load to answer it.
-            const lookup =
-                primaryKeyLookup(demand.subset.query, definitions.get(type)!.primaryKey) !== undefined;
-            const blocking = lookup && demand.coverageProof === undefined;
+            // A cold point lookup can always fetch its row directly. A reader of a cold
+            // ordered window can do the same during a broad download when the backend
+            // can bound the request. Only waiters need this, never a stale refresh.
+            const query = demand.subset.query;
+            const lookup = primaryKeyLookup(query, definitions.get(type)!.primaryKey) !== undefined;
+            const cold = demand.coverageProof === undefined;
+            const approve = options.demand?.canLoadWindowIndependently;
+            let independent: DemandPolicy["canLoadWindowIndependently"];
             if (
-                lookup && (blocking || !before.length)
-                    ? yield* renewProofs(type, demand)
-                    : before.length && (yield* reuse)
-            )
-                return yield* settled;
+                approve &&
+                !lookup &&
+                cold &&
+                query?.orderBy?.length &&
+                query.limit &&
+                before.some((other) => other.subset.query?.limit === undefined)
+            ) {
+                const prefix = retentionQuery(query);
+                const request = windowRequestFor(demand.subset, prefix, windowHeadroom(prefix.limit!));
+                if (approve(request)) independent = approve;
+            }
+            if (independent) {
+                if (!task.foreground) {
+                    task.reader = Deferred.makeUnsafe<void>();
+                    yield* Effect.raceFirst(wait, Deferred.await(task.reader));
+                }
+                // An active wider page can answer a narrower one. A page itself
+                // waiting on the catalog would leave both readers blocked.
+                const wider = before.find(
+                    (other) =>
+                        other.phase !== "waiting" &&
+                        other.subset.query?.limit !== undefined &&
+                        coversSubset(demand.subset, other.subset)
+                );
+                if (wider) yield* Effect.exit(Deferred.await(wider.done));
+            } else if (before.length && !(lookup && cold)) yield* wait;
+            // A download could have landed while this load was being scheduled.
+            if ((before.length || lookup) && (yield* renewProofs(type, demand))) return yield* settled;
             const load = Effect.gen(function* () {
                 const install = (write: Effect.Success<ReturnType<typeof prepareSnapshot>>) => {
                     // Nothing to install, so nothing to wait for.
@@ -3659,7 +3689,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             undefined,
                             false,
                             demand.installed === 0 ? "demand" : "refresh",
-                            refetches === 0
+                            refetches === 0 && (independent ?? true)
                         )
                     );
                     const write = yield* task.foreground ? fetch : backgroundPermits.withPermit(fetch);
@@ -3702,11 +3732,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         })
                     );
             });
-            // A lookup whose own fetch fails can still be answered by the loads it did not wait for.
-            if (blocking && before.length)
+            // A failed foreground fetch may still be answered by the download it skipped.
+            if (before.length && ((lookup && cold) || (independent && task.foreground)))
                 return yield* load.pipe(
                     Effect.catch((error) =>
-                        Effect.flatMap(reuse, (proven) => (proven ? settled : Effect.fail(error)))
+                        Effect.gen(function* () {
+                            yield* wait;
+                            if (yield* renewProofs(type, demand)) return yield* settled;
+                            return yield* Effect.fail(error);
+                        })
                     )
                 );
             return yield* load;
@@ -3716,7 +3750,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             const type = demand.subset.objectType;
             const existing = loadTasks.get(key);
             const join = (task: LoadTask) => {
-                if (foreground) task.foreground = true;
+                if (foreground && !task.foreground) {
+                    task.foreground = true;
+                    if (task.reader) Deferred.doneUnsafe(task.reader, Effect.void);
+                }
                 return task;
             };
             if (

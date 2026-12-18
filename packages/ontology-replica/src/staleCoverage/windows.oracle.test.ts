@@ -4,10 +4,11 @@ import { BackendError, makeOntologyBackend, type SubsetWatchEvent } from "@party
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Fiber, PubSub, Schema, Stream } from "effect";
+import { Effect, Exit, Fiber, PubSub, Schema, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { makeReplica } from "../testing.js";
 import { ir } from "./oracle.js";
+import type { DemandPolicy } from "../demandCache.js";
 
 // A row-by-row freshness check cannot detect a gap at a join between two
 // windows. Check the ordered prefix against an independent source order.
@@ -32,6 +33,8 @@ const fixture = Effect.fnUntraced(function* (settings: {
     watch?: boolean;
     age?: number;
     decline?: "unsupported" | "partial";
+    canLoadWindowIndependently?: DemandPolicy["canLoadWindowIndependently"];
+    failWindow?: boolean;
 }) {
     const source = Array.from({ length: 32 }, (_, i) => ({
         id: key(i),
@@ -57,6 +60,13 @@ const fixture = Effect.fnUntraced(function* (settings: {
             Effect.gen(function* () {
                 const { query = {} } = yield* compileObjectSubset(ir, request);
                 loads.push(query);
+                if (query.limit && settings.failWindow)
+                    return yield* new BackendError({
+                        operation: "loadSubset",
+                        kind: "Unavailable",
+                        retryable: false,
+                        message: "Window unavailable",
+                    });
                 if (query.after && settings.decline === "unsupported")
                     return yield* new BackendError({
                         operation: "loadSubset",
@@ -70,10 +80,13 @@ const fixture = Effect.fnUntraced(function* (settings: {
                 );
                 // Capture before the latency so a later watch event can overtake a load.
                 const load = loads.length;
-                if (load > 1 && settings.latency)
-                    yield* Effect.sleep(
-                        typeof settings.latency === "number" ? settings.latency : settings.latency(load)
-                    );
+                const delay =
+                    typeof settings.latency === "function"
+                        ? settings.latency(load)
+                        : load > 1
+                          ? settings.latency
+                          : 0;
+                if (delay) yield* Effect.sleep(delay);
                 return { complete: !query.after || settings.decline !== "partial", rows };
             }),
     });
@@ -87,7 +100,10 @@ const fixture = Effect.fnUntraced(function* (settings: {
         live: true,
         scheduling: settings.serial ? "serial" : undefined,
         windowHeadroom: settings.headroom ?? 0,
-        demand: { refresh: { maxCoverageAgeMs: settings.age ?? 60_000 } },
+        demand: {
+            refresh: { maxCoverageAgeMs: settings.age ?? 60_000 },
+            canLoadWindowIndependently: settings.canLoadWindowIndependently,
+        },
     });
     const read = Effect.fnUntraced(function* (limit: number, after?: number) {
         const subset = top(limit, after);
@@ -432,3 +448,171 @@ for (const serial of [false, true]) {
         })
     );
 }
+
+// The unbounded download takes longer than several independent page reads.
+const all = { objectType: "Item" };
+const delayCatalog = (n: number) => (n === 1 ? 500 : 30);
+const startCatalog = Effect.fnUntraced(function* (f: Effect.Success<ReturnType<typeof fixture>>) {
+    yield* f.replica.demand(all);
+    const catalog = yield* Effect.forkScoped(f.replica.syncSubset(all));
+    yield* TestClock.adjust(10);
+    yield* same(f.requests(), [[undefined, undefined]]);
+    return catalog;
+});
+
+for (const serial of [false, true])
+    it.effect.prop(
+        `a cold window agrees with the catalog and stays cached (${serial ? "serial" : "detached"})`,
+        [growth],
+        ([{ initial, headroom, extra }]) =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const f = yield* fixture({
+                        serial,
+                        headroom,
+                        latency: delayCatalog,
+                        canLoadWindowIndependently: () => true,
+                    });
+                    const catalog = yield* startCatalog(f);
+                    const read = yield* Effect.forkScoped(f.read(initial));
+                    const again = yield* Effect.forkScoped(f.read(initial));
+                    yield* TestClock.adjust(600);
+                    yield* same(yield* Fiber.join(read), f.expected(initial));
+                    yield* same(yield* Fiber.join(again), f.expected(initial));
+                    yield* Fiber.join(catalog);
+                    yield* same(yield* f.read(initial + extra), f.expected(initial + extra));
+                    yield* same(f.requests(), [
+                        [undefined, undefined],
+                        ...(serial ? [] : [[undefined, initial + headroom]]),
+                    ]);
+                })
+            ),
+        { arbitrary: { runs: 8, seed: "catalog-coverage-v1" } }
+    );
+
+it.effect.prop(
+    "cold windows finish while a catalog downloads and edits keep arriving",
+    [growth, Schema.Boolean],
+    ([{ initial, headroom, extra }, seek]) =>
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture({
+                    headroom,
+                    latency: delayCatalog,
+                    watch: true,
+                    canLoadWindowIndependently: ({ query }) => seek || !query?.after,
+                });
+                const catalog = yield* startCatalog(f);
+                const read = yield* Effect.forkScoped(f.read(initial));
+                for (let tick = 0; tick < 8; tick++) {
+                    yield* f.move(0, -tick - 1);
+                    yield* TestClock.adjust(10);
+                }
+                if (!read.pollUnsafe()) return yield* Effect.fail(new Error("Cold window stalled"));
+                yield* Fiber.join(read);
+                const grow = yield* Effect.forkScoped(f.read(initial + extra));
+                for (let tick = 8; tick < 16; tick++) {
+                    yield* f.move(0, -tick - 1);
+                    yield* TestClock.adjust(10);
+                }
+                if (!grow.pollUnsafe()) return yield* Effect.fail(new Error("Growing window stalled"));
+                yield* Fiber.join(grow);
+                yield* same(catalog.pollUnsafe(), undefined);
+                yield* same(f.requests(), [
+                    [undefined, undefined],
+                    [undefined, initial + headroom],
+                    seek ? [key(initial + headroom - 1), extra] : [undefined, initial + extra + headroom],
+                ]);
+                yield* TestClock.adjust(500);
+                yield* Fiber.join(catalog);
+                yield* same(yield* f.read(initial + extra), f.expected(initial + extra));
+            })
+        ),
+    { arbitrary: { runs: 12, seed: "catalog-progress-v1" } }
+);
+
+it.effect(
+    "a foreground reader promotes its queued window, then a failed read falls back to the catalog",
+    () =>
+        Effect.gen(function* () {
+            const f = yield* fixture({
+                latency: delayCatalog,
+                canLoadWindowIndependently: () => true,
+                failWindow: true,
+            });
+            yield* f.replica.demand(top(4));
+            const catalog = yield* startCatalog(f);
+            const read = yield* Effect.forkScoped(f.read(4));
+            yield* TestClock.adjust(50);
+            yield* same(f.requests(), [
+                [undefined, undefined],
+                [undefined, 4],
+            ]);
+            yield* same(read.pollUnsafe(), undefined);
+            yield* TestClock.adjust(500);
+            yield* Fiber.join(catalog);
+            yield* same(yield* Fiber.join(read), f.expected(4));
+        })
+);
+
+it.effect("releasing the last reader cancels just the independent window", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture({ latency: delayCatalog, canLoadWindowIndependently: () => true });
+        const catalog = yield* startCatalog(f);
+        const lease = yield* Scope.make();
+        yield* f.replica.demand(top(4)).pipe(Scope.provide(lease));
+        const read = yield* Effect.forkScoped(f.replica.syncSubset(top(4)));
+        yield* TestClock.adjust(10);
+        yield* same(f.requests(), [
+            [undefined, undefined],
+            [undefined, 4],
+        ]);
+        yield* Scope.close(lease, Exit.void);
+        yield* TestClock.adjust(100);
+        yield* Fiber.join(read);
+        yield* same(yield* f.replica.confirmed.loadSubset("Item"), []);
+        yield* same(catalog.pollUnsafe(), undefined);
+        yield* TestClock.adjust(500);
+        yield* Fiber.join(catalog);
+        yield* same(yield* f.read(4), f.expected(4));
+    })
+);
+
+for (const approved of [undefined, false])
+    it.effect(`a window waits for the catalog without approval (${approved})`, () =>
+        Effect.gen(function* () {
+            const f = yield* fixture({
+                latency: delayCatalog,
+                headroom: 3,
+                canLoadWindowIndependently:
+                    approved === undefined ? undefined : ({ query }) => query!.limit! <= 5,
+            });
+            const catalog = yield* startCatalog(f);
+            const read = yield* Effect.forkScoped(f.read(4));
+            yield* TestClock.adjust(100);
+            yield* same(read.pollUnsafe(), undefined);
+            yield* TestClock.adjust(500);
+            yield* Fiber.join(catalog);
+            yield* same(yield* Fiber.join(read), f.expected(4));
+            yield* same(f.requests(), [[undefined, undefined]]);
+        })
+    );
+
+it.effect("a smaller window shares an in-flight page without waiting for the catalog", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture({ latency: delayCatalog, canLoadWindowIndependently: () => true });
+        const catalog = yield* startCatalog(f);
+        const page = yield* Effect.forkScoped(f.read(8));
+        yield* TestClock.adjust(10);
+        const narrow = yield* Effect.forkScoped(f.read(4));
+        yield* TestClock.adjust(80);
+        if (!narrow.pollUnsafe()) return yield* Effect.fail(new Error("Smaller window stalled"));
+        yield* same(yield* Fiber.join(narrow), f.expected(4));
+        yield* same(yield* Fiber.join(page), f.expected(8));
+        yield* same(catalog.pollUnsafe(), undefined);
+        yield* same(f.requests(), [
+            [undefined, undefined],
+            [undefined, 8],
+        ]);
+    })
+);
