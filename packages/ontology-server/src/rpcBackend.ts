@@ -144,10 +144,7 @@ export function makeRpcBackend(
                 .ApplyAction({ ...invocation, attachmentUploads: undefined })
                 .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.applyAction", cause)));
         }),
-        executeFunction: (name, parameters) =>
-            client
-                .ExecuteFunction({ name, parameters })
-                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
+        executeFunction: operations.executeFunction,
         validateAction: (name, parameters, settings) =>
             client
                 .ValidateAction({ name, parameters, knownParameters: settings?.knownParameters })

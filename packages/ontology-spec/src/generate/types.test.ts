@@ -5,11 +5,47 @@ import { generateTypeDefinitions, generateTypes } from "./types.js";
 import type { OntologyIR } from "../ir/generated/types.js";
 
 describe("generateTypes", () => {
-    it("separates binary action inputs from persisted parameters and return values", () => {
+    it.each(["Scan", "ScanInput"])("keeps the scan call input distinct from a named %s", (name) => {
+        const output = generateTypes({
+            objectTypes: [],
+            linkTypes: [],
+            actionTypes: [],
+            types: [{ name, type: o.attachment({}) }],
+            functions: [
+                {
+                    name: "scan",
+                    displayName: "Scan",
+                    parameters: [{ name: "page", displayName: "Page", type: o.ref({ name }) }],
+                    returnType: o.string({}),
+                },
+            ],
+        });
+        const aliases = [...output.matchAll(/export type (\w+) =/g)].map((match) => match[1]);
+        expect(new Set(aliases).size).toBe(aliases.length);
+        expect(output).toContain(`page: ${name};`);
+        expect(output).toContain(`page: ${name}Input;`);
+        expect(output).toContain("inputParameters: ScanInput2;");
+    });
+
+    it("separates binary action and function inputs from canonical parameters and return values", () => {
         const ir: OntologyIR = {
             objectTypes: [],
             linkTypes: [],
-            functions: [],
+            functions: [
+                {
+                    name: "scan",
+                    displayName: "Scan",
+                    parameters: [
+                        { name: "bundle", displayName: "Bundle", type: o.ref({ name: "Bundle" }) },
+                        {
+                            name: "cover",
+                            displayName: "Cover",
+                            type: o.optional({ type: o.attachment({}) }),
+                        },
+                    ],
+                    returnType: o.attachment({}),
+                },
+            ],
             types: [
                 {
                     name: "Bundle",
@@ -61,6 +97,17 @@ describe("generateTypes", () => {
         );
         expect(canonical).toContain("bundle: Bundle");
         expect(canonical).not.toContain("Blob");
+        expect(output).toContain("inputParameters: ScanInput");
+        expect(output).toContain("export type ScanReturn = v.attachment;");
+        const parameters = output.slice(
+            output.indexOf("export type ScanParameters"),
+            output.indexOf("export type ScanInput")
+        );
+        expect(parameters).toContain("bundle: Bundle;");
+        expect(parameters).toContain("cover?: v.attachment | undefined;");
+        const input = output.slice(output.indexOf("export type ScanInput"));
+        expect(input).toContain("bundle: BundleInput;");
+        expect(input).toContain("cover?: v.attachment | Blob | undefined;");
     });
     it("generates type-only struct definitions with ontology values imports", () => {
         const ontology: Pick<OntologyIR, "types"> = {

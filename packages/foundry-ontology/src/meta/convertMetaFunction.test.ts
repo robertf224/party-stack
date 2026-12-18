@@ -1,4 +1,7 @@
+import { createOntologyClient } from "@party-stack/foundry-client";
+import { createLiveOntology } from "@party-stack/ontology";
 import { describe, expect, it } from "vite-plus/test";
+import { makeFoundryOntologyBackend } from "../adapter/makeFoundryOntologyBackend.js";
 import { convertFoundryMetaFunction } from "./convertMetaFunction.js";
 import type { QueryTypeV2 } from "@osdk/foundry.ontologies";
 
@@ -15,6 +18,52 @@ function queryType(parameters: QueryTypeV2["parameters"], output: QueryTypeV2["o
 }
 
 describe("convertFoundryMetaFunction", () => {
+    it("uploads a discovered mediaReference parameter as media and passes the reference to the query", async () => {
+        const fn = convertFoundryMetaFunction({
+            ...queryType(
+                { photo: { dataType: { type: "mediaReference" }, required: true } },
+                { type: "string" }
+            ),
+            apiName: "inspectPhoto",
+        });
+        const ir = { functions: [fn], types: [], objectTypes: [], linkTypes: [], actionTypes: [] };
+        const media = {
+            mimeType: "image/png",
+            reference: {
+                type: "mediaSetViewItem",
+                mediaSetViewItem: { mediaSetRid: "set", mediaSetViewRid: "view", mediaItemRid: "item" },
+            },
+        };
+        const requests: Request[] = [];
+        const client = createOntologyClient({
+            baseUrl: "https://foundry.example/",
+            ontologyRid: "ontology",
+            fetch: async (input, init) => {
+                const request = new Request(input, init);
+                requests.push(request);
+                if (request.method === "PUT") return Response.json(media);
+                if (new URL(request.url).pathname.endsWith("/upload")) return Response.json({ rid: "file" });
+                return Response.json({ value: "ok" });
+            },
+        });
+        const live = await createLiveOntology({
+            ir,
+            backend: makeFoundryOntologyBackend({ client, ir, watch: false }),
+        });
+        try {
+            const photo = new Blob(["png"], { type: "image/png" });
+            expect(await live.functions.inspectPhoto!({ photo })).toBe("ok");
+            expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+                "/api/v2/mediasets/media/upload",
+                "/api/v2/ontologies/ontology/queries/inspectPhoto/execute",
+            ]);
+            expect(await requests[0]!.text()).toBe("png");
+            expect(await requests[1]!.json()).toEqual({ parameters: { photo: media } });
+        } finally {
+            await live.cleanup();
+        }
+    });
+
     it("collapses nullable optional parameters without double wrapping", () => {
         const result = convertFoundryMetaFunction(
             queryType(

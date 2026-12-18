@@ -1,11 +1,12 @@
+import { defineOntology, o, type Infer, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 import { makeReplicaAttachments } from "../../../../ontology-replica/lib/attachments/service.js";
 import { createLiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
 import type { BlobManagerService } from "../../../../ontology-replica/lib/attachments/manager.js";
+import type { LiveOntology } from "../LiveOntology.js";
 import type { LiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
 import type { AttachmentMetadataField } from "./types.js";
-import type { OntologyIR } from "@party-stack/ontology-spec";
 import type * as v from "@party-stack/ontology-spec/values";
 
 const scopes: Scope.Closeable[] = [];
@@ -78,6 +79,74 @@ describe("attachment metadata", () => {
 
             const targetless = await attachments.create(new Blob());
             expectTypeOf(targetless.attachment).toEqualTypeOf<v.attachment>();
+        };
+        expectTypeOf(check).toBeFunction();
+    });
+
+    it("keeps the MIME type of a function target and accepts files only in call inputs", () => {
+        const png = o.attachment({
+            constraint: { content: o.AttachmentContentConstraint.image({ mediaTypes: ["image/png"] }) },
+        });
+        const ir = defineOntology({
+            types: [{ name: "Page", type: png }],
+            objectTypes: [],
+            linkTypes: [],
+            actionTypes: [],
+            functions: [
+                {
+                    name: "scan",
+                    displayName: "Scan",
+                    parameters: [
+                        {
+                            name: "pages",
+                            displayName: "Pages",
+                            type: o.list({ elementType: o.ref({ name: "Page" }) }),
+                        },
+                        {
+                            name: "cover",
+                            displayName: "Cover",
+                            type: o.optional({
+                                type: o.struct({
+                                    fields: [
+                                        { name: "id", displayName: "ID", type: o.string({}) },
+                                        {
+                                            name: "child",
+                                            displayName: "Child",
+                                            type: o.optional({
+                                                type: o.struct({
+                                                    fields: [
+                                                        { name: "id", displayName: "ID", type: o.string({}) },
+                                                        { name: "page", displayName: "Page", type: png },
+                                                    ],
+                                                }),
+                                            }),
+                                        },
+                                    ],
+                                }),
+                            }),
+                        },
+                    ],
+                    returnType: png,
+                },
+            ],
+        });
+        type Definition = Infer<typeof ir>;
+        type Page = v.attachment<"image/png">;
+        expectTypeOf<Definition["functions"]["scan"]["parameters"]["pages"]>().toEqualTypeOf<Page[]>();
+        const check = async (live: LiveOntology<Definition>, file: File, blob: Blob) => {
+            const page = await live.attachments.create(file, {
+                target: { kind: "functionParameter", function: "scan", parameter: "pages" },
+            });
+            const cover = await live.attachments.create(file, {
+                target: { kind: "functionParameter", function: "scan", parameter: "cover" },
+            });
+            expectTypeOf(page.attachment).toEqualTypeOf<Page>();
+            expectTypeOf(cover.attachment).toEqualTypeOf<Page>();
+            const result = await live.functions.scan({
+                pages: [page.attachment, file, blob],
+                cover: { id: "front", child: { id: "child", page: blob } },
+            });
+            expectTypeOf(result).toEqualTypeOf<Page>();
         };
         expectTypeOf(check).toBeFunction();
     });

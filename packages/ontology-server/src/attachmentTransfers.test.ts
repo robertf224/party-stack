@@ -50,6 +50,8 @@ const setup = Effect.fnUntraced(function* (
             attachmentTransferHandlers({
                 limits,
                 authorizeUpload: authorization,
+                authorizeFunction: authorization,
+                executeFunction: () => Effect.die("Unexpected function"),
                 create,
                 read: (attachment) => Effect.succeed(stored.get(attachment.id)!),
             })

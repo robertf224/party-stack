@@ -1,6 +1,6 @@
 ---
 title: Attachments
-description: Attach files to actions, display images, and read file metadata.
+description: Attach files to actions and functions, display images, and read file metadata.
 ---
 
 ## Attach a file to an action
@@ -31,6 +31,45 @@ const { attachment } = await ontology.attachments.create(file, {
 `create` also accepts a byte source. A source can supply an Effect byte stream
 and optional `name`, `type`, and `size`. Unknown sizes are allowed. Streaming
 support at the final provider boundary depends on the adapter.
+
+## Pass files to a function
+
+Pass a `File` or `Blob` to an attachment parameter, including list elements and
+struct fields. Each file is checked against the constraints of its own field or
+element. Regenerate your ontology types to get the function input signatures.
+
+```ts
+const result = await ontology.functions.readPages({ pages: [photo], request }, { signal });
+```
+
+For a reusable handle, create the attachment once. An explicit target must
+identify one attachment type. If a parameter contains different attachment
+constraints, pass the files inline so each one can be checked separately.
+
+```ts
+const { attachment } = await ontology.attachments.create(photo, {
+    target: { kind: "functionParameter", function: "readPages", parameter: "pages" },
+});
+await ontology.functions.readPages({ pages: [attachment, anotherPhoto], request }, { signal });
+```
+
+Inline bytes and locally staged attachments travel with the call. Remote handles
+stay remote. A function call bypasses the action outbox. Abort the signal to
+interrupt the operation, including uploads and supported provider requests.
+
+HTTP sends the parameters and files together as one multipart request. Workers
+transfer bounded chunks scoped to the call. Backends receive handles in the
+parameters and the corresponding byte sources in `executeFunction`'s optional
+third argument. Consume these sources in upload order before returning. Owned
+function handlers still receive their read transaction and parameters only.
+
+Foundry ontology queries receive attachment RIDs or media references. When an
+action receipt maps a local handle to a Foundry RID, you can pass the same handle
+to a query without uploading the file again.
+
+The Foundry adapter doesn't encode attachments inside unions or results yet.
+Use separate handles for ordinary attachment and media reference fields in the
+same call.
 
 ## Display an image
 
