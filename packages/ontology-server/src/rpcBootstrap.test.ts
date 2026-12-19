@@ -146,20 +146,19 @@ test.each([
                         onIncompatible: (error) => Deferred.succeed(notified, error).pipe(Effect.asVoid),
                     }
                 );
-                const delivery =
-                    client.replication.kind === "speculative"
-                        ? yield* client.replication.source.subscribe!(
-                              {
-                                  client: {
-                                      sourceId: description.sourceId,
-                                      clientId: "test",
-                                      resumeKey: "test",
-                                  },
-                                  connectionId: "test",
+                const delivery = client.backend.speculative
+                    ? yield* client.backend.speculative.subscribe!(
+                          {
+                              client: {
+                                  sourceId: description.sourceId,
+                                  clientId: "test",
+                                  resumeKey: "test",
                               },
-                              { generation: 1, selection: { subsets: [], actionIds: [] } }
-                          )
-                        : yield* client.backend.subscribeSelection!({ subsets: [] });
+                              connectionId: "test",
+                          },
+                          { generation: 1, selection: { subsets: [], actionIds: [] } }
+                      )
+                    : yield* client.backend.subscribeSelection!({ subsets: [] });
                 expect(yield* Effect.result(Stream.runCollect(delivery.frames))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: expectedKind },

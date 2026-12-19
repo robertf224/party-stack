@@ -8,7 +8,7 @@ export type {
     AttachmentCreation,
 } from "./attachments/service.js";
 export { makeReplica } from "./make.js";
-export type { ReplicaOptions, ReplicaBackendFactory, ReplicaConnection } from "./make.js";
+export type { ReplicaOptions, ReplicaBackendFactory } from "./make.js";
 export type {
     ReplicaService,
     ReplicaConfiguration,
@@ -49,7 +49,7 @@ export type { PendingAction } from "@party-stack/ontology-backend/protocol";
 export class Replica extends Context.Service<Replica, ReplicaService>()(
     "@party-stack/ontology-replica/Replica"
 ) {
-    static readonly layer = (options: Omit<ReplicaOptions, "backend" | "source" | "authentication">) =>
+    static readonly layer = (options: Omit<ReplicaOptions, "backend" | "authentication">) =>
         Layer.effect(
             Replica,
             Effect.gen(function* () {
@@ -57,7 +57,6 @@ export class Replica extends Context.Service<Replica, ReplicaService>()(
                 return yield* makeReplica({
                     ...options,
                     backend: upstream.backend,
-                    source: upstream.kind === "speculative" ? upstream.source : undefined,
                     authentication: upstream.authentication,
                 });
             })

@@ -222,9 +222,8 @@ test("the local replica protocol accepts speculative actions and streams state",
                 });
                 const local = yield* makeOntologyLocalClient(server);
                 const connection = yield* local.ontology();
-                if (connection.replication.kind !== "speculative")
-                    throw new Error("Expected speculative protocol.");
-                const source = connection.replication.source;
+                if (!connection.backend.speculative) throw new Error("Expected speculative protocol.");
+                const source = connection.backend.speculative;
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,

@@ -1,7 +1,8 @@
 # Backends, stores and change feeds: future layering
 
-Status: draft for discussion. Nothing here is implemented. It records the target the
-aggregation work (v0) should line up with. It extends
+Section 5 describes the unified replica binding. Other sections are design proposals.
+For the proposed adapter surface and rollout, see [Target adapter API](#target-adapter-api).
+The design extends
 [ontology composition future work](../2026-10-19-effect-tables-replica/ontology-composition-future-work.md),
 which already asks for per-type capabilities and independently resumable change feeds.
 
@@ -42,7 +43,8 @@ apps ── LiveOntology ── replica (store: IndexedDB / SQLite / OPFS)
 
 ## 1. The backend contract
 
-This is the evolution of today's `OntologyBackendService`. It keeps the same reads and
+This earlier proposal illustrates the storage requirements. The [target adapter API](#target-adapter-api)
+supersedes its feed list and action signatures. The earlier design keeps the same reads and
 `applyAction`. Its single `changes` hook becomes a list of feeds, and global capability flags
 become per-type capabilities.
 
@@ -392,38 +394,57 @@ For example, a browser tab is a child of a SharedWorker replica, which is a chil
 backend. The tab sees the worker's predictions immediately, and its actions go through the
 worker's outbox.
 
-Today a replica has two kinds of upstream:
-
-- `committed`: a backend. Snapshots through `loadSubset`, and the journal through `changes.pull`.
-- `speculative`: a parent replica over `OntologySource`. That's sessions and views, selected
-  delivery frames (`snapshot` and `patch`), acceptance of the child's actions, and
-  acknowledgements. Frames carry the parent's predictions and action records as well as
-  committed rows.
-
-The target reconciles them by layering, not by flattening:
+Pass one backend to the replica, whether the peer is local, HTTP or a worker.
 
 ```ts
-/** A parent is a backend for committed state, plus a speculative extension. */
-interface ReplicaParent extends OntologyBackend {
-    readonly speculative: {
-        readonly openClient: (resume?: ClientToken) => Effect<ClientLease, BackendError>;
-        readonly subscribe: (session: ClientSession, view: ClientView, resume?: DeliveryPosition) => Effect<DeliverySubscription, BackendError, Scope>;
-        readonly updateView: (session: ClientSession, view: ClientView) => Effect<void, BackendError>;
-        readonly accept: (submission: ClientSubmission) => Effect<void, BackendError>;
-        readonly acknowledge: (position: DeliveryPosition) => Effect<void, BackendError>;
-    };
-}
+const replica = yield* makeReplica({
+    definition: { kind: "static", ir },
+    backend: client.backend,
+});
 ```
 
-- **Shared:** subsets and demand, one-shot reads (`query`, `aggregateSubset`), and committed
-  change batches. A delivery frame's committed part is a `ChangeBatch`, so the replica has one
-  ingest path for committed changes, whatever their source.
-- **Parent-only:** predicted overrides, pending action records, and outbox handoff. A backend
-  has no predictions, and a child's actions are accepted into the parent's outbox, not
-  applied.
-- **Why not flatten:** Zero and Electric keep the same split. Upstream is database
-  replication; downstream is a sync protocol with client mutation state. Flattening would
-  either push speculative concepts into Foundry's adapter or drop them from parent sync.
+- **Committed reads** use the backend's finite operations. A direct replica synchronizes
+  through snapshots, watches or the change journal.
+- **Parent sessions** are optional. When `backend.speculative` exists, the child synchronizes
+  through that session and hands off pending actions to the parent. It never submits the
+  same action directly as well. A parent acknowledgement can precede upstream commitment.
+- **Identity** comes from the binding. A factory following a changing definition returns a
+  replacement backend as a unit. The transport description retains its replication mode for
+  compatibility. Clients use the negotiated methods on the backend.
+- **Serving** a replica can publish both paths. A private worker port that only serves sessions
+  passes `replica`, `enableRealtime: true`, `dangerouslyAllowInternalAccess: true` and `authorize`
+  to `serveOntologyWorker`. Neither a proxy nor a policy projection forwards raw
+  parent state. Permission to see a row does not grant permission to inspect a pending invocation.
+
+See [the session operations](../../packages/ontology-backend/src/protocol.ts) and
+[server composition](../../packages/ontology-server/src/composition.ts).
+
+### Committed changes and replication
+
+The replica has one transactional writer for committed puts and removals from journal pages,
+exact watch events and selected delivery. Both owned and parent delivery use the same receiver.
+The writer batches independent keys and flushes at ordering boundaries. The caller advances its
+own position in the same transaction as the installed rows. Full snapshot reconciliation still
+compares previous rows and repairs coverage. A watch exit triggers a read by key.
+
+The progress each input can establish differs.
+
+| Input             | What the position identifies                                          | What a removal means                                                       |
+| ----------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Journal           | A prefix of retained commits in one feed                              | The object was deleted                                                     |
+| Selected delivery | A version of a client's selected state, including its coverage        | The key left the selection. Retain unrelated cache entries on view changes |
+| Exact watch       | Only the current subscription, unless the source also supports replay | A delete is conclusive. An exit alone requires repair                      |
+
+For example, a task can move from open to closed and back between two published views.
+A selected patch can legitimately contain no changes. An automation that must observe every
+closure needs retained commit history or explicit events. A client maintaining the current open
+tasks can use either input if it has a valid baseline. Never treat a delivery sequence as a feed
+cursor. Parent predictions, session leases, acknowledgements and pending-action handoff are
+additional client state and remain private to that session.
+
+The next step for replication is to derive selected delivery from any eligible feed plus a
+consistent snapshot, as described in [Delivery](#delivery). Keep the producer usable by a
+headless replica. A server can expose the resulting subscription over a transport.
 
 ## 6. How the aggregation work lines up
 
@@ -528,13 +549,14 @@ Both can carry row changes. What separates them is scope and durability:
 | Order         | Within the subscription                                                          | One order per feed, across its types          |
 | Asked through | `supports(fragment).watch`, then `watch`                                         | `describe`, then `feeds[i].pull`              |
 
-A backend reports feeds in `describe` (section 1): each feed's id and object types, and for each
-type, `freshness: { kind: "feed", feed }`. The replica consumes a feed with `pull(position)`
+The backend description identifies each feed and its object types. The replica consumes a
+feed with `pull(position)`
 and `watch` wake-ups, and persists one position per feed.
 
 Feeds take precedence over `watch`. For each object type a fragment reads, the planner checks:
 
-1. **The replica consumes a feed for the type.** The store has every row and stays current, so
+1. **The replica consumes a feed for the type.** If a snapshot covers the fragment and the feed
+   has kept it current,
    the fragment runs locally and is maintained incrementally. Neither `execute` nor `watch` is
    called. If a type's feed has expired, the replica takes a snapshot first.
 2. **No feed, `watch` answers `objects`.** The replica runs the fragment in entity mode, records
@@ -594,7 +616,14 @@ write), the history is every change, which is what a feed needs:
 
 ### Strategies for a live query
 
-A planner chooses one of two strategies for each part of a live query:
+The design goal is one maintained result for both a local observer and a downstream
+replica. Start with a snapshot, then publish membership and value changes or request a reset.
+The UI normally observes visible replica rows, including predictions. A committed observer
+must ignore a prediction and its rollback. Delivery adds resumable positions, leases and
+acknowledgements around that result. A live observer alone cannot establish replayable history.
+
+Today's collection bridge observes visible rows through `replica.observeSubset`. The proposed
+planner can choose either strategy for each part of a live query:
 
 1. **Sync and evaluate locally.** Execute in entity mode, record the coverage, and maintain the
    result incrementally from the store. This works offline and costs storage. It is today's path,
@@ -635,47 +664,161 @@ For example, counting a project's issues per status:
 Capabilities that depend on a definition (whether a property is searchable, for example) come
 from `describe`.
 
-### The whole contract
+### Target adapter API
 
-With all of this, a backend adapter implements:
+This is the proposed authoring interface. [The current service](../../packages/ontology-backend/src/index.ts)
+still has `loadSubset`, `aggregateSubset`, `query`, `watchSubset` and one optional `changes.pull`.
+The public replica constructor already takes a single binding. The rest can migrate independently.
 
 ```ts
-interface OntologyBackend {
-    readonly sourceId: string;
-    /** Per-type freshness and the feeds, which may need metadata reads first. */
-    readonly describe: Effect<BackendDescription, BackendError>;
+type Op<A> = Effect<A, BackendError>;
+type Lease<A> = Effect<Stream<A, BackendError>, BackendError, Scope>;
 
-    // reads
-    readonly supports: (query: Query) => Support; // pure: can it execute this, can it watch it
-    readonly execute: (query: Query, options: ExecuteOptions) => Effect<ExecuteResult, BackendError>;
-    readonly watch?: (query: Query, options: ExecuteOptions) => Effect<Stream<WatchEvent>, BackendError, Scope> | undefined;
+interface BackendAdapter {
+    name: string;                     // Diagnostics, never an identity key.
+    sourceId: string;                 // Stable across reconnects to the same logical source.
+    ir: OntologyIR;                   // The contract against which the adapter was built.
+    networks?: readonly string[];     // [] for a local worker. Omitted defaults to the internet.
 
-    // feeds, by the ids describe reports
-    readonly feed?: (id: string) => ChangeFeed; // pull(position) and wake-ups
+    // Pure and cheap. An aggregate may execute remotely but only its input rows may be watchable.
+    supports(fragment: Query, mode: "entity" | "result"): Support;
+    // Entity reads report exact coverage. Projected results fill no entity cache.
+    execute(fragment: Query, options: ExecuteOptions): Op<ExecuteResult>;
+    // Establish and buffer interest before the initial read. Closing the scope releases it.
+    watch?(fragment: Query, options: ExecuteOptions): Lease<WatchEvent> | undefined;
 
-    // writes and the rest, unchanged
-    readonly applyAction?: (request: ActionRequest) => Effect<ActionReceipt, BackendError>;
-    readonly validateAction?: …;
-    readonly resolveActionParameters?: …;
-    readonly executeFunction?: …; // until functions are callable from queries
-    readonly attachments?: BackendAttachments;
-    readonly encrypted?: BackendEncryptedValues;
+    // Keyed by stable scope within this binding. Several types can share a dataset.
+    changes?: Readonly<Record<string, ChangeSource>>;
+    // Resolve once per declared action in the scoped factory. Omit for read-only adapters.
+    action?(name: string): ActionBinding | undefined;
+    executeFunction?: OntologyBackendService["executeFunction"]; // Provider functions.
+    attachments?: BackendAttachments; // Staging, byte ranges and metadata.
+    encrypted?: BackendEncryptedValues; // Authorized operations on encrypted handles.
+    speculative?: SpeculativeReplication; // Private replica sessions and outbox handoff.
 }
-interface BackendDescription {
-    readonly types: Record<string, { readonly freshness: Freshness; readonly writes: boolean }>;
-    readonly feeds: readonly { readonly id: string; readonly objectTypes: readonly string[]; readonly filters?: boolean }[];
+
+interface ActionBinding {
+    // Whether retrying the same key and payload is safe across restarts within receipt retention.
+    supportsIdempotency: boolean;
+    // The name was bound once. Keep the invocation ID, inputs, replay data and uploads.
+    apply(request: Omit<ActionRequest, "name">): Op<ActionReceipt>;
+    // No provider validation means the caller cannot claim the provider accepted the inputs.
+    validate?(parameters: Record<string, unknown>, options?: { knownParameters?: readonly string[] }): Op<ValidationReport>;
+    // Read-only defaults and edit prefills.
+    resolveParameters?(parameters: Record<string, unknown>): Op<Record<string, unknown>>;
 }
+
+type ChangeSource =
+    | {
+          kind: "check";
+          objectTypes: readonly string[];
+          check(previous?: Observation): Op<CheckResult>; // A cheap comparison per dataset.
+      }
+    | {
+          kind: "feed";
+          objectTypes: readonly string[];
+          pull(position?: FeedPosition, limit?: number): Op<FeedPage>; // Replay retained changes.
+          watch?: Lease<void>; // A hint to pull sooner. Correctness rests on pull.
+      };
+
+type Observation = string; // Opaque provider token.
+type CheckResult =
+    | { kind: "baseline" | "unchanged" | "changed"; observation: Observation }
+    | { kind: "unknown" }; // Cannot compare. Keep the refresh fallback.
 ```
 
-- **Required:** `describe`, `supports`, and `execute` for single-subset queries in entity mode.
-  A read-only provider with nothing to watch implements only those three.
-- **`watch` and `feed`** are how a backend keeps reads fresh: `watch` per query, `feed` per
-  object type. A backend offers whichever its source has, or neither.
-- **Feeds are listed in `describe`** rather than as a fixed array on the backend, because finding
-  them can need I/O, as Foundry's datasource check does. `feed(id)` returns the pull and wake-up
-  hooks for one of them.
-- Section 1's interface is the step before this one: per-type freshness and feeds, still with
-  `loadSubset`, `aggregateSubset` and `watchSubset`.
+**Construction.** Acquire any required provider metadata in the scoped factory, then call
+`makeOntologyBackend(adapter)`. It derives a serializable description of the allowed types,
+change scopes, per-action guarantees and session support for the caller. Keep credentials and
+functions local. Refresh this description when permissions or capabilities change independently
+of the ontology contract. Transport still enforces access on every operation. The backend owner
+schedules maintenance. Selected delivery and acknowledgements remain server optimizations.
+
+**Examples.** A read-only adapter supplies identity, definition, `supports` and `execute`.
+An owned backend can add a shared journal and keyed receipts. A provider can use a coarse
+dataset check for imports and a second check for interactive edits affecting the same type.
+A parent adds sessions to the binding it publishes to trusted children. A proxy exposes only
+the committed path.
+
+### Binding actions
+
+The adapter exposes one pure lookup. Resolve each allowed action against the definition when
+binding, and derive the advertised guarantees and dispatch table from that same result.
+An absent binding means unsupported. Reject unknown names before dispatch. The RPC request and
+stored outbox entry still carry the action name. Only the bound handler omits it.
+
+```ts
+// An application can assemble a small set of distinct implementations.
+const implementations = new Map<string, ActionBinding>([
+    ["CreateTask", { supportsIdempotency: false, apply: createTask, validate: validateTask }],
+    ["AssignTask", { supportsIdempotency: true, apply: assignTask, resolveParameters: prefillAssignee }],
+]);
+const local = { action: (name: string) => implementations.get(name) };
+
+// A provider with hundreds of actions can share one implementation.
+const remote = {
+    action(name: string): ActionBinding | undefined {
+        if (!provider.canApply(name)) return undefined;
+        return {
+            supportsIdempotency: provider.hasKeyedReceipts(name),
+            apply: request => provider.apply({ ...request, name }),
+            validate: provider.canValidate(name)
+                ? (parameters, options) => provider.validate(name, parameters, options)
+                : undefined,
+        };
+    },
+};
+```
+
+An owned backend can generate bindings over its existing transaction and receipt machinery.
+Keep authorization, receipt checks, replay and upload handling in the common dispatcher. For
+an uncertain outcome, check the guarantee for the original action and binding before retrying.
+A parent's resumable handoff guarantee covers acceptance of that submission. It cannot grant
+the remote action a stronger retry guarantee. During a mixed-version rollout, advertise a
+global guarantee to older clients only if every callable action satisfies it.
+
+### A check is a refresh hint
+
+Consider fifteen pinned queries sharing one dataset. Group checks by source, authorized binding,
+change scope and relevant definition. The replica owns the interval, demand and retry policy.
+It checks once per interval and revalidates the affected active queries when the token changes.
+A separate dataset or principal has independent progress.
+
+1. Acquire a baseline before the first read. If the first observation follows an existing cache,
+   validate that cache. A new token alone says nothing about when its rows were read.
+2. On change, persist pending invalidations together with the new observation, or advance the
+   observation only after repair. A crash between observing and refreshing must leave work due.
+3. An unchanged token can skip a scheduled optimization. It cannot create coverage, satisfy an
+   explicit refresh, advance a feed cursor or extend the hard age limit. Unknown or failed checks
+   retain age-based revalidation. Denied access requires reauthorization and blocking stale reads.
+4. When correctness requires every transition, require a replayable feed with retained history.
+   Persist the feed position with applied state. Rebuild a snapshot after a gap and surface that
+   gap to consumers that require history. Incremental view maintenance cannot recreate missing inputs.
+
+### Adapter rollout
+
+1. Unify the binding and share committed row application. Preserve the wire format.
+2. Bind actions individually and propagate their capabilities through projection, transport and
+   outbox retries. This change can proceed independently of feeds.
+3. Introduce scoped change sources. Model the existing journal as one feed. Replace every
+   global truthiness check on `changes` with a decision about whether a replayable feed actually
+   maintains the requested coverage. Preserve fallback reads for uncovered types. Test the
+   contract against the journal and a second feed with opaque positions. At this point decide
+   whether to use a small PostgreSQL logical replication experiment for the second feed.
+   Check consistent snapshot handoff, rollback, resume, operation IDs and expired history.
+4. Add grouped checks and provider implementations with crash, revocation and multi-scope tests.
+5. Consolidate the query surface as below. Generalizing selected delivery can proceed once
+   scoped feeds and snapshot positions are available.
+
+Two follow-ups depend on those contracts.
+
+- After scoped feeds, remove the kernel-wide choice of either a parent session or an adapter
+  in `ontology-replica/src/service.ts`. Choose one owner of committed updates per selection,
+  independently of session-specific predictions and write handoff. Test that a peer exposing
+  both a journal and a session causes neither duplicate ingestion nor double submission.
+- With negotiated reads, compare live observation and delivery of the same committed query
+  against full reevaluation after membership changes, reconnect and reset. Preserve coverage
+  separately from the visible revision. Use this oracle for future incremental maintenance.
 
 ### Migration
 
@@ -728,6 +871,9 @@ the gaps found while building them. A5 remains.
 | B7   | DuckDB store write half, then DuckLake connection, capture and retention                                                                                                                                                                                                                | L    | B2, B4 |
 | B8   | `ReplicaParent` layering: shared committed ingest, speculative extension                                                                                                                                                                                                                | M–L  | B3     |
 | B9   | `execute` and `watch` over query IR, with coverage returned from entity reads and `supports` negotiation (section 7). Design pass first.                                                                                                                                                | L    | B3     |
+
+The single public binding and shared committed row writer in section 5 can land independently
+of B3. Generalizing the producer of selected delivery to additional feeds still depends on B3.
 
 B3 and B8 touch replica scheduling. They follow `packages/ontology-replica/AGENTS.md`: oracle
 tests, and a progress property paired with each safety property.

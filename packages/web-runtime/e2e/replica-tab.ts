@@ -20,13 +20,11 @@ const makeTab = Effect.gen(function* () {
         Effect.provide(BrowserWorker.layer(() => worker)),
         Effect.flatMap((client) => client.ontology())
     );
-    if (connection.replication.kind !== "speculative") throw new Error("Expected a replica host.");
-    const source = connection.replication.source;
+    if (!connection.backend.speculative) throw new Error("Expected a replica host.");
     const replica = yield* makeReplica({
         id: "tab",
         definition: { kind: "static", ir },
         backend: connection.backend,
-        source,
         mutators: { increment },
     });
     const collection = yield* makeReplicatedCollection<{ id: string; count: number }>({
@@ -39,7 +37,7 @@ const makeTab = Effect.gen(function* () {
     return {
         replica,
         collection,
-        ownerSourceId: source.sourceId,
+        ownerSourceId: connection.backend.sourceId,
         parentMonitor: connection.operations.replicaMonitor,
     };
 });

@@ -10,8 +10,8 @@ import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { connectReplicaDelivery } from "./parent.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { BoundParent } from "./parent.js";
 import type { DeliverySubscription } from "@party-stack/ontology-backend/delivery";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
     types: [],
@@ -42,11 +42,7 @@ const groupC = { objectType: "Item", query: { where: eq(field("group"), "c") } }
 
 // Like an RPC client: subscribing returns at once, and the parent opens the subscription,
 // acquiring its demand, only once its frames are consumed.
-const lazySubscriptions = (
-    source: OntologySource,
-    inPlace: boolean,
-    subscribed?: () => void
-): OntologySource => ({
+const lazySubscriptions = (source: BoundParent, inPlace: boolean, subscribed?: () => void): BoundParent => ({
     ...source,
     // Without in-place updates the child replaces its subscription on every view change.
     updateView: inPlace ? source.updateView : undefined,
@@ -413,7 +409,7 @@ const ackDuringUpdate = (stalled: boolean) =>
             const updating = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
             const events: string[] = [];
-            const source: OntologySource = {
+            const source: BoundParent = {
                 ...direct,
                 subscribe: (session, view, policy, resume) =>
                     Effect.map(direct.subscribe!(session, view, policy, resume), (delivery) => ({
@@ -510,7 +506,7 @@ it.effect("releasing an unfinished subset advances the child view while the pare
             yield* owner.syncOnce;
             const direct = replicaStateSource(owner);
             const published: number[] = [];
-            const source: OntologySource = {
+            const source: BoundParent = {
                 ...direct,
                 subscribe: (session, view, policy, resumeFrom) =>
                     Effect.map(direct.subscribe!(session, view, policy, resumeFrom), (delivery) => ({

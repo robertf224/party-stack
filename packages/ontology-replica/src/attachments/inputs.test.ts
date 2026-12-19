@@ -5,7 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
-import { replicaStateSource } from "../infrastructure.js";
+import { replicaStateSource as sessions } from "../infrastructure.js";
 import { makeReplica } from "../service.js";
 import { makeActionAttachmentInputs } from "./inputs.js";
 import { makeBlobManagerFromStorage } from "./manager.js";
@@ -295,7 +295,12 @@ test("file edits hand bytes to an accepting parent and repeated handoffs preserv
                     ir,
                     namespace: "child-inputs",
                     ...local,
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...offlineBackend(),
+                        sourceId: parent.sourceId,
+                        supportsIdempotency: true,
+                        speculative: sessions(parent),
+                    },
                     attachments: {
                         read: (value) => parent.attachments.source(value),
                         stage: (value, bytes) =>

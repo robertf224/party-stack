@@ -8,7 +8,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Scope, Stream, Deferred, Fiber, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { replicaStateSource as publicSource } from "./infrastructure.js";
+import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeReplica as makePublicReplica } from "./service.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -358,13 +358,23 @@ test("multipart delivery settles a rejection after cross-client writes", async (
                     ir,
                     mutators: { increment: execute, remove: execute },
                     tables: yield* Memory.make(),
-                    source: publicSource(parent),
+                    backend: {
+                        ...authority,
+                        sourceId: parent.sourceId,
+                        supportsIdempotency: true,
+                        speculative: sessions(parent),
+                    },
                 });
                 const other = yield* makePublicReplica({
                     namespace: "other-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: publicSource(parent),
+                    backend: {
+                        ...authority,
+                        sourceId: parent.sourceId,
+                        supportsIdempotency: true,
+                        speculative: sessions(parent),
+                    },
                     mutators: { increment: execute, remove: execute },
                 });
                 const subset = { from: { source: { objectType: "Counter" }, binding: "counter" } };
@@ -1051,7 +1061,11 @@ test("a readiness transition is delivered even when children capture the earlier
                     namespace: "readiness-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...authority,
+                        sourceId: parent.sourceId,
+                        speculative: replicaStateSource(parent),
+                    },
                     mutators: { increment: execute },
                 });
                 yield* child.demand
@@ -1220,23 +1234,27 @@ test("covered demand does not wait for an unrelated replacement selection", asyn
                     ir: definition,
                     tables: yield* Memory.make(),
                     // Holds the subscription that replaces the view.
-                    source: {
-                        ...source,
-                        updateView: undefined,
-                        subscribe: (...args) =>
-                            source.subscribe!(...args).pipe(
-                                Effect.map((subscription) => ({
-                                    ...subscription,
-                                    frames: hold
-                                        ? Stream.unwrap(
-                                              Deferred.succeed(held, undefined).pipe(
-                                                  Effect.andThen(Deferred.await(release)),
-                                                  Effect.as(subscription.frames)
+                    backend: {
+                        ...authority,
+                        sourceId: parent.sourceId,
+                        speculative: {
+                            ...source,
+                            updateView: undefined,
+                            subscribe: (...args) =>
+                                source.subscribe!(...args).pipe(
+                                    Effect.map((subscription) => ({
+                                        ...subscription,
+                                        frames: hold
+                                            ? Stream.unwrap(
+                                                  Deferred.succeed(held, undefined).pipe(
+                                                      Effect.andThen(Deferred.await(release)),
+                                                      Effect.as(subscription.frames)
+                                                  )
                                               )
-                                          )
-                                        : subscription.frames,
-                                }))
-                            ),
+                                            : subscription.frames,
+                                    }))
+                                ),
+                        },
                     },
                 });
                 const first = { from: { source: { objectType: "Counter" }, binding: "row" } };
@@ -1279,23 +1297,27 @@ test("a narrower live filter reuses installed region coverage while replacement 
                     ir,
                     tables: yield* Memory.make(),
                     // Holds the subscription that replaces the view.
-                    source: {
-                        ...source,
-                        updateView: undefined,
-                        subscribe: (...args) =>
-                            source.subscribe!(...args).pipe(
-                                Effect.map((subscription) => ({
-                                    ...subscription,
-                                    frames: hold
-                                        ? Stream.unwrap(
-                                              Deferred.succeed(held, undefined).pipe(
-                                                  Effect.andThen(Deferred.await(release)),
-                                                  Effect.as(subscription.frames)
+                    backend: {
+                        ...authority,
+                        sourceId: parent.sourceId,
+                        speculative: {
+                            ...source,
+                            updateView: undefined,
+                            subscribe: (...args) =>
+                                source.subscribe!(...args).pipe(
+                                    Effect.map((subscription) => ({
+                                        ...subscription,
+                                        frames: hold
+                                            ? Stream.unwrap(
+                                                  Deferred.succeed(held, undefined).pipe(
+                                                      Effect.andThen(Deferred.await(release)),
+                                                      Effect.as(subscription.frames)
+                                                  )
                                               )
-                                          )
-                                        : subscription.frames,
-                                }))
-                            ),
+                                            : subscription.frames,
+                                    }))
+                                ),
+                        },
                     },
                 });
                 const broad = {
@@ -1418,7 +1440,11 @@ test("an invalidation during snapshot IO prevents publishing that snapshot as co
                     namespace: "invalidated-fetch-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...authority,
+                        sourceId: parent.sourceId,
+                        speculative: replicaStateSource(parent),
+                    },
                 });
                 const waiting = yield* child.demand
                     .acquire({

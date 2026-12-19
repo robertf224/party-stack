@@ -347,7 +347,7 @@ test.each(["predicate", "flag"] as const)(
                         ]);
                         expect(client.backend.changes).toBeUndefined();
                         expect(client.backend.subscribeSelection).toBeUndefined();
-                        expect(client.replication.kind).toBe("committed");
+                        expect(client.description.replication).toBe("committed");
                         const rejected = yield* Effect.result(
                             client.backend.applyAction({
                                 id: "forbidden-action",

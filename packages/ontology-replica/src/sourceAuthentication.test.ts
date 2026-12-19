@@ -6,9 +6,9 @@ import { Clock, Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "eff
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { BoundParent } from "./parent.js";
 import type { ConnectionState } from "@party-stack/connect";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const ir: OntologyIR = {
@@ -62,7 +62,7 @@ for (const mode of ["delivery", "snapshot"] as const)
                     Effect.sync(() => {
                         calls[key]++;
                     }).pipe(Effect.andThen(effect));
-                const source: OntologySource = {
+                const source: BoundParent = {
                     ...original,
                     openClient: (...args) => count("open", original.openClient(...args)),
                     read: (...args) => count("read", original.read(...args)),

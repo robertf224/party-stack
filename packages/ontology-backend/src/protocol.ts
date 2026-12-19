@@ -97,18 +97,16 @@ export interface ClientSubmission {
     readonly view?: ClientView;
 }
 
-/** A protocol source need not contain a Replica or an upstream outbox. Ordered
- * submission idempotency is scoped to a valid resumable client lease. A transport
- * must bind authorization and decode data before exposing this interface.
+/** Optional parent operations on a backend. Identity and retry guarantees belong to
+ * the binding. Ordered submissions are deduplicated within a resumable client lease.
+ * Only expose these operations to peers allowed to inspect predictions and pending actions.
  */
-export interface OntologySource {
-    readonly sourceId: string;
+export interface SpeculativeReplication {
     readonly outbox?: {
         readonly remove: (id: string) => Effect.Effect<void, BackendError>;
         readonly retry: (id: string) => Effect.Effect<void, BackendError>;
         readonly edit: (id: string, request: ActionRequest) => Effect.Effect<void, BackendError>;
     };
-    readonly supportsIdempotency: boolean;
     readonly openClient: (resume?: ClientToken) => Effect.Effect<ClientLease, BackendError>;
     readonly read: (session: ClientSession, view?: ClientView) => Effect.Effect<ClientState, BackendError>;
     readonly subscribe?: (

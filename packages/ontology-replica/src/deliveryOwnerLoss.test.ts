@@ -5,8 +5,8 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { BoundParent } from "./parent.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
     types: [],
@@ -83,7 +83,7 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                     if (ready) yield* Deferred.await(ready);
                     return parent;
                 });
-                const source: OntologySource = {
+                const source: BoundParent = {
                     sourceId,
                     supportsIdempotency: true,
                     openClient: (resume) =>

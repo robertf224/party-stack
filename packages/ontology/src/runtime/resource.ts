@@ -99,8 +99,6 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
         const resources = yield* Scope.fork(yield* Effect.scope);
         return yield* Scope.provide(
             Effect.gen(function* () {
-                const source =
-                    client?.replication.kind === "speculative" ? client.replication.source : undefined;
                 const backend =
                     client?.backend ??
                     (yield* (
@@ -108,7 +106,6 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                     ).pipe(Effect.provideService(Runtime, runtime)));
                 const host = yield* makeReplicaResource({
                     backend,
-                    source,
                     ir,
                     traceRecording: opts.traceRecording,
                     context,
@@ -132,7 +129,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                             systemBackend: client?.systemBackend,
                             diagnosticLabel: opts.label,
                             parentDiagnostics:
-                                client && (source || opts.parent)
+                                client && (backend.speculative || opts.parent)
                                     ? {
                                           label: opts.parent?.label ?? "Parent",
                                           role: "host",

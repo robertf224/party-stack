@@ -136,7 +136,7 @@ export const runProxyScenario = Effect.fnUntraced(function* (
             const snapshot = yield* client.backend.loadSubset(subset);
             return {
                 denied: denied._tag === "Failure" && denied.failure.kind === "Unauthenticated",
-                committed: client.replication.kind === "committed",
+                committed: !client.backend.speculative,
                 initialLoads,
                 lostReplyUnknown: lost._tag === "Failure" && lost.failure.actionOutcome === "unknown",
                 forwardsBeforeRetry,

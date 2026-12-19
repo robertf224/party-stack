@@ -5,7 +5,6 @@ import { Effect, Option, Ref, Scope, Stream, SynchronizedRef } from "effect";
 import type { OntologyClient, OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
-import type { ReplicaConnection } from "@party-stack/ontology-replica";
 import type {
     ReplicaRegistration,
     ReplicaRegistrationCommon,
@@ -147,10 +146,7 @@ export const upstreamReplicaRegistration = Effect.fn("OntologyServer.upstreamRep
             });
             // Following the definition status checks the upstream's binding as it changes.
             yield* client.definition.changes.pipe(Stream.runDrain, Effect.forkScoped);
-            return {
-                backend: client.backend,
-                ...(client.replication.kind === "speculative" ? { source: client.replication.source } : {}),
-            } satisfies ReplicaConnection;
+            return client.backend;
         });
     return {
         ...registration,

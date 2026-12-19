@@ -43,7 +43,7 @@ import type {
 import type { ActionMutatorRegistry } from "@party-stack/ontology-backend/actions";
 import type { ClientPolicy } from "@party-stack/ontology-backend/clients";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
-import type { OntologySource, PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
+import type { PendingAction, ClientSubmission } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { Encrypted, attachment } from "@party-stack/ontology-spec/values";
@@ -148,10 +148,8 @@ export type ReplicaOptions = ReplicaConfiguration & {
      * (ConnectionAccess.authentication) so a watch the source rejects can renew its
      * credential; a plain monitor only waits for the connection to change. */
     readonly authentication?: ConnectionMonitor | ConnectionLifecycle;
-} & (
-        | { readonly backend: OntologyBackendService; readonly source?: never }
-        | { readonly source: OntologySource; readonly backend?: OntologyBackendService }
-    );
+    readonly backend: OntologyBackendService;
+};
 export interface ReplicaReads {
     readonly get: (
         objectType: string,
@@ -307,7 +305,9 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             retryable: false,
             message: "Demand polling must be false or at least 100 milliseconds.",
         });
-    const remoteAttachments = options.attachments ?? options.backend?.attachments;
+    const { backend } = options;
+    const { speculative } = backend;
+    const remoteAttachments = options.attachments ?? backend.attachments;
     const manager = options.blobs
         ? yield* makeBlobManagerFromStorage({
               storage: options.blobs,
@@ -420,23 +420,25 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             }).pipe(Effect.scoped);
     const engine = yield* makeReplicaKernel({
         ...options,
-        ...(options.source
+        ...(speculative
             ? {
                   source: {
-                      ...options.source,
-                      submit: transfer(options.source.submit),
-                      accept: options.source.accept ? transfer(options.source.accept) : undefined,
+                      ...speculative,
+                      sourceId: backend.sourceId,
+                      supportsIdempotency: backend.supportsIdempotency,
+                      submit: transfer(speculative.submit),
+                      accept: speculative.accept ? transfer(speculative.accept) : undefined,
                   },
                   backend: undefined,
               }
             : {
                   source: undefined,
                   backend: {
-                      ...options.backend!,
+                      ...backend,
                       applyAction: (request: ActionRequest) =>
                           Effect.gen(function* () {
                               const prepared = yield* prepare(request);
-                              return yield* options.backend!.applyAction({
+                              return yield* backend.applyAction({
                                   ...request,
                                   parameters: prepared.parameters,
                                   attachmentUploads: prepared.attachmentUploads,
@@ -481,8 +483,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         keyring: options.encryptionKeyring,
         cache: engine.encryptedCache,
         backend: {
-            sourceId: options.source?.sourceId ?? options.backend!.sourceId,
-            encrypted: options.encrypted ?? options.backend?.encrypted,
+            sourceId: backend.sourceId,
+            encrypted: options.encrypted ?? backend.encrypted,
         },
     });
     // Release a download left by the removed single-pin API (stored as the "head" pin) once:
@@ -614,7 +616,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             Effect.map((entries) =>
                 entries.some((entry) => entry.invocation.id === id && entry.forwarding)
                     ? engine
-                    : (options.source?.outbox ?? engine)
+                    : (speculative?.outbox ?? engine)
             )
         );
     const resolveLocally = Effect.fn("Replica.resolveParameters")(function* (
@@ -679,7 +681,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         readonly [upstream]?: OntologyBackendService;
     } = {
         [kernel]: engine,
-        [upstream]: options.backend,
+        [upstream]: backend,
         ...reads(false),
         ir: engine.ir,
         definition: {
@@ -688,19 +690,19 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         },
         context: options.context ?? {},
         sourceId: engine.sourceId,
-        upstreamKind: options.source ? "speculative" : "committed",
+        upstreamKind: speculative ? "speculative" : "committed",
         network: engine.connectivity,
         authentication: engine.connection,
         decrypt: decryption.decrypt,
         attachments,
         actions: {
             resolveParameters: (name, parameters) =>
-                options.backend?.resolveActionParameters
-                    ? options.backend.resolveActionParameters(name, parameters)
+                backend.resolveActionParameters
+                    ? backend.resolveActionParameters(name, parameters)
                     : resolveLocally(name, parameters),
             validate: (name, parameters, settings) =>
-                options.backend?.validateAction
-                    ? options.backend.validateAction(name, parameters, settings)
+                backend.validateAction
+                    ? backend.validateAction(name, parameters, settings)
                     : Effect.succeed({ certain: false as const }),
             apply: Effect.fn("Replica.applyAction")(function* (request, settings) {
                 yield* service.outbox.enqueue(request, { optimistic: settings?.optimistic });
@@ -716,44 +718,24 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
-        query: (document, settings) =>
-            options.backend
-                ? options.backend.query(document, settings)
-                : Effect.fail(
-                      new BackendError({
-                          operation: "query",
-                          kind: "NotImplemented",
-                          retryable: false,
-                          message: "This replica has no query backend.",
-                      })
-                  ),
+        query: (document, settings) => backend.query(document, settings),
+        // Staged byte sources stay open while the call reads them.
         executeFunction: (name, parameters, attachmentUploads) =>
-            options.backend
-                ? // Staged byte sources stay open while the call reads them.
-                  Effect.scoped(
-                      Effect.flatMap(
-                          prepareFunctionParameters({
-                              ir: options.ir,
-                              functionName: name,
-                              parameters,
-                              blobManager: manager,
-                              attachmentUploads,
-                          }),
-                          ({ parameters: normalized, attachmentUploads: uploads }) => {
-                              return uploads.length
-                                  ? options.backend!.executeFunction(name, normalized, uploads)
-                                  : options.backend!.executeFunction(name, normalized);
-                          }
-                      )
-                  )
-                : Effect.fail(
-                      new BackendError({
-                          operation: "executeFunction",
-                          kind: "NotImplemented",
-                          retryable: false,
-                          message: "This replica has no function backend.",
-                      })
-                  ),
+            Effect.scoped(
+                Effect.flatMap(
+                    prepareFunctionParameters({
+                        ir: options.ir,
+                        functionName: name,
+                        parameters,
+                        blobManager: manager,
+                        attachmentUploads,
+                    }),
+                    ({ parameters: normalized, attachmentUploads: uploads }) =>
+                        uploads.length
+                            ? backend.executeFunction(name, normalized, uploads)
+                            : backend.executeFunction(name, normalized)
+                )
+            ),
         confirmed: reads(true),
         observeSubset: (subset) =>
             Stream.unwrap(

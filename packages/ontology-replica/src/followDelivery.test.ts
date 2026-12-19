@@ -6,11 +6,11 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Schedule, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { replicaStateSource } from "./infrastructure.js";
+import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeReplica as makeFollowingReplica } from "./make.js";
 import { editableMetadata, makeReplica as makeChild } from "./testing.js";
+import type { BoundParent } from "./parent.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const type = (name: string, extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
@@ -82,15 +82,15 @@ const reopen = (
                 // The child talks to whichever engine the parent has open, as a server does.
                 const delivered: { objectType: string; kind: string }[] = [];
                 const streams = new Set<string>();
-                const current = () => replicaStateSource(parent) as unknown as Record<string, unknown>;
-                const source = new Proxy({} as OntologySource, {
+                const current = (): Record<string, unknown> => {
+                    return { sourceId: parent.sourceId, supportsIdempotency: true, ...sessions(parent) };
+                };
+                const source = new Proxy({} as BoundParent, {
                     get: (_, key) => {
                         if (key === "subscribe")
-                            return (...args: Parameters<NonNullable<OntologySource["subscribe"]>>) =>
+                            return (...args: Parameters<NonNullable<BoundParent["subscribe"]>>) =>
                                 Effect.map(
-                                    (current().subscribe as NonNullable<OntologySource["subscribe"]>)(
-                                        ...args
-                                    ),
+                                    (current().subscribe as NonNullable<BoundParent["subscribe"]>)(...args),
                                     (subscription) => ({
                                         ...subscription,
                                         frames: subscription.frames.pipe(

@@ -8,7 +8,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { connectReplicaDelivery } from "./parent.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { BoundParent } from "./parent.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 /** Reconnect waits are jittered within the retry interval; these tests time the longest wait. */
@@ -79,7 +79,7 @@ it.effect(
                 let attempts = 0;
                 let active = 0;
                 let closed = 0;
-                const source: OntologySource = {
+                const source: BoundParent = {
                     ...actual,
                     subscribe: (session, view, policy, resume) =>
                         Effect.gen(function* () {
@@ -213,7 +213,7 @@ for (const failureAt of ["semantic", "delivery"] as const)
                         const resets = yield* Queue.unbounded<number>();
                         const acknowledged = yield* Queue.unbounded<number>();
                         let attempts = 0;
-                        const source: OntologySource = {
+                        const source: BoundParent = {
                             ...actual,
                             subscribe: (session, view, policy, resume) =>
                                 Effect.gen(function* () {
@@ -348,7 +348,7 @@ for (const failureAt of ["acquire", "stream"] as const)
                                     })
                                 ),
                         };
-                        const source: OntologySource = {
+                        const source: BoundParent = {
                             ...actual,
                             subscribe: () =>
                                 Effect.gen(function* () {
@@ -418,7 +418,7 @@ for (const kind of ["SchemaMismatch", "SourceMismatch"] as const)
                 const failed = yield* Deferred.make<void>();
                 let attempts = 0;
                 let waits = 0;
-                const source: OntologySource = {
+                const source: BoundParent = {
                     ...actual,
                     subscribe: () =>
                         Effect.suspend(() => {

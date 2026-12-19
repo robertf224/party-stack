@@ -15,7 +15,7 @@ import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
-import { replicaStateSource } from "./infrastructure.js";
+import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
@@ -755,14 +755,16 @@ test.each(["committed", "speculative", "snapshot"] as const)(
                         ir,
                         tables,
                         cache: { objects: false },
-                        ...(parent
+                        backend: parent
                             ? {
-                                  source: {
-                                      ...replicaStateSource(parent),
+                                  ...authority,
+                                  sourceId: parent.sourceId,
+                                  speculative: {
+                                      ...sessions(parent),
                                       ...(kind === "snapshot" ? { subscribe: undefined } : {}),
                                   },
                               }
-                            : { backend: authority }),
+                            : authority,
                     });
                     const members = Table.make<{ objectType: string; key: string }>({
                         name: JSON.stringify(["replica", "membership", "pins"]),

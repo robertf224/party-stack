@@ -154,7 +154,12 @@ test.each(["incremental", "snapshot"] as const)(
                         namespace: "controls-child",
                         ir,
                         tables: runtime.tables,
-                        source: delivery === "snapshot" ? { ...parent, subscribe: undefined } : parent,
+                        backend: {
+                            ...owned,
+                            sourceId: owner.sourceId,
+                            speculative:
+                                delivery === "snapshot" ? { ...parent, subscribe: undefined } : parent,
+                        },
                         mutators: { rename },
                         cache: { objects: false },
                     });
@@ -266,7 +271,11 @@ test.each(["pause", "discard-all"] as const)(
                         namespace: "rejected-child",
                         ir,
                         tables: runtime.tables,
-                        source: replicaStateSource(owner),
+                        backend: {
+                            ...owned,
+                            sourceId: owner.sourceId,
+                            speculative: replicaStateSource(owner),
+                        },
                         mutators: { rename },
                         live: false,
                         cache: { objects: false },
@@ -418,7 +427,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                                 namespace: name,
                                 ir,
                                 tables: runtime.tables,
-                                source,
+                                backend: { ...backend, sourceId: owner.sourceId, speculative: source },
                                 mutators: { rename },
                                 live: false,
                                 cache: { objects: false },

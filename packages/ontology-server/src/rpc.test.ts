@@ -20,11 +20,11 @@ import { makeOntologyServer, ontologyServerDispatch, selectOntology } from "./ro
 import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs } from "./rpc.js";
 import { makeOntologyHttpBackend, makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import type { OntologyClient } from "./rpc.js";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { SpeculativeReplication } from "@party-stack/ontology-backend/protocol";
 
 const speculativeSource = (connection: OntologyClient) => {
-    if (connection.replication.kind !== "speculative") throw new Error("Expected speculative replication.");
-    return connection.replication.source;
+    if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
+    return connection.backend.speculative;
 };
 const holdDemand = Effect.fnUntraced(function* (stream: Stream.Stream<void, BackendError>) {
     const pull = yield* Stream.toPull(stream);
@@ -79,7 +79,10 @@ const openParent = Effect.fnUntraced(function* (backend: Effect.Success<ReturnTy
         },
     });
     yield* parent.demand.acquire({ from: { source: { objectType: "Counter" }, binding: "row" } });
-    return { parent, source: replicaStateSource(parent) };
+    return {
+        parent,
+        source: { ...backend, sourceId: parent.sourceId, speculative: replicaStateSource(parent) },
+    };
 });
 
 test.each(["owned", "proxy", "cached-proxy", "replica"] as const)(
@@ -283,7 +286,7 @@ test("domain RPC carries selected state, resumable ordered actions and acknowled
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
-                            source: parentSource,
+                            backend: parentSource,
                             authorize: (request) =>
                                 Effect.sync(() => {
                                     operations.push(request.operation);
@@ -389,7 +392,8 @@ test("incremental state delivery owns demand without a parallel Demand RPC", asy
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
-                            source: replicaStateSource(parent),
+                            replica: parent,
+                            dangerouslyAllowInternalAccess: true,
                             ir,
                             authorize: (request) =>
                                 request.operation === "Demand"
@@ -410,7 +414,7 @@ test("incremental state delivery owns demand without a parallel Demand RPC", asy
                     namespace: "delivery-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source: speculativeSource(connection),
+                    backend: connection.backend,
                 });
                 const consumer = yield* Scope.make();
                 yield* Effect.addFinalizer(() => Scope.close(consumer, Exit.void));
@@ -455,23 +459,26 @@ test.each(["Unavailable", "Forbidden"] as const)(
                         Effect.provide(
                             ontologyRpcHandlers({
                                 enableRealtime: true,
-                                source: {
+                                backend: {
                                     ...source,
-                                    demand: () =>
-                                        Stream.suspend(() => {
-                                            attempts++;
-                                            return Stream.concat(
-                                                Stream.make(undefined),
-                                                Stream.fail(
-                                                    new BackendError({
-                                                        operation: "Demand",
-                                                        kind,
-                                                        retryable: kind === "Unavailable",
-                                                        message: "Disconnected.",
-                                                    })
-                                                )
-                                            );
-                                        }),
+                                    speculative: {
+                                        ...source.speculative,
+                                        demand: () =>
+                                            Stream.suspend(() => {
+                                                attempts++;
+                                                return Stream.concat(
+                                                    Stream.make(undefined),
+                                                    Stream.fail(
+                                                        new BackendError({
+                                                            operation: "Demand",
+                                                            kind,
+                                                            retryable: kind === "Unavailable",
+                                                            message: "Disconnected.",
+                                                        })
+                                                    )
+                                                );
+                                            }),
+                                    },
                                 },
                                 authorize: () => Effect.void,
                             })
@@ -543,8 +550,8 @@ test("RPC demand leases and change subscriptions close with the client scope", a
                 const owned = yield* setup();
                 const { source: parentSource } = yield* openParent(owned);
                 let leases = 0;
-                const source: OntologySource = {
-                    ...parentSource,
+                const source: SpeculativeReplication = {
+                    ...parentSource.speculative,
                     demand: () =>
                         Stream.concat(
                             Stream.fromEffect(
@@ -563,7 +570,14 @@ test("RPC demand leases and change subscriptions close with the client scope", a
                 };
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
-                        ontologyRpcHandlers({ enableRealtime: true, source, authorize: () => Effect.void })
+                        ontologyRpcHandlers({
+                            enableRealtime: true,
+                            backend: {
+                                ...parentSource,
+                                speculative: source,
+                            },
+                            authorize: () => Effect.void,
+                        })
                     )
                 );
                 const remote = yield* makeOntologyProtocolClient(client);
@@ -619,40 +633,43 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                 };
                 const handler = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    source: {
+                    backend: {
                         ...parentSource,
-                        read: (session, view) =>
-                            parentSource.read(session, view).pipe(
-                                Effect.map((result) => ({
-                                    ...result,
-                                    state: {
-                                        ...result.state,
-                                        objects: result.state.objects.map((objects) => ({
-                                            ...objects,
-                                            base: objects.base.map((row) => ({
-                                                ...row,
-                                                value: { ...row.value, special },
+                        speculative: {
+                            ...parentSource.speculative,
+                            read: (session, view) =>
+                                parentSource.speculative.read(session, view).pipe(
+                                    Effect.map((result) => ({
+                                        ...result,
+                                        state: {
+                                            ...result.state,
+                                            objects: result.state.objects.map((objects) => ({
+                                                ...objects,
+                                                base: objects.base.map((row) => ({
+                                                    ...row,
+                                                    value: { ...row.value, special },
+                                                })),
                                             })),
-                                        })),
-                                    },
-                                }))
-                            ),
-                        demand: () =>
-                            Stream.concat(
-                                Stream.fromEffect(
-                                    Effect.acquireRelease(
-                                        Effect.sync(() => {
-                                            leases++;
-                                            acquisitions++;
-                                        }),
-                                        () =>
-                                            Effect.sync(() => {
-                                                leases--;
-                                            })
-                                    )
+                                        },
+                                    }))
                                 ),
-                                Stream.never
-                            ).pipe(Stream.scoped),
+                            demand: () =>
+                                Stream.concat(
+                                    Stream.fromEffect(
+                                        Effect.acquireRelease(
+                                            Effect.sync(() => {
+                                                leases++;
+                                                acquisitions++;
+                                            }),
+                                            () =>
+                                                Effect.sync(() => {
+                                                    leases--;
+                                                })
+                                        )
+                                    ),
+                                    Stream.never
+                                ).pipe(Stream.scoped),
+                        },
                     },
                     authorize: (_request, headers) =>
                         headers.authorization === "Bearer test"
@@ -696,7 +713,7 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                         namespace: "http-demand-reconnect",
                         ir,
                         tables: yield* Memory.make(),
-                        source: speculativeSource(remote),
+                        backend: remote.backend,
                         live: false,
                     });
                     yield* Scope.provide(child.demand.acquire(objectSubset("Counter")), consumer);
@@ -761,14 +778,17 @@ test("RPC authorization runs before source operations, including demand and chan
             Effect.gen(function* () {
                 const owned = yield* setup();
                 const { source: parentSource } = yield* openParent(owned);
-                const read = vi.fn(parentSource.read);
-                const submit = vi.fn(parentSource.submit);
-                const demand = vi.fn(parentSource.demand);
+                const read = vi.fn(parentSource.speculative.read);
+                const submit = vi.fn(parentSource.speculative.submit);
+                const demand = vi.fn(parentSource.speculative.demand);
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
-                            source: { ...parentSource, read, submit, demand },
+                            backend: {
+                                ...parentSource,
+                                speculative: { ...parentSource.speculative, read, submit, demand },
+                            },
                             authorize: (request) =>
                                 request.operation === "Describe" || request.operation === "OpenClient"
                                     ? Effect.void
@@ -898,9 +918,12 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                 });
                 const handler = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    source: parentSource,
                     replica,
-                    backend,
+                    backend: {
+                        ...backend,
+                        sourceId: parentSource.sourceId,
+                        speculative: parentSource.speculative,
+                    },
                     traces,
                     authorize: (request) =>
                         Effect.sync(() => {
@@ -1256,12 +1279,18 @@ test("only replica servers advertise speculative state; owned and proxy roles ex
                     backend: owned,
                     live: false,
                 });
+                // Upstream can itself be a replica. Proxies must never forward its raw sessions.
+                const upstream = {
+                    ...owned,
+                    sourceId: replica.sourceId,
+                    speculative: replicaStateSource(replica),
+                };
                 const roles: readonly import("./composition.js").OntologyBindingOptions[] = [
                     { kind: "owned", backend: owned, dangerouslyAllowInternalAccess: true },
-                    { kind: "proxy", backend: owned, dangerouslyAllowInternalAccess: true, ir },
+                    { kind: "proxy", backend: upstream, dangerouslyAllowInternalAccess: true, ir },
                     {
                         kind: "cached-proxy",
-                        backend: owned,
+                        backend: upstream,
                         cache: replica,
                         dangerouslyAllowInternalAccess: true,
                         ir,
@@ -1280,7 +1309,8 @@ test("only replica servers advertise speculative state; owned and proxy roles ex
                         const connection = yield* makeOntologyHttpClient({
                             url: "https://ontology.test/rpc",
                         }).pipe(Effect.flatMap((server) => server.ontology()));
-                        expect(connection.replication.kind).toBe(
+                        expect(Boolean(connection.backend.speculative)).toBe(options.kind === "replica");
+                        expect(connection.description.replication).toBe(
                             options.kind === "replica" ? "speculative" : "committed"
                         );
                         expect(connection.definitionHash).toBe(
@@ -1393,7 +1423,7 @@ test("committed RPC subset watching preserves provider hints and releases its sc
                     )
                 );
                 const connection = yield* makeOntologyProtocolClient(client);
-                expect(connection.replication.kind).toBe("committed");
+                expect(connection.description.replication).toBe("committed");
                 expect(connection.backend.watchSubset).toBeDefined();
                 const subscription = yield* Scope.make();
                 yield* Scope.provide(
@@ -1583,9 +1613,7 @@ test.each(
                             ir,
                             mutators: { increment: execute },
                             tables: yield* Memory.make(),
-                            ...(connection.replication.kind === "speculative"
-                                ? { source: connection.replication.source }
-                                : { backend: connection.backend }),
+                            backend: connection.backend,
                         });
                         yield* child.demand.acquire({
                             from: { source: { objectType: "Counter" }, binding: "row" },
@@ -1616,12 +1644,13 @@ test.each(
                                 .pipe(Effect.map((status) => status.receipt?.outcome === "committed"))
                         );
                         expect((yield* child.get("Counter", "one"))?.count).toBe(3);
-                        if (deliveryStrategy === "incremental") {
-                        } else {
+                        expect(Boolean(connection.backend.speculative)).toBe(kind === "replica");
+                        expect(child.upstreamKind).toBe(connection.description.replication);
+                        if (deliveryStrategy !== "incremental") {
                             expect(connection.backend.subscribeSelection).toBeUndefined();
                             expect(connection.backend.changes).toBeUndefined();
-                            if (connection.replication.kind === "speculative")
-                                expect(connection.replication.source.subscribe).toBeUndefined();
+                            if (connection.backend.speculative)
+                                expect(connection.backend.speculative.subscribe).toBeUndefined();
                         }
                     }).pipe(
                         Effect.provide(FetchHttpClient.layer),

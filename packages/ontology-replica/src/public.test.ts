@@ -204,7 +204,6 @@ test("the replica Layer acquires its platform resources from one Runtime bundle"
     const app = Replica.layer({ definition: { kind: "static", ir }, live: false }).pipe(
         Layer.provide(
             Layer.succeed(ReplicaUpstream)({
-                kind: "committed",
                 backend: makeOntologyBackend({
                     ir,
                     name: "fixture",

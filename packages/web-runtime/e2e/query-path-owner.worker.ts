@@ -96,8 +96,12 @@ Effect.runFork(
             });
             const server = yield* serveOntologyWorker({
                 enableRealtime: true,
-                source: replicaStateSource(parent),
-                backend: visibleReader,
+                backend: {
+                    ...visibleReader,
+                    sourceId: parent.sourceId,
+                    supportsIdempotency: true,
+                    speculative: replicaStateSource(parent),
+                },
                 ir,
                 authorize: () => Effect.void,
             }).pipe(Effect.provide(BrowserWorkerRunner.layerMessagePort(rpcPort)));

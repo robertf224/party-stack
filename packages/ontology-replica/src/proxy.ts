@@ -31,7 +31,7 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         state.invalidatedGeneration = Math.max(state.invalidatedGeneration, generation);
         if (generation === state.writeGeneration) state.dirtyTypes = [];
     });
-    const { query: _upstreamQuery, ...upstream } = options.backend;
+    const { query: _upstreamQuery, speculative: _parent, ...upstream } = options.backend;
     return makeOntologyBackend({
         ...upstream,
         ir: options.replica.ir,

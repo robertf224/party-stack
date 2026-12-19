@@ -16,6 +16,7 @@ import {
 } from "@party-stack/ontology-backend/protocol";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { systemOntology } from "@party-stack/ontology-replica";
+import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import {
     ontologyDefinitionSignature,
@@ -39,7 +40,13 @@ import {
     SubscriptionRef,
 } from "effect";
 import { Rpc, RpcClient, RpcGroup, RpcMiddleware, RpcSchema } from "effect/rpc";
-import { expectedBindingHeaders, contractHash, withExpectedBinding } from "./bindingFence.js";
+import {
+    bindingSourceId,
+    privateReplica,
+    expectedBindingHeaders,
+    contractHash,
+    withExpectedBinding,
+} from "./bindingFence.js";
 import {
     OntologyErrorProjection,
     errorProjectionLayer,
@@ -57,11 +64,15 @@ import {
 import { RpcActivity } from "./rpcActivity.js";
 import { makeRpcBackend } from "./rpcBackend.js";
 import type { AttachmentTransferPolicy } from "./attachmentTransfers.js";
-import type { ObjectSelection } from "@party-stack/ontology-backend";
+import type {
+    ObjectSelection,
+    OntologyBackendService,
+    SpeculativeReplication,
+} from "@party-stack/ontology-backend";
 import type { ClientSession, ClientToken } from "@party-stack/ontology-backend/clients";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
-import type { ClientSubmission, ClientView, OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { ClientSubmission, ClientView } from "@party-stack/ontology-backend/protocol";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { TraceStore } from "@party-stack/runtime/tracing";
@@ -222,9 +233,6 @@ export interface OntologyClient {
     >;
     /** Finite operations are available for all server roles. */
     readonly backend: import("@party-stack/ontology-backend").OntologyBackendService;
-    readonly replication:
-        | { readonly kind: "committed" }
-        | { readonly kind: "speculative"; readonly source: OntologySource };
 }
 
 export type OntologyRpcRequest =
@@ -271,10 +279,12 @@ export interface OntologyRpcServerOptions<R = never> extends ErrorProjectionOpti
     readonly deliveryStrategy?: Schema.Schema.Type<typeof DeliveryStrategy>;
     /** Server-controlled selected-delivery capacity, frame and acknowledgment bounds. */
     readonly delivery?: import("@party-stack/ontology-backend/delivery").DeliveryPolicy;
-    readonly source?: OntologySource;
     readonly replica?: ReplicaService;
     readonly traces?: TraceStore;
-    readonly backend?: import("@party-stack/ontology-backend").OntologyBackendService;
+    readonly backend?: OntologyBackendService;
+    /** A private, unprojected replica without a backend can serve child sessions.
+     * Still requires enableRealtime and per-operation authorization. */
+    readonly dangerouslyAllowInternalAccess?: true;
     /** Worker bootstrap may run while transport starts accepting requests. */
     readonly ready?: Effect.Effect<void, BackendError, R>;
     /** Explicit local-partition administration; omitted helpers cannot delete data or stop an owner. */
@@ -357,15 +367,20 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                 retryable: false,
             })
         );
-    const source: OntologySource = options.source ?? {
-        sourceId: options.backend?.sourceId ?? "stateless",
-        supportsIdempotency: options.backend?.supportsIdempotency ?? false,
+    const unavailable: SpeculativeReplication = {
         openClient: unavailableSource,
         read: unavailableSource,
         submit: unavailableSource,
         acknowledge: unavailableSource,
         demand: () => Stream.fromEffect(unavailableSource()),
         subscribeChanges: unavailableSource(),
+    };
+    // The replica can become available after worker startup. Never derive raw sessions from
+    // a projected endpoint or add upstream capabilities to a private port.
+    const parent = () => {
+        if (options.backend) return options.backend.speculative ?? unavailable;
+        const replica = privateReplica(options);
+        return replica ? replicaStateSource(replica) : unavailable;
     };
     return ReplicaRpcs.toLayer({
         Describe: (_, context) =>
@@ -386,10 +401,12 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                     })
                             )
                         );
+                        const source = parent();
                         const committedDelivery =
                             clientSync &&
                             Boolean(
-                                options.backend?.subscribeSelection && options.backend.acknowledgeDelivery
+                                operationOptions.backend?.subscribeSelection &&
+                                operationOptions.backend.acknowledgeDelivery
                             );
                         const speculativeDelivery =
                             clientSync &&
@@ -397,7 +414,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         if (
                             clientSync &&
                             strategy === "incremental" &&
-                            !(options.source ? speculativeDelivery : committedDelivery)
+                            !(source !== unavailable ? speculativeDelivery : committedDelivery)
                         )
                             return yield* new BackendError({
                                 operation: "describe",
@@ -434,19 +451,17 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         return {
                             version: ontologyProtocolVersion,
                             replication:
-                                clientSync && options.source
+                                clientSync && source !== unavailable
                                     ? ("speculative" as const)
                                     : ("committed" as const),
                             definitionHash,
                             contractHash,
-                            sourceId: options.source?.sourceId ?? options.backend?.sourceId ?? "stateless",
+                            sourceId: bindingSourceId(options),
                             context: options.context,
                             supportsIdempotency:
-                                options.source?.supportsIdempotency ??
-                                options.backend?.supportsIdempotency ??
-                                false,
+                                options.backend?.supportsIdempotency ?? Boolean(privateReplica(options)),
                             delivery: !snapshots && committedDelivery,
-                            stateDelivery: Boolean(options.source) && !snapshots && speculativeDelivery,
+                            stateDelivery: source !== unavailable && !snapshots && speculativeDelivery,
                             changes: clientSync && Boolean(operationOptions.backend?.changes),
                             watchChanges: clientSync && Boolean(operationOptions.backend?.changes?.watch),
                             watchSubset:
@@ -461,19 +476,23 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                     )
                                 ),
                             actionParameterResolution: Boolean(
-                                options.backend?.resolveActionParameters || options.replica
+                                operationOptions.backend?.resolveActionParameters || options.replica
                             ),
-                            queries: Boolean(options.backend),
+                            queries: Boolean(operationOptions.backend),
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
-                            attachments: options.backend
-                                ? options.backend.attachments && {
-                                      stage: Boolean(options.backend.attachments.stage),
+                            attachments: operationOptions.backend
+                                ? operationOptions.backend.attachments && {
+                                      stage: Boolean(operationOptions.backend.attachments.stage),
                                   }
                                 : options.replica
                                   ? { stage: true }
                                   : undefined,
-                            encrypted: Boolean(options.backend ? options.backend.encrypted : options.replica),
+                            encrypted: Boolean(
+                                operationOptions.backend
+                                    ? operationOptions.backend.encrypted
+                                    : options.replica
+                            ),
                         };
                     })
                 )
@@ -485,9 +504,9 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         { operation: "SubscribeSelection", selection: request.selection },
                         context.headers
                     );
-                    if (snapshots || !options.backend?.subscribeSelection)
+                    if (snapshots || !operationOptions.backend?.subscribeSelection)
                         return yield* unavailableDelivery();
-                    const delivery = yield* options.backend.subscribeSelection(
+                    const delivery = yield* operationOptions.backend.subscribeSelection(
                         request.selection,
                         options.delivery,
                         request.resume
@@ -503,18 +522,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                         message: "The committed delivery source changed.",
                                         retryable: false,
                                     });
-                                // The endpoint binds one logical source/session lifetime. A replica
-                                // server's committed facet forwards upstream rows under that identity.
-                                return {
-                                    ...frame,
-                                    metadata: {
-                                        ...frame.metadata,
-                                        sourceId:
-                                            options.source?.sourceId ??
-                                            options.backend?.sourceId ??
-                                            "stateless",
-                                    },
-                                };
+                                return frame;
                             })
                         )
                     );
@@ -524,6 +532,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             Stream.unwrap(
                 Effect.gen(function* () {
                     yield* authorize({ operation: "SubscribeState", ...request }, context.headers);
+                    const source = parent();
                     if (snapshots || !source.subscribe) return yield* unavailableDelivery();
                     const delivery = yield* source.subscribe(
                         request.session,
@@ -553,6 +562,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         UpdateView: (request, context) =>
             authorize({ operation: "UpdateView", ...request }, context.headers).pipe(
                 Effect.andThen(() => {
+                    const source = parent();
                     if (snapshots || !source.subscribe) return unavailableDelivery();
                     return source.updateView
                         ? source.updateView(request.session, request.view)
@@ -572,45 +582,49 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                     if (snapshots) return unavailableDelivery();
                     const ack =
                         request.kind === "committed"
-                            ? options.backend?.acknowledgeDelivery
-                            : source.acknowledgeDelivery;
+                            ? operationOptions.backend?.acknowledgeDelivery
+                            : parent().acknowledgeDelivery;
                     return ack ? ack(request.position) : unavailableSource();
                 })
             ),
         Accept: (request, context) =>
             authorize({ operation: "Accept", submission: request }, context.headers).pipe(
-                Effect.andThen(() => (source.accept ? source.accept(request) : unavailableSource()))
+                Effect.andThen(() => parent().accept?.(request) ?? unavailableSource())
             ),
         OpenClient: (request, context) =>
             authorize({ operation: "OpenClient", ...request }, context.headers).pipe(
-                Effect.andThen(() => source.openClient(request.resume))
+                Effect.andThen(() => parent().openClient(request.resume))
             ),
         Read: (request, context) =>
             authorize({ operation: "Read", ...request }, context.headers).pipe(
                 Effect.andThen(() =>
-                    source.read(request.session, request.view).pipe(
-                        Effect.map((result) => ({
-                            ...result,
-                            state: projectStateFailures(result.state, options),
-                        }))
-                    )
+                    parent()
+                        .read(request.session, request.view)
+                        .pipe(
+                            Effect.map((result) => ({
+                                ...result,
+                                state: projectStateFailures(result.state, options),
+                            }))
+                        )
                 )
             ),
         Submit: (request, context) =>
             authorize({ operation: "Submit", submission: request }, context.headers).pipe(
                 Effect.andThen(() =>
-                    source.submit(request).pipe(
-                        Effect.map((result) => ({
-                            ...result,
-                            state: projectStateFailures(result.state, options),
-                        }))
-                    )
+                    parent()
+                        .submit(request)
+                        .pipe(
+                            Effect.map((result) => ({
+                                ...result,
+                                state: projectStateFailures(result.state, options),
+                            }))
+                        )
                 )
             ),
         Acknowledge: (request, context) =>
             authorize({ operation: "Acknowledge", ...request }, context.headers).pipe(
                 Effect.andThen(() =>
-                    source.acknowledge(
+                    parent().acknowledge(
                         request.session,
                         request.revision,
                         request.through,
@@ -623,7 +637,9 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                 Effect.gen(function* () {
                     yield* Effect.annotateCurrentSpan("activity", "subscription");
                     yield* authorize({ operation: "Demand", subset }, context.headers);
-                    return source.demand(subset).pipe(Stream.as("ready" as const));
+                    return parent()
+                        .demand(subset)
+                        .pipe(Stream.as("ready" as const));
                 })
             ),
         Changes: (_, context) =>
@@ -631,8 +647,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                 Effect.gen(function* () {
                     yield* Effect.annotateCurrentSpan("activity", "subscription");
                     yield* authorize({ operation: "Changes" }, context.headers);
-                    const changes = options.source ? yield* source.subscribeChanges : undefined;
-                    if (!changes) return yield* unavailableSource();
+                    const changes = yield* parent().subscribeChanges;
                     // A new stream is a repair boundary, not proof that no updates were missed.
                     return Stream.concat(
                         Stream.make("invalidate" as const),
@@ -1195,11 +1210,9 @@ const openProtocolClient = Effect.fnUntraced(function* (
             ...(options?.networks && { networks: options.networks }),
         },
     };
-    if (description.replication === "committed") return { ...common, replication: { kind: "committed" } };
-    const source: OntologySource = {
-        sourceId: description.sourceId,
+    if (description.replication === "committed") return common;
+    const speculative: SpeculativeReplication = {
         outbox: operations.outbox,
-        supportsIdempotency: description.supportsIdempotency,
         openClient: (resume) => client.OpenClient({ resume }).pipe(Effect.mapError(unavailable)),
         read: (session, view) => client.Read({ session, view }).pipe(Effect.mapError(unavailable)),
         submit: (request) => client.Submit(request).pipe(Effect.mapError(unavailable)),
@@ -1237,7 +1250,7 @@ const openProtocolClient = Effect.fnUntraced(function* (
         ),
         demand: (subset) => client.Demand(subset).pipe(Stream.as(undefined), Stream.mapError(unavailable)),
     };
-    return { ...common, replication: { kind: "speculative", source } };
+    return { ...common, backend: { ...common.backend, speculative } };
 });
 
 export { errorProjectionLayer } from "./errorProjection.js";

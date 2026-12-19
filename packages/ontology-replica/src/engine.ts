@@ -116,6 +116,7 @@ import {
     type DefinitionResetPlan,
 } from "./reset.js";
 import { superviseWatch } from "./watch.js";
+import type { BoundParent } from "./parent.js";
 export type { DemandPolicy } from "./demandCache.js";
 import { affectsCoverage, markQuery, retentionQuery } from "./retention.js";
 import { trackVisible, observeRows, type VisibleCommit, type ReplicaRowsBatch } from "./visible.js";
@@ -136,7 +137,6 @@ import type {
     ClientState,
     ClientSubmission,
     ClientView,
-    OntologySource,
     PendingAction,
     ReplicaStateSnapshot,
 } from "@party-stack/ontology-backend/protocol";
@@ -151,7 +151,6 @@ export type {
     ClientState,
     ClientSubmission,
     ClientView,
-    OntologySource,
     PendingAction,
     ReplicaStateSnapshot,
     StateSelection,
@@ -307,7 +306,7 @@ export interface ReplicaService extends OwnedReadTransaction {
     /** Send this replica's requested view to its parent's open delivery. Returns the
      * generation sent, or undefined when the parent cannot update views in place. */
     readonly updateParentView: (
-        source: OntologySource,
+        source: BoundParent,
         session?: ClientSession
     ) => Effect.Effect<number | undefined, BackendError>;
     readonly resetParentDelivery: Effect.Effect<void, BackendError>;
@@ -324,7 +323,7 @@ export interface ReplicaService extends OwnedReadTransaction {
         BackendError
     >;
     readonly openParentDelivery: (
-        source?: OntologySource
+        source?: BoundParent
     ) => Effect.Effect<
         { subscription: DeliverySubscription; generation: number; session?: ClientLease },
         BackendError,
@@ -355,11 +354,11 @@ export interface ReplicaService extends OwnedReadTransaction {
         requestedActionIds?: readonly string[],
         proofs?: ClientState["coverage"]
     ) => Effect.Effect<void, BackendError>;
-    readonly refreshParent: (source: OntologySource) => Effect.Effect<void, BackendError>;
+    readonly refreshParent: (source: BoundParent) => Effect.Effect<void, BackendError>;
     /** Refresh observed state and forward only locally owned actions, in order. */
-    readonly syncParent: (source: OntologySource) => Effect.Effect<void, BackendError>;
+    readonly syncParent: (source: BoundParent) => Effect.Effect<void, BackendError>;
     /** Internal outbox worker; parent reads are limited to handoff/outcome recovery. */
-    readonly forwardParentActions: (source: OntologySource) => Effect.Effect<void, BackendError>;
+    readonly forwardParentActions: (source: BoundParent) => Effect.Effect<void, BackendError>;
     /** One internal action signal, consumed by either the adapter or parent outbox worker. */
     readonly outboxWakeups: Queue.Queue<void>;
     readonly receipt: (id: string) => Effect.Effect<ActionReceipt | undefined, BackendError>;
@@ -484,7 +483,7 @@ interface ReplicaCommonOptions {
 export type ReplicaOptions = ReplicaCommonOptions &
     (
         | { readonly backend: OntologyBackendService; readonly source?: never }
-        | { readonly source: OntologySource; readonly backend?: never }
+        | { readonly source: BoundParent; readonly backend?: never }
     );
 const fault = (kind: BackendError["kind"], message: string, cause?: unknown) =>
     new BackendError({ operation: "replica", kind, message, retryable: kind === "Unavailable", cause });
@@ -1262,19 +1261,111 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ? Effect.succeed(found)
             : Effect.fail(fault("InvalidRequest", `Unknown object type ${JSON.stringify(type)}.`));
     };
-    const putBase = Effect.fnUntraced(function* (
+    // The installed upstream membership is separate from the wider local cache.
+    // A later query can revisit a cached row which left the upstream view before
+    // it was deleted. Membership lets view repair remove that stale copy even
+    // when neither the previous nor the new upstream target includes it.
+    const deliveryRows = Table.make<boolean>({ name: name("delivery-seen") });
+    // One bounded writer for the committed part of a journal, exact watch or delivery.
+    // Callers validate positions and flush before settling actions or advancing progress.
+    // A selection can drop membership without evicting the row from the wider cache.
+    const baseChanges = (
         tx: Transaction,
-        type: string,
-        key: Key,
-        value: ObjectValue
-    ) {
-        const v = yield* view(type);
-        const properties = encryptedProperties.get(type)!;
-        yield* putIncomingRow(tx, v, definitions.get(type)!.primaryKey, properties, key, {
-            kind: "base",
-            value,
+        selection?: {
+            updateRoots: (objectType: string, key: Key) => void;
+            evict?: (
+                type: string,
+                v: Overlay<ObjectValue>,
+                keys: Key[]
+            ) => Effect.Effect<Key[], OntologyStorageError>;
+        }
+    ) => {
+        const remove = <A>(table: Table<A>, keys: readonly Key[]) =>
+            tx.deleteMany
+                ? tx.deleteMany(table, keys)
+                : Effect.forEach(keys, (key) => tx.delete(table, key), { discard: true });
+        let type: string | undefined;
+        const pending = new Set<Key>();
+        let puts: Row<ObjectValue>[] = [];
+        const flush = Effect.fnUntraced(function* () {
+            if (type === undefined) return;
+            const objectType = type;
+            const v = yield* view(objectType);
+            let keys = [...pending];
+            const rows = puts;
+            pending.clear();
+            puts = [];
+            type = undefined;
+            const member = (key: Key) => deliveryKey({ kind: "base", objectType, key });
+            if (rows.length) {
+                yield* putIncomingBaseRows(
+                    tx,
+                    v,
+                    definitions.get(objectType)!.primaryKey,
+                    encryptedProperties.get(objectType)!,
+                    rows
+                );
+                if (selection)
+                    yield* tx.putMany(
+                        deliveryRows,
+                        keys.map((key) => ({ key: member(key), value: true }))
+                    );
+            } else {
+                if (selection) {
+                    yield* remove(deliveryRows, keys.map(member));
+                    if (selection.evict) keys = yield* selection.evict(objectType, v, keys);
+                    if (!keys.length) return;
+                }
+                yield* remove(v.base, keys);
+            }
+            if (selection) {
+                // A later inherited override in this transaction can change the final roots.
+                for (const key of keys) selection.updateRoots(objectType, key);
+            } else {
+                for (const [index, key] of keys.entries())
+                    yield* retainRowBlobs(tx, objectType, key, rows[index]?.value, "base");
+                if (!rows.length) {
+                    yield* remove(
+                        retention,
+                        keys.map((key) => identity(objectType, key))
+                    );
+                    return;
+                }
+            }
+            const accessedAt = yield* Clock.currentTimeMillis;
+            yield* tx.putMany(
+                retention,
+                keys.map((key) => ({
+                    key: identity(objectType, key),
+                    value: { objectType, key, accessedAt },
+                }))
+            );
         });
-    });
+        const write = Effect.fnUntraced(function* (
+            objectType: string,
+            key: Key,
+            value: ObjectValue | undefined
+        ) {
+            // Only consecutive, independent changes of the same kind can share a batch.
+            if (
+                pending.size &&
+                (type !== objectType || pending.has(key) || Boolean(puts.length) !== (value !== undefined))
+            )
+                yield* flush();
+            type = objectType;
+            pending.add(key);
+            if (value !== undefined) puts.push({ key, value });
+            if (pending.size === 128) yield* flush();
+        });
+        return {
+            put: (objectType: string, key: Key, value: ObjectValue) =>
+                value === undefined
+                    ? Effect.fail(fault("InvalidResponse", "Missing committed row."))
+                    : write(objectType, key, value),
+            remove: (objectType: string, key: Key) => write(objectType, key, undefined),
+            flush,
+        };
+    };
     const diagnostics = yield* makeReplicaDiagnostics();
     let authenticationGeneration = 0;
     const lifecycle = connection && "refresh" in connection ? (connection as ConnectionLifecycle) : undefined;
@@ -2450,6 +2541,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                         yield* tx.put(coverage, row.key, row.value);
                                     }
                             });
+                        const base = baseChanges(tx);
                         yield* clearBarrier(current.cursor);
                         for (const commit of page.commits) {
                             for (const change of commit.changes) {
@@ -2465,41 +2557,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     )
                                 )
                                     continue;
-                                const v = yield* view(change.objectType);
-                                if (change.kind === "put") {
-                                    if (
-                                        change.value[definitions.get(change.objectType)!.primaryKey] !==
-                                        change.key
-                                    )
-                                        return yield* fault(
-                                            "InvalidResponse",
-                                            "Change key does not match its row."
-                                        );
-                                    yield* retainRowBlobs(
-                                        tx,
-                                        change.objectType,
-                                        change.key,
-                                        change.value,
-                                        "base"
-                                    );
-                                    yield* putBase(tx, change.objectType, change.key, change.value);
-                                    yield* tx.put(retention, identity(change.objectType, change.key), {
-                                        objectType: change.objectType,
-                                        key: change.key,
-                                        accessedAt: yield* Clock.currentTimeMillis,
-                                    });
-                                } else {
-                                    yield* retainRowBlobs(
-                                        tx,
-                                        change.objectType,
-                                        change.key,
-                                        undefined,
-                                        "base"
-                                    );
-                                    yield* tx.delete(v.base, change.key);
-                                    yield* tx.delete(retention, identity(change.objectType, change.key));
-                                }
+                                yield* change.kind === "put"
+                                    ? base.put(change.objectType, change.key, change.value)
+                                    : base.remove(change.objectType, change.key);
                             }
+                            yield* base.flush();
                             yield* clearBarrier(commit.cursor);
                             if (commit.operationId) {
                                 yield* tx.put(
@@ -2728,34 +2790,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 yield* boundary(
                     tables.transaction((tx) =>
                         Effect.gen(function* () {
-                            const v = yield* view(objectType);
-                            const now = yield* Clock.currentTimeMillis;
+                            const base = baseChanges(tx);
                             for (const change of changes) {
                                 if (change.kind === "exit") {
                                     exits.push(change.key);
                                     continue;
                                 }
-                                if (change.kind === "put") {
-                                    if (change.value[primaryKey] !== change.key)
-                                        return yield* fault(
-                                            "InvalidResponse",
-                                            "Watch change key does not match its row."
-                                        );
-                                    rows.written(change.key, sequence);
-                                    yield* retainRowBlobs(tx, objectType, change.key, change.value, "base");
-                                    yield* putBase(tx, objectType, change.key, change.value);
-                                    yield* tx.put(retention, identity(objectType, change.key), {
-                                        objectType,
-                                        key: change.key,
-                                        accessedAt: now,
-                                    });
-                                    continue;
-                                }
                                 rows.written(change.key, sequence);
-                                yield* retainRowBlobs(tx, objectType, change.key, undefined, "base");
-                                yield* tx.delete(v.base, change.key);
-                                yield* tx.delete(retention, identity(objectType, change.key));
+                                yield* change.kind === "put"
+                                    ? base.put(objectType, change.key, change.value)
+                                    : base.remove(objectType, change.key);
                             }
+                            yield* base.flush();
                             // A change can move a row out of a loaded window, whose next row
                             // was never fetched.
                             yield* settleWindows(tx, objectType);
@@ -4145,7 +4191,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     yield* boundary(options.tables.transaction(clients.initialize));
     let parentSession: ClientLease | undefined;
     const sessionGate = yield* Semaphore.make(1);
-    const sessionFor = Effect.fnUntraced(function* (source: OntologySource) {
+    const sessionFor = Effect.fnUntraced(function* (source: BoundParent) {
         if (!options.source || source.sourceId !== sourceId)
             return yield* fault(
                 "SourceMismatch",
@@ -4328,7 +4374,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             )
         );
     });
-    const adoptClientState = Effect.fnUntraced(function* (source: OntologySource, batch: ClientState) {
+    const adoptClientState = Effect.fnUntraced(function* (source: BoundParent, batch: ClientState) {
         const session = yield* sessionFor(source);
         if (
             batch.client.client.clientId !== session.client.clientId ||
@@ -4697,11 +4743,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             state: "acknowledged",
         });
     });
-    // The installed upstream membership is separate from the wider local cache.
-    // A later query can revisit a cached row which left the upstream view before
-    // it was deleted. Membership lets view repair remove that stale copy even
-    // when neither the previous nor the new upstream target includes it.
-    const deliveryRows = Table.make<boolean>({ name: name("delivery-seen") });
     // Base keys a view-changing delivery may have to repair: rows whose committed value matches a
     // filter the view adds for the type, and rows the inherited or override layer changes, whose
     // baseline or visible value may match. Subsets the view already had are kept exact by the
@@ -4825,139 +4866,70 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         keys.add(key);
                         rootUpdates.set(objectType, keys);
                     };
-                    let baseType: string | undefined;
-                    let baseRows: Row<ObjectValue>[] = [];
-                    const baseKeys = new Set<Key>();
-                    const flushBase = Effect.fnUntraced(function* () {
-                        if (!baseRows.length) return;
-                        const objectType = baseType!;
-                        const rows = baseRows;
-                        baseRows = [];
-                        baseType = undefined;
-                        baseKeys.clear();
-                        const v = yield* view(objectType);
-                        yield* putIncomingBaseRows(
-                            tx,
-                            v,
-                            definitions.get(objectType)!.primaryKey,
-                            encryptedProperties.get(objectType)!,
-                            rows
-                        );
-                        yield* tx.putMany(
-                            deliveryRows,
-                            rows.map((row) => ({
-                                key: deliveryKey({ kind: "base", objectType, key: row.key }),
-                                value: true,
-                            }))
-                        );
-                        yield* touchBase(
-                            objectType,
-                            rows.map((row) => row.key)
-                        );
-                    });
-                    const touchBase = Effect.fnUntraced(function* (objectType: string, keys: readonly Key[]) {
-                        const accessedAt = yield* Clock.currentTimeMillis;
-                        yield* tx.putMany(
-                            retention,
-                            keys.map((key) => ({
-                                key: identity(objectType, key),
-                                value: { objectType, key, accessedAt },
-                            }))
-                        );
-                        for (const key of keys) updateRoots(objectType, key);
-                    });
-                    // A page contains only consecutive, independent base removals. Flush
-                    // before a repeated key, a different type or any other kind of change.
-                    const removing = new Set<Key>();
-                    let removingType: string | undefined;
-                    const flushRemovals = Effect.fnUntraced(function* () {
-                        if (!removing.size) return;
-                        const objectType = removingType!;
-                        const keys = [...removing];
-                        removing.clear();
-                        const v = yield* view(objectType);
-                        yield* tx.deleteMany!(
-                            deliveryRows,
-                            keys.map((key) => deliveryKey({ kind: "base", objectType, key }))
-                        );
-                        let selected = keys;
-                        if (changedView) {
-                            // Membership always leaves. Evict cached rows only within
-                            // the new selection, including inherited and predicted values.
-                            const bases = new Map(
-                                (yield* tx.getMany(v.base, keys)).map((row) => [row.key, row.value])
-                            );
-                            const inherited = v.inherited
-                                ? new Map(
-                                      (yield* tx.getMany(v.inherited, keys)).map((row) => [
+                    const base = baseChanges(tx, {
+                        updateRoots,
+                        evict: changedView
+                            ? Effect.fnUntraced(function* (objectType, v, keys) {
+                                  // Membership always leaves. Evict cached rows only within
+                                  // the new selection, including inherited and predicted values.
+                                  const bases = new Map(
+                                      (yield* tx.getMany(v.base, keys)).map((row) => [row.key, row.value])
+                                  );
+                                  const inherited = v.inherited
+                                      ? new Map(
+                                            (yield* tx.getMany(v.inherited, keys)).map((row) => [
+                                                row.key,
+                                                row.value,
+                                            ])
+                                        )
+                                      : undefined;
+                                  const overrides = new Map(
+                                      (yield* tx.getMany(v.overrides, keys)).map((row) => [
                                           row.key,
                                           row.value,
                                       ])
-                                  )
-                                : undefined;
-                            const overrides = new Map(
-                                (yield* tx.getMany(v.overrides, keys)).map((row) => [row.key, row.value])
-                            );
-                            const tracking = transactions.get(tx);
-                            selected = keys.filter((key) => {
-                                const base = bases.get(key);
-                                const parent = inherited?.get(key);
-                                const local = overrides.get(key);
-                                if (
-                                    !(base && matches(objectType, key, base)) &&
-                                    !(parent && !parent.deleted && matches(objectType, key, parent.value)) &&
-                                    !(local && !local.deleted && matches(objectType, key, local.value))
-                                )
-                                    return false;
-                                // Visibility uses the top layer even when a lower one matched.
-                                // Remember it before deleting so subscribers see exactly one delta.
-                                const top = local ?? parent;
-                                tracking?.remember(
-                                    objectType,
-                                    key,
-                                    top ? (top.deleted ? undefined : top.value) : base
-                                );
-                                return true;
-                            });
-                        }
-                        if (selected.length) {
-                            yield* tx.deleteMany!(v.base, selected);
-                            yield* touchBase(objectType, selected);
-                        }
+                                  );
+                                  const tracking = transactions.get(tx);
+                                  return keys.filter((key) => {
+                                      const base = bases.get(key);
+                                      const parent = inherited?.get(key);
+                                      const local = overrides.get(key);
+                                      if (
+                                          !(base && matches(objectType, key, base)) &&
+                                          !(
+                                              parent &&
+                                              !parent.deleted &&
+                                              matches(objectType, key, parent.value)
+                                          ) &&
+                                          !(local && !local.deleted && matches(objectType, key, local.value))
+                                      )
+                                          return false;
+                                      // Visibility uses the top layer even when a lower one matched.
+                                      // Remember it before deleting so subscribers see exactly one delta.
+                                      const top = local ?? parent;
+                                      tracking?.remember(
+                                          objectType,
+                                          key,
+                                          top ? (top.deleted ? undefined : top.value) : base
+                                      );
+                                      return true;
+                                  });
+                              })
+                            : undefined,
                     });
                     yield* batch
                         .forEach((change) =>
                             boundary(
                                 Effect.gen(function* () {
-                                    if (
-                                        tx.deleteMany &&
-                                        change.kind === "remove" &&
-                                        change.ref.kind === "base"
-                                    ) {
-                                        if (baseRows.length) yield* flushBase();
-                                        const { objectType, key } = change.ref;
-                                        if (
-                                            removing.size &&
-                                            (removingType !== objectType || removing.has(key))
-                                        )
-                                            yield* flushRemovals();
-                                        removingType = objectType;
-                                        removing.add(key);
-                                        if (removing.size === 128) yield* flushRemovals();
-                                        return;
-                                    }
-                                    if (removing.size) yield* flushRemovals();
-                                    if (change.kind === "put" && change.record.kind === "base") {
-                                        const { objectType, key, value } = change.record;
-                                        if (baseRows.length && (baseType !== objectType || baseKeys.has(key)))
-                                            yield* flushBase();
-                                        baseType = objectType;
-                                        baseRows.push({ key, value });
-                                        baseKeys.add(key);
-                                        if (baseRows.length === 128) yield* flushBase();
-                                        return;
-                                    }
-                                    yield* flushBase();
+                                    if (change.kind === "remove" && change.ref.kind === "base")
+                                        return yield* base.remove(change.ref.objectType, change.ref.key);
+                                    if (change.kind === "put" && change.record.kind === "base")
+                                        return yield* base.put(
+                                            change.record.objectType,
+                                            change.record.key,
+                                            change.record.value
+                                        );
+                                    yield* base.flush();
                                     const ref = change.kind === "put" ? change.record : change.ref;
                                     if (!("objectType" in ref)) {
                                         if (!options.source)
@@ -4985,7 +4957,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     if (change.kind === "put")
                                         yield* tx.put(deliveryRows, deliveryKey(ref), true);
                                     else yield* tx.delete(deliveryRows, deliveryKey(ref));
-                                    if (ref.kind === "override" && !v.inherited)
+                                    if (!v.inherited)
                                         return yield* fault(
                                             "InvalidResponse",
                                             "A committed source published an override."
@@ -4999,13 +4971,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                             if (!(yield* matchesSelection(ref.objectType, v, ref.key)))
                                                 return;
                                         }
-                                        yield* ref.kind === "base"
-                                            ? tx.delete(v.base, ref.key)
-                                            : tx.delete(v.inherited!, ref.key);
-                                    } else if (
-                                        change.record.kind === "base" ||
-                                        change.record.kind === "override"
-                                    )
+                                        yield* tx.delete(v.inherited, ref.key);
+                                    } else if (change.record.kind === "override")
                                         yield* putIncomingRow(
                                             tx,
                                             v,
@@ -5019,11 +4986,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 })
                             )
                         )
-                        .pipe(
-                            Effect.andThen(flushBase()),
-                            Effect.andThen(flushRemovals()),
-                            Effect.withSpan("Replica.delivery.applyRecords")
-                        );
+                        .pipe(Effect.andThen(base.flush()), Effect.withSpan("Replica.delivery.applyRecords"));
                     if (batch.kind === "snapshot" || changedView) {
                         const previousSelection = new Set<string>(
                             current.deliverySelection ? JSON.parse(current.deliverySelection) : []
@@ -6387,7 +6350,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         collectClientGarbage: access(options.tables.transaction((tx) => clients.expire(tx))).pipe(
             Effect.map((ids) => ids.length)
         ),
-        refreshParent: Effect.fn("Replica.refreshParent")(function* (source: OntologySource) {
+        refreshParent: Effect.fn("Replica.refreshParent")(function* (source: BoundParent) {
             if (connection && connection.state.status !== "active") return;
             const session = yield* sessionFor(source);
             const response = yield* source.read(session, yield* requestedView()).pipe(
@@ -6645,7 +6608,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 Effect.andThen(service.forwardParentActions(source))
             ),
         forwardParentActions: Effect.fn("Replica.forwardParentActions", { root: true })(
-            function* (source: OntologySource) {
+            function* (source: BoundParent) {
                 yield* open;
                 if (connection && connection.state.status !== "active") return;
                 yield* Effect.annotateCurrentSpan("stage", "open-parent-session");

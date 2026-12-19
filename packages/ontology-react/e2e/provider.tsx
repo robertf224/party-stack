@@ -70,7 +70,6 @@ const clients: OntologyServerClient = {
                 context: setup.context,
                 sourceId: ontology,
                 backend,
-                replication: { kind: "committed" as const },
                 operations: {},
             } as unknown as OntologyClient;
         }),

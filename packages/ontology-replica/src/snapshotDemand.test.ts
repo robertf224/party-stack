@@ -5,7 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { replicaStateSource } from "./infrastructure.js";
+import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeReplica } from "./service.js";
 
 const ir: OntologyIR = {
@@ -40,21 +40,28 @@ const setup = Effect.fnUntraced(function* () {
         live: false,
     });
     yield* parent.demand.acquire(subset);
-    return replicaStateSource(parent);
+    return {
+        owned,
+        parent: { sourceId: parent.sourceId, supportsIdempotency: true, speculative: sessions(parent) },
+    };
 });
 
 test("device offline status does not block a snapshot lease to a reachable local parent", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const parent = yield* setup();
+                const { owned, parent } = yield* setup();
                 const child = yield* makeReplica({
                     namespace: "offline-child",
                     ir,
                     tables: yield* Memory.make(),
                     live: false,
                     network: { online: Effect.succeed(false), changes: Stream.never },
-                    source: { ...parent, subscribe: undefined },
+                    backend: {
+                        ...owned,
+                        ...parent,
+                        speculative: { ...parent.speculative, subscribe: undefined },
+                    },
                 });
                 yield* child.demand.acquire(subset).pipe(Effect.timeout(500));
                 expect(yield* child.get("Item", "one")).toEqual({ id: "one" });
@@ -70,7 +77,7 @@ test.each(["RateLimited", "Forbidden"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const parent = yield* setup();
+                    const { owned, parent } = yield* setup();
                     const disconnect = yield* Deferred.make<void>();
                     let attempts = 0,
                         active = 0;
@@ -86,36 +93,40 @@ test.each(["RateLimited", "Forbidden"] as const)(
                         ir,
                         tables: yield* Memory.make(),
                         live: false,
-                        source: {
+                        backend: {
+                            ...owned,
                             ...parent,
-                            subscribe: undefined,
-                            demand: (request) =>
-                                Stream.unwrap(
-                                    Effect.acquireRelease(
-                                        Effect.sync(() => {
-                                            active++;
-                                            return ++attempts;
-                                        }),
-                                        () =>
+                            speculative: {
+                                ...parent.speculative,
+                                subscribe: undefined,
+                                demand: (request) =>
+                                    Stream.unwrap(
+                                        Effect.acquireRelease(
                                             Effect.sync(() => {
-                                                active--;
-                                            })
-                                    ).pipe(
-                                        Effect.map((attempt) =>
-                                            parent
-                                                .demand(request)
-                                                .pipe(
-                                                    Stream.mergeEffect(
-                                                        attempt === 1
-                                                            ? Deferred.await(disconnect).pipe(
-                                                                  Effect.andThen(Effect.fail(failure))
-                                                              )
-                                                            : Effect.never
+                                                active++;
+                                                return ++attempts;
+                                            }),
+                                            () =>
+                                                Effect.sync(() => {
+                                                    active--;
+                                                })
+                                        ).pipe(
+                                            Effect.map((attempt) =>
+                                                parent.speculative
+                                                    .demand(request)
+                                                    .pipe(
+                                                        Stream.mergeEffect(
+                                                            attempt === 1
+                                                                ? Deferred.await(disconnect).pipe(
+                                                                      Effect.andThen(Effect.fail(failure))
+                                                                  )
+                                                                : Effect.never
+                                                        )
                                                     )
-                                                )
+                                            )
                                         )
-                                    )
-                                ),
+                                    ),
+                            },
                         },
                     });
                     const consumer = yield* Scope.make();
@@ -152,7 +163,7 @@ test.each(["failure", "defect"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const parent = yield* setup();
+                    const { owned, parent } = yield* setup();
                     let attempts = 0,
                         active = 0;
                     const child = yield* makeReplica({
@@ -160,35 +171,39 @@ test.each(["failure", "defect"] as const)(
                         ir,
                         tables: yield* Memory.make(),
                         live: false,
-                        source: {
+                        backend: {
+                            ...owned,
                             ...parent,
-                            subscribe: undefined,
-                            demand: () =>
-                                Stream.unwrap(
-                                    Effect.acquireRelease(
-                                        Effect.sync(() => {
-                                            attempts++;
-                                            active++;
-                                        }),
-                                        () =>
+                            speculative: {
+                                ...parent.speculative,
+                                subscribe: undefined,
+                                demand: () =>
+                                    Stream.unwrap(
+                                        Effect.acquireRelease(
                                             Effect.sync(() => {
-                                                active--;
-                                            })
-                                    ).pipe(
-                                        Effect.as(
-                                            mode === "defect"
-                                                ? Stream.die("private startup detail")
-                                                : Stream.fail(
-                                                      new BackendError({
-                                                          operation: "Demand",
-                                                          kind: "Unavailable",
-                                                          retryable: true,
-                                                          message: "Not connected.",
-                                                      })
-                                                  )
+                                                attempts++;
+                                                active++;
+                                            }),
+                                            () =>
+                                                Effect.sync(() => {
+                                                    active--;
+                                                })
+                                        ).pipe(
+                                            Effect.as(
+                                                mode === "defect"
+                                                    ? Stream.die("private startup detail")
+                                                    : Stream.fail(
+                                                          new BackendError({
+                                                              operation: "Demand",
+                                                              kind: "Unavailable",
+                                                              retryable: true,
+                                                              message: "Not connected.",
+                                                          })
+                                                      )
+                                            )
                                         )
-                                    )
-                                ),
+                                    ),
+                            },
                         },
                     });
                     const result = yield* Effect.result(Effect.scoped(child.demand.acquire(subset)));
@@ -213,7 +228,7 @@ test.each(["RateLimited", "Forbidden"] as const)(
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const parent = yield* setup();
+                    const { owned, parent } = yield* setup();
                     const disconnect = yield* Deferred.make<void>();
                     let attempts = 0,
                         active = 0;
@@ -224,41 +239,45 @@ test.each(["RateLimited", "Forbidden"] as const)(
                             namespace: "child",
                             ir,
                             tables: yield* Memory.make(),
-                            source: {
+                            backend: {
+                                ...owned,
                                 ...parent,
-                                subscribe: undefined,
-                                subscribeChanges: Effect.gen(function* () {
-                                    const attempt = yield* Effect.acquireRelease(
-                                        Effect.sync(() => {
-                                            active++;
-                                            return ++attempts;
-                                        }),
-                                        () =>
+                                speculative: {
+                                    ...parent.speculative,
+                                    subscribe: undefined,
+                                    subscribeChanges: Effect.gen(function* () {
+                                        const attempt = yield* Effect.acquireRelease(
                                             Effect.sync(() => {
-                                                active--;
-                                            })
-                                    );
-                                    const changes = yield* parent.subscribeChanges;
-                                    return changes.pipe(
-                                        Stream.mergeEffect(
-                                            attempt === 1
-                                                ? Deferred.await(disconnect).pipe(
-                                                      Effect.andThen(
-                                                          Effect.fail(
-                                                              new BackendError({
-                                                                  operation: "Changes",
-                                                                  kind,
-                                                                  retryable: kind === "RateLimited",
-                                                                  retryAfterMs: 2_500,
-                                                                  message: "Watch stopped.",
-                                                              })
+                                                active++;
+                                                return ++attempts;
+                                            }),
+                                            () =>
+                                                Effect.sync(() => {
+                                                    active--;
+                                                })
+                                        );
+                                        const changes = yield* parent.speculative.subscribeChanges;
+                                        return changes.pipe(
+                                            Stream.mergeEffect(
+                                                attempt === 1
+                                                    ? Deferred.await(disconnect).pipe(
+                                                          Effect.andThen(
+                                                              Effect.fail(
+                                                                  new BackendError({
+                                                                      operation: "Changes",
+                                                                      kind,
+                                                                      retryable: kind === "RateLimited",
+                                                                      retryAfterMs: 2_500,
+                                                                      message: "Watch stopped.",
+                                                                  })
+                                                              )
                                                           )
                                                       )
-                                                  )
-                                                : Effect.never
-                                        )
-                                    );
-                                }),
+                                                    : Effect.never
+                                            )
+                                        );
+                                    }),
+                                },
                             },
                         }),
                         owner

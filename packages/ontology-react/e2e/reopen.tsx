@@ -52,7 +52,6 @@ const client: OntologyServerClient = {
                             affected: [],
                         }),
                 },
-                replication: { kind: "committed" as const },
                 operations: {},
                 // Only the first view sees the server's definition change.
                 definition: {

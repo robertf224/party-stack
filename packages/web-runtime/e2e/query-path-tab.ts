@@ -17,7 +17,7 @@ import {
     targetId,
 } from "./query-path-fixture.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
-import type { ClientView, OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { ClientView, SpeculativeReplication } from "@party-stack/ontology-backend/protocol";
 
 const encodedValue = Schema.encodeSync(protocolValueCodec(Schema.Unknown));
 const encodedFrame = Schema.encodeSync(DeliveryFrameCodec);
@@ -79,11 +79,12 @@ export async function runQueryPathBenchmark() {
                     Effect.provide(BrowserWorker.layer(() => channel.port2))
                 );
                 const client = yield* server.ontology();
-                if (client.replication.kind !== "speculative")
-                    throw new Error("Expected speculative parent.");
-                const nativeSource = client.replication.source;
+                if (!client.backend.speculative) throw new Error("Expected speculative parent.");
+                const nativeSource = client.backend.speculative;
                 let selected: ClientView | undefined;
-                const source: OntologySource = {
+                const source: SpeculativeReplication & { sourceId: string; supportsIdempotency: boolean } = {
+                    sourceId: client.backend.sourceId,
+                    supportsIdempotency: client.backend.supportsIdempotency,
                     ...nativeSource,
                     subscribe: (session, view, policy, resume) => {
                         selected = view;

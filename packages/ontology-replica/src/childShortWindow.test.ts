@@ -7,7 +7,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { BoundParent } from "./parent.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { Query } from "@party-stack/ontology-storage";
 
@@ -84,7 +84,7 @@ const fixture = (initial: readonly Item[]) =>
         let held = false;
         const stalled = yield* Deferred.make<never>();
         const parent = replicaStateSource(owner);
-        const source: OntologySource = {
+        const source: BoundParent = {
             ...parent,
             updateView: (session, view) =>
                 held ? Deferred.await(stalled) : parent.updateView!(session, view),

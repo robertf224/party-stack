@@ -79,7 +79,7 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     )
                 );
                 const client = yield* makeOntologyProtocolClient(rpc);
-                expect(client.replication.kind).toBe("committed");
+                expect(client.description.replication).toBe("committed");
                 const childRuntime = yield* makeTestRuntime({
                     owner: "user",
                     namespace: "committed-child",
@@ -332,20 +332,19 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     )
                 );
                 const protocol = yield* makeOntologyProtocolClient(rpc);
-                const replication = protocol.replication;
-                if (replication.kind !== "speculative") throw new Error("Expected a speculative parent.");
+                const source = protocol.backend.speculative;
+                if (!source) throw new Error("Expected a speculative parent.");
                 // Record every submission the parent turns away.
                 const rejected: string[] = [];
                 const record = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
                     effect.pipe(
                         Effect.tapError((error) => Effect.sync(() => rejected.push(error.operation)))
                     );
-                const source = replication.source;
                 const client = {
                     ...protocol,
-                    replication: {
-                        kind: "speculative" as const,
-                        source: {
+                    backend: {
+                        ...protocol.backend,
+                        speculative: {
                             ...source,
                             submit: (request: Parameters<typeof source.submit>[0]) =>
                                 record(source.submit(request)),

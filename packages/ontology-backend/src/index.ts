@@ -258,7 +258,12 @@ export type SubsetWatchChange =
  */
 export type SubsetWatchEvent = void | "reset" | { readonly changes: readonly SubsetWatchChange[] };
 
+export type { SpeculativeReplication } from "./protocol.js";
+
 export interface OntologyBackendService {
+    /** A child uses this for synchronization and outbox handoff when available.
+     * Ordinary query and action methods retain their committed semantics. */
+    readonly speculative?: import("./protocol.js").SpeculativeReplication;
     readonly name: string;
     /** Stable identity for the source whose cursors and receipts this binding returns. */
     readonly sourceId: string;

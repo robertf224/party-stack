@@ -393,7 +393,6 @@ const constructServer = Effect.fn("OntologyServer.make")(function* <R = never>(
                 ...key.options,
                 enableRealtime: key.options.enableRealtime ?? settings.enableRealtime ?? false,
                 backend: role.backend,
-                source: role.source,
                 ir: key.options.ir ?? role.ir,
             };
             const configured = yield* bindOntologyServer(

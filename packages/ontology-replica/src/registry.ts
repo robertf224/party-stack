@@ -14,7 +14,6 @@ import type { ReplicaBackendFactory } from "./make.js";
 import type { ReplicaConfiguration, ReplicaDefinition, ReplicaService } from "./service.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { RuntimePartition, RuntimeService } from "@party-stack/runtime";
 import type { TraceStore } from "@party-stack/runtime/tracing";
@@ -24,7 +23,6 @@ export interface ReplicaRegistrationCommon extends Omit<ReplicaConfiguration, "i
     readonly namespace?: string;
 }
 export type ReplicaRegistration = ReplicaRegistrationCommon & {
-    readonly source?: OntologySource;
     /** Accepted protocol binding for the first definition, retained for an offline restart. */
     readonly bootstrap?: OntologyDescription;
     /**
