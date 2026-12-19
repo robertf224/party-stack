@@ -117,8 +117,7 @@ export interface LiveOntologyDefinition {
     /** Calls `listener` when the status changes; returns an unsubscribe function. */
     readonly subscribe: (listener: () => void) => () => void;
 }
-export interface LiveOntologyQueryOptions {
-    readonly inputs?: Record<string, unknown>;
+export interface LiveOntologyQueryOptions extends LiveQueryOptions {
     readonly signal?: AbortSignal;
 }
 /** A typed query's options: its inputs are required, and typed, when it reads any. */
@@ -167,9 +166,9 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     actions: LiveOntologyActions<Ontology["actionTypes"]>;
     functions: LiveOntologyFunctions<Ontology["functions"]>;
     /**
-     * Run a query once against the source. Nothing is cached or kept live. Grouped queries are
-     * aggregated by the source where it can; a source that cannot aggregate a grouped query fails
-     * it rather than reading every row.
+     * Run once. By default, read committed results directly without caching. Use
+     * consistency "replica" for visible rows with pull-through, or "local" to inspect
+     * only resident rows. Grouped reads require committed or local consistency.
      *
      * Pass a typed query from the generated `query`, or a record of them to run together, and it
      * resolves to their result type, requiring the inputs they read. A Query IR document resolves

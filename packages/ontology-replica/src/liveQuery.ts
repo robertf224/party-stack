@@ -1,3 +1,4 @@
+import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
 import {
     observeQuery,
     executeQuery,
@@ -8,10 +9,9 @@ import { objectSubset, type CompiledSubset } from "@party-stack/ontology-backend
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Exit, Fiber, Predicate, Queue, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
 import { replicaController } from "./internal.js";
 import type { ReplicaService } from "./service.js";
-import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 
@@ -45,9 +45,26 @@ function hasGroup(node: unknown): boolean {
 
 export interface LiveQueryOptions {
     readonly inputs?: Record<string, unknown>;
-    /** Auto selects committed source results for groups and visible rows otherwise.
-     * Local reads only already resident rows. */
-    readonly consistency?: "committed" | "local";
+    /** Committed reads the source directly. Replica acquires coverage for visible rows,
+     * including pending edits. Local evaluates over resident rows only, even if incomplete.
+     * Finite reads default to committed. Live reads default to replica except for groups. */
+    readonly consistency?: "committed" | "replica" | "local";
+}
+
+/** Pull-through is a finite use of the same plan, coverage and predictions as a live view.
+ * Closing its scope releases just this reader's demand, including on cancellation. */
+export function queryOnce(
+    replica: ReplicaService,
+    backend: OntologyBackendService,
+    document: QueryDocument,
+    options: LiveQueryOptions = {}
+) {
+    if (!options.consistency || options.consistency === "committed")
+        return backend.query(document, { inputs: options.inputs });
+    return liveQuery(replica, backend, document, options).pipe(
+        Stream.runHead,
+        Effect.flatMap((head) => (Option.isSome(head) ? Effect.succeed(head.value) : Effect.interrupt))
+    );
 }
 
 export function liveQuery(
@@ -58,6 +75,16 @@ export function liveQuery(
 ) {
     if (options.consistency === "committed" || (!options.consistency && hasGroup(document.select)))
         return observeQuery(backend, replica.ir, document, { inputs: options.inputs });
+    if (options.consistency === "replica" && hasGroup(document.select))
+        return Stream.fail(
+            new BackendError({
+                operation: "query",
+                kind: "NotImplemented",
+                retryable: false,
+                message:
+                    "Pull-through cannot group rows. Use committed for source aggregates or local for resident rows.",
+            })
+        );
     return Stream.callback<Record<string, unknown>, BackendError>((queue) =>
         observe(replica, document, options, (result) => Queue.offer(queue, result))
     );

@@ -23,7 +23,7 @@ import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
-import { liveQuery, type LiveQueryOptions } from "./liveQuery.js";
+import { liveQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
 import { pendingActionRecord, replicaStatusRecord } from "./systemOntology.js";
@@ -206,9 +206,12 @@ export interface ReplicaService extends ReplicaReads {
     ) => Effect.Effect<{ readonly value: unknown; readonly ciphertext?: string }, BackendError>;
     readonly attachments: ReplicaAttachments;
     readonly executeFunction: OntologyBackendService["executeFunction"];
-    /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
-     * cached or synced. Grouped queries are aggregated where the source supports it. */
-    readonly query: import("@party-stack/ontology-backend").DocumentQuery;
+    /** One result. Defaults to a direct source query. Use replica to pull missing rows
+     * into the cache, or local to inspect only resident rows. */
+    readonly query: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
+        settings?: LiveQueryOptions
+    ) => Effect.Effect<Record<string, unknown>, BackendError>;
     /** Maintain a result for the lifetime of a stream subscription. */
     readonly liveQuery: (
         document: import("@party-stack/ontology-spec").QueryDocument,
@@ -723,7 +726,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 return receipt;
             }),
         },
-        query: (document, settings) => backend.query(document, settings),
+        query: (document, settings) => queryOnce(service, backend, document, settings),
         liveQuery: (document, settings) => liveQuery(service, backend, document, settings),
         // Staged byte sources stay open while the call reads them.
         executeFunction: (name, parameters, attachmentUploads) =>

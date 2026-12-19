@@ -39,14 +39,14 @@ const setup = Effect.fnUntraced(function* () {
         backend: owned,
         live: false,
     });
-    yield* parent.demand.acquire(subset);
+
     return {
         owned,
         parent: { sourceId: parent.sourceId, supportsIdempotency: true, speculative: sessions(parent) },
     };
 });
 
-test("device offline status does not block a snapshot lease to a reachable local parent", async () => {
+test("device offline status does not block a finite read from a reachable local parent", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -60,7 +60,11 @@ test("device offline status does not block a snapshot lease to a reachable local
                     backend: {
                         ...owned,
                         ...parent,
-                        speculative: { ...parent.speculative, subscribe: undefined },
+                        speculative: {
+                            ...parent.speculative,
+                            subscribe: undefined,
+                            demand: () => Stream.die("A finite read must not open a lease stream."),
+                        },
                     },
                 });
                 yield* child.demand.acquire(subset).pipe(Effect.timeout(500));
@@ -92,7 +96,7 @@ test.each(["RateLimited", "Forbidden"] as const)(
                         namespace: "child",
                         ir,
                         tables: yield* Memory.make(),
-                        live: false,
+                        demand: { idleRetentionMs: 0 },
                         backend: {
                             ...owned,
                             ...parent,
@@ -170,7 +174,7 @@ test.each(["failure", "defect"] as const)(
                         namespace: "child",
                         ir,
                         tables: yield* Memory.make(),
-                        live: false,
+                        demand: { idleRetentionMs: 0 },
                         backend: {
                             ...owned,
                             ...parent,

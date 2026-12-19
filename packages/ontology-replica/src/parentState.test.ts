@@ -7,7 +7,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Exit, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { connectReplicaParent, makeReplica, replicaStateSource } from "./testing.js";
@@ -857,6 +857,63 @@ test("memory client restart retains handoff identity and never dispatches mirror
                 const dispatch = yield* Effect.result(reopened.syncOnce);
                 expect(dispatch).toMatchObject({ _tag: "Failure", failure: { kind: "NotImplemented" } });
                 expect(f.submitted).toEqual([]);
+            })
+        )
+    );
+});
+
+test("a finite child can read an in-flight prediction before the owner finishes dispatch", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    namespace: "in-flight-source",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: { increment: execute },
+                });
+                const started = yield* Deferred.make<void>();
+                const finish = yield* Deferred.make<void>();
+                const parent = yield* makeReplica({
+                    namespace: "in-flight-parent",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    backend: {
+                        ...owned,
+                        applyAction: (action) =>
+                            Deferred.succeed(started, undefined).pipe(
+                                Effect.andThen(Deferred.await(finish)),
+                                Effect.andThen(owned.applyAction(action))
+                            ),
+                    },
+                    startSync: false,
+                    live: false,
+                });
+                const child = yield* makeReplica({
+                    namespace: "in-flight-child",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    source: replicaStateSource(parent),
+                    startSync: false,
+                    live: false,
+                });
+                yield* child.retainActions();
+                yield* child.demand({ objectType: "Counter" });
+                yield* parent.enqueue(invocation("A", 2));
+                yield* child.syncOnce;
+                expect(yield* count(child)).toBe(2);
+                const running = yield* Effect.forkScoped(parent.syncOnce);
+                yield* Deferred.await(started);
+                yield* child.syncOnce.pipe(Effect.timeout(500));
+                expect((yield* child.parentState)?.pending[0]?.state).toBe("sending");
+                expect(yield* count(child)).toBe(2);
+                yield* Deferred.succeed(finish, undefined);
+                yield* Fiber.join(running);
+                yield* child.syncOnce;
+                expect((yield* child.parentState)?.pending).toEqual([]);
+                expect(yield* count(child)).toBe(2);
             })
         )
     );

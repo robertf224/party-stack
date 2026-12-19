@@ -358,10 +358,7 @@ export interface ReplicaService extends OwnedReadTransaction {
     >;
     readonly parentDeliveryGeneration: Effect.Effect<number, BackendError>;
     readonly openClient: (resume?: ClientToken) => Effect.Effect<ClientLease, BackendError>;
-    readonly readClient: (
-        session: ClientSession,
-        view?: ClientView
-    ) => Effect.Effect<ClientState, BackendError>;
+    readonly readClient: BoundParent["read"];
     readonly acknowledgeDelivery: (
         position: import("@party-stack/ontology-backend/delivery").DeliveryPosition,
         speculative?: boolean
@@ -5420,7 +5417,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             yield* wakeState;
             return;
         }
-        if (!parentSession && options.live === false) return;
+        // A one-shot parent read holds the entire selection through capture.
+        if (options.live === false) return;
         const remoteSubset = copy.query ? { ...copy, query: retentionQuery(copy.query) } : copy;
         const sourceWatch = parentSession?.demand(remoteSubset);
         const backendWatch =
@@ -5880,6 +5878,23 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         admitted ? Effect.void : syncReady(new Set(subsets.map(subsetKey)))
                     )
                 );
+    };
+    // A serial owner holds the publication gate while dispatching. Its sync pass already
+    // declines to install rows while an action is unsettled. A child must be able to
+    // inspect that very prediction without waiting behind the dispatch. Subscribe before
+    // checking to cover a send starting as we queue for the gate.
+    const syncForSnapshot = (subsets: readonly CompiledSubset[]) => {
+        const sync = syncSelection(subsets);
+        if (detachedLoads || parentSession || deliveryActive) return sync;
+        return Effect.raceFirst(
+            sync,
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const changes = yield* PubSub.subscribe(events);
+                    while (!(yield* service.pending).some(unsettled)) yield* PubSub.take(changes);
+                })
+            )
+        );
     };
     // Live client deliveries by client, so a view change edits the open subscription
     // instead of replacing it (see `updateClientView`).
@@ -6384,32 +6399,43 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         parentState: access(tables.read(parentStateIn)),
         snapshotState: access(tables.read((tx) => snapshotStateIn(tx))),
         openClient: (resume) => access(options.tables.transaction((tx) => clients.open(tx, resume))),
-        readClient: (session, requested) =>
-            access(
-                options.tables.transaction((tx) =>
-                    Effect.gen(function* () {
-                        const view = requested && (yield* planView(requested));
-                        yield* clients.select(tx, session, view);
-                        const state = yield* snapshotStateIn(tx, view);
-                        const client = yield* clients.deliver(tx, session, state.revision);
-                        const proofs =
-                            view &&
-                            (yield* Effect.forEach(view.selection.subsets, (subset) =>
-                                Effect.gen(function* () {
-                                    const proof = yield* coverageFor(tx, subset);
-                                    const cached = proof?.complete
-                                        ? proof
-                                        : yield* cachedCoverageFor(tx, subset);
-                                    return {
-                                        subset,
-                                        complete: proof?.complete === true && !proof.invalidated,
-                                        ...(cached ? { cached: true } : {}),
-                                    };
-                                })
-                            ));
-                        return { state, client, ...(proofs ? { coverage: proofs } : {}) };
-                    })
-                )
+        readClient: (session, requested, consistency) =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const view = requested && (yield* planView(requested));
+                    if (view && consistency === "replica" && view.selection.subsets.length) {
+                        // Reject expired sessions before acquiring upstream work. Revalidate inside
+                        // capture as another request may have replaced this view while we waited.
+                        yield* access(tables.transaction((tx) => clients.select(tx, session, view)));
+                        for (const subset of view.selection.subsets) yield* service.demand(subset);
+                        yield* syncForSnapshot(view.selection.subsets);
+                    }
+                    return yield* access(
+                        options.tables.transaction((tx) =>
+                            Effect.gen(function* () {
+                                yield* clients.select(tx, session, view);
+                                const state = yield* snapshotStateIn(tx, view);
+                                const client = yield* clients.deliver(tx, session, state.revision);
+                                const proofs =
+                                    view &&
+                                    (yield* Effect.forEach(view.selection.subsets, (subset) =>
+                                        Effect.gen(function* () {
+                                            const proof = yield* coverageFor(tx, subset);
+                                            const cached = proof?.complete
+                                                ? proof
+                                                : yield* cachedCoverageFor(tx, subset);
+                                            return {
+                                                subset,
+                                                complete: proof?.complete === true && !proof.invalidated,
+                                                ...(cached ? { cached: true } : {}),
+                                            };
+                                        })
+                                    ));
+                                return { state, client, ...(proofs ? { coverage: proofs } : {}) };
+                            })
+                        )
+                    );
+                })
             ),
         submitClient: Effect.fn("Replica.submitClient")(function* (request: ClientSubmission) {
             yield* open;
@@ -6494,14 +6520,21 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         refreshParent: Effect.fn("Replica.refreshParent")(function* (source: BoundParent) {
             if (connection && connection.state.status !== "active") return;
             const session = yield* sessionFor(source);
-            const response = yield* source.read(session, clientView(yield* requestedView())).pipe(
+            const read = Effect.fnUntraced(function* (lease: ClientSession) {
+                return yield* source.read(
+                    lease,
+                    clientView(yield* requestedView()),
+                    options.live === false ? "replica" : "local"
+                );
+            });
+            const response = yield* read(session).pipe(
                 Effect.catch((error) => {
                     if (error.kind !== "SessionExpired" && error.kind !== "SessionReplaced")
                         return Effect.fail(error);
                     parentLease = undefined;
                     return Effect.gen(function* () {
                         const renewed = yield* sessionFor(source);
-                        return yield* source.read(renewed, clientView(yield* requestedView()));
+                        return yield* read(renewed);
                     });
                 })
             );

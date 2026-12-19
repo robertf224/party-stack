@@ -184,9 +184,23 @@ describe("native LiveOntology construction", () => {
                 parameters: { at: Temporal.Instant.from(replay.now) },
                 replay,
             });
+            await live.outbox.collection._sync.loadSubset({});
+            const edited = () => live.outbox.collection.get("edit");
+            const summary = {
+                id: "edit",
+                request: { actionTypeName: "save" },
+                status: "queued",
+                attempts: 0,
+                visibility: "confirmed",
+                attemptStage: "execution",
+            };
+            await expect.poll(edited).toMatchObject(summary);
             await live.outbox.edit("edit", (request) => {
                 request.parameters.extra = "changed";
             });
+            await expect.poll(() => edited()?.request.parameters.extra).toBe("changed");
+            // The same pending-action summary must still show the revised private arguments.
+            expect(edited()).toMatchObject(summary);
             const status = await Effect.runPromise(live.replica.outbox.get("edit"));
             expect(status.pending?.invocation.replay).toEqual(replay);
             expect(status.pending?.invocation.parameters.at).toBeInstanceOf(Temporal.Instant);

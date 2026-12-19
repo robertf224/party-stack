@@ -110,7 +110,11 @@ const ReplicaRpcs = RpcGroup.make(
         error: BackendError,
     }),
     Rpc.make("Read", {
-        payload: { session: ClientSessionSchema, view: Schema.optional(ClientViewCodec) },
+        payload: {
+            session: ClientSessionSchema,
+            view: Schema.optional(ClientViewCodec),
+            consistency: Schema.optional(Schema.Literals(["local", "replica"])),
+        },
         success: ClientStateCodec,
         error: BackendError,
     }),
@@ -235,7 +239,12 @@ export type OntologyRpcRequest =
     | OntologyOperationRequest
     | { readonly operation: "Describe" | "Changes" }
     | { readonly operation: "OpenClient"; readonly resume?: ClientToken }
-    | { readonly operation: "Read"; readonly session: ClientSession; readonly view?: ClientView }
+    | {
+          readonly operation: "Read";
+          readonly session: ClientSession;
+          readonly view?: ClientView;
+          readonly consistency?: "local" | "replica";
+      }
     | { readonly operation: "Submit"; readonly submission: ClientSubmission }
     | {
           readonly operation: "SubscribeSelection";
@@ -600,7 +609,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             authorize({ operation: "Read", ...request }, context.headers).pipe(
                 Effect.andThen(() =>
                     parent()
-                        .read(request.session, request.view)
+                        .read(request.session, request.view, request.consistency)
                         .pipe(
                             Effect.map((result) => ({
                                 ...result,
@@ -1215,7 +1224,8 @@ const openProtocolClient = Effect.fnUntraced(function* (
     const speculative: SpeculativeReplication = {
         outbox: operations.outbox,
         openClient: (resume) => client.OpenClient({ resume }).pipe(Effect.mapError(unavailable)),
-        read: (session, view) => client.Read({ session, view }).pipe(Effect.mapError(unavailable)),
+        read: (session, view, consistency) =>
+            client.Read({ session, view, consistency }).pipe(Effect.mapError(unavailable)),
         submit: (request) => client.Submit(request).pipe(Effect.mapError(unavailable)),
         subscribe: description.speculative.subscribe
             ? (session, view, _policy, resume) =>

@@ -586,9 +586,13 @@ Both snapshot and incremental servers with native delivery use the same subscrip
 for initial state, changes, replacement, acknowledgments and release. Snapshot mode
 replaces the selected state every time and restarts with a fresh baseline on reconnect.
 Incremental mode sends patches after the baseline and can resume a retained stream.
-A parent without selected delivery still needs a demand lease, invalidations and reads.
+Live children of parents without selected delivery still use a demand lease, invalidations and reads.
+A one-shot child requests `Read` with replica consistency. The parent validates the session,
+holds and synchronizes the selected rows, then captures state and coverage together before
+releasing its interest. This requires no separate per-subset demand stream.
 
-Use direct RPC for finite queries. A session-only port returns `NotImplemented`. Discovery
+A session-only port returns `NotImplemented` for direct queries. A replica can still
+run finite pull-through queries over that session. Discovery
 describes optional methods that change the client's strategy before the first read.
 
 - `subscribe` delivers a complete selected view followed by replacements or patches.
@@ -836,7 +840,10 @@ The replica chooses a strategy for the whole document.
    establishes watches, then runs at the source on each invalidation. The backend
    must support the query and watch all dependencies. Source results have no entity coverage.
 
-One-shot `ontology.query` asks the source directly. It acquires no demand.
+One-shot `ontology.query` defaults to a committed direct read without demand.
+With `consistency: "replica"` it consumes the first live result and releases demand.
+Cached data may already satisfy it. With `consistency: "local"` it only inspects resident
+rows, even when coverage is incomplete. Groups require committed or local consistency.
 
 The Salesforce task manager uses [one typed query](../../apps/salesforce-task-manager/src/app/queries.ts)
 with React's `useSyncExternalStore`. The Pin and Replica collections consume live results too.

@@ -308,7 +308,7 @@ provider reads.
 
 ## Aggregate and query the source
 
-`ontology.query` runs a query once at the source and resolves to its typed result.
+By default, `ontology.query` runs once at the source and resolves to its typed result.
 Use it for counts, sums and other grouped results that would otherwise need every
 row on the device. `ontology generate` writes a typed builder for your ontology to
 `generated/query.ts`.
@@ -376,7 +376,7 @@ const issues = query
     .orderBy(({ issue }) => issue.title)
     .limit(50);
 
-const page = await ontology.query(issues);
+const page = await ontology.query(issues, { consistency: "replica" });
 const live = ontology.liveQuery(issues);
 const stop = live.subscribe({
     onData: (rows) => console.log(rows),
@@ -387,6 +387,19 @@ const stop = live.subscribe({
 const download = definePin("westIssues", { query: issues });
 await ontology.pins(download).set();
 ```
+
+Choose where a one-time query reads its data with `consistency`.
+
+- `"committed"` (default) runs directly against the backend without populating the replica.
+- `"replica"` takes the first result of the same plan as `liveQuery`. It can reuse cached
+  rows, request missing rows and include pending edits. It releases its interest after
+  the read or on cancellation. Pass an `AbortSignal` as `signal` to cancel. Use a pin
+  to keep the data available offline.
+- `"local"` evaluates only the rows currently on this device, including pending edits.
+  The result can be incomplete. An empty result does not prove the source has no matches.
+
+For grouped queries use `"committed"` or `"local"`. Pull-through rejects groups to avoid
+downloading every matching row. This applies to the whole document, including nested groups.
 
 Use the generated query builder for this predicate. A link name identifies a
 relationship. A property path such as `issue.details.region` reads a field stored

@@ -265,6 +265,53 @@ const inRegion = inputs
     .limit(2)
     .select(({ task }) => ({ id: task.id }));
 
+test("a finite replica query loads missing linked rows, shares predictions and releases its demand", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    const inputs = { region: "West" };
+    try {
+        expect(await f.live.query(tasks, { consistency: "local" })).toEqual([]);
+        expect([f.loads.length, f.source.queries]).toEqual([0, 0]);
+        expect(await f.live.query(inRegion, { consistency: "replica", inputs })).toEqual([{ id: "a" }]);
+        await expect.poll(() => f.watches.size).toBe(0);
+        const loaded = f.loads.length;
+        expect(loaded).toBeGreaterThan(0);
+        expect(await f.live.query(inRegion, { consistency: "local", inputs })).toEqual([{ id: "a" }]);
+        expect(f.loads).toHaveLength(loaded);
+
+        const seen = record();
+        const stop = f.live.liveQuery(tasks).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        const held = f.watches.size;
+        const reads = f.loads.length;
+        f.source.apply = Effect.never;
+        f.save(task("a", "p", "edited"));
+        await expect.poll(() => seen.results.length).toBe(2);
+        expect(await f.live.query(tasks, { consistency: "replica" })).toEqual(seen.results.at(-1));
+        expect(f.loads).toHaveLength(reads);
+        expect(f.watches.size).toBe(held);
+        expect(await f.live.query(tasks)).toMatchObject([{ id: "a", title: "a" }]);
+        stop();
+        await expect.poll(() => f.watches.size).toBe(0);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("aborting a finite replica query releases dependencies still loading", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    try {
+        f.source.load = ({ objectType }) => (objectType === "Project" ? Effect.never : Effect.void);
+        const abort = new AbortController();
+        const reading = f.live.query(tasks, { consistency: "replica", signal: abort.signal });
+        await expect.poll(() => f.loads.length).toBe(2);
+        abort.abort();
+        await expect(reading).rejects.toBeDefined();
+        await expect.poll(() => [f.source.cancelled, f.watches.size]).toEqual([1, 0]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
 test("optimistic edits to either side of a link update an ordered, limited result at once", async () => {
     const f = await open([
         task("a", "west"),
@@ -533,6 +580,11 @@ test("groups refresh at the source without downloading rows or publishing unchan
         .groupBy(({ task }) => ({ projectId: task.projectId }))
         .select(({ projectId }) => ({ projectId, count: count() }));
     try {
+        await expect(f.live.query(byProject, { consistency: "replica" })).rejects.toMatchObject({
+            kind: "NotImplemented",
+        });
+        expect(await f.live.query(byProject, { consistency: "local" })).toEqual([]);
+        expect(f.loads).toEqual([]);
         const grouped = record();
         const stop = f.live.liveQuery(byProject).subscribe(grouped);
         await expect
@@ -750,6 +802,12 @@ test("asks the source for reference keys once per subscription, and not at all o
             create: true,
         });
         await expect.poll(() => local.results.at(-1)).toEqual([{ id: "b" }]);
+        expect(
+            await offline.live.query(inRegion, {
+                consistency: "replica",
+                inputs: { region: "West" },
+            })
+        ).toEqual([{ id: "b" }]);
         expect([offline.loads, offline.source.queries, local.errors]).toEqual([[], 0, []]);
     } finally {
         await f.live.cleanup();

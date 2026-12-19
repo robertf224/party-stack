@@ -384,6 +384,49 @@ test.each(["failure", "defect"] as const)(
     }
 );
 
+test("a finite query pulls through a cold worker in one selected read without a demand stream", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const backend = yield* ownedFixture({
+                    namespace: "finite-source",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: { increment },
+                });
+                yield* backend.applyAction({ id: "seed", name: "increment", parameters: {} });
+                const owner = yield* makeReplica({
+                    namespace: "finite-worker",
+                    ir,
+                    backend,
+                    tables: yield* Memory.make(),
+                    live: false,
+                });
+                const port = yield* openPort({ replica: owner, dangerouslyAllowInternalAccess: true });
+                const source = speculativeSource(port);
+                const demand = vi.fn(source.demand);
+                const read = vi.fn(source.read);
+                const tab = yield* makeReplica({
+                    namespace: "finite-tab",
+                    ir,
+                    tables: yield* Memory.make(),
+                    live: false,
+                    backend: { ...port.backend, speculative: { ...source, read, demand } },
+                });
+                expect(yield* owner.get("Counter", "one")).toBeUndefined();
+                const result = yield* tab.query(objectDocument(objectSubset("Counter")), {
+                    consistency: "replica",
+                });
+                expect(result).toEqual({ rows: [{ value: { id: "one", count: 1 } }] });
+                expect(read).toHaveBeenCalledTimes(1);
+                expect(demand).not.toHaveBeenCalled();
+                expect((yield* owner.status.get).demands).toHaveLength(0);
+                expect((yield* tab.status.get).demands).toHaveLength(0);
+            })
+        )
+    );
+});
+
 test("two memory tabs hand off actions to one owner through native MessagePorts", async () => {
     await Effect.runPromise(
         Effect.scoped(

@@ -125,7 +125,13 @@ export interface SpeculativeReplication {
         readonly edit: (id: string, request: ActionRequest) => Effect.Effect<void, BackendError>;
     };
     readonly openClient: (resume?: ClientToken) => Effect.Effect<ClientLease, BackendError>;
-    readonly read: (session: ClientSession, view?: ClientView) => Effect.Effect<ClientState, BackendError>;
+    /** Read resident state, or hold the selected rows through synchronization and capture
+     * for a finite pull-through. A live subscription owns its own leases. */
+    readonly read: (
+        session: ClientSession,
+        view?: ClientView,
+        consistency?: "local" | "replica"
+    ) => Effect.Effect<ClientState, BackendError>;
     readonly subscribe?: (
         session: ClientSession,
         view: ClientView,

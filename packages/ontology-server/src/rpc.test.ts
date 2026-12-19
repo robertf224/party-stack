@@ -830,8 +830,10 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                         ...parentSource,
                         speculative: {
                             ...parentSource.speculative,
-                            read: (session, view) =>
-                                parentSource.speculative.read(session, view).pipe(
+                            // Exercise the live snapshot transport without selected subscriptions.
+                            subscribe: undefined,
+                            read: (...args) =>
+                                parentSource.speculative.read(...args).pipe(
                                     Effect.map((result) => ({
                                         ...result,
                                         state: {
@@ -907,7 +909,7 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                         ir,
                         tables: yield* Memory.make(),
                         backend: remote.backend,
-                        live: false,
+                        demand: { idleRetentionMs: 0 },
                     });
                     yield* Scope.provide(child.demand.acquire(objectSubset("Counter")), consumer);
                     yield* Effect.promise(() =>
