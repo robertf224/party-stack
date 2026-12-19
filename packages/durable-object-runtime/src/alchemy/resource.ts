@@ -37,8 +37,6 @@ export interface OntologyDurableObjectOptions {
     readonly functions?: OwnedBackendOptions["functions"];
     /** One bounded pass per hour by default. */
     readonly gc?: OwnedBackendOptions["maintenance"];
-    /** Optional SQLite budget used only for capacity estimates. */
-    readonly storageLimitBytes?: number;
     /** Overrides the generated key. Mutually exclusive with encryptionKeys. */
     readonly encryptionKeyring?: EncryptionKeyringService;
     /** Required R2 binding for attachment bytes. Rows and metadata stay in SQLite. */
@@ -139,7 +137,6 @@ export function OntologyDurableObject(
                     storage: state.raw.storage,
                     owner,
                     namespace: ontologyId,
-                    storageLimitBytes: options.storageLimitBytes,
                     encryptionKeyring,
                     bytes,
                 }).pipe(Effect.orDie);

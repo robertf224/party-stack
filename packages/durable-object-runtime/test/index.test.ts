@@ -2,8 +2,9 @@ import { sqliteOntologyConformanceCases } from "@party-stack/ontology/testing/sq
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Effect } from "effect";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, expectTypeOf, it } from "vite-plus/test";
 import { makeDurableObjectRuntime } from "../src/index.js";
+import type { OntologyDurableObjectOptions } from "../src/alchemy/index.js";
 import type { DurableObjectOntologyTest } from "./worker.js";
 
 interface TestEnvironment {
@@ -42,7 +43,8 @@ describe("Durable Object ontology", () => {
         });
     }
 
-    it("reports real DO SQLite usage and a shared isolate limit without claiming free heap", async () => {
+    it("reports SQLite capacity on the runtime without exposing a budget on the Alchemy resource", async () => {
+        expectTypeOf<OntologyDurableObjectOptions>().not.toHaveProperty("storageLimitBytes");
         await runInDurableObject(createStub(), async (_instance, state) => {
             const { memory, storage } = await Effect.runPromise(
                 Effect.scoped(
