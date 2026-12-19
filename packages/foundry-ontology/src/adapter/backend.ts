@@ -1,5 +1,5 @@
 import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
-import { structuralQueryKey, objectRead, watchObjects } from "@party-stack/ontology-backend";
+import { objectRead, watchObjects } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -606,7 +606,6 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             subset.from.source.objectType === options.users?.objectType
                 ? { pollIntervalMs: 60_000 }
                 : undefined,
-        capabilityKey: structuralQueryKey,
         supports: (document) => {
             const request = objectRead(document)?.subset;
             return {

@@ -445,7 +445,6 @@ const backend = makeOntologyBackend({
         execute: canExecute(document) ? "exact" : "unsupported",
         watch: canWatch(document) ? "exact" : "unsupported",
     }),
-    capabilityKey: structuralQueryKey,
     execute: (document, settings) => runNative(document, settings?.inputs),
     watch: document => registerNative(document),
     action: name => bindings.get(name),
@@ -460,7 +459,11 @@ const backend = makeOntologyBackend({
 - Support decisions are uncached by default. Use `structuralQueryKey` only when replacing
   a literal with another of the same primitive type preserves support. The cache holds
   up to 256 decisions per adapter instance. It never stores executable statements or results.
-  Value-dependent translations such as the choice of a prefix bound run on each request.
+  Building the key walks the whole fragment. For Foundry and Salesforce the support check
+  itself is cheaper, so both skip the cache. For example, `ILIKE 'abc%'` and `ILIKE '%abc'`
+  produce the same structural key. A provider that can only execute the first pattern must
+  inspect the value on each call or choose a key that distinguishes them. Value-dependent
+  translations such as the choice of a prefix bound run on each request.
 - Providers that implement physical access can supply `scan(subset, columns)` and optionally
   `group(aggregate)` to the evaluator. The backend and the wire expose neither operation.
   Selected columns include keys and inputs for local rechecks. The planner can drop projection,

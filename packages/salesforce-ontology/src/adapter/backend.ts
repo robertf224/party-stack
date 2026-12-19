@@ -1,4 +1,4 @@
-import { structuralQueryKey, objectRead } from "@party-stack/ontology-backend";
+import { objectRead } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -33,7 +33,6 @@ export function makeSalesforceBackend(options: {
         context: options.context,
         name: "salesforce",
         sourceId: `salesforce:${options.client.instanceUrl}`,
-        capabilityKey: structuralQueryKey,
         supports: (document) => {
             const request = objectRead(document)?.subset;
             return {

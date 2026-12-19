@@ -8,6 +8,7 @@ import {
     eq,
     and,
     gt,
+    ilike,
     exists,
     input,
     or,
@@ -181,6 +182,39 @@ it.effect("reuses native capability decisions across literals and splits only de
             ))._tag
         ).toBe("Failure");
         expect(planned).toHaveLength(3);
+    })
+);
+
+it.effect("checks value-dependent prefix support on every request by default", () =>
+    Effect.gen(function* () {
+        const scans: boolean[] = [];
+        const backend = makeOntologyBackend({
+            ir,
+            name: "prefix",
+            sourceId: "prefix",
+            action: () => undefined,
+            executeFunction: () => Effect.die("unused"),
+            supports: (doc) => {
+                const filter = objectRead(doc)?.subset.where;
+                const pattern = filter?.kind === "ilike" ? filter.value.right : undefined;
+                const prefix = pattern?.kind === "literal" && pattern.value.value === "abc%";
+                return { execute: !filter || prefix ? "exact" : "unsupported", watch: "unsupported" };
+            },
+            scan: (subset) => {
+                scans.push(Boolean(subset.where));
+                return Effect.succeed({ complete: true, rows: [] });
+            },
+        });
+        const query = (pattern: string) => ({
+            ...objectSubset("Issue"),
+            where: ilike(field("row", "title"), literal(pattern)),
+        });
+        const prefix = query("abc%");
+        const suffix = query("%abc");
+        expect(structuralQueryKey(objectDocument(prefix))).toBe(structuralQueryKey(objectDocument(suffix)));
+        yield* backend.query(prefix);
+        yield* backend.query(suffix);
+        expect(scans).toEqual([true, false]);
     })
 );
 
