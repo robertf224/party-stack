@@ -189,8 +189,8 @@ try {
             return {
                 ...request,
                 generation: decoded.generation,
-                types: decoded.selection.subsets.map((subset) => subset.objectType),
-                selection: decoded.selection,
+                types: decoded.query.select.map((root) => root.value.query.from.source.objectType),
+                query: decoded.query,
             };
         });
         const checkpoints = Object.fromEntries(

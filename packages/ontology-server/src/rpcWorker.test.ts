@@ -1,5 +1,6 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
+import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -228,7 +229,8 @@ test("worker composition serves during delayed acquisition and releases its open
                 const session = yield* speculativeSource(source).openClient();
                 const batch = yield* speculativeSource(source).read(session, {
                     generation: 1,
-                    selection: { subsets: [{ objectType: "Counter" }], actionIds: [] },
+                    query: objectDocument(objectSubset("Counter")),
+                    actionIds: [],
                 });
                 expect(batch.state.objects[0]?.base[0]?.value.count).toBe(1);
                 expect(cleanup).not.toHaveBeenCalled();
@@ -308,7 +310,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                 expect(client.backend.speculative).toBeUndefined();
                 expect(client.backend.sourceId).toBe(backend.sourceId);
                 expect(client.backend.changes).toBeUndefined();
-                expect(client.backend.subscribeSelection).toBeUndefined();
+                expect(client.backend.subscribe).toBeUndefined();
                 expect(client.ir!.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id"]);
                 expect((yield* client.backend.query(objectSubset("Counter"))).rows).toEqual([
                     { key: "one", value: { id: "one" } },

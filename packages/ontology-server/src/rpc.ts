@@ -13,7 +13,7 @@ import {
     ClientStateCodec,
     ClientSubmissionCodec,
     ClientViewCodec,
-    ObjectSelectionCodec,
+    QueryDocumentCodec,
 } from "@party-stack/ontology-backend/protocol";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { systemOntology } from "@party-stack/ontology-replica";
@@ -65,11 +65,7 @@ import {
 import { RpcActivity } from "./rpcActivity.js";
 import { makeRpcBackend } from "./rpcBackend.js";
 import type { AttachmentTransferPolicy } from "./attachmentTransfers.js";
-import type {
-    ObjectSelection,
-    OntologyBackendService,
-    SpeculativeReplication,
-} from "@party-stack/ontology-backend";
+import type { OntologyBackendService, SpeculativeReplication } from "@party-stack/ontology-backend";
 import type { ClientSession, ClientToken } from "@party-stack/ontology-backend/clients";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
@@ -87,7 +83,7 @@ const ReplicaRpcs = RpcGroup.make(
     Rpc.make("Subscribe", {
         payload: Schema.Union([
             Schema.Struct({
-                selection: ObjectSelectionCodec,
+                query: QueryDocumentCodec,
                 resume: Schema.optional(DeliveryPositionSchema),
             }),
             Schema.Struct({
@@ -108,7 +104,6 @@ const ReplicaRpcs = RpcGroup.make(
         payload: { kind: Schema.Literals(["committed", "speculative"]), position: DeliveryPositionSchema },
         error: BackendError,
     }),
-    Rpc.make("Accept", { payload: ClientSubmissionCodec, error: BackendError }),
     Rpc.make("OpenClient", {
         payload: { resume: Schema.optional(ClientTokenSchema) },
         success: ClientLeaseSchema,
@@ -119,7 +114,7 @@ const ReplicaRpcs = RpcGroup.make(
         success: ClientStateCodec,
         error: BackendError,
     }),
-    Rpc.make("Submit", { payload: ClientSubmissionCodec, success: ClientStateCodec, error: BackendError }),
+    Rpc.make("Submit", { payload: ClientSubmissionCodec, error: BackendError }),
     Rpc.make("Acknowledge", {
         payload: {
             session: ClientSessionSchema,
@@ -241,10 +236,10 @@ export type OntologyRpcRequest =
     | { readonly operation: "Describe" | "Changes" }
     | { readonly operation: "OpenClient"; readonly resume?: ClientToken }
     | { readonly operation: "Read"; readonly session: ClientSession; readonly view?: ClientView }
-    | { readonly operation: "Submit" | "Accept"; readonly submission: ClientSubmission }
+    | { readonly operation: "Submit"; readonly submission: ClientSubmission }
     | {
           readonly operation: "SubscribeSelection";
-          readonly selection: ObjectSelection;
+          readonly query: ClientView["query"];
       }
     | { readonly operation: "SubscribeState"; readonly session: ClientSession; readonly view: ClientView }
     | { readonly operation: "UpdateView"; readonly session: ClientSession; readonly view: ClientView }
@@ -309,7 +304,6 @@ const clientSyncOperations: ReadonlySet<OntologyRpcRequest["operation"]> = new S
     "OpenClient",
     "Read",
     "Submit",
-    "Accept",
     "Acknowledge",
     "Demand",
     "Changes",
@@ -322,7 +316,12 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         yield* bindingAuthorization(request, headers);
         const view =
             "view" in request ? request.view : "submission" in request ? request.submission.view : undefined;
-        if (view?.selection.system?.length) yield* bindingAuthorization({ operation: "System" }, headers);
+        if (
+            view?.query.select.some(
+                (root) => root.kind === "sub" && root.value.query.from.source.ontology === "system"
+            )
+        )
+            yield* bindingAuthorization({ operation: "System" }, headers);
         if (!clientSync && clientSyncOperations.has(request.operation))
             return yield* new BackendError({
                 operation: request.operation,
@@ -409,12 +408,11 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         const committedDelivery =
                             clientSync &&
                             Boolean(
-                                operationOptions.backend?.subscribeSelection &&
+                                operationOptions.backend?.subscribe &&
                                 operationOptions.backend.acknowledgeDelivery
                             );
                         const speculativeDelivery =
-                            clientSync &&
-                            Boolean(source.subscribe && source.acknowledgeDelivery && source.accept);
+                            clientSync && Boolean(source.subscribe && source.acknowledgeDelivery);
                         if (
                             clientSync &&
                             strategy === "incremental" &&
@@ -514,15 +512,15 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         Subscribe: (request, context) =>
             Stream.unwrap(
                 Effect.gen(function* () {
-                    if ("selection" in request) {
+                    if ("query" in request) {
                         yield* authorize(
-                            { operation: "SubscribeSelection", selection: request.selection },
+                            { operation: "SubscribeSelection", query: request.query },
                             context.headers
                         );
-                        if (snapshots || !operationOptions.backend?.subscribeSelection)
+                        if (snapshots || !operationOptions.backend?.subscribe)
                             return yield* unavailableDelivery();
-                        const delivery = yield* operationOptions.backend.subscribeSelection(
-                            request.selection,
+                        const delivery = yield* operationOptions.backend.subscribe(
+                            request.query,
                             options.delivery,
                             request.resume
                         );
@@ -598,10 +596,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                     return ack ? ack(request.position) : unavailableSource();
                 })
             ),
-        Accept: (request, context) =>
-            authorize({ operation: "Accept", submission: request }, context.headers).pipe(
-                Effect.andThen(() => parent().accept?.(request) ?? unavailableSource())
-            ),
         OpenClient: (request, context) =>
             authorize({ operation: "OpenClient", ...request }, context.headers).pipe(
                 Effect.andThen(() => parent().openClient(request.resume))
@@ -621,16 +615,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             ),
         Submit: (request, context) =>
             authorize({ operation: "Submit", submission: request }, context.headers).pipe(
-                Effect.andThen(() =>
-                    parent()
-                        .submit(request)
-                        .pipe(
-                            Effect.map((result) => ({
-                                ...result,
-                                state: projectStateFailures(result.state, options),
-                            }))
-                        )
-                )
+                Effect.andThen(() => parent().submit(request))
             ),
         Acknowledge: (request, context) =>
             authorize({ operation: "Acknowledge", ...request }, context.headers).pipe(
@@ -1240,9 +1225,6 @@ const openProtocolClient = Effect.fnUntraced(function* (
         openClient: (resume) => client.OpenClient({ resume }).pipe(Effect.mapError(unavailable)),
         read: (session, view) => client.Read({ session, view }).pipe(Effect.mapError(unavailable)),
         submit: (request) => client.Submit(request).pipe(Effect.mapError(unavailable)),
-        accept: description.stateDelivery
-            ? (request) => client.Accept(request).pipe(Effect.mapError(unavailable))
-            : undefined,
         subscribe: description.stateDelivery
             ? (session, view, _policy, resume) =>
                   Effect.succeed({

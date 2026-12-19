@@ -155,9 +155,9 @@ test.each([
                               },
                               connectionId: "test",
                           },
-                          { generation: 1, selection: { subsets: [], actionIds: [] } }
+                          { generation: 1, query: { select: [] }, actionIds: [] }
                       )
-                    : yield* client.backend.subscribeSelection!({ subsets: [] });
+                    : yield* client.backend.subscribe!({ select: [] });
                 expect(yield* Effect.result(Stream.runCollect(delivery.frames))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: expectedKind },

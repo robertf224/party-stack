@@ -106,11 +106,11 @@ export function makeRpcBackend(
                       )
                   )
             : undefined,
-        subscribeSelection: description.delivery
-            ? (selection, _policy, resume) =>
+        subscribe: description.delivery
+            ? (query, _policy, resume) =>
                   Effect.succeed({
                       frames: client
-                          .Subscribe({ selection, resume })
+                          .Subscribe({ query, resume })
                           .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause))),
                       acknowledge: (position) =>
                           client

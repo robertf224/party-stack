@@ -52,9 +52,6 @@ export {
 
 export { changePageOntology, queryChangePage, queryChanges } from "./changePage.js";
 
-export interface ObjectSelection {
-    readonly subsets: readonly ObjectSubset[];
-}
 export interface BackendSnapshot {
     /** Region represented by these rows, including any window already applied.
      * Omitted means the requested subset. A broader unwindowed region lets the
@@ -329,9 +326,9 @@ export interface OntologyBackendService {
     /** Query IR produces a projection. An object selection asks the same planner
      * for complete keyed rows and the position observed with them. */
     readonly query: import("./query.js").BackendQuery;
-    /** Optional selected committed rows. Closing the Scope releases demand; delivery state expires by policy. */
-    readonly subscribeSelection?: (
-        selection: ObjectSelection,
+    /** Maintain the union of full-object query roots at one committed position. Closing the Scope releases demand; delivery state expires by policy. */
+    readonly subscribe?: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
         policy?: import("./delivery.js").DeliveryPolicy,
         resume?: import("./delivery.js").DeliveryPosition
     ) => Effect.Effect<import("./delivery.js").DeliverySubscription, BackendError, Scope.Scope>;

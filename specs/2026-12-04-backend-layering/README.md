@@ -260,7 +260,7 @@ carrying the operation ID, which arrives in the same batch as the rows.
 ### Delivery
 
 The owned backend implements the same contract as Foundry. It also implements two optional
-methods only it can serve today, `subscribeSelection` and `acknowledgeDelivery`. Those are
+methods only it can serve today, `subscribe` and `acknowledgeDelivery`. Those are
 backed by a delivery manager (`makeDeliveryManager` in `ontology-backend/src/delivery.ts`)
 that reads the owned journal and the owned tables. So selected delivery to a child replica
 works only when the server's backend is owned. For anything else, ontology-server runs a
@@ -384,10 +384,11 @@ The speculative extension is what a parent replica sends a child beyond committe
 Around it are:
 
 - **Sessions:** `openClient` leases a session, and a resume token survives reconnects.
-- **Views:** the child's selected subsets and action IDs, with a generation number.
+- **Views** carry the child's multi-root query, tracked submission IDs and a generation number.
   `updateView` changes them in place.
-- **Acceptance:** `accept` moves a child's outbox action into the parent's outbox. The child
-  keeps it, marked as included, until its final outcome.
+- **Submission** via `submit` confirms durable parent acceptance. The child marks the action
+  acknowledged before consuming its next update. Snapshot clients read separately. A failed
+  read after acceptance requires state repair and never requeues a successful submission.
 - **Acknowledgements:** let the parent collect delivery state.
 
 For example, a browser tab is a child of a SharedWorker replica, which is a child of a Foundry
@@ -484,6 +485,35 @@ const backend = makeOntologyBackend({
   observation. First, changed, unknown and expired observations cause regular reloads.
   The token grants no coverage and advances no replay position.
 
+### Planning follow-up
+
+Keep recursive search in the shared planner. For an ordered page of issues with a
+matching project, it should compare at least these alternatives.
+
+- Fetch a page of issues, then check the distinct project keys on that page.
+- Start from matching projects, then retrieve issues by those project keys.
+- Offer the whole relationship query to a provider that can execute it directly.
+
+A provider can report local facts about one proposed fragment, including available
+ordering, exact or inexact filters, expected candidate count, and request count for a
+given batch of keys. The planner chooses the join direction, accounts for transfers
+and rechecks, and can refine uncertain estimates with small probes. An opaque native
+operator can use its database's optimizer internally. It need never plan another
+provider's subtree.
+
+For example, an inexact token-prefix lookup for `title ILIKE 'abc%'` can return
+`'other abc'`. Retain the original predicate and the title column. Apply it before
+counting or limiting rows. A page of 50 candidates may produce only 30 results, so
+keep fetching until 50 match or the source is exhausted. A candidate path must
+include every true match. An estimate can change the choice of plan and can never
+justify skipping this check.
+
+Current `supports` negotiates exact answers at the adapter boundary. The adapter
+can already recheck candidates internally. Sharing per-filter guarantees and estimates
+with the engine is future work. See [relationship planning](https://github.com/robertf224/party-stack/pull/343),
+[DataFusion filter and limit pushdown](https://docs.rs/datafusion/latest/datafusion/catalog/trait.TableProvider.html)
+and [SQLite virtual table costing](https://www.sqlite.org/vtab.html#the_xbestindex_method).
+
 ### Querying changes and system state
 
 The system resource presents the local and inherited outbox as `PendingAction` rows. It copies
@@ -491,18 +521,36 @@ only the invocation ID, action type, state, attempt count and two flags. The edi
 retry actions call the owner directly so a blocked outbox cannot block its own controls.
 Remote calls still require the existing control permission in addition to system access.
 
-A private parent view can select domain rows and pending actions together.
+Both delivery modes accept an ordinary multi-root `QueryDocument`. Entity delivery
+retains the union of full objects keyed by type and primary key. Each root must select
+its whole bound row. Inputs must already be bound. Aggregates, partial projections
+and correlated roots require a maintained result engine and fail before any lease
+is acquired. Scalar projections remain available through finite queries.
 
 ```ts
+const domain = [objectSubset("Issue"), objectSubset("Project")]
+const committed = yield* backend.subscribe!(objectDocument(domain))
+
+// A private parent session can add a privileged system root.
 const view = {
     generation: 1,
-    selection: {
-        subsets: [{ objectType: "Issue" }, { objectType: "Project" }],
-        system: [objectSubset("PendingAction", { where: eq(field("state"), "blocked") })],
-        actionIds: [],
-    },
+    query: objectDocument([
+        ...domain,
+        {
+            from: { source: { ontology: "system", objectType: "PendingAction" }, binding: "p" },
+            where: q.eq(q.field("p", "state"), q.literal("blocked")),
+        },
+    ]),
+    actionIds: [],
 }
+const speculative = yield* parent.subscribe!(session, view)
 ```
+
+These are alternative upstreams for the same child. `objectDocument` builds the ordinary
+identity projections. Root names identify the query selections, while the receiver
+installs each object once even when it matches several roots. The source lowers the
+query on acquisition and replacement. Physical subsets remain useful for coverage,
+index selection, demand leases and resume checks.
 
 The owner evaluates the system predicate over safe columns in the same transaction as
 the visible domain selection. A single sequence may span many frames. Installation waits

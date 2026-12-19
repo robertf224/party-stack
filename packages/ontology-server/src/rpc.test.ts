@@ -344,6 +344,68 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
     );
 });
 
+test("system roots in a mixed query require inspection access before subscribing or replacing a view", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { source: backend } = yield* openParent(yield* setup());
+                let allowed = false;
+                const rpc = yield* RpcTest.makeClient(OntologyRpcs).pipe(
+                    Effect.provide(
+                        ontologyRpcHandlers({
+                            enableRealtime: true,
+                            backend,
+                            authorize: (request) =>
+                                request.operation === "System" && !allowed
+                                    ? Effect.fail(
+                                          new BackendError({
+                                              operation: "system",
+                                              kind: "Forbidden",
+                                              retryable: false,
+                                              message: "Denied",
+                                          })
+                                      )
+                                    : Effect.void,
+                        })
+                    )
+                );
+                const parent = speculativeSource(yield* makeOntologyProtocolClient(rpc));
+                const session = yield* parent.openClient();
+                const view = {
+                    generation: 1,
+                    query: objectDocument([
+                        objectSubset("Counter"),
+                        {
+                            from: {
+                                source: { ontology: "system", objectType: "PendingAction" },
+                                binding: "p",
+                            },
+                        },
+                    ]),
+                    actionIds: [],
+                };
+                const blocked = { _tag: "Failure", failure: { kind: "Forbidden" } };
+                expect(yield* Effect.result(parent.read(session, view))).toMatchObject(blocked);
+                expect(yield* Effect.result(parent.updateView!(session, view))).toMatchObject(blocked);
+                expect(
+                    yield* Effect.result(Stream.runHead((yield* parent.subscribe!(session, view)).frames))
+                ).toMatchObject(blocked);
+                allowed = true;
+                const unsupported = objectDocument({
+                    from: { source: { ontology: "system", objectType: "Pin" }, binding: "pin" },
+                });
+                expect(
+                    yield* Effect.result(parent.read(session, { ...view, query: unsupported }))
+                ).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "InvalidRequest" },
+                });
+                expect((yield* parent.read(session, view)).state.view?.generation).toBe(1);
+            })
+        )
+    );
+});
+
 test("domain RPC carries selected state, resumable ordered actions and acknowledgments", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -367,10 +429,8 @@ test("domain RPC carries selected state, resumable ordered actions and acknowled
                 const session = yield* speculativeSource(source).openClient();
                 const view = {
                     generation: 1,
-                    selection: {
-                        subsets: [{ objectType: "Counter", query: { where: eq(field("id"), "one") } }],
-                        actionIds: ["one"],
-                    },
+                    query: objectDocument(objectSubset("Counter", { where: eq(field("id"), "one") })),
+                    actionIds: ["one"],
                 };
                 const request = {
                     session,
@@ -382,7 +442,8 @@ test("domain RPC carries selected state, resumable ordered actions and acknowled
                 yield* speculativeSource(source).submit(request);
                 yield* parent.outbox.wait("one");
                 const delivered = yield* speculativeSource(source).read(session, view);
-                expect((yield* speculativeSource(source).submit(request)).state.objects).toEqual(
+                yield* speculativeSource(source).submit(request);
+                expect((yield* speculativeSource(source).read(session, view)).state.objects).toEqual(
                     delivered.state.objects
                 );
                 expect(delivered.state.objects[0]?.base[0]?.value.count).toBe(1);
@@ -433,7 +494,8 @@ test("speculative delivery checks its client session before acquiring upstream d
                             { ...session, connectionId: "stale" },
                             {
                                 generation: 1,
-                                selection: { subsets: [{ objectType: "Counter" }], actionIds: [] },
+                                query: objectDocument(objectSubset("Counter")),
+                                actionIds: [],
                             }
                         )
                     )
@@ -1275,7 +1337,8 @@ test("a replica server keeps its committed facet separate from speculative publi
                     const session = yield* source.openClient();
                     const selected = yield* source.read(session, {
                         generation: 1,
-                        selection: { subsets: [{ objectType: "Counter" }], actionIds: [] },
+                        query: objectDocument(objectSubset("Counter")),
+                        actionIds: [],
                     });
                     expect(selected.state.objects[0]?.base).toEqual([]);
                     expect(selected.state.objects[0]?.overrides[0]).toMatchObject({
@@ -1665,9 +1728,9 @@ test.each(
                             // Its ordinary committed facet must use the endpoint's advertised identity too.
                             yield* Effect.scoped(
                                 Effect.gen(function* () {
-                                    const subscription = yield* connection.backend.subscribeSelection!({
-                                        subsets: [objectSubset("Counter")],
-                                    });
+                                    const subscription = yield* connection.backend.subscribe!(
+                                        objectDocument(objectSubset("Counter"))
+                                    );
                                     const pull = yield* Stream.toPull(subscription.frames);
                                     for (;;) {
                                         const frames = yield* pull;
@@ -1720,7 +1783,7 @@ test.each(
                         expect(Boolean(connection.backend.speculative)).toBe(kind === "replica");
                         expect(child.upstreamKind).toBe(connection.description.replication);
                         if (deliveryStrategy !== "incremental") {
-                            expect(connection.backend.subscribeSelection).toBeUndefined();
+                            expect(connection.backend.subscribe).toBeUndefined();
                             expect(connection.backend.changes).toBeUndefined();
                             if (connection.backend.speculative)
                                 expect(connection.backend.speculative.subscribe).toBeUndefined();
@@ -1761,9 +1824,7 @@ test("snapshot endpoints reject direct incremental calls and retain subset inval
                 const subscription = yield* Effect.result(
                     Stream.runDrain(
                         client.Subscribe({
-                            selection: {
-                                subsets: [objectSubset("Counter")],
-                            },
+                            query: objectDocument(objectSubset("Counter")),
                         })
                     )
                 );
@@ -1797,7 +1858,7 @@ test("explicit incremental configuration rejects a source without native deliver
                             enableRealtime: true,
                             backend: {
                                 ...backend,
-                                subscribeSelection: undefined,
+                                subscribe: undefined,
                                 acknowledgeDelivery: undefined,
                             },
                             ir,
@@ -1873,7 +1934,7 @@ test.each([undefined, false, true])(
                     const owned = yield* setup();
                     const watched = vi.fn(() => Effect.succeed(Stream.never));
                     const backend = { ...owned, watch: watched };
-                    const selected = vi.spyOn(backend, "subscribeSelection");
+                    const selected = vi.spyOn(backend, "subscribe");
                     const server = yield* makeOntologyServer({
                         enableRealtime,
                         routes: {
@@ -1916,7 +1977,7 @@ test.each([undefined, false, true])(
                                 route.PullChanges({}),
                                 Stream.runDrain(
                                     route.Subscribe({
-                                        selection: { subsets: [objectSubset("Counter")] },
+                                        query: objectDocument(objectSubset("Counter")),
                                     })
                                 ),
                                 route.OpenClient({}),

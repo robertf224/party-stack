@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeOntologyBackend, objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
@@ -70,11 +70,10 @@ test("a selected view synchronizes its subsets in one pass without inheriting un
                 yield* replica.demand(denied);
                 expect((yield* Effect.result(replica.syncSubset(denied)))._tag).toBe("Failure");
                 trace.clear();
-                const subsets = [0, 1, 2].map((index) => ({
-                    objectType: "Issue",
-                    query: { where: eq(field("id"), `i${index}`) },
-                }));
-                yield* replica.subscribeSelection({ subsets, actionIds: [] });
+                const subsets = [0, 1, 2].map((index) =>
+                    objectSubset("Issue", { where: eq(field("id"), `i${index}`) })
+                );
+                yield* replica.subscribe(objectDocument(subsets));
                 for (const index of [0, 1, 2])
                     expect((yield* replica.get("Issue", `i${index}`))?.rank).toBe(index);
                 expect(trace.getSnapshot().filter((span) => span.name === "Replica.sync")).toHaveLength(1);

@@ -228,9 +228,10 @@ test("the local replica protocol accepts speculative actions and streams state",
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    selection: { subsets: [{ objectType: "Item" }], actionIds: ["edit-one"] },
+                    query: objectDocument(objectSubset("Item")),
+                    actionIds: ["edit-one"],
                 };
-                yield* source.accept!({
+                yield* source.submit({
                     session,
                     sequence: 1,
                     invocation: {

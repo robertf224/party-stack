@@ -597,7 +597,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                 );
                 expect(view.ir.actionTypes[0]?.parameters.map((p) => p.name)).toEqual(["item", "title"]);
                 expect(view.backend.changes).toBeUndefined();
-                expect(view.backend.subscribeSelection).toBeUndefined();
+                expect(view.backend.subscribe).toBeUndefined();
                 const other = yield* projectOntologyBackend({
                     backend: owned,
                     ir,

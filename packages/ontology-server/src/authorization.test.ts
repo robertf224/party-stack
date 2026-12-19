@@ -255,7 +255,7 @@ test.each(["watchSubset", "changes"] as const)(
                     failure: { retryable: true, retryAfterMs: 4321, actionOutcome: "unknown" },
                 });
             expect(backend.changes).toBeUndefined();
-            expect(backend.subscribeSelection).toBeUndefined();
+            expect(backend.subscribe).toBeUndefined();
         }
     }
 );

@@ -1,5 +1,7 @@
 import { it } from "@effect/vitest";
+import { objectDocument } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -323,26 +325,42 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
             const session = yield* parent.openClient();
             const delivery = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: {
-                    system: inspectActions
-                        ? [{ from: { source: { objectType: "PendingAction" }, binding: "row" } }]
-                        : [],
-                    actionIds: [],
-                    subsets: [groupA, groupB],
-                },
+                query: objectDocument([
+                    objectSubset("Item", groupA.query),
+                    objectSubset("Item", groupB.query),
+                    ...(inspectActions
+                        ? [
+                              {
+                                  from: {
+                                      source: { ontology: "system", objectType: "PendingAction" },
+                                      binding: "row",
+                                  },
+                              },
+                          ]
+                        : []),
+                ]),
+                actionIds: [],
             });
             const next = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
             const update = yield* Effect.forkScoped(
                 parent.updateClientView(session, {
                     generation: 2,
-                    selection: {
-                        system: inspectActions
-                            ? [{ from: { source: { objectType: "PendingAction" }, binding: "row" } }]
-                            : [],
-                        actionIds: [],
-                        subsets: [groupB, groupC],
-                    },
+                    query: objectDocument([
+                        objectSubset("Item", groupB.query),
+                        objectSubset("Item", groupC.query),
+                        ...(inspectActions
+                            ? [
+                                  {
+                                      from: {
+                                          source: { ontology: "system", objectType: "PendingAction" },
+                                          binding: "row",
+                                      },
+                                  },
+                              ]
+                            : []),
+                    ]),
+                    actionIds: [],
                 }),
                 { startImmediately: true }
             );
@@ -597,7 +615,8 @@ const interruptWorkerRead = () =>
             const session = yield* parent.openClient();
             const subscription = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: { actionIds: [], subsets: [groupA] },
+                query: objectDocument(objectSubset("Item", groupA.query)),
+                actionIds: [],
             });
             const capture = yield* Effect.forkScoped(
                 Stream.runHead(subscription.frames).pipe(
@@ -678,7 +697,8 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
             const session = yield* parent.openClient();
             const delivery = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: { actionIds: [], subsets: [groupA] },
+                query: objectDocument(objectSubset("Item", groupA.query)),
+                actionIds: [],
             });
             const first = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
@@ -690,7 +710,8 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
             const update = yield* Effect.forkScoped(
                 parent.updateClientView(session, {
                     generation: 2,
-                    selection: { actionIds: [], subsets: [groupB] },
+                    query: objectDocument(objectSubset("Item", groupB.query)),
+                    actionIds: [],
                 }),
                 { startImmediately: true }
             );

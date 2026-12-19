@@ -28,7 +28,7 @@ import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecution
 import { queryHandler } from "./query.js";
 import { executeQuery } from "./query.js";
 import { actionReferenceIssues } from "./references.js";
-import { compileObjectSubset } from "./subset.js";
+import { compileObjectSubset, compileSubscription } from "./subset.js";
 import {
     classifyBackendFailure,
     schemaValidationIssues,
@@ -720,18 +720,19 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 : Effect.void
         )
     );
-    const subscribeSelection: NonNullable<OntologyBackendService["subscribeSelection"]> = Effect.fnUntraced(
-        function* (selection, policy, resume) {
-            const context = yield* CurrentExecutionContext;
-            const subsets = yield* Effect.forEach(selection.subsets, (subset) =>
-                compileObjectSubset(options.ir, subset, context)
+    const subscribe: NonNullable<OntologyBackendService["subscribe"]> = Effect.fnUntraced(
+        function* (document, policy, resume) {
+            const { subsets } = yield* compileSubscription(
+                options.ir,
+                document,
+                yield* CurrentExecutionContext
             );
             return yield* deliveries.open({
                 policy: { ...options.delivery, ...policy },
                 resume,
                 binding: JSON.stringify([source, schemaHash]),
                 // Through the value codec: filter values may be dates, bigints or undefined.
-                identity: selectionIdentity.encode(selection),
+                identity: selectionIdentity.encode(subsets),
                 changes: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
                 capture: (_tx, emit) =>
                     boundary(
@@ -765,7 +766,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         sourceId: source,
         maintenance,
         supportsIdempotency: true,
-        subscribeSelection,
+        subscribe,
         acknowledgeDelivery: deliveries.acknowledge,
 
         query: queryHandler(

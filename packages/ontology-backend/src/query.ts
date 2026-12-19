@@ -170,16 +170,23 @@ export const structuralQueryKey = (document: QueryDocument) =>
             : node
     );
 
-export const objectDocument = (subset: ObjectSubset, select?: readonly string[]): QueryDocument => ({
-    select: [
-        sub("rows", {
-            ...subset,
-            select: select
-                ? select.map((name) => selectField(name, field(subset.from.binding, name)))
-                : [selectField("value", local(subset.from.binding))],
-        }),
-    ],
-});
+/** One named root per object region. Replication retains the union by primary key. */
+export const objectDocument = (
+    input: ObjectSubset | readonly ObjectSubset[],
+    select?: readonly string[]
+): QueryDocument => {
+    const subsets = "from" in input ? [input] : input;
+    return {
+        select: subsets.map((subset, i) =>
+            sub(subsets.length === 1 ? "rows" : "rows" + i, {
+                ...subset,
+                select: select
+                    ? select.map((name) => selectField(name, field(subset.from.binding, name)))
+                    : [selectField("value", local(subset.from.binding))],
+            })
+        ),
+    };
+};
 
 /** Recognize one independent, source-bound identity or column projection. */
 export function objectRead(document: QueryDocument): ObjectRead | undefined {

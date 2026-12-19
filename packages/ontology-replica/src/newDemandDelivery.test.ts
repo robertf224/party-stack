@@ -49,7 +49,7 @@ for (const shape of ["equality", "ordered prefix window"] as const)
                     const backend = {
                         ...owned,
                         changes: undefined,
-                        subscribeSelection: undefined,
+                        subscribe: undefined,
                         acknowledgeDelivery: undefined,
                         watch: undefined,
                         query: queryHandler(owned.query, (subset: Parameters<typeof owned.query>[0]) =>

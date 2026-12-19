@@ -70,7 +70,6 @@ export const speculativeReplication = (parent: ReplicaService): SpeculativeRepli
                 ...subscription,
                 frames: end(subscription.frames),
             })),
-        accept: parent.acceptClient,
         acknowledgeDelivery: parent.acknowledgeDelivery,
         updateView: parent.updateClientView,
         demand: (subset) =>

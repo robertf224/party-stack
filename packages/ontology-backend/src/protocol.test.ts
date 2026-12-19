@@ -60,12 +60,10 @@ test("protocol decoding rejects invalid counters and unsupported query operators
     const encode = (input: unknown) => Table.make({ name: "wire" }).encode(input);
     const view = {
         generation: 1,
-        selection: {
-            subsets: [{ objectType: "Item", query: { where: { op: "rawSql", text: "DROP TABLE items" } } }],
-            actionIds: [],
-        },
+        query: { select: [{ kind: "rawSql", text: "DROP TABLE items" }] },
+        actionIds: [],
     };
-    expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode(view))).toThrow(/portable storage query/);
+    expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode(view))).toThrow();
     expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode({ ...view, generation: -1 }))).toThrow(/./);
     expect(() => Schema.decodeUnknownSync(ClientViewCodec)("not an encoded value")).toThrow(
         /Invalid ontology protocol encoding/

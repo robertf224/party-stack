@@ -1,3 +1,5 @@
+import { objectDocument } from "@party-stack/ontology-backend";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { field, inArray } from "@party-stack/ontology-storage";
 import { workerClient } from "@party-stack/ontology/worker";
 import { Effect } from "effect";
@@ -35,20 +37,16 @@ export function inspectWorker(url: string, noteIds?: readonly string[]) {
                     source && noteIds
                         ? yield* source.read(yield* source.openClient(), {
                               generation: 1,
-                              selection: {
-                                  subsets: [
-                                      { objectType: "Note", query: { where: inArray(field("id"), noteIds) } },
-                                  ],
-                                  actionIds: [],
-                                  system: [
-                                      {
-                                          from: {
-                                              source: { objectType: "PendingAction" },
-                                              binding: "pending",
-                                          },
+                              query: objectDocument([
+                                  objectSubset("Note", { where: inArray(field("id"), noteIds) }),
+                                  {
+                                      from: {
+                                          source: { ontology: "system", objectType: "PendingAction" },
+                                          binding: "pending",
                                       },
-                                  ],
-                              },
+                                  },
+                              ]),
+                              actionIds: [],
                           })
                         : undefined;
                 return { status, traces, selected };

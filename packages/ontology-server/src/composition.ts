@@ -195,10 +195,10 @@ export const replicaServerBackend = (
         speculative: replicaStateSource(replica),
         // Verify the upstream cursor's identity before publishing committed frames
         // under the same endpoint identity as the replica's client sessions.
-        subscribeSelection:
-            backend.subscribeSelection &&
+        subscribe:
+            backend.subscribe &&
             ((...args) =>
-                Effect.map(backend.subscribeSelection!(...args), (delivery) => ({
+                Effect.map(backend.subscribe!(...args), (delivery) => ({
                     ...delivery,
                     frames: delivery.frames.pipe(
                         Stream.mapEffect((frame) => {

@@ -390,7 +390,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
     // the bytes. Only staged uploads are tracked; their IDs never change.
     const handedOff = new Set<string>();
     const transfer =
-        <A>(submit: (request: ClientSubmission) => Effect.Effect<A, BackendError>) =>
+        (submit: (request: ClientSubmission) => Effect.Effect<void, BackendError>) =>
         (request: ClientSubmission) =>
             Effect.gen(function* () {
                 const prepared = yield* prepare(request.invocation);
@@ -425,7 +425,6 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             speculative: speculative && {
                 ...speculative,
                 submit: transfer(speculative.submit),
-                accept: speculative.accept ? transfer(speculative.accept) : undefined,
             },
             applyAction: (request: ActionRequest) =>
                 Effect.gen(function* () {

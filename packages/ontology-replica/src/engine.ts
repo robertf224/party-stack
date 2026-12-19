@@ -1,6 +1,6 @@
 import { objectDocument } from "@party-stack/ontology-backend";
 import { isUnknownActionOutcome } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { compileSubscription } from "@party-stack/ontology-backend/subset";
 import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
 import {
     ontologyDefinitionSignature,
@@ -31,7 +31,7 @@ import {
     type DeliveryRecord,
     type DeliverySubscription,
 } from "@party-stack/ontology-backend/delivery";
-import { stateIdentity, type StateSelection } from "@party-stack/ontology-backend/protocol";
+import { stateIdentity } from "@party-stack/ontology-backend/protocol";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { setAtPath } from "@party-stack/ontology-spec/utils";
@@ -157,7 +157,6 @@ export type {
     ClientView,
     PendingAction,
     ReplicaStateSnapshot,
-    StateSelection,
 } from "@party-stack/ontology-backend/protocol";
 export { ClientTokenSchema, ClientSessionSchema } from "@party-stack/ontology-backend/clients";
 export type {
@@ -167,6 +166,28 @@ export type {
     ClientPolicy,
 } from "@party-stack/ontology-backend/clients";
 type ObjectValue = Record<string, unknown>;
+
+// Physical membership and coverage stay local to the replica. A client sends
+// the same query IR to either a committed backend or a speculative parent.
+interface PlannedView {
+    readonly generation: number;
+    readonly selection: {
+        readonly subsets: readonly CompiledSubset[];
+        readonly system?: readonly CompiledSubset[];
+        readonly actionIds: readonly string[];
+    };
+}
+const clientView = ({ generation, selection }: PlannedView): ClientView => {
+    const roots = selection.subsets.map((s) => objectSubset(s.objectType, s.query));
+    for (const s of selection.system ?? []) {
+        const subset = objectSubset(s.objectType, s.query);
+        roots.push({
+            ...subset,
+            from: { ...subset.from, source: { ...subset.from.source, ontology: "system" } },
+        });
+    }
+    return { generation, query: objectDocument(roots), actionIds: selection.actionIds };
+};
 interface Position {
     changeScope?: string;
     cursor?: string;
@@ -289,8 +310,8 @@ export interface ReplicaService extends OwnedReadTransaction {
         BackendError
     >;
     readonly snapshotState: Effect.Effect<ReplicaStateSnapshot, BackendError>;
-    readonly subscribeSelection: (
-        selection: import("@party-stack/ontology-backend/protocol").StateSelection,
+    readonly subscribe: (
+        document: ClientView["query"],
         policy?: DeliveryPolicy,
         resume?: DeliveryPosition
     ) => Effect.Effect<DeliverySubscription, BackendError, Scope.Scope>;
@@ -344,8 +365,7 @@ export interface ReplicaService extends OwnedReadTransaction {
         position: import("@party-stack/ontology-backend/delivery").DeliveryPosition,
         speculative?: boolean
     ) => Effect.Effect<void, BackendError>;
-    readonly acceptClient: (request: ClientSubmission) => Effect.Effect<void, BackendError>;
-    readonly submitClient: (request: ClientSubmission) => Effect.Effect<ClientState, BackendError>;
+    readonly submitClient: (request: ClientSubmission) => Effect.Effect<void, BackendError>;
     readonly acknowledgeClient: (
         session: ClientSession,
         revision: number,
@@ -1026,8 +1046,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         Effect.withSpan("Replica.make.contractHash")
     );
     const deliveryActive =
-        options.startSync !== false &&
-        Boolean(parentSession ? parentSession.subscribe : adapter.subscribeSelection);
+        options.startSync !== false && Boolean(parentSession ? parentSession.subscribe : adapter.subscribe);
     // Where committed state comes from, for status: a demand waits on a different thing in each.
     const syncPath = parentSession
         ? parentSession.subscribe
@@ -1555,11 +1574,21 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         });
         return first?.value;
     });
+    const planView = Effect.fnUntraced(function* (
+        view: ClientView
+    ): Effect.fn.Return<PlannedView, BackendError> {
+        const roots = yield* compileSubscription(options.ir, view.query, options.context, systemOntology);
+        if (roots.system?.some((root) => root.objectType !== "PendingAction"))
+            return yield* fault("InvalidRequest", "Only pending actions share the domain transaction.");
+        return { generation: view.generation, selection: { ...roots, actionIds: view.actionIds } };
+    });
+    const inspectsAll = (selection: PlannedView["selection"]) =>
+        selection.system?.some(
+            (s) => !s.query?.where && s.query?.limit === undefined && !s.query?.offset && !s.query?.after
+        );
     // Only the queue owner can compare sequence numbers. Carry its answer with the selected
     // pending action, including through intermediate replicas with their own forwarding queue.
-    const inspectsAll = (selection: StateSelection) =>
-        selection.system?.some((s) => s.from.source.objectType === "PendingAction" && !s.where && !s.page);
-    const pendingForView = (entry: LocalAction, first?: PendingAction, view?: ClientView): PendingAction => {
+    const pendingForView = (entry: LocalAction, first?: PendingAction, view?: PlannedView): PendingAction => {
         const pending = publicAction(entry);
         const blocker =
             first && entry.state === "queued" && first.sequence < entry.sequence
@@ -4073,22 +4102,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         return [...entries.values()];
     });
     // Undefined means the complete queue, which can be streamed in bounded pages.
-    const selectedPending = Effect.fnUntraced(function* (tx: ReadTransaction, selection: StateSelection) {
+    const selectedPending = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        selection: PlannedView["selection"]
+    ) {
         if (!selection.system?.length) return selection.actionIds;
-        const queries = yield* Effect.forEach(selection.system, (request) => {
-            if (request.from.source.objectType !== "PendingAction")
-                return Effect.fail(
-                    fault("InvalidRequest", "Only pending actions participate in this transaction.")
-                );
-            return compileObjectSubset(systemOntology, request);
-        });
         if (inspectsAll(selection)) return;
         const candidates = (yield* pendingEntries(tx)).map((entry) => ({
             key: entry.invocation.id,
             value: pendingActionRecord(entry),
         }));
         const ids = new Set(selection.actionIds);
-        for (const subset of queries) {
+        for (const subset of selection.system) {
             const matching = yield* Effect.try({
                 try: () => evaluateQuery(candidates, subset.query ?? {}),
                 catch: (cause) => fault("InvalidRequest", "Invalid system selection.", cause),
@@ -4097,7 +4122,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         return [...ids];
     });
-    const snapshotStateIn = Effect.fnUntraced(function* (tx: ReadTransaction, selected?: ClientView) {
+    const snapshotStateIn = Effect.fnUntraced(function* (tx: ReadTransaction, selected?: PlannedView) {
         const head = (yield* tx.get(stateHead, "head"))!;
         const parent = yield* tx.get(imported, "head");
         const objects: Array<ReplicaStateSnapshot["objects"][number]> = [];
@@ -4360,7 +4385,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         parentLease = lease;
         return lease;
     }, sessionGate.withPermits(1));
-    const requestedView = Effect.fnUntraced(function* (): Effect.fn.Return<ClientView, BackendError> {
+    const requestedView = Effect.fnUntraced(function* (): Effect.fn.Return<PlannedView, BackendError> {
         return yield* access(
             options.tables.transaction((tx) =>
                 Effect.gen(function* () {
@@ -4451,7 +4476,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         // replace its generation or rewrite metadata on a retained frame.
                         actionIds: parentSession ? [...actionIds].sort() : [],
                         ...(parentSession && inspectActions
-                            ? { system: [objectSubset("PendingAction")] }
+                            ? { system: [{ objectType: "PendingAction" }] }
                             : {}),
                     };
                     const identity = Table.make({ name: "view-identity" }).encode(selection);
@@ -4580,7 +4605,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     });
     const captureSelection = Effect.fnUntraced(function* (
         storage: Transaction,
-        selected: ClientView,
+        selected: PlannedView,
         emit: (record: DeliveryRecord) => Effect.Effect<void, BackendError>,
         speculative: boolean,
         checkpoint?: (generation: number) => Effect.Effect<void, BackendError>
@@ -4810,7 +4835,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             generation < (current.parentViewGeneration ?? 0) &&
             current.parentViewIdentity
         ) {
-            const selected = Table.make<ClientView["selection"]>({ name: "view-identity" }).decode(
+            const selected = Table.make<PlannedView["selection"]>({ name: "view-identity" }).decode(
                 current.parentViewIdentity
             );
             const rows = (subsets: readonly CompiledSubset[]) =>
@@ -5824,11 +5849,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // instead of replacing it (see `updateClientView`).
     const liveClientViews = new Map<
         string,
-        { readonly update: (view: ClientView) => Effect.Effect<void, BackendError> }
+        { readonly update: (view: PlannedView) => Effect.Effect<void, BackendError> }
     >();
     // A view sent before its subscription reached this replica (over RPC the stream
     // opens a round trip later). The subscription starts from it when it opens.
-    const earlyClientViews = new Map<string, ClientView>();
+    const earlyClientViews = new Map<string, PlannedView>();
     const visibleRevision = (tx: ReadTransaction) =>
         tx.get(stateHead, "head").pipe(Effect.map((head) => head?.visibleRevision ?? 0));
     const service: ReplicaService = {
@@ -5898,9 +5923,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         };
                     }),
             }).pipe(Stream.map((batch) => ({ ...batch, rows: publicRows(objectType, batch.rows) }))),
-        subscribeSelection: (selection, policy, resume) =>
+        subscribe: (document, policy, resume) =>
             traceDelivery(
                 Effect.gen(function* () {
+                    const { subsets } = yield* compileSubscription(options.ir, document, options.context);
+                    const selection = { subsets, actionIds: [] };
                     for (const subset of selection.subsets) yield* service.demand(subset);
                     yield* syncSelection(selection.subsets);
                     return yield* committedDeliveries.open({
@@ -5916,7 +5943,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     });
                 })
             ),
-        subscribeClient: (session, selected, policy, resume) =>
+        subscribeClient: (session, requested, policy, resume) =>
             traceDelivery(
                 Effect.gen(function* () {
                     const clientId = session.client.clientId;
@@ -5925,9 +5952,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     let ready = false;
                     let queued = earlyClientViews.get(clientId);
                     earlyClientViews.delete(clientId);
-                    let update: ((view: ClientView) => Effect.Effect<void, BackendError>) | undefined;
+                    let update: ((view: PlannedView) => Effect.Effect<void, BackendError>) | undefined;
                     const live = {
-                        update: (view: ClientView) =>
+                        update: (view: PlannedView) =>
                             ready && update
                                 ? update(view)
                                 : Effect.sync(() => {
@@ -5941,6 +5968,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 if (liveClientViews.get(clientId) === live) liveClientViews.delete(clientId);
                             })
                     );
+                    const selected = yield* planView(requested);
                     yield* access(tables.transaction((tx) => clients.select(tx, session, selected)));
                     // The selected stream owns upstream demand too: no parallel
                     // lease RPC can silently lose interest while delivery stays open.
@@ -5977,8 +6005,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     const updating = yield* Semaphore.make(1);
                     // The first new lease can wait behind a capture's storage transaction.
                     // Let that capture see the replacement before it publishes the old view.
-                    let acquiring: ClientView | undefined;
-                    update = (view: ClientView) =>
+                    let acquiring: PlannedView | undefined;
+                    update = (view: PlannedView) =>
                         updating.withPermits(1)(
                             Effect.gen(function* () {
                                 if (view.generation <= current.generation) return;
@@ -6075,8 +6103,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     };
                 })
             ),
-        updateClientView: (session, view) =>
-            Effect.suspend(() => {
+        updateClientView: (session, requested) =>
+            Effect.flatMap(planView(requested), (view) => {
                 const clientId = session.client.clientId;
                 const live = liveClientViews.get(clientId);
                 if (live) return live.update(view);
@@ -6095,7 +6123,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 if (!source.updateView || !session) return undefined;
                 const selected = yield* requestedView();
-                yield* source.updateView(session, selected);
+                yield* source.updateView(session, clientView(selected));
                 deliveryProgress.subscribed = {
                     generation: selected.generation,
                     at: yield* Clock.currentTimeMillis,
@@ -6107,7 +6135,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         openParentDelivery: (source) =>
             Effect.gen(function* () {
                 yield* awaitAuthentication;
-                const selected = yield* requestedView();
+                const selected = clientView(yield* requestedView());
                 const current = yield* access(tables.read(position));
                 if (current.deliveryMembershipVersion !== 1 || current.deliveryResident === false)
                     yield* receiver.forget;
@@ -6115,15 +6143,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 const session = source ? yield* sessionFor(source) : undefined;
                 const subscription = source?.subscribe
                     ? yield* source.subscribe(session!, selected, undefined, resume)
-                    : yield* adapter.subscribeSelection!(
-                          {
-                              subsets: selected.selection.subsets.map((s) =>
-                                  objectSubset(s.objectType, s.query)
-                              ),
-                          },
-                          undefined,
-                          resume
-                      );
+                    : yield* adapter.subscribe!(selected.query, undefined, resume);
                 parentDeliveryFloor = source?.updateView ? selected.generation : undefined;
                 deliveryProgress.subscriptions++;
                 deliveryProgress.subscribed = {
@@ -6328,10 +6348,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         parentState: access(tables.read(parentStateIn)),
         snapshotState: access(tables.read((tx) => snapshotStateIn(tx))),
         openClient: (resume) => access(options.tables.transaction((tx) => clients.open(tx, resume))),
-        readClient: (session, view) =>
+        readClient: (session, requested) =>
             access(
                 options.tables.transaction((tx) =>
                     Effect.gen(function* () {
+                        const view = requested && (yield* planView(requested));
                         yield* clients.select(tx, session, view);
                         const state = yield* snapshotStateIn(tx, view);
                         const client = yield* clients.deliver(tx, session, state.revision);
@@ -6354,17 +6375,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             ),
-        acceptClient: Effect.fn("Replica.acceptClient")(function* (request: ClientSubmission) {
+        submitClient: Effect.fn("Replica.submitClient")(function* (request: ClientSubmission) {
             yield* open;
             if (!request.invocation.id || request.invocation.attachmentUploads?.length)
                 return yield* fault(
                     "InvalidRequest",
                     "Protocol submissions require an invocation ID and staged attachment handles."
                 );
+            const planned = request.view && (yield* planView(request.view));
             if (
-                request.view &&
-                !inspectsAll(request.view.selection) &&
-                !request.view.selection.actionIds.includes(request.invocation.id)
+                planned &&
+                !inspectsAll(planned.selection) &&
+                !planned.selection.actionIds.includes(request.invocation.id)
             )
                 return yield* fault("InvalidRequest", "The submission view must include its action outcome.");
             const fingerprint = Table.make<unknown>({ name: "submission-identity" }).encode({
@@ -6374,14 +6396,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             yield* access(
                 tables.transaction((tx) =>
                     Effect.gen(function* () {
-                        yield* clients.select(tx, request.session, request.view);
-                        for (const subset of request.view?.selection.subsets ?? []) {
-                            yield* view(subset.objectType);
-                            yield* Effect.try({
-                                try: () => evaluateQuery([], subset.query ?? {}),
-                                catch: (cause) => fault("InvalidRequest", "Invalid selected query.", cause),
-                            });
-                        }
+                        yield* clients.select(tx, request.session, planned);
                         return yield* clients.admit(tx, request.session, request.sequence, fingerprint, () =>
                             Effect.gen(function* () {
                                 if (request.stagedAttachments?.length) {
@@ -6429,10 +6444,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             yield* notify;
             yield* wake;
         }),
-        submitClient: (request) =>
-            service
-                .acceptClient(request)
-                .pipe(Effect.andThen(() => service.readClient(request.session, request.view))),
         acknowledgeDelivery: (position, speculative = true) =>
             (speculative ? speculativeDeliveries : committedDeliveries).acknowledge(position),
         acknowledgeClient: (session, revision, through, viewGeneration) =>
@@ -6447,14 +6458,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         refreshParent: Effect.fn("Replica.refreshParent")(function* (source: BoundParent) {
             if (connection && connection.state.status !== "active") return;
             const session = yield* sessionFor(source);
-            const response = yield* source.read(session, yield* requestedView()).pipe(
+            const response = yield* source.read(session, clientView(yield* requestedView())).pipe(
                 Effect.catch((error) => {
                     if (error.kind !== "SessionExpired" && error.kind !== "SessionReplaced")
                         return Effect.fail(error);
                     parentLease = undefined;
                     return Effect.gen(function* () {
                         const renewed = yield* sessionFor(source);
-                        return yield* source.read(renewed, yield* requestedView());
+                        return yield* source.read(renewed, clientView(yield* requestedView()));
                     });
                 })
             );
@@ -6788,37 +6799,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 sequence: entry.submission!.sequence,
                                 invocation: entry.invocation,
                                 optimistic: entry.optimistic,
-                                view: yield* requestedView(),
+                                view: clientView(yield* requestedView()),
                             };
-                            if (deliveryActive) {
-                                if (source.accept) yield* source.accept(submission);
-                                else yield* source.submit(submission);
-                                yield* access(
-                                    tables.transaction((tx) =>
-                                        Effect.gen(function* () {
-                                            const current = yield* tx.get(outbox, entry.invocation.id);
-                                            if (current && !current.includedInBase)
-                                                yield* tx.put(outbox, entry.invocation.id, {
-                                                    ...current,
-                                                    state: "acknowledged",
-                                                });
-                                        })
-                                    )
-                                );
-                                yield* notify;
-                                return;
-                            }
-                            const snapshot = yield* source.submit(submission);
-                            yield* adoptClientState(source, snapshot);
-                            if (
-                                (yield* service.pending).some(
-                                    (item) => item.invocation.id === entry.invocation.id
-                                )
-                            )
-                                return yield* fault(
-                                    "Unavailable",
-                                    "Parent acceptance is not yet present in the received state."
-                                );
+                            yield* source.submit(submission);
                         })
                     );
                     if (result._tag === "Failure") {
@@ -6840,6 +6823,33 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         );
                         yield* notify;
                         return yield* result.failure;
+                    }
+                    // A read failure after acceptance is a synchronization failure.
+                    // Never turn it into a failed submission or replay the action.
+                    yield* access(
+                        tables.transaction((tx) =>
+                            Effect.gen(function* () {
+                                const current = yield* tx.get(outbox, entry.invocation.id);
+                                if (current && !current.includedInBase)
+                                    yield* tx.put(outbox, entry.invocation.id, {
+                                        ...current,
+                                        state: "acknowledged",
+                                    });
+                            })
+                        )
+                    );
+                    yield* notify;
+                    if (!deliveryActive) {
+                        yield* service.refreshParent(source);
+                        if (
+                            (yield* service.pending).some(
+                                (item) => item.invocation.id === entry.invocation.id
+                            )
+                        )
+                            return yield* fault(
+                                "Unavailable",
+                                "Parent acceptance is not yet present in the received state."
+                            );
                     }
                 }
             },

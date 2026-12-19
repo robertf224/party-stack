@@ -27,7 +27,7 @@ import { authorizeAction, policyView } from "./policy.js";
 import { objectRead, objectDocument, structuralQueryKey } from "./query.js";
 import { executeQuery, queryExecutor, makeOntologyBackend } from "./query.js";
 import { objectSubset } from "./subset.js";
-import { compileObjectSubset } from "./subset.js";
+import { compileObjectSubset, compileSubscription } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import { supportsActionRetry } from "./index.js";
 import type { QueryReader } from "./query.js";
@@ -110,6 +110,30 @@ const projects = [
     { id: "a", title: "A", admins: ["user"] },
     { id: "b", title: "B", admins: [] },
 ];
+
+it.effect("entity subscriptions plan all named roots and refuse partial coverage", () =>
+    Effect.gen(function* () {
+        const all = objectDocument([objectSubset("Issue"), objectSubset("Project")]);
+        expect((yield* compileSubscription(ir, all)).subsets.map((s) => s.objectType)).toEqual([
+            "Issue",
+            "Project",
+        ]);
+        const issue = objectDocument(objectSubset("Issue"));
+        for (const unsupported of [
+            objectDocument(objectSubset("Issue"), ["title"]),
+            document(),
+            { select: [...issue.select, ...issue.select] },
+            objectDocument([
+                { from: { source: { ontology: "system", objectType: "PendingAction" }, binding: "row" } },
+            ]),
+        ]) {
+            expect(yield* Effect.result(compileSubscription(ir, unsupported))).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "InvalidRequest" },
+            });
+        }
+    })
+);
 
 it.effect("reuses native capability decisions across literals and splits only declined roots", () =>
     Effect.gen(function* () {

@@ -87,7 +87,7 @@ export const withExpectedBinding = <R, Q extends { readonly operation: string }>
                     kind: "SourceMismatch",
                     retryable: false,
                     message: "The ontology source or authenticated context changed.",
-                    ...(["ApplyAction", "Submit", "Accept"].includes(request.operation)
+                    ...(["ApplyAction", "Submit"].includes(request.operation)
                         ? { actionOutcome: "not-committed" as const }
                         : {}),
                 });
@@ -100,7 +100,7 @@ export const withExpectedBinding = <R, Q extends { readonly operation: string }>
                     kind: "SchemaMismatch",
                     retryable: false,
                     message: "The ontology definition changed.",
-                    ...(["ApplyAction", "Submit", "Accept"].includes(request.operation)
+                    ...(["ApplyAction", "Submit"].includes(request.operation)
                         ? { actionOutcome: "not-committed" as const }
                         : {}),
                 });

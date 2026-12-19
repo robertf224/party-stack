@@ -491,6 +491,57 @@ test("the same parent connection composes across an intermediate memory Replica"
     );
 });
 
+test("a lost snapshot after acceptance never requeues the submission", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                const child = (yield* client(yield* f.parent.snapshotState)).replica;
+                const source = replicaStateSource(f.parent);
+                let submissions = 0;
+                let loseSnapshot = true;
+                const upstream = {
+                    ...source,
+                    submit: (request: ClientSubmission) =>
+                        source.submit(request).pipe(
+                            Effect.tap(() =>
+                                Effect.sync(() => {
+                                    submissions++;
+                                })
+                            )
+                        ),
+                    read: (...args: Parameters<typeof source.read>) =>
+                        submissions && loseSnapshot
+                            ? Effect.fail(
+                                  new BackendError({
+                                      operation: "read",
+                                      kind: "Unavailable",
+                                      retryable: true,
+                                      message: "Snapshot lost.",
+                                  })
+                              )
+                            : source.read(...args),
+                };
+                yield* child.enqueue(invocation("B", 1));
+                expect(yield* Effect.result(child.syncParent(upstream))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { operation: "read" },
+                });
+                expect((yield* child.pending)[0]?.state).toBe("acknowledged");
+                yield* child.forwardParentActions(upstream);
+                loseSnapshot = false;
+                yield* child.syncParent(upstream);
+                yield* f.parent.syncOnce;
+                yield* child.syncParent(upstream);
+                expect(submissions).toBe(1);
+                expect(f.submitted).toEqual(["B"]);
+                expect((yield* child.actionStatus("B")).receipt?.outcome).toBe("committed");
+                expect(yield* count(child)).toBe(11);
+            })
+        )
+    );
+});
+
 test("connection retries unavailable submissions and retains non-optimistic behavior", async () => {
     await Effect.runPromise(
         Effect.scoped(

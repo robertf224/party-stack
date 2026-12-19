@@ -348,10 +348,6 @@ test("a speculative child sends staged bytes with its first submit instead of af
                             ...source,
                             submit: (request: Parameters<typeof source.submit>[0]) =>
                                 record(source.submit(request)),
-                            ...(source.accept && {
-                                accept: (request: Parameters<NonNullable<typeof source.accept>>[0]) =>
-                                    record(source.accept!(request)),
-                            }),
                         },
                     },
                 };

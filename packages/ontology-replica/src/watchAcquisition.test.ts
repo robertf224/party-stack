@@ -1,4 +1,6 @@
+import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
@@ -489,13 +491,18 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                     }
                 );
                 const session = yield* f.replica.openClient();
-                const selection = { actionIds: [], subsets: [] };
-                yield* f.replica.subscribeClient(session, { generation: 1, selection });
+
+                yield* f.replica.subscribeClient(session, {
+                    generation: 1,
+                    query: { select: [] },
+                    actionIds: [],
+                });
                 events.length = 0;
                 const update = yield* f.replica
                     .updateClientView(session, {
                         generation: 2,
-                        selection: { ...selection, subsets: [point("b")] },
+                        query: objectDocument(objectSubset("Item", point("b").query)),
+                        actionIds: [],
                     })
                     .pipe(Effect.forkScoped({ startImmediately: true }));
                 yield* TestClock.adjust(1);
@@ -570,7 +577,8 @@ test("opening a quiet watch wakes readers without recapturing unchanged client r
                 const client = yield* f.replica.openClient();
                 const delivery = yield* f.replica.subscribeClient(client, {
                     generation: 1,
-                    selection: { actionIds: [], subsets: [point("a")] },
+                    query: objectDocument(objectSubset("Item", point("a").query)),
+                    actionIds: [],
                 });
                 const received: boolean[] = [];
                 yield* Stream.runForEach(delivery.frames, (frame) =>

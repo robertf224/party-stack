@@ -512,12 +512,6 @@ test.each([false, true])(
                             original
                                 .submit(request)
                                 .pipe(Effect.tap(() => Deferred.succeed(accepted, undefined))),
-                        accept:
-                            original.accept &&
-                            ((request: Parameters<NonNullable<typeof original.accept>>[0]) =>
-                                original.accept!(request).pipe(
-                                    Effect.tap(() => Deferred.succeed(accepted, undefined))
-                                )),
                     };
                     const child = yield* makeReplica({
                         namespace: "child-action-wake",

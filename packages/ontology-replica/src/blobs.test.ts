@@ -553,7 +553,8 @@ test("staged-copy validation and parent acceptance are atomic, while duplicate s
                 expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(0);
                 yield* parent.syncOnce;
                 expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
-                const duplicate = yield* parent.submitClient(request);
+                yield* parent.submitClient(request);
+                const duplicate = yield* parent.readClient(request.session);
                 expect(duplicate.state.completed[0]?.receipt?.outcome).toBe("committed");
                 expect(applications).toBe(1);
             })

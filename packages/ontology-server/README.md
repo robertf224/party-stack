@@ -142,7 +142,9 @@ Use a dedicated read-cache replica, bound to the same trusted upstream identity.
 
 `kind: "replica"` publishes composed state through its speculative extension. Its
 ordinary backend facet still serves committed upstream rows and journal. Protocol
-`Submit` returns parent acceptance; stateless `ApplyAction` waits for upstream confirmation.
+`Submit` confirms durable parent acceptance. A child consumes the resulting state through its
+subscription or a separate snapshot read. A failed read cannot undo acceptance. Stateless
+`ApplyAction` waits for upstream confirmation.
 The replica's surrounding scope must own its synchronization loop.
 
 ## Client synchronization
@@ -435,10 +437,11 @@ The HttpClient service supplies authentication/fetch behavior; its Layer constru
 that service. The surrounding Scope owns client/server fibers and subscription
 leases. Cancelling a demand releases it; reconnecting a change stream invalidates
 the view so missed hints are repaired. Protocol v3 uses `Subscribe` for both committed and parent views.
-The subscription holds its own demand. A parent can select pending actions and domain
-rows in a single revision. The first request uses the same stream as subsequent frames.
-The snapshot strategy
-uses separate demand leases with finite state reads. Rich storage values retain their representation
+Both paths use one multi-root `QueryDocument` for entity membership. Each root selects a whole
+object and the subscription holds its own demand. Parents can select pending actions through
+the privileged `system` binding alongside domain rows in a single revision. The first request
+uses the same stream as subsequent frames. The snapshot strategy uses separate demand
+leases with finite state reads. Rich storage values retain their representation
 through the shared codec.
 
 Snapshot demand leases are streams: the first element confirms acquisition and later

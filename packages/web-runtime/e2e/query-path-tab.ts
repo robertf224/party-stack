@@ -166,7 +166,7 @@ export async function runQueryPathBenchmark() {
                 const initialWorker = yield* Effect.promise(() => command("metrics"));
                 yield* Queue.clear(notifications);
                 const acceptedAt = performance.now();
-                yield* source.accept!({
+                yield* source.submit({
                     session: opened.session!,
                     sequence: 1,
                     invocation: {

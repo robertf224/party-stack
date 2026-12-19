@@ -129,9 +129,9 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                         }),
                     acknowledgeDelivery: (position) =>
                         Effect.flatMap(currentParent, (owner) => owner.acknowledgeDelivery(position)),
-                    accept: (request) =>
+                    submit: (request) =>
                         Effect.gen(function* () {
-                            yield* Effect.flatMap(currentParent, (owner) => owner.acceptClient(request));
+                            yield* Effect.flatMap(currentParent, (owner) => owner.submitClient(request));
                             yield* Deferred.succeed(accepted, undefined);
                         }),
                     demand: (subset) =>
@@ -139,8 +139,6 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                             Effect.map(currentParent, (owner) => replicaStateSource(owner).demand(subset))
                         ),
                     subscribeChanges: Effect.flatMap(currentParent, (owner) => owner.subscribeChanges),
-                    submit: (request) =>
-                        Effect.flatMap(currentParent, (owner) => owner.submitClient(request)),
                     acknowledge: (session, revision, through, generation) =>
                         Effect.flatMap(currentParent, (owner) =>
                             owner.acknowledgeClient(session, revision, through, generation)

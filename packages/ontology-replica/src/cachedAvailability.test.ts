@@ -1,5 +1,7 @@
 import { it } from "@effect/vitest";
+import { objectDocument } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
@@ -210,7 +212,8 @@ it.effect("snapshot fallback preserves cached confirmation separately from curre
             const session = yield* f.replica.openClient();
             const state = yield* f.replica.readClient(session, {
                 generation: 1,
-                selection: { subsets: [whole], actionIds: [] },
+                query: objectDocument(objectSubset(whole.objectType)),
+                actionIds: [],
             });
             expect(state.coverage).toEqual([{ subset: whole, complete: false, cached: true }]);
             yield* child.receiveParentState(state.state, [], state.coverage);

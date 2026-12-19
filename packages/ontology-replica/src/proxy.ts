@@ -37,12 +37,7 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         ir: options.replica.ir,
         context: options.context,
         name: `cached:${options.backend.name}`,
-        subscribeSelection: Effect.fnUntraced(function* (selection, policy, resume) {
-            const subsets = yield* Effect.forEach(selection.subsets, (subset) =>
-                compileObjectSubset(options.replica.ir, subset)
-            );
-            return yield* options.replica.subscribeSelection({ subsets, actionIds: [] }, policy, resume);
-        }),
+        subscribe: options.replica.subscribe,
         acknowledgeDelivery: (position) => options.replica.acknowledgeDelivery(position, false),
         scan: Effect.fn("OntologyProxy.loadSubset")((request) =>
             Effect.scoped(

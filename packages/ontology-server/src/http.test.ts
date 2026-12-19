@@ -349,7 +349,7 @@ test.each(["predicate", "flag"] as const)(
                             { key: "new-alice", value: { id: "new-alice", owner: "alice" } },
                         ]);
                         expect(client.backend.changes).toBeUndefined();
-                        expect(client.backend.subscribeSelection).toBeUndefined();
+                        expect(client.backend.subscribe).toBeUndefined();
                         expect(client.description.replication).toBe("committed");
                         const rejected = yield* Effect.result(
                             client.backend.applyAction({

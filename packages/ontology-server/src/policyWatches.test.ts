@@ -97,7 +97,7 @@ test("a projected Form watch notices Project access changes and releases all dep
                     backend: {
                         ...owned,
                         changes: undefined,
-                        subscribeSelection: undefined,
+                        subscribe: undefined,
                         watch: watchObjects((subset) => {
                             const type = subset.from.source.objectType;
                             requested.push(type);
