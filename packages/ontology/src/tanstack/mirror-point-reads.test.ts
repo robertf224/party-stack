@@ -14,6 +14,8 @@ vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) =
     const { Effect } = await import("effect");
     return {
         ...actual,
+        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
+            replica.rows(subset),
         readVisibleRevision: (replica: ReplicaService) =>
             fences.revisions.has(replica)
                 ? Effect.sync(() => {
@@ -102,7 +104,7 @@ const fixture = Effect.fnUntraced(function* (
                     if (options.acquire) yield* options.acquire(subset, index);
                 }),
         },
-        observeSubset: (subset: ObjectSubset) =>
+        rows: (subset: ObjectSubset) =>
             Stream.unwrap(
                 Effect.gen(function* () {
                     const queue = yield* Queue.unbounded<Batch>();

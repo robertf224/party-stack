@@ -133,9 +133,11 @@ test("multipart worker delivery carries a rejection after successful actions fro
                 const subset = { from: { source: { objectType: "Counter" }, binding: "counter" } };
                 yield* first.demand.acquire(subset);
                 yield* second.demand.acquire(subset);
-                yield* Stream.runDrain(second.outbox.observe()).pipe(
-                    Effect.forkScoped({ startImmediately: true })
-                );
+                const system = yield* second.demand.pins.backend;
+                const inventory = yield* system.subscribe!(objectDocument(objectSubset("PendingAction")));
+                yield* Stream.runForEach(inventory.frames, (frame) =>
+                    frame.end ? inventory.acknowledge(frame) : Effect.void
+                ).pipe(Effect.forkScoped({ startImmediately: true }));
                 for (const [child, id] of [
                     [first, "first-success"],
                     [second, "second-success"],
@@ -211,7 +213,7 @@ test("worker composition serves during delayed acquisition and releases its open
                 yield* Deferred.succeed(gate, undefined);
                 const source = yield* Fiber.join(connecting);
                 // Describe and finite helpers must resolve the same late-bound facade.
-                expect(source.description.query).toBe(true);
+                expect(source.description).not.toHaveProperty("query");
                 expect(source.ir).toEqual(ir);
                 expect((yield* source.backend.query(objectSubset("Counter"))).rows).toMatchObject([
                     { key: "one", value: { id: "one", count: 1 } },
@@ -409,7 +411,12 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                 for (const namespace of ["first", "second"]) {
                     const source = yield* openPort({ replica: owner, dangerouslyAllowInternalAccess: true });
                     expect(source.backend.sourceId).toBe(owner.sourceId);
-                    expect(source.description.query).toBe(false);
+                    // Session-only ports have no finite read handler. The ordinary RPC error
+                    // is sufficient and must leave speculative synchronization available.
+                    expect(source.description).not.toHaveProperty("query");
+                    expect(yield* Effect.result(source.backend.query(objectSubset("Counter")))).toMatchObject(
+                        { _tag: "Failure", failure: { kind: "NotImplemented" } }
+                    );
                     expect(source.backend.speculative).toBeDefined();
                     const tab = yield* makeReplica({
                         namespace,

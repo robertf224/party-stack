@@ -1,4 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import {
     makeReplica,
     pinMutators,
@@ -152,23 +153,24 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
                             rows.map((row) => ({ key: row.key, value: row.value as unknown as Row }))
                         )
                     ),
+                // These small system collections need a result, not an ordered
+                // revision fence. The live query owns acquisition and release.
                 observe: (subset) =>
                     Stream.unwrap(
                         Effect.map(control, (replica) =>
-                            replica.observeSubset(ontologySubset(subset, systemOntology, objectType))
+                            replica.liveQuery(
+                                objectDocument(ontologySubset(subset, systemOntology, objectType))
+                            )
                         )
                     ).pipe(
-                        Stream.map((batch) => ({
-                            ...batch,
-                            rows: batch.rows.map((row) => ({
-                                key: row.key,
-                                value: row.value as unknown as Row,
+                        Stream.map(({ rows }) => ({
+                            reset: true,
+                            rows: (rows as { value: Row & { id: string } }[]).map(({ value }) => ({
+                                key: value.id,
+                                value,
                             })),
+                            removed: [],
                         }))
-                    ),
-                acquireDemand: (subset) =>
-                    Effect.flatMap(control, (replica) =>
-                        replica.demand.acquire(ontologySubset(subset, systemOntology, objectType))
                     ),
             }),
             (collectionOptions) => scopedCollection(collectionOptions, options.dbClient)

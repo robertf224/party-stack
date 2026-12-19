@@ -1,5 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeReplicaMonitor } from "@party-stack/ontology-replica";
+import { inspectOutbox } from "@party-stack/ontology-replica/infrastructure";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
@@ -150,7 +151,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             getKey: (entry) => entry.id,
             changes: Stream.empty,
             observe: () =>
-                replica.outbox.observe().pipe(
+                inspectOutbox(replica).pipe(
                     Stream.map((entries) => ({
                         reset: true,
                         rows: entries.map((entry) => ({

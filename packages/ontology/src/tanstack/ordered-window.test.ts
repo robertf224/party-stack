@@ -16,7 +16,12 @@ import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
     const { Effect } = await import("effect");
-    return { ...actual, readVisibleRevision: () => Effect.succeed(0) };
+    return {
+        ...actual,
+        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
+            replica.rows(subset),
+        readVisibleRevision: () => Effect.succeed(0),
+    };
 });
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
@@ -121,7 +126,7 @@ test.each([false, true])(
                     const replica = {
                         ir,
                         readSubset: read,
-                        observeSubset: (subset: ObjectSubset) =>
+                        rows: (subset: ObjectSubset) =>
                             Stream.fromEffect(
                                 Effect.map(read(subset), (selected) => ({
                                     revision: 0,

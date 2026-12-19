@@ -535,6 +535,10 @@ The system resource presents the local and inherited outbox as `PendingAction` r
 only the invocation ID, action type, state, attempt count and two flags. The edit, remove and
 retry actions call the owner directly so a blocked outbox cannot block its own controls.
 Remote calls still require the existing control permission in addition to system access.
+A subscription to PendingAction acquires interest in the parent queue for its lifetime.
+Pin and Replica subscriptions leave that interest alone. The local outbox editor still needs
+arguments, failure details and replay information. Its privileged feed stays behind the SDK
+collection adapter. A change to an argument can leave all summary fields unchanged.
 
 Both delivery modes accept an ordinary multi-root `QueryDocument`. Entity delivery
 retains the union of full objects keyed by type and primary key. Each root must select
@@ -583,6 +587,14 @@ for initial state, changes, replacement, acknowledgments and release. Snapshot m
 replaces the selected state every time and restarts with a fresh baseline on reconnect.
 Incremental mode sends patches after the baseline and can resume a retained stream.
 A parent without selected delivery still needs a demand lease, invalidations and reads.
+
+Use direct RPC for finite queries. A session-only port returns `NotImplemented`. Discovery
+describes optional methods that change the client's strategy before the first read.
+
+- `subscribe` delivers a complete selected view followed by replacements or patches.
+- `changes` lets the client pull a retained journal for covered types. Its `watch` wakes the puller.
+- `speculative` selects the parent session protocol for predictions and write handoff.
+- `watch` registers a document for invalidations while the client obtains the rows separately.
 
 The RPC description's `watch` flag gates the Watch endpoint. The serving
 backend plans the requested document against its own capabilities before
@@ -825,6 +837,15 @@ The replica chooses a strategy for the whole document.
    must support the query and watch all dependencies. Source results have no entity coverage.
 
 One-shot `ontology.query` asks the source directly. It acquires no demand.
+
+The Salesforce task manager uses [one typed query](../../apps/salesforce-task-manager/src/app/queries.ts)
+with React's `useSyncExternalStore`. The Pin and Replica collections consume live results too.
+The TanStack object mirror has a different responsibility. It copies every visible row once per
+type and acquires remote demand separately for each query. Marking a window ready requires proof
+of coverage and a local revision showing the mirror applied all changes through that point.
+It consumes keyed deltas directly, including revisions where its own rows did not change.
+Replacing that feed with result snapshots would require diffing a whole type and would lose the
+revision needed for readiness.
 
 ### Negotiation
 

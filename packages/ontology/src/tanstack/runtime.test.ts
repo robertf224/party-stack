@@ -11,7 +11,12 @@ import type { ReplicaService } from "@party-stack/ontology-replica";
 vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
     const { Effect } = await import("effect");
-    return { ...actual, readVisibleRevision: () => Effect.succeed(0) };
+    return {
+        ...actual,
+        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
+            replica.rows(subset),
+        readVisibleRevision: () => Effect.succeed(0),
+    };
 });
 
 test("an initial replica demand failure rejects the TanStack query instead of returning an empty result", async () => {
@@ -20,7 +25,7 @@ test("an initial replica demand failure rejects the TanStack query instead of re
     const replica = {
         ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], functions: [] },
         readSubset: () => Effect.succeed([]),
-        observeSubset: () => Stream.make({ revision: 0, reset: true, rows: [], removed: [] }),
+        rows: () => Stream.make({ revision: 0, reset: true, rows: [], removed: [] }),
         demand: { acquire: () => Effect.fail(failure) },
     } as unknown as ReplicaService;
     try {
@@ -175,7 +180,7 @@ test("persisted inspection queries never acquire remote demand", async () => {
     const replica = {
         ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], functions: [] },
         readSubset: () => Effect.succeed([{ key: "one", value: { id: "one" } }]),
-        observeSubset: () =>
+        rows: () =>
             Stream.make({
                 revision: 0,
                 reset: true,

@@ -8,7 +8,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect } from "vitest";
 import { readVisibleRevision } from "./infrastructure.js";
-import { kernel, replicaController } from "./internal.js";
+import { kernel, replicaController, observeReplicaRows } from "./internal.js";
 import { makeReplica } from "./service.js";
 import { observeRows } from "./visible.js";
 import type { VisibleCommit } from "./visible.js";
@@ -252,7 +252,7 @@ it.effect(
                 expect(readVisibleRevision(custom)).toBeUndefined();
                 expect(yield* fenceRead).toBe(0);
                 const pull = yield* Stream.toPull(
-                    replica.observeSubset({ from: { source: { objectType: "Item" }, binding: "row" } })
+                    observeReplicaRows(replica, { from: { source: { objectType: "Item" }, binding: "row" } })
                 );
                 const before = (yield* pull)[0]!;
                 yield* controller.enqueue({ id: "one", name: "put", parameters: { value: 1 } });
@@ -294,7 +294,7 @@ it.effect(
                 if (!fence) return yield* Effect.die("Expected a native observation fence.");
                 const base = Table.make<Value>({ name: JSON.stringify(["replica", namespace, "base:Item"]) });
                 const pull = yield* Stream.toPull(
-                    replica.observeSubset({ from: { source: { objectType: "Item" }, binding: "row" } })
+                    observeReplicaRows(replica, { from: { source: { objectType: "Item" }, binding: "row" } })
                 );
                 const initial = (yield* pull)[0]!;
                 expect(

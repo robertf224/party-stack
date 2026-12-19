@@ -9,6 +9,7 @@ import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Fiber, Predicate, Queue, Scope, Stream } from "effect";
+import { replicaController } from "./internal.js";
 import type { ReplicaService } from "./service.js";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
@@ -73,6 +74,7 @@ const observe = Effect.fnUntraced(function* (
     const context = yield* Effect.context<never>();
     const hints = localOnly ? undefined : referenceKeyHints(replica.query);
     const primaryKeys = new Map(replica.ir.objectTypes.map((type) => [type.name, type.primaryKey]));
+    const engine = replicaController(replica);
     const dependencies = new Map<string, Dependency>();
     const waiters = new Set<() => void>();
     const changed = () => {
@@ -103,7 +105,7 @@ const observe = Effect.fnUntraced(function* (
         // Observed only once its demand is ready, so rows still loading are never read as absent.
         replica.demand.acquire(subset, { localOnly }).pipe(
             Effect.andThen(
-                Stream.runForEach(replica.observeSubset(subset), (batch) =>
+                Stream.runForEach(engine.observeRows(objectType, query), (batch) =>
                     Effect.sync(() => {
                         let next = batch.rows;
                         if (!batch.reset && rows && !batch.removed.length && !batch.rows.length) {

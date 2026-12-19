@@ -13,6 +13,7 @@ import { Effect, Exit, Scope, Stream, Deferred, Fiber, Schema, PubSub } from "ef
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { replicaStateSource as sessions } from "./infrastructure.js";
+import { replicaController } from "./internal.js";
 import { makeReplica as makePublicReplica } from "./service.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -135,6 +136,64 @@ test("pinned rows request bounded key batches without duplicate per-row selectio
                 expect(batches.flat().sort((a, b) => String(a).localeCompare(String(b)))).toEqual(
                     Array.from({ length: 130 }, (_, i) => `pin-${i}`).sort((a, b) => a.localeCompare(b))
                 );
+            })
+        )
+    );
+});
+
+test("only a pending-action subscription retains the parent queue and releases it on close", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                const parent = yield* makeReplica({
+                    ir,
+                    namespace: "inventory-parent",
+                    tables: yield* Memory.make(),
+                    backend: owned,
+                    execute,
+                    startSync: false,
+                });
+                yield* parent.enqueue(action("inherited"));
+                const child = yield* makePublicReplica({
+                    ir,
+                    namespace: "inventory-child",
+                    tables: yield* Memory.make(),
+                    backend: { ...owned, sourceId: parent.sourceId, speculative: replicaStateSource(parent) },
+                    mutators: { increment: execute, remove: execute },
+                });
+                const controller = replicaController(child);
+                yield* child.demand.acquire(objectSubset("Counter"));
+                const before = yield* controller.parentDeliveryGeneration;
+                const system = yield* child.demand.pins.backend;
+                yield* system.subscribe!(objectDocument(objectSubset("Replica")));
+                expect(yield* controller.parentDeliveryGeneration).toBe(before);
+                expect(yield* child.outbox.entries).toEqual([]);
+                const observed = yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const inventory = yield* system.subscribe!(
+                            objectDocument(objectSubset("PendingAction"))
+                        );
+                        const pull = yield* Stream.toPull(inventory.frames);
+                        for (;;) {
+                            const frames = yield* pull;
+                            for (const frame of frames) {
+                                if (frame.end) yield* inventory.acknowledge(frame);
+                                for (const change of frame.changes) {
+                                    if (change.kind !== "put" || change.record.kind !== "base") continue;
+                                    expect(change.record.value).toMatchObject({
+                                        id: "inherited",
+                                        actionType: "increment",
+                                    });
+                                    expect(change.record.value).not.toHaveProperty("invocation");
+                                    return yield* controller.parentDeliveryGeneration;
+                                }
+                            }
+                        }
+                    })
+                ).pipe(Effect.timeout("3 seconds"));
+                expect(observed).toBeGreaterThan(before);
+                expect(yield* controller.parentDeliveryGeneration).toBeGreaterThan(observed);
             })
         )
     );
@@ -424,9 +483,11 @@ test("multipart delivery settles a rejection after cross-client writes", async (
                 const subset = { from: { source: { objectType: "Counter" }, binding: "counter" } };
                 yield* child.demand.acquire(subset);
                 yield* other.demand.acquire(subset);
-                yield* Stream.runDrain(other.outbox.observe()).pipe(
-                    Effect.forkScoped({ startImmediately: true })
-                );
+                const system = yield* other.demand.pins.backend;
+                const inventory = yield* system.subscribe!(objectDocument(objectSubset("PendingAction")));
+                yield* Stream.runForEach(inventory.frames, (frame) =>
+                    frame.end ? inventory.acknowledge(frame) : Effect.void
+                ).pipe(Effect.forkScoped({ startImmediately: true }));
                 yield* child.outbox.enqueue(action("first-success"));
                 yield* child.outbox.wait("first-success").pipe(Effect.timeout("3 seconds"));
                 yield* other.outbox.enqueue(action("second-success", "remove"));

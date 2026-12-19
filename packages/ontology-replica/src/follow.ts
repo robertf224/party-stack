@@ -14,7 +14,7 @@ import {
     Stream,
     SubscriptionRef,
 } from "effect";
-import { kernel, upstream } from "./internal.js";
+import { followKernel, kernel, replicaController, upstream, type ReplicaHandle } from "./internal.js";
 import type { ReplicaService as KernelService } from "./engine.js";
 import type { ReplicaService } from "./service.js";
 import type { ReplicaStatus } from "./status.js";
@@ -397,7 +397,8 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             );
         });
 
-    const handle: ReplicaService = {
+    const handle: ReplicaService & Pick<ReplicaHandle, typeof followKernel> = {
+        [followKernel]: (run) => follow((service) => run(replicaController(service))),
         get ir() {
             return latest!.ir;
         },
@@ -460,7 +461,6 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
             }),
         },
         liveQuery: (document, settings) => follow((service) => service.liveQuery(document, settings)),
-        observeSubset: (subset) => follow((service) => service.observeSubset(subset)),
         demand: {
             acquire,
             pins: {
@@ -476,7 +476,6 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         outbox: {
             enqueue: (request, settings) => write((service) => service.outbox.enqueue(request, settings)),
             entries: read((service) => service.outbox.entries),
-            observe: (ids) => follow((service) => service.outbox.observe(ids)),
             get: (id) => read((service) => service.outbox.get(id)),
             wait: (id, settings) => read((service) => service.outbox.wait(id, settings)),
             edit: (id, request) => write((service) => service.outbox.edit(id, request)),

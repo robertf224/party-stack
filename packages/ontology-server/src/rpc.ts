@@ -269,8 +269,8 @@ export interface OntologyRpcServerOptions<R = never> extends ErrorProjectionOpti
      * queries/actions and the backend's own upstream lifecycle remain available.
      */
     readonly enableRealtime?: boolean;
-    /** Outgoing replication only. Snapshot uses invalidations and finite reads;
-     * incremental requires native selected delivery. Auto preserves capability selection.
+    /** Outgoing replication only. Snapshot requests full replacements on native subscriptions
+     * and disables journal reads. Incremental requires native selected delivery.
      */
     readonly deliveryStrategy?: Schema.Schema.Type<typeof DeliveryStrategy>;
     /** Server-controlled selected-delivery capacity, frame and acknowledgment bounds. */
@@ -489,7 +489,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             resolveActionParameters: Boolean(
                                 operationOptions.backend?.resolveActionParameters || options.replica
                             ),
-                            query: Boolean(operationOptions.backend),
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: operationOptions.backend
@@ -847,7 +846,6 @@ const protocolIdentity = (description: OntologyDescription) => ({
     changes: description.changes,
     watch: Boolean(description.watch),
     resolveActionParameters: Boolean(description.resolveActionParameters),
-    query: Boolean(description.query),
     system: Boolean(description.system),
     meta: Boolean(description.meta),
     attachments: Boolean(description.attachments),

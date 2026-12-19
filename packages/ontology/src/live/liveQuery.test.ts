@@ -8,6 +8,7 @@ import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { asRuntimeLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
 import { Effect, Queue, Stream } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
+import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplicaOntologyView } from "../runtime/view.js";
 import { createLiveOntology, type CreateLiveOntologyOpts, type LiveQueryListener } from "./LiveOntology.js";
 import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
@@ -609,9 +610,9 @@ test("a lagging page cannot publish the same task twice while the next page catc
     try {
         // The first page still shows a task at its old position. The next page
         // already shows the same task after an edit moved it across the cursor.
-        vi.spyOn(f.live.replica, "observeSubset").mockImplementation((subset) => {
-            const projects = subset.from.source.objectType === "Project";
-            const first = !projects && !subset.page?.after;
+        vi.spyOn(replicaController(f.live.replica), "observeRows").mockImplementation((type, scan) => {
+            const projects = type === "Project";
+            const first = !projects && !scan?.after;
             const edits = projects
                 ? [project("west", "West")]
                 : first

@@ -5,6 +5,7 @@ import { evaluateQuery, ontologyDefinitionContractHash } from "@party-stack/onto
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
+import { observeReplicaRows } from "./infrastructure.js";
 import { makeReplica } from "./make.js";
 import { editableMetadata } from "./testing.js";
 import type { ReplicaStatus } from "./status.js";
@@ -97,12 +98,12 @@ test("a replica that follows its definition reopens behind the same handle", asy
                     { resultType: "complete" }
                 );
                 const batches = yield* Queue.unbounded<ReplicaRowsBatch>();
-                const observer = yield* replica
-                    .observeSubset({ from: { source: { objectType: "Item" }, binding: "item" } })
-                    .pipe(
-                        Stream.runForEach((batch) => Queue.offer(batches, batch)),
-                        Effect.forkScoped
-                    );
+                const observer = yield* observeReplicaRows(replica, {
+                    from: { source: { objectType: "Item" }, binding: "item" },
+                }).pipe(
+                    Stream.runForEach((batch) => Queue.offer(batches, batch)),
+                    Effect.forkScoped
+                );
                 const rowsOf = (batch: ReplicaRowsBatch) => batch.rows.map((row) => row.value);
                 const untilRows = Effect.gen(function* () {
                     while (true) {

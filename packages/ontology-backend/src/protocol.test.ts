@@ -26,10 +26,10 @@ test("offline bindings normalize old capabilities and keep them across another s
         subscribe: true,
         speculative: { subscribe: true, updateView: true },
         changes: { objectTypes: ["Task"], watch: true },
-        query: true,
         resolveActionParameters: true,
     });
     expect(saved).not.toHaveProperty("replication");
+    expect(saved).not.toHaveProperty("query");
     expect(decode(JSON.parse(JSON.stringify(Schema.encodeSync(OntologyDescriptionCodec)(saved))))).toEqual(
         saved
     );

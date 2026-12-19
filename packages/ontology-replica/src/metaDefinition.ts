@@ -4,7 +4,7 @@ import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { Effect, Exit, Queue, Scope, Stream, SubscriptionRef } from "effect";
-import { replicaController } from "./internal.js";
+import { replicaController, observeReplicaRows } from "./internal.js";
 import type { DefinitionSource } from "./follow.js";
 import type { ReplicaService } from "./service.js";
 import type { DefinitionSelection } from "@party-stack/ontology-backend/meta";
@@ -110,7 +110,7 @@ export const followMetaReplica = (
         });
         const changed = (subset: ObjectSubset, revision: number, read: string | undefined) => {
             let first = true;
-            return meta.observeSubset(subset).pipe(
+            return observeReplicaRows(meta, subset).pipe(
                 Stream.filter((batch) => {
                     const initial = first;
                     first = false;

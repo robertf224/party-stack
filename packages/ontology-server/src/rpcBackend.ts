@@ -121,40 +121,27 @@ export function makeRpcBackend(
                       .AckDelivery({ kind: "committed", position })
                       .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
             : undefined,
-        query:
-            description.query === false
-                ? () =>
-                      Effect.fail(
-                          new BackendError({
-                              operation: "Query",
-                              kind: "NotImplemented",
-                              retryable: false,
-                              message: "This endpoint only serves replica sessions.",
-                          })
-                      )
-                : queryHandler(
-                      (document, settings) => operations.query(document, settings?.inputs),
-                      (subset) =>
-                          client
-                              .Query({ selection: subset })
-                              .pipe(
-                                  Effect.flatMap((answer) =>
-                                      "snapshot" in answer
-                                          ? Effect.succeed(answer.snapshot)
-                                          : Effect.fail(
-                                                new BackendError({
-                                                    operation: "Query",
-                                                    kind: "InvalidResponse",
-                                                    message: "Expected entity coverage.",
-                                                    retryable: false,
-                                                })
-                                            )
+        query: queryHandler(
+            (document, settings) => operations.query(document, settings?.inputs),
+            (subset) =>
+                client
+                    .Query({ selection: subset })
+                    .pipe(
+                        Effect.flatMap((answer) =>
+                            "snapshot" in answer
+                                ? Effect.succeed(answer.snapshot)
+                                : Effect.fail(
+                                      new BackendError({
+                                          operation: "Query",
+                                          kind: "InvalidResponse",
+                                          message: "Expected entity coverage.",
+                                          retryable: false,
+                                      })
                                   )
-                              )
-                              .pipe(
-                                  Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))
-                              )
-                  ),
+                        )
+                    )
+                    .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause)))
+        ),
         applyAction: Effect.fn("OntologyBackend.invokeRemote")(function* (invocation) {
             for (const upload of invocation.attachmentUploads ?? []) {
                 const { attachment: staged } = yield* operations.attachments.create(upload.blob, {

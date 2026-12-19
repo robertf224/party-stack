@@ -44,7 +44,6 @@ const Current = Schema.Struct({
         })
     ),
     resolveActionParameters: Schema.optional(Schema.Boolean),
-    query: Schema.optional(Schema.Boolean),
 });
 
 // Decode the old wire shape only at the storage boundary. A device can
@@ -59,7 +58,6 @@ const Legacy = Schema.Struct({
     changeTypes: Schema.optional(Schema.Array(Schema.String)),
     watchChanges: Schema.optional(Schema.Boolean),
     actionParameterResolution: Schema.optional(Schema.Boolean),
-    queries: Schema.optional(Schema.Boolean),
 });
 export const OntologyDescriptionCodec = Schema.Union([Legacy, Current]).pipe(
     Schema.decodeTo(Schema.toType(Current), {
@@ -73,7 +71,6 @@ export const OntologyDescriptionCodec = Schema.Union([Legacy, Current]).pipe(
                 changeTypes,
                 watchChanges,
                 actionParameterResolution,
-                queries,
                 ...rest
             } = value;
             return {
@@ -86,7 +83,6 @@ export const OntologyDescriptionCodec = Schema.Union([Legacy, Current]).pipe(
                 changes:
                     changes || changeTypes ? { objectTypes: changeTypes, watch: !!watchChanges } : undefined,
                 resolveActionParameters: actionParameterResolution,
-                query: queries,
             };
         }),
         encode: SchemaGetter.transform((value) => value),

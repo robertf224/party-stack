@@ -1,5 +1,5 @@
 import { coversSubset } from "@party-stack/ontology-backend/subset";
-import { readVisibleRevision } from "@party-stack/ontology-replica/infrastructure";
+import { observeReplicaRows, readVisibleRevision } from "@party-stack/ontology-replica/infrastructure";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createCollection, collectionOptions, whenSyncAccepted, IR } from "@tanstack/db";
@@ -640,7 +640,7 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
         getKey: options.getKey,
         primaryKey: ir.objectTypes.find((type) => type.name === objectType)?.primaryKey,
         // Every visible row of the type: an empty TanStack subset is the whole type.
-        rows: replica.observeSubset(subset({})).pipe(
+        rows: observeReplicaRows(replica, subset({})).pipe(
             Stream.map((batch) => ({
                 ...batch,
                 rows: batch.rows.map((row) => ({ key: row.key, value: row.value as A })),

@@ -4,8 +4,8 @@ import { makeLiveOntology } from "@party-stack/ontology";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
 import { makeSalesforceBackend } from "@party-stack/salesforce-ontology/connect";
-import { queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
+import { recentTasks } from "./app/queries.js";
 import ontology from "./ontology/ontology.js";
 import { getSalesforceSettings, SALESFORCE_TASK_MANAGER_ONTOLOGY_ID } from "./settings.js";
 import type { SalesforceTaskManagerOntology } from "./ontology/generated/types.js";
@@ -65,14 +65,7 @@ await Effect.runPromise(
                 authentication: access.authentication,
                 backend,
             });
-            const tasks = yield* Effect.promise(() =>
-                queryOnce((q) =>
-                    q
-                        .from({ Task: live.objects.Task })
-                        .orderBy(({ Task }) => Task.CreatedDate, "desc")
-                        .limit(5)
-                )
-            );
+            const tasks = yield* Effect.promise(() => live.query(recentTasks(5)));
             console.log(`Runtime loaded ${tasks.length} Salesforce Task records.`);
         })
     ).pipe(Effect.provide(nodeRuntime()))

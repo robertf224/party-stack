@@ -24,7 +24,12 @@ import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
     const { Effect } = await import("effect");
-    return { ...actual, readVisibleRevision: () => Effect.succeed(0) };
+    return {
+        ...actual,
+        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
+            replica.rows(subset),
+        readVisibleRevision: () => Effect.succeed(0),
+    };
 });
 
 const ir: ReplicaService["ir"] = {
@@ -442,7 +447,7 @@ test("a real TanStack query forwards its predicate and numeric window into Repli
                     syncOnce: Effect.void,
                     syncSubset: () => Effect.void,
                     subscribeChanges: Effect.succeed(Stream.never),
-                    observeSubset: (subset: ObjectSubset) =>
+                    rows: (subset: ObjectSubset) =>
                         Stream.fromEffect(
                             Effect.map(compileObjectSubset(ir, subset), (scan) => ({
                                 revision: 0,
@@ -519,7 +524,7 @@ test("a mirrored collection holds every visible row, and each load holds its own
                     syncOnce: Effect.void,
                     syncSubset: () => Effect.void,
                     subscribeChanges: PubSub.subscribe(eventsBus).pipe(Effect.map(Stream.fromSubscription)),
-                    observeSubset: (subset: ObjectSubset) =>
+                    rows: (subset: ObjectSubset) =>
                         Stream.unwrap(
                             Effect.gen(function* () {
                                 const scan = yield* compileObjectSubset(ir, subset);
@@ -606,7 +611,7 @@ test("fulfilled live regions keep filtered window updates live while new acquisi
                         acquire: () =>
                             Effect.suspend(() => (++acquisitions === 1 ? Effect.void : Effect.never)),
                     },
-                    observeSubset: (subset: ObjectSubset) =>
+                    rows: (subset: ObjectSubset) =>
                         Stream.unwrap(
                             Effect.gen(function* () {
                                 const scan = yield* compileObjectSubset(ir, subset);

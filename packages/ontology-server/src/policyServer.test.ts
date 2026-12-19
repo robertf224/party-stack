@@ -619,7 +619,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                 // The caller is described the projected definition, which its `meta` resource serves.
                 expect(description.definitionHash).toBe(yield* ontologyDefinitionHash(view.ir));
                 expect(description.context).toEqual(principal);
-                expect(description.query).toBe(true);
+                expect(description).not.toHaveProperty("query");
                 expect(description.changes).toBeUndefined();
                 const answer = yield* client.Query({
                     document: {

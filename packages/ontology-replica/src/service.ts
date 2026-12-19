@@ -33,7 +33,6 @@ import type { ReplicaService as KernelService } from "./engine.js";
 import type { ObjectCachePolicy, ObjectCacheSweepOptions } from "./policies.js";
 import type { ReplicaStatus, ReplicaUsage } from "./status.js";
 import type { ReplicaPins } from "./systemControl.js";
-import type { ReplicaRowsBatch } from "./visible.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type {
     ActionReceipt,
@@ -179,9 +178,6 @@ export interface ReplicaOutbox {
         readonly (PendingAction & { readonly forwarding: boolean })[],
         BackendError
     >;
-    readonly observe: (
-        ids?: readonly string[]
-    ) => Stream.Stream<readonly (PendingAction & { readonly forwarding: boolean })[], BackendError>;
     readonly get: (id: string) => Effect.Effect<ReplicaActionStatus, BackendError>;
     /** An earlier blocked action rejects the confirmation wait with Conflict. The action stays queued. */
     readonly wait: (
@@ -235,7 +231,6 @@ export interface ReplicaService extends ReplicaReads {
         ) => Effect.Effect<ActionReceipt, BackendError>;
     };
     readonly confirmed: ReplicaReads;
-    readonly observeSubset: (subset: ObjectSubset) => Stream.Stream<ReplicaRowsBatch, BackendError>;
     readonly demand: {
         readonly pins: ReplicaPins;
         /** Live demand defaults to cached availability while freshness repairs
@@ -748,10 +743,6 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 )
             ),
         confirmed: reads(true),
-        observeSubset: (subset) =>
-            Stream.unwrap(
-                Effect.map(compile(subset), (scan) => engine.observeRows(scan.objectType, scan.query))
-            ),
         demand: {
             pins,
             acquire: Effect.fn("Replica.demand")(function* (
@@ -782,22 +773,6 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                     : (request, settings) =>
                           actionInputs(request, (normalized) => engine.enqueue(normalized, settings)),
             entries: engine.pendingActions,
-            observe: (ids) =>
-                Stream.unwrap(
-                    Effect.gen(function* () {
-                        yield* engine.retainActions(ids);
-                        const changes = yield* engine.subscribeChanges;
-                        const entries = engine.pendingActions.pipe(
-                            Effect.map((rows) =>
-                                ids ? rows.filter((row) => ids.includes(row.invocation.id)) : rows
-                            )
-                        );
-                        return Stream.concat(
-                            Stream.fromEffect(entries),
-                            Stream.mapEffect(changes, () => entries)
-                        );
-                    })
-                ),
             get: engine.actionStatus,
             wait: engine.awaitAction,
             edit: (id, request) =>

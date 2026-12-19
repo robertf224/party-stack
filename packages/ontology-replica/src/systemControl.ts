@@ -221,6 +221,23 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     // out, as the function's return type describes them.
     const served: OntologyBackendService = {
         ...backend,
+        // A subscribed inventory also needs inherited actions. A status or
+        // pin reader must never implicitly subscribe to the parent's outbox.
+        subscribe:
+            backend.subscribe &&
+            ((document, policy, resume) =>
+                Effect.gen(function* () {
+                    const delivery = yield* backend.subscribe!(document, policy, resume);
+                    if (
+                        document.select.some(
+                            (root) =>
+                                root.kind === "sub" &&
+                                root.value.query.from.source.objectType === "PendingAction"
+                        )
+                    )
+                        yield* options.engine.retainActions();
+                    return delivery;
+                })),
         // Dispatch directly to the owner, never queue a command behind the action it must unblock.
         // The owned pin journal deduplicates pin writes only. Control commands have no keyed receipt.
         supportsIdempotency: false,

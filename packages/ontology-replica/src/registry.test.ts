@@ -281,7 +281,6 @@ test("catalog retains a portable accepted bootstrap before the next replica open
                     changes: { watch: true },
                     watch: true,
                     resolveActionParameters: false,
-                    query: true,
                     system: false,
                     attachments: { stage: false },
                     encrypted: false,
@@ -370,7 +369,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                     _tag: "Failure",
                     failure: { kind: "NotFound" },
                 });
-                const refreshed = { ...bootstrap, definitionHash: "accepted-current-hash", query: true };
+                const refreshed = { ...bootstrap, definitionHash: "accepted-current-hash", watch: true };
                 yield* catalog.saveBootstrap("issues", refreshed);
                 expect((yield* catalog.lookup("issues"))?.bootstrap).toEqual(refreshed);
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
