@@ -1,3 +1,4 @@
+import { objectRead } from "@party-stack/ontology-backend";
 import {
     BackendError,
     classifyBackendFailure,
@@ -9,11 +10,8 @@ import {
     DecryptedValueSchema,
     encryptedPropertyCodec,
 } from "@party-stack/ontology-backend";
-import {
-    ActionRequestSchema,
-    ObjectSubsetCodec,
-    protocolValueCodec,
-} from "@party-stack/ontology-backend/protocol";
+import { ActionRequestSchema, protocolValueCodec } from "@party-stack/ontology-backend/protocol";
+import { ObjectSubsetSchema } from "@party-stack/ontology-backend/subset";
 import { ReplicaStatusSchema, makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { resolveFunctionUploads } from "@party-stack/ontology-replica/attachments";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
@@ -86,19 +84,22 @@ const Metadata = Schema.Struct({
 const HelperRpcs = RpcGroup.make(
     Rpc.make("Query", {
         payload: protocolValueCodec(
-            Schema.Struct({ document: QueryDocumentSchema, inputs: Schema.optional(Parameters) })
+            Schema.Union([
+                Schema.Struct({ document: QueryDocumentSchema, inputs: Schema.optional(Parameters) }),
+                Schema.Struct({ selection: ObjectSubsetSchema }),
+            ])
         ),
-        success: protocolValueCodec(Parameters),
-        error: BackendError,
-    }),
-    Rpc.make("LoadSubset", {
-        payload: ObjectSubsetCodec,
-        success: protocolValueCodec(BackendSnapshotSchema),
+        success: protocolValueCodec(
+            Schema.Union([
+                Schema.Struct({ value: Parameters }),
+                Schema.Struct({ snapshot: BackendSnapshotSchema }),
+            ])
+        ),
         error: BackendError,
     }),
     Rpc.make("WatchChanges", { success: Schema.Literal("invalidate"), error: BackendError, stream: true }),
-    Rpc.make("WatchSubset", {
-        payload: ObjectSubsetCodec,
+    Rpc.make("Watch", {
+        payload: protocolValueCodec(QueryDocumentSchema),
         success: Schema.Literals(["reset", "invalidate"]),
         error: BackendError,
         stream: true,
@@ -150,16 +151,6 @@ const HelperRpcs = RpcGroup.make(
         success: Metadata,
         error: BackendError,
     }),
-    Rpc.make("ControlOutbox", {
-        payload: protocolValueCodec(
-            Schema.Struct({
-                operation: Schema.Literals(["remove", "retry", "edit"]),
-                id: Schema.NonEmptyString,
-                invocation: Schema.optional(ActionRequestSchema),
-            })
-        ),
-        error: BackendError,
-    }),
     Rpc.make("ReplicaStatus", {
         success: protocolValueCodec(ReplicaStatusSchema),
         error: BackendError,
@@ -179,9 +170,10 @@ export type OntologyOperationRequest =
     | { readonly operation: "WatchChanges" }
     | { readonly operation: "PullChanges"; readonly cursor?: string; readonly limit?: number }
     | {
-          readonly operation: "LoadSubset" | "WatchSubset";
-          readonly subset: ObjectSubset;
+          readonly operation: "Query";
+          readonly selection: ObjectSubset;
       }
+    | { readonly operation: "Watch"; readonly document: import("@party-stack/ontology-spec").QueryDocument }
     | {
           readonly operation: "ApplyAction";
           readonly invocation: import("@party-stack/ontology-backend").ActionRequest;
@@ -331,27 +323,33 @@ export const ontologyOperationHandlers = <R>(
                 yield* authorize({ operation: "Query", ...request }, context.headers);
                 yield* options.ready ?? Effect.void;
                 if (!options.backend) return yield* missing("Query");
-                return yield* options.backend.query(request.document, { inputs: request.inputs });
-            }),
-        LoadSubset: (subset, context) =>
-            Effect.gen(function* () {
-                yield* authorize({ operation: "LoadSubset", subset }, context.headers);
-                yield* options.ready ?? Effect.void;
-                if (!options.backend) return yield* missing("LoadSubset");
-                const snapshot = yield* options.backend.loadSubset(subset);
+                if ("document" in request)
+                    return {
+                        value: yield* options.backend.query(request.document, { inputs: request.inputs }),
+                    };
+                const subset = request.selection;
+                const snapshot = yield* options.backend.query(subset);
                 const ir = options.ir ?? options.replica?.ir;
                 const objectType = ir?.objectTypes.find(
                     (type) => type.name === subset.from.source.objectType
                 );
-                return !ir || !objectType
-                    ? snapshot
-                    : {
-                          ...snapshot,
-                          rows: snapshot.rows.map((row) => ({
-                              ...row,
-                              value: withObjectSources({ ir, objectType, object: row.value, key: row.key }),
-                          })),
-                      };
+                return {
+                    snapshot:
+                        !ir || !objectType
+                            ? snapshot
+                            : {
+                                  ...snapshot,
+                                  rows: snapshot.rows.map((row) => ({
+                                      ...row,
+                                      value: withObjectSources({
+                                          ir,
+                                          objectType,
+                                          object: row.value,
+                                          key: row.key,
+                                      }),
+                                  })),
+                              },
+                };
             }),
         WatchChanges: (_, context) =>
             Stream.unwrap(
@@ -365,23 +363,28 @@ export const ontologyOperationHandlers = <R>(
                     );
                 })
             ),
-        WatchSubset: (subset, context) =>
+        Watch: (document, context) =>
             Stream.unwrap(
                 Effect.gen(function* () {
-                    yield* authorize({ operation: "WatchSubset", subset }, context.headers);
+                    yield* authorize({ operation: "Watch", document }, context.headers);
                     yield* options.ready ?? Effect.void;
-                    if (!options.backend) return yield* missing("WatchSubset");
-                    const watched = options.backend.watchSubset?.(subset);
-                    const interval = options.backend.refresh?.(subset)?.pollIntervalMs ?? false;
+                    if (!options.backend) return yield* missing("Watch");
+                    const watched = options.backend.watch?.(document);
+                    const subset = objectRead(document)?.subset;
+                    const refresh = subset && options.backend.refresh?.(subset);
+                    const interval = refresh?.pollIntervalMs ?? false;
                     if (!watched && interval !== false && (!Number.isFinite(interval) || interval < 100))
                         return yield* new BackendError({
-                            operation: "WatchSubset",
+                            operation: "Watch",
                             kind: "InvalidConfiguration",
                             retryable: false,
                             message: "Invalid subset poll interval.",
                         });
-                    if (!watched && interval === false) return yield* missing("WatchSubset");
-                    const changes = watched ? yield* watched : Stream.tick(interval as number);
+                    if (!watched && interval === false) return yield* missing("Watch");
+                    const changes = watched
+                        ? yield* watched
+                        : (refresh?.poll?.(refresh.maxCoverageAgeMs ?? 60_000) ??
+                          Stream.tick(interval as number));
                     // Opening a watch is a repair boundary, not an observed change.
                     // A replica with another maintained covering watch can reuse its proof.
                     return Stream.concat(
@@ -488,26 +491,6 @@ export const ontologyOperationHandlers = <R>(
                             dimensions: dimensions ?? undefined,
                         }))
                     );
-            }),
-        ControlOutbox: (request, context) =>
-            Effect.gen(function* () {
-                yield* authorize(
-                    {
-                        operation: "ControlOutbox",
-                        id: request.id,
-                        command: request.operation,
-                        invocation: request.invocation,
-                    },
-                    context.headers
-                );
-                const outbox = options.replica?.outbox;
-                if (!outbox) return yield* missing("ControlOutbox");
-                if (request.operation === "edit") {
-                    if (!request.invocation || request.invocation.id !== request.id)
-                        return yield* missing("edit invocation");
-                    yield* outbox.edit(request.id, request.invocation);
-                } else if (request.operation === "remove") yield* outbox.remove(request.id);
-                else yield* outbox.retry(request.id);
             }),
         ReplicaStatus: (_, context) =>
             Stream.unwrap(
@@ -622,8 +605,32 @@ export interface OntologyOperationsClient {
 }
 
 export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
-    client: OperationsRpcClient
+    client: OperationsRpcClient,
+    system?: Effect.Effect<
+        import("@party-stack/ontology-backend").OntologyBackendService,
+        BackendError,
+        Scope.Scope
+    >
 ): Effect.fn.Return<OntologyOperationsClient, never, Scope.Scope> {
+    const control = (
+        name: string,
+        id: string,
+        invocation?: import("@party-stack/ontology-backend").ActionRequest
+    ) =>
+        system
+            ? Effect.scoped(
+                  system.pipe(
+                      Effect.flatMap((backend) =>
+                          backend.applyAction({
+                              id: crypto.randomUUID(),
+                              name,
+                              parameters: invocation ? { id, invocation } : { id },
+                          })
+                      ),
+                      Effect.asVoid
+                  )
+              )
+            : missing("System");
     const replicaMonitor = yield* makeReplicaMonitor(client.ReplicaStatus().pipe(Stream.mapError(failure)));
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -801,7 +808,13 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             client.AttachmentMetadata({ attachment, select: opts?.select }).pipe(Effect.mapError(failure)),
     };
     return {
-        query: (document, inputs) => client.Query({ document, inputs }).pipe(Effect.mapError(failure)),
+        query: (document, inputs) =>
+            client.Query({ document, inputs }).pipe(
+                Effect.mapError(failure),
+                Effect.flatMap((answer) =>
+                    "value" in answer ? Effect.succeed(answer.value) : missing("Query")
+                )
+            ),
         decrypt: (value, settings) =>
             client.Decrypt({ value, cache: settings?.cache }).pipe(
                 Effect.map((result) => result.value),
@@ -823,10 +836,9 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             client.ValidateAction({ name, parameters, knownParameters }).pipe(Effect.mapError(failure)),
         attachments,
         outbox: {
-            remove: (id) => client.ControlOutbox({ operation: "remove", id }).pipe(Effect.mapError(failure)),
-            retry: (id) => client.ControlOutbox({ operation: "retry", id }).pipe(Effect.mapError(failure)),
-            edit: (id, invocation) =>
-                client.ControlOutbox({ operation: "edit", id, invocation }).pipe(Effect.mapError(failure)),
+            remove: (id) => control("removePendingAction", id),
+            retry: (id) => control("retryPendingAction", id),
+            edit: (id, invocation) => control("editPendingAction", id, invocation),
         },
         traces,
         replicaMonitor,

@@ -71,7 +71,7 @@ const fixture = Effect.fnUntraced(function* () {
         name: "authoritative",
         sourceId: "authoritative",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => ({
                     complete: true,
@@ -852,7 +852,7 @@ test("an expired parent session renews without losing queued work or reusing its
                 yield* child.syncOnce;
                 expect(yield* child.pending).toEqual([]);
                 expect(yield* count(child)).toBe(3);
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(3);
+                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(3);
             })
         ).pipe(Effect.provide(TestClock.layer()))
     );

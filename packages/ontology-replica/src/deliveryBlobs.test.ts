@@ -94,7 +94,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
             sourceId: "empty",
             supportsIdempotency: false,
             executeFunction: () => Effect.void,
-            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+            scan: () => Effect.succeed({ rows: [], complete: true }),
             applyAction: () => Effect.die("No action is expected."),
         }),
     });

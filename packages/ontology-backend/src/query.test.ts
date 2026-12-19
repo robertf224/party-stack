@@ -20,9 +20,10 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, field as scanField, fieldExpression, inValues } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { authorizeAction, policyView } from "./policy.js";
+import { objectRead, objectDocument, structuralQueryKey } from "./query.js";
 import { executeQuery, queryExecutor, makeOntologyBackend } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { compileObjectSubset } from "./subset.js";
@@ -109,6 +110,105 @@ const projects = [
     { id: "b", title: "B", admins: [] },
 ];
 
+it.effect("reuses native capability decisions across literals and splits only declined roots", () =>
+    Effect.gen(function* () {
+        const planned: string[][] = [];
+        const executed: string[][] = [];
+        const watched: string[][] = [];
+        const names = (doc: QueryDocument) => doc.select.map((s) => (s.kind === "sub" ? s.value.name : "?"));
+        const adapter = makeOntologyBackend({
+            ir,
+            name: "roots",
+            sourceId: "roots",
+            action: () => undefined,
+            executeFunction: () => Effect.die("unused"),
+            capabilityKey: structuralQueryKey,
+            supports: (doc) => {
+                planned.push(names(doc));
+                return { execute: doc.select.length <= 2 ? "exact" : "unsupported", watch: "exact" };
+            },
+            execute: (doc) => {
+                executed.push(names(doc));
+                return Effect.succeed(
+                    Object.fromEntries(
+                        doc.select.map((s) => {
+                            if (s.kind !== "sub") throw new Error("Unexpected selection");
+                            const filter = s.value.query.where;
+                            const right = filter?.kind === "eq" ? filter.value.right : undefined;
+                            return [
+                                s.value.name,
+                                [{ id: right?.kind === "literal" ? right.value.value : undefined }],
+                            ];
+                        })
+                    )
+                );
+            },
+            watch: (doc) => {
+                watched.push(names(doc));
+                return Effect.succeed(Stream.never);
+            },
+        });
+        const request = (id: string): QueryDocument => ({
+            select: ["a", "b", "c"].map((name) =>
+                sub(name, {
+                    from: { source: { objectType: "Project" }, binding: "p" },
+                    where: eq(field("p", "id"), literal(id)),
+                    select: [selectField("id", field("p", "id"))],
+                })
+            ),
+        });
+        for (const id of ["p1", "p2"]) {
+            const result = yield* adapter.query(request(id));
+            expect(result).toEqual({ a: [{ id }], b: [{ id }], c: [{ id }] });
+            yield* adapter.watch!(request(id))!;
+        }
+        expect(planned).toEqual([["a", "b", "c"], ["a"], ["b", "c"]]);
+        expect(executed).toEqual([["a"], ["b", "c"], ["a"], ["b", "c"]]);
+        expect(watched).toEqual([
+            ["a", "b", "c"],
+            ["a", "b", "c"],
+        ]);
+        expect(
+            (yield* Effect.result(
+                adapter.query({
+                    select: [
+                        sub("denied", {
+                            from: { source: { objectType: "Missing" }, binding: "m" },
+                            select: [selectField("id", field("m", "id"))],
+                        }),
+                    ],
+                })
+            ))._tag
+        ).toBe("Failure");
+        expect(planned).toHaveLength(3);
+    })
+);
+
+it.effect("a nested query watches all related sources or declines the entire watch", () =>
+    Effect.gen(function* () {
+        const watched: string[] = [];
+        let available = true;
+        const backend = makeOntologyBackend({
+            ir,
+            name: "linked",
+            sourceId: "linked",
+            action: () => undefined,
+            executeFunction: () => Effect.die("unused"),
+            supports: (doc) => ({ execute: "unsupported", watch: objectRead(doc) ? "exact" : "unsupported" }),
+            watch: (doc) => {
+                const type = objectRead(doc)!.subset.from.source.objectType;
+                if (!available && type === "Issue") return undefined;
+                watched.push(type);
+                return Effect.succeed(Stream.never);
+            },
+        });
+        yield* backend.watch!(document())!;
+        expect(watched).toEqual(["Project", "Issue"]);
+        available = false;
+        expect(backend.watch!(document())).toBeUndefined();
+    })
+);
+
 it("plans wider reads independently of watches and applies a limit after the residual", async () => {
     const requests: string[] = [];
     const backend = makeOntologyBackend({
@@ -117,11 +217,11 @@ it("plans wider reads independently of watches and applies a limit after the res
         sourceId: "wide",
         action: () => undefined,
         executeFunction: () => Effect.die("unused"),
-        supports: (shape) => ({
-            execute: shape.filter ? { kind: "broader", omit: "filter" } : { kind: "exact" },
-            watch: shape.windowed ? { kind: "broader", omit: "window" } : { kind: "exact" },
+        supports: (query) => ({
+            execute: objectRead(query)?.subset.where ? "unsupported" : "exact",
+            watch: objectRead(query)?.subset.page ? "unsupported" : "exact",
         }),
-        execute: ({ subset }) => {
+        scan: (subset) => {
             expect(subset.where).toBeUndefined();
             expect(subset.page).toBeUndefined();
             requests.push("read");
@@ -130,7 +230,8 @@ it("plans wider reads independently of watches and applies a limit after the res
                 rows: [1, 2, 3].map((rank) => ({ key: String(rank), value: { id: String(rank), rank } })),
             });
         },
-        watch: (subset) => {
+        watch: (doc) => {
+            const subset = objectRead(doc)!.subset;
             expect(subset.where).toBeDefined();
             expect(subset.page).toBeUndefined();
             requests.push("watch");
@@ -142,7 +243,7 @@ it("plans wider reads independently of watches and applies a limit after the res
         where: gt(field("i", "rank"), literal(1)),
         page: { limit: 1 },
     };
-    backend.watchSubset!(subset);
+    backend.watch!(objectDocument(subset));
     expect(
         await Effect.runPromise(
             backend.query({
@@ -158,7 +259,7 @@ it("projects finite scans including local recheck inputs but never narrows repli
         ir,
         name: "projected",
         sourceId: "projected",
-        execute: ({ select }) => {
+        scan: (_, select) => {
             selections.push(select);
             const row = { id: "i", title: "First", rank: 2, secret: "not requested" };
             return Effect.succeed({
@@ -187,7 +288,7 @@ it("projects finite scans including local recheck inputs but never narrows repli
     };
     expect(await Effect.runPromise(backend.query(query))).toEqual({ issues: [{ label: "First" }] });
     expect(new Set(selections[0])).toEqual(new Set(["id", "title", "rank"]));
-    const full = await Effect.runPromise(backend.loadSubset(objectSubset("Issue")));
+    const full = await Effect.runPromise(backend.query(objectSubset("Issue")));
     expect(full.rows[0]?.value.secret).toBe("not requested");
     expect(selections[1]).toBeUndefined();
 });
@@ -234,7 +335,7 @@ it("backend queries use bound context and keep caller inputs separate", async ()
         name: "provider",
         sourceId: "provider",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.flatMap((subset) => source.loadSubset(subset.objectType, subset.query)),
                 Effect.map((rows) => ({ rows, complete: true }))
@@ -259,8 +360,8 @@ it("backend queries use bound context and keep caller inputs separate", async ()
     const incomplete = makeOntologyBackend({
         ...backend,
         ir,
-        query: undefined,
-        loadSubset: () => Effect.succeed({ rows: [], complete: false }),
+
+        scan: () => Effect.succeed({ rows: [], complete: false }),
     });
     expect(await Effect.runPromise(incomplete.query(document()).pipe(Effect.result))).toMatchObject({
         _tag: "Failure",
@@ -288,7 +389,7 @@ it("query aliases preserve the source property of attachment and encrypted handl
         name: "handles",
         sourceId: "handles",
         supportsIdempotency: false,
-        loadSubset: () =>
+        scan: () =>
             Effect.succeed({
                 complete: true,
                 rows: [
@@ -373,8 +474,8 @@ it("owned hierarchical queries share one read transaction, and provider-native q
                 const native = makeOntologyBackend({
                     ...owned,
                     ir,
-                    query: () => Effect.succeed({ native: true }),
-                    loadSubset: () => Effect.die("Native query loaded a subset"),
+                    execute: () => Effect.succeed({ native: true }),
+                    scan: () => Effect.die("Native query loaded a subset"),
                 });
                 expect(yield* native.query(document())).toEqual({ native: true });
             })

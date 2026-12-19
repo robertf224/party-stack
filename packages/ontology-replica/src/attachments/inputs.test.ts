@@ -87,7 +87,7 @@ const offlineBackend = () =>
         supportsIdempotency: true,
         applyAction: () => Effect.die("Offline action was dispatched"),
         executeFunction: () => Effect.die("Unexpected function"),
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
     });
 
 test("native action inputs stage declared files with scoped roots and preserve remote handles", async () => {
@@ -251,7 +251,7 @@ test("enqueue freezes handles offline, deduplicates files and rejects changed co
                         supportsIdempotency: true,
                         applyAction: () => Effect.die("Offline action was dispatched"),
                         executeFunction: () => Effect.die("Unexpected function"),
-                        loadSubset: () => Effect.die("Unexpected load"),
+                        scan: () => Effect.die("Unexpected load"),
                     }),
                 });
                 const original = request(new Blob(["one"]));

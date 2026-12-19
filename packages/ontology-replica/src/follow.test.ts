@@ -57,7 +57,7 @@ test("a replica that follows its definition reopens behind the same handle", asy
                         sourceId: "follow",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 const isLabelled = labelled(ir);
@@ -170,7 +170,7 @@ test("a definition that cannot open is reported in status until one opens", asyn
                                   sourceId: "failing",
                                   supportsIdempotency: true,
                                   executeFunction: () => Effect.void,
-                                  loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                                  scan: () => Effect.succeed({ complete: true, rows: [] }),
                                   applyAction: (request) =>
                                       Effect.succeed({
                                           operationId: request.id,

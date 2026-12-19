@@ -115,7 +115,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                     namespace: legacyNamespace,
                     mutators: {},
                 });
-                const { rows } = yield* legacy.loadSubset(objectSubset("Pin"));
+                const { rows } = yield* legacy.query(objectSubset("Pin"));
                 yield* backend.storage.transaction((tx) =>
                     Effect.forEach(
                         rows,
@@ -208,7 +208,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             })
             .pipe(Effect.andThen(options.live ? Effect.void : reconcile()), Effect.asVoid);
     const list = backend
-        .loadSubset(objectSubset("Pin"))
+        .query(objectSubset("Pin"))
         .pipe(
             Effect.flatMap((snapshot) =>
                 Effect.forEach(snapshot.rows, (row) =>

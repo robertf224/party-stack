@@ -82,7 +82,7 @@ const fixture = Effect.fnUntraced(function* (namespace: string, online = true) {
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                     complete: true,
                     rows: evaluateQuery(rows, subset.query ?? {}),
@@ -117,7 +117,7 @@ it.effect("the status and the system Replica row never measure or read cached ob
         expect(seen.at(-1)?.demands).toHaveLength(1);
         expect(seen.at(-1)).not.toHaveProperty("cache");
         expect(
-            (yield* system.loadSubset({ from: { source: { objectType: "Replica" }, binding: "r" } })).rows
+            (yield* system.query({ from: { source: { objectType: "Replica" }, binding: "r" } })).rows
         ).toHaveLength(1);
         expect(counts.measurements).toBe(0);
         yield* Fiber.interrupt(following);
@@ -130,7 +130,7 @@ it.effect("the system ontology follows the local outbox without copying action a
         const system = yield* replica.demand.pins.backend;
         const engine = replicaController(replica);
         const events = yield* system.changes!.watch!;
-        const read = system.loadSubset({ from: { source: { objectType: "PendingAction" }, binding: "p" } });
+        const read = system.query({ from: { source: { objectType: "PendingAction" }, binding: "p" } });
         const wait = (count: number) =>
             Stream.concat(Stream.make(undefined), events).pipe(
                 Stream.mapEffect(() => read),

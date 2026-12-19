@@ -53,7 +53,7 @@ test("a selected view synchronizes its subsets in one pass without inheriting un
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: (subset) =>
+                        scan: (subset) =>
                             subset.where
                                 ? Effect.succeed({ rows, complete: true })
                                 : Effect.fail(
@@ -119,7 +119,7 @@ test("complete collection coverage checks do not reread every demanded object", 
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.sync(() => {
                                 loads++;
                                 return { rows, complete: true };
@@ -170,7 +170,7 @@ for (const [event, retained, broader] of [
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected action"),
                             executeFunction: () => Effect.void,
-                            watchSubset: () => {
+                            watch: () => {
                                 const index = watches++;
                                 // The marker runs after the replica has handled the
                                 // boundary; the watch stays open for coverage reuse.
@@ -184,7 +184,7 @@ for (const [event, retained, broader] of [
                                     )
                                 );
                             },
-                            loadSubset: () =>
+                            scan: () =>
                                 Effect.sync(() => {
                                     loads++;
                                     return { rows, complete: true, fulfilledSubset: objectSubset("Issue") };
@@ -281,7 +281,7 @@ for (const event of ["reset", undefined] as const)
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected action"),
                             executeFunction: () => Effect.void,
-                            watchSubset: () =>
+                            watch: () =>
                                 Effect.succeed(
                                     watches++ === 0
                                         ? Stream.never
@@ -293,7 +293,7 @@ for (const event of ["reset", undefined] as const)
                                               )
                                           )
                                 ),
-                            loadSubset: (request) =>
+                            scan: (request) =>
                                 Effect.sync(() => {
                                     loads++;
                                     if (request.page?.limit === selected.query.limit) windowLoads++;
@@ -349,7 +349,7 @@ for (const storeBroaderSubsets of [undefined, false, true])
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.sync(() => {
                                 loads++;
                                 return { rows, complete: true, fulfilledSubset: objectSubset("Issue") };
@@ -405,8 +405,8 @@ test("narrow watcher hints invalidate broader coverage before it can suppress re
                     supportsIdempotency: false,
                     applyAction: () => Effect.die("Unexpected action"),
                     executeFunction: () => Effect.void,
-                    watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
-                    loadSubset: () =>
+                    watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                    scan: () =>
                         Effect.sync(() => {
                             loads++;
                             return { rows: current, complete: true, fulfilledSubset: objectSubset("Issue") };
@@ -483,8 +483,8 @@ const watchedReplica = Effect.fnUntraced(function* (
             supportsIdempotency: false,
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
-            watchSubset: () => lostWatch(stop),
-            loadSubset: () =>
+            watch: () => lostWatch(stop),
+            scan: () =>
                 Effect.sync(() => {
                     counter.loads++;
                     return { rows, complete: true, fulfilledSubset: objectSubset("Issue") };
@@ -559,7 +559,7 @@ test("default storage retains the required offset prefix without retaining the b
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.succeed({ rows, complete: true, fulfilledSubset: objectSubset("Issue") }),
                     }),
                 });

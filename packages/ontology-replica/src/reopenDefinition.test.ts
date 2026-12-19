@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -165,31 +166,33 @@ test("a dynamic replica reopens its partition offline, without reading its metad
                 const metadata = makeMetadataBackend(ir);
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    loadSubset: (subset) =>
-                        Effect.suspend(() => {
-                            reads++;
-                            return offline
+                    query: queryHandler(
+                        (document, settings) =>
+                            offline
                                 ? Effect.fail(
                                       new BackendError({
-                                          operation: "loadSubset",
+                                          operation: "query",
                                           kind: "Unavailable",
                                           retryable: true,
                                           message: "Offline.",
                                       })
                                   )
-                                : metadata.loadSubset(subset);
-                        }),
-                    query: (document, settings) =>
-                        offline
-                            ? Effect.fail(
-                                  new BackendError({
-                                      operation: "query",
-                                      kind: "Unavailable",
-                                      retryable: true,
-                                      message: "Offline.",
-                                  })
-                              )
-                            : metadata.query(document, settings),
+                                : metadata.query(document, settings),
+                        (subset) =>
+                            Effect.suspend(() => {
+                                reads++;
+                                return offline
+                                    ? Effect.fail(
+                                          new BackendError({
+                                              operation: "loadSubset",
+                                              kind: "Unavailable",
+                                              retryable: true,
+                                              message: "Offline.",
+                                          })
+                                      )
+                                    : metadata.query(subset);
+                            })
+                    ),
                 };
                 const catalog = yield* makeReplicaPartitionCatalog();
                 // The partition's storage outlives each owner, as on a device.
@@ -228,13 +231,18 @@ test("a dynamic replica's first open reads only the descriptor before its metada
                 const queried: string[][] = [];
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    query: (document, settings) =>
-                        Effect.suspend(() => {
-                            queried.push(
-                                document.select.map((item) => ("name" in item.value ? item.value.name : ""))
-                            );
-                            return metadata.query(document, settings);
-                        }),
+                    query: queryHandler(
+                        (document, settings) =>
+                            Effect.suspend(() => {
+                                queried.push(
+                                    document.select.map((item) =>
+                                        "name" in item.value ? item.value.name : ""
+                                    )
+                                );
+                                return metadata.query(document, settings);
+                            }),
+                        metadata.query
+                    ),
                 };
                 const catalog = yield* makeReplicaPartitionCatalog();
                 yield* (yield* Runtimes).acquire({ owner: "anonymous", namespace: "issues" });

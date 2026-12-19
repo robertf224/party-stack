@@ -1,3 +1,4 @@
+import { objectDocument } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Predicate, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -42,7 +43,7 @@ export function policyWatches(backend: OntologyBackendService, ir: OntologyIR) {
                     ))
             )
                 return backend.changes.watch;
-            const watches = subsets(requested).map((subset) => backend.watchSubset?.(subset));
+            const watches = subsets(requested).map((subset) => backend.watch?.(objectDocument(subset)));
             // A partial watch would falsely claim to cover permission changes.
             if (watches.some((watch) => watch === undefined)) return undefined;
             return Effect.all(

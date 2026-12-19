@@ -81,6 +81,12 @@ export interface QueryExecutionOptions<E> {
     readonly knownInputs?: ReadonlySet<string>;
     readonly context?: Record<string, unknown>;
     readonly mode?: "projection" | "entity";
+    /** Only called after document and input validation. A declined document is
+     * decomposed into independent roots before lowering correlated reads. */
+    readonly pushdown?: (
+        document: QueryDocument,
+        inputs?: Record<string, unknown>
+    ) => Effect.Effect<Record<string, unknown>, E> | undefined;
     readonly strategy?: "planned" | "reference";
     readonly canReadProperty?: (entity: QueryEntity, property: string) => boolean;
     /**
@@ -1179,7 +1185,29 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                         issues,
                     })
                 );
-            const value = yield* select(document.select, new Map());
+            // A native projection must never bypass entity grants or policy checks.
+            const native =
+                options.mode !== "entity" && !options.canReadProperty && options.strategy !== "reference"
+                    ? options.pushdown
+                    : undefined;
+            const plan = (fragment: QueryDocument): Effect.Effect<Record<string, unknown>, E> => {
+                const accepted = native?.(fragment, options.inputs);
+                if (accepted) return accepted;
+                // Split only at independent boundaries. Correlated children stay
+                // attached to their parent until lower() binds its actual rows.
+                if (native && fragment.select.length > 1) {
+                    const mid = Math.floor(fragment.select.length / 2);
+                    return Effect.all(
+                        [
+                            plan({ ...fragment, select: fragment.select.slice(0, mid) }),
+                            plan({ ...fragment, select: fragment.select.slice(mid) }),
+                        ],
+                        { concurrency: "unbounded" }
+                    ).pipe(Effect.map(([left, right]) => ({ ...left, ...right })));
+                }
+                return select(fragment.select, new Map());
+            };
+            const value = yield* plan(document);
             return { value, entities: [...grants.values()] };
         }),
     };

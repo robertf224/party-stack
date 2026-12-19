@@ -6,6 +6,7 @@ import { Effect, Queue, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
 import { loadDefinition, makeMetadataBackend, pull } from "./meta.js";
+import { objectDocument } from "./query.js";
 import { makeOntologyBackend } from "./query.js";
 import { objectSubset } from "./subset.js";
 
@@ -162,7 +163,7 @@ test("native pull rejects incomplete metadata and missing descriptors as typed e
         () => Effect.succeed({ rows: [], complete: true }),
     ]) {
         const result = await Effect.runPromise(
-            pull(makeOntologyBackend({ ...backend, ir: metaOntology, query: undefined, loadSubset }), {
+            pull(makeOntologyBackend({ ...backend, ir: metaOntology, scan: loadSubset }), {
                 objectTypeNames: [],
                 actionTypeNames: [],
                 functionNames: [],
@@ -299,7 +300,7 @@ test("a metadata backend reports a replaced definition to its watches", async ()
             Effect.gen(function* () {
                 const replaced = yield* Queue.unbounded<void>();
                 const backend = makeMetadataBackend(named, { replaced: Stream.fromQueue(replaced) });
-                const watch = yield* backend.watchSubset!(objectSubset("ObjectType"))!;
+                const watch = yield* backend.watch!(objectDocument(objectSubset("ObjectType")))!;
                 const events = yield* Queue.unbounded<unknown>();
                 yield* watch.pipe(
                     Stream.runForEach((event) => Queue.offer(events, event)),
@@ -307,7 +308,7 @@ test("a metadata backend reports a replaced definition to its watches", async ()
                 );
                 yield* Queue.offer(replaced, undefined);
                 expect(yield* Queue.take(events)).toBe("reset");
-                expect(makeMetadataBackend(named).watchSubset).toBeUndefined();
+                expect(makeMetadataBackend(named).watch).toBeUndefined();
             })
         )
     );

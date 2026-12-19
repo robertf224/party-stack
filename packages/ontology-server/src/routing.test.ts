@@ -1,5 +1,6 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
+import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError, projectBackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -93,7 +94,7 @@ test("HTTP routing isolates ontologies and holds the resolved owner until a stre
                                         ? connect
                                         : {
                                               ...issues,
-                                              watchSubset: () =>
+                                              watch: () =>
                                                   Deferred.succeed(watching, undefined).pipe(
                                                       Effect.as(Stream.never)
                                                   ),
@@ -138,7 +139,7 @@ test("HTTP routing isolates ontologies and holds the resolved owner until a stre
                         },
                     });
                     const watcher = yield* Stream.unwrap(
-                        second.backend.watchSubset!(objectSubset("Issue"))!
+                        second.backend.watch!(objectDocument(objectSubset("Issue")))!
                     ).pipe(Stream.scoped, Stream.runDrain, Effect.forkScoped);
                     yield* Deferred.await(watching);
                     expect(active).toBe(1);
@@ -167,7 +168,7 @@ test("routing resolves a replacement native owner while an old subscription is s
                 const started = yield* Deferred.make<void>();
                 const original = {
                     ...old,
-                    watchSubset: () => Deferred.succeed(started, undefined).pipe(Effect.as(Stream.never)),
+                    watch: () => Deferred.succeed(started, undefined).pipe(Effect.as(Stream.never)),
                 };
                 let current = original;
                 const server = yield* makeOntologyServer({
@@ -189,10 +190,10 @@ test("routing resolves a replacement native owner while an old subscription is s
                     });
                     const client = yield* transport.ontology();
                     const watcher = yield* Stream.unwrap(
-                        client.backend.watchSubset!(objectSubset("Issue"))!
+                        client.backend.watch!(objectDocument(objectSubset("Issue")))!
                     ).pipe(Stream.scoped, Stream.runDrain, Effect.forkScoped);
                     yield* Deferred.await(started);
-                    current = { ...next, watchSubset: original.watchSubset };
+                    current = { ...next, watch: original.watch };
                     expect(yield* Effect.result(client.backend.query(query))).toMatchObject({
                         _tag: "Failure",
                         failure: { kind: "SourceMismatch" },
@@ -257,7 +258,7 @@ test("one worker routes ordinary clients and download controls to the selected r
                 expect(yield* client.backend.query(query)).toEqual({ issues: [{ id: "issues" }] });
                 expect(client.systemBackend).toBeDefined();
                 const downloads = yield* client.systemBackend!;
-                expect((yield* downloads.loadSubset(objectSubset("Pin"))).rows).toEqual([]);
+                expect((yield* downloads.query(objectSubset("Pin"))).rows).toEqual([]);
                 yield* downloads.applyAction({
                     id: "download",
                     name: "updatePins",
@@ -266,7 +267,7 @@ test("one worker routes ordinary clients and download controls to the selected r
                 expect(yield* replica.demand.pins.list).toMatchObject([
                     { name: "issues", attachments: "none" },
                 ]);
-                expect((yield* downloads.loadSubset(objectSubset("Pin"))).rows).toHaveLength(1);
+                expect((yield* downloads.query(objectSubset("Pin"))).rows).toHaveLength(1);
                 yield* downloads.applyAction({
                     id: "clear",
                     name: "updatePins",
@@ -796,7 +797,7 @@ test("subscriptions on a shared worker client do not starve ordinary calls", asy
                     dangerouslyAllowInternalAccess: true,
                     backend: {
                         ...backend,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.gen(function* () {
                                 if (++watching === 70) yield* Deferred.succeed(ready, undefined);
                                 return Stream.never;
@@ -820,7 +821,7 @@ test("subscriptions on a shared worker client do not starve ordinary calls", asy
                 yield* Effect.forEach(
                     Array.from({ length: 70 }),
                     () =>
-                        Stream.unwrap(selected.backend.watchSubset!(objectSubset("Issue"))!).pipe(
+                        Stream.unwrap(selected.backend.watch!(objectDocument(objectSubset("Issue")))!).pipe(
                             Stream.scoped,
                             Stream.runDrain,
                             Effect.forkScoped

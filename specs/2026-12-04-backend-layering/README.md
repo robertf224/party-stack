@@ -429,42 +429,57 @@ when the provider's ordering agrees with the engine. A wildcard evaluated agains
 lowercased tokens can provide candidates even though the IR has no operator for that tokenizer.
 Recheck those candidates using the original expression before counting or limiting matches.
 
-The following is the shape of a scan adapter. The concrete types live in
-[query.ts](../../packages/ontology-backend/src/query.ts).
+The [backend contract](../../packages/ontology-backend/src/index.ts) has one finite
+operation. `backend.query(document, { inputs })` returns a projection.
+`backend.query(objectSubset("Issue"))` asks for complete objects with keys, coverage and
+any coordinated cursor. The second form is for replication. Projected columns never prove
+offline coverage. `backend.watch(document)` acquires a scoped subscription.
+
+A provider with a native [query planner](../../packages/ontology-backend/src/query.ts)
+can accept a whole document or just some of its roots.
 
 ```ts
 const backend = makeOntologyBackend({
     ir, name, sourceId,
-    supports: shape => ({
-        execute: shape.windowed ? { kind: "broader", omit: "window" } : { kind: "exact" },
-        watch: { kind: "unsupported" },
+    supports: document => ({
+        execute: canExecute(document) ? "exact" : "unsupported",
+        watch: canWatch(document) ? "exact" : "unsupported",
     }),
-    execute: ({ subset, select }) => fetchObjects(subset, select),
+    capabilityKey: structuralQueryKey,
+    execute: (document, settings) => runNative(document, settings?.inputs),
+    watch: document => registerNative(document),
     action: name => bindings.get(name),
     executeFunction,
 })
 ```
 
-- `supports` receives the object type, filter operator, presence of ordering and a window,
-  and optional required columns. Execution and watching can make different choices. The
-  supported widenings drop the window and ordering, or additionally drop the predicate.
-  Each preserves a superset by construction. A provider may also implement a more precise
-  native plan within the same logical request. An exact watch can still emit invalidations
-  if it cannot supply exact edits.
-- `select` includes the key, projected columns and columns needed to evaluate filters and
-  ordering locally. Unsupported projection falls back to a complete row. The planner requests
-  whole objects for coverage, grants and complex reads. A finite projection never establishes
-  column-level coverage. Existing adapters can still implement `loadSubset` and `watchSubset`.
+- The executor validates inputs and the document before offering it for native execution.
+  If declined, it recursively splits independent roots and lowers remaining work through the
+  storage evaluator. Correlated reads stay attached until the parent bindings are available.
+  Policy and entity-grant evaluation keep their trusted reader.
+- Support decisions are uncached by default. Use `structuralQueryKey` only when replacing
+  a literal with another of the same primitive type preserves support. The cache holds
+  up to 256 decisions per adapter instance. It never stores executable statements or results.
+  Value-dependent translations such as the choice of a prefix bound run on each request.
+- Providers that implement physical access can supply `scan(subset, columns)` and optionally
+  `group(aggregate)` to the evaluator. The backend and the wire expose neither operation.
+  Selected columns include keys and inputs for local rechecks. The planner can drop projection,
+  ordering and the window, then the filter. It reapplies residual operations before limiting.
+  Remote grouping requires native support to avoid unbounded downloads.
+- Watching can choose a different fragment. For a grouped or related query, a combined
+  watch can invalidate from each referenced local object type. If one dependency cannot be
+  covered, the combined watch is unavailable. Invalidation hints can arrive independently.
+  A transactional subscription uses selection delivery instead.
 - `action(name)` binds apply, validation, parameter resolution and retry safety for each declared
   action. The same bindings drive dispatch and RPC discovery. Older clients see a conservative
   global guarantee. Session acceptance and provider retry safety are independent.
 - `changes.objectTypes` limits the current single journal to specific types. Omission preserves
   the whole-binding contract. A covered snapshot must have a coordinated position. Uncovered
   types keep their watches and age checks. Changing a stored feed scope requires a fresh namespace.
-- `checks` groups opaque dataset observations within a local binding. Demands share one poller
-  while active. The first observation, a changed token, an unknown token or an expired age bound
-  requests a normal reload. The baseline is deliberately volatile. These checks are local
-  optimizations and have no effect on replay positions.
+- Acquire `const poll = yield* makeVersionPoll({ intervalMs, observe })` once per authorized
+  dataset and return it from `refresh(subset)` for affected queries. Active demands share the
+  observation. First, changed, unknown and expired observations cause regular reloads.
+  The token grants no coverage and advances no replay position.
 
 ### Querying changes and system state
 
@@ -473,7 +488,29 @@ only the invocation ID, action type, state, attempt count and two flags. The edi
 retry actions call the owner directly so a blocked outbox cannot block its own controls.
 Remote calls still require the existing control permission in addition to system access.
 
-To inspect retained history, pull one authorized page and pass it to `queryChangePage`.
+A private parent view can select domain rows and pending actions together.
+
+```ts
+const view = {
+    generation: 1,
+    selection: {
+        subsets: [{ objectType: "Issue" }, { objectType: "Project" }],
+        system: [objectSubset("PendingAction", { where: eq(field("state"), "blocked") })],
+        actionIds: [],
+    },
+}
+```
+
+The owner evaluates the system predicate over safe columns in the same transaction as
+the visible domain selection. A single sequence may span many frames. Installation waits
+for the final frame. The public system resource exposes summaries. The trusted session still
+transfers full pending records for handoff and follows specific `actionIds` through settlement.
+These IDs remain selected even if a row leaves the inspection query. Pins and detailed
+diagnostics live outside that transaction.
+
+Use `queryChanges(feed, document, { cursor, live: true })` for catch-up and observation.
+It registers the feed before reading. Without `live`, it finishes at the current head.
+For a page already in hand use `queryChangePage(page, document)`.
 [The executable example](../../packages/ontology-backend/src/ownedJournal.oracle.test.ts)
 correlates `Commit` with `ObjectChange` and preserves commits with no row edits. The view has
 no row payloads, no second write path and no separate retention. Ordinals order one page.
@@ -882,25 +919,12 @@ Two follow-ups depend on those contracts.
   against full reevaluation after membership changes, reconnect and reset. Preserve coverage
   separately from the visible revision. Use this oracle for future incremental maintenance.
 
-### Migration
+### Remaining work
 
-1. Add `execute` and `supports`. Implement `loadSubset` and `aggregateSubset` as calls to it, so
-   adapters can move one at a time. Move the executor's lowering checks (today's `pushGrouped`
-   exactness test) behind `supports`.
-2. Return `covered` from entity-mode reads, and let pins and the demand cache send a whole query
-   instead of one subset at a time.
-3. Add `watch`. Entity reads keep `watchSubset`'s guarantee: changes are registered before the
-   snapshot is read. Result reads start with invalidations; backends with incremental views
-   (Materialize, Postgres IVM) could later send result diffs.
-4. Remove `loadSubset`, `aggregateSubset`, `watchSubset` and the backend's `query`.
-
-### Open questions
-
-- Is the backend's `query` (a whole document) just the largest fragment, or does authorization
-  need it as a separate entry point?
-- How do coverage positions work for a fragment that joins types fed by different change feeds?
-- Should `supports` answer per object type, so a backend can accept a fragment for one type and
-  refuse it for another?
+The current adapter surface in section 5 supersedes the earlier rollout sketch.
+Multiple independently positioned feeds, incremental result diffs, and choosing
+a committed feed independently of a parent session remain open. In particular,
+a join over two feeds needs a consistent position for each source.
 
 ## Sequencing
 

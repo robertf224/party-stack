@@ -38,7 +38,7 @@ function looseProvider() {
         name: "loose",
         sourceId: "loose",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.map(({ query = {} }) => {
                     requests.push(query);
@@ -67,7 +67,7 @@ test("a window answered from a looser filter is filled from where the provider s
         orderBy: [{ field: field("id") }],
         limit: 20,
     });
-    const snapshot = await Effect.runPromise(backend.loadSubset(request));
+    const snapshot = await Effect.runPromise(backend.query(request));
     expect(snapshot.scannedThrough).toBeUndefined();
     const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, snapshot));
     expect(resolved.snapshot.rows.map((row) => row.key)).toEqual(
@@ -92,7 +92,7 @@ test("a source that runs out ends the window with every match it has", async () 
     });
     const resolved = await Effect.runPromise(
         backend
-            .loadSubset(request)
+            .query(request)
             .pipe(Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, request, snapshot)))
     );
     expect(resolved.snapshot.rows).toHaveLength(100);

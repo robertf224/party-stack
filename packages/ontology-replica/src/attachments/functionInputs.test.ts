@@ -85,7 +85,7 @@ const fixture = Effect.fnUntraced(function* (storage: boolean) {
                         remoteId: "provider-page",
                     })),
                 }),
-            loadSubset: () => Effect.die("Unexpected load"),
+            scan: () => Effect.die("Unexpected load"),
             executeFunction: (_, parameters, uploads = []) =>
                 Effect.gen(function* () {
                     calls.push({ parameters, uploads });

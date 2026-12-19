@@ -1,8 +1,9 @@
 import { o, type OntologyIR, type QueryDocument, type TypeDef } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { Effect } from "effect";
+import { Effect, Stream, Option } from "effect";
+import { BackendError } from "./errors.js";
 import { executeQuery } from "./query.js";
-import type { BackendChangePage } from "./index.js";
+import type { BackendChangePage, OntologyBackendService } from "./index.js";
 
 const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
 /** A finite view of an already authorized journal page. A position is an
@@ -88,3 +89,50 @@ export const queryChangePage = (
                 }),
         },
     }).pipe(Effect.map((result) => result.value));
+
+/** Run all roots against each authorized page at a common position. A live
+ * reader registers before pulling so writes during catch-up are buffered.
+ * Persist cursor after processing the whole result, including empty matches.
+ * An expired cursor or a lost watch is surfaced to the owner for recovery. */
+export const queryChanges = (
+    feed: NonNullable<OntologyBackendService["changes"]>,
+    document: QueryDocument,
+    options: { cursor?: string; limit?: number; live?: boolean; inputs?: Record<string, unknown> } = {}
+) =>
+    Stream.unwrap(
+        Effect.gen(function* () {
+            let cursor = options.cursor;
+            if (options.live && !feed.watch)
+                return yield* new BackendError({
+                    operation: "queryChanges",
+                    kind: "NotImplemented",
+                    message: "This feed has no live watch.",
+                    retryable: false,
+                });
+            const hints = options.live && feed.watch ? yield* feed.watch : Stream.empty;
+            return Stream.concat(Stream.make(undefined), hints).pipe(
+                Stream.flatMap(() =>
+                    Stream.paginate(
+                        cursor,
+                        Effect.fnUntraced(function* (after: string | undefined) {
+                            const page = yield* feed.pull({ cursor: after, limit: options.limit });
+                            if (page.cursor === after && (page.hasMore || page.commits.length))
+                                return yield* new BackendError({
+                                    operation: "queryChanges",
+                                    kind: "InvalidResponse",
+                                    message: "The change feed did not advance.",
+                                    retryable: false,
+                                });
+                            if (page.cursor === after) return [[], Option.none<string>()] as const;
+                            const value = yield* queryChangePage(page, document, options.inputs);
+                            cursor = page.cursor;
+                            return [
+                                [{ cursor, value }],
+                                page.hasMore ? Option.some(cursor) : Option.none<string>(),
+                            ] as const;
+                        })
+                    )
+                )
+            );
+        })
+    );

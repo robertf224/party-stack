@@ -99,7 +99,7 @@ test("network and connection state remain independent and either can pause remot
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.gen(function* () {
                                 loads++;
                                 const failed = failAuthentication;
@@ -280,7 +280,7 @@ test("inspection streams do not acquire demand, and record live loads, failures,
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.gen(function* () {
                                 requests++;
                                 yield* Deferred.succeed(entered, undefined);
@@ -402,8 +402,8 @@ test("watch-maintained whole-collection coverage explains search reuse without a
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
-                        watchSubset: () => Effect.succeed(Stream.never),
-                        loadSubset: (request) =>
+                        watch: () => Effect.succeed(Stream.never),
+                        scan: (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 Effect.sync(() => {
                                     requests++;
@@ -467,8 +467,8 @@ test.each([true, false])(
                             supportsIdempotency: false,
                             applyAction: () => Effect.die("Unexpected invocation"),
                             executeFunction: () => Effect.void,
-                            watchSubset: () => Effect.succeed(Stream.never),
-                            loadSubset: (request) =>
+                            watch: () => Effect.succeed(Stream.never),
+                            scan: (request) =>
                                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                     Effect.sync(() => {
                                         requests.push(subset.query?.where);
@@ -537,7 +537,7 @@ test("configured subset polling invalidates coverage on its interval and stops w
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: 1000 }),
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.sync(() => {
                                 requests++;
                                 return { rows: [{ key: "one", value: { id: "one" } }], complete: true };
@@ -590,7 +590,7 @@ test("disabled polling revalidates expired coverage on demand without claiming a
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
                         refresh: () => ({ pollIntervalMs: false }),
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.sync(() => {
                                 requests++;
                                 return { rows: [{ key: "one", value: { id: "one" } }], complete: true };
@@ -630,7 +630,7 @@ test("load history stays bounded and cancellation does not leave running diagnos
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected invocation"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.gen(function* () {
                                 if (hang) {
                                     yield* Deferred.succeed(entered, undefined);
@@ -727,7 +727,7 @@ test("an explicit checkpoint fails for a signed-out connection without contactin
                         supportsIdempotency: true,
                         refresh: () => ({ pollIntervalMs: false }),
                         executeFunction: () => Effect.void,
-                        loadSubset: () =>
+                        scan: () =>
                             Effect.sync(() => {
                                 loads++;
                                 return { complete: true, rows: [] };

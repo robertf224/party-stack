@@ -150,7 +150,7 @@ test.each(["defect", "interrupt"] as const)(
                         const exit = yield* Fiber.await(fiber);
                         expect(exit._tag === "Failure" && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
                     }
-                    expect((yield* backend.loadSubset(objectSubset("Item"))).rows).toEqual([]);
+                    expect((yield* backend.query(objectSubset("Item"))).rows).toEqual([]);
                     expect((yield* backend.changes!.pull({})).commits).toEqual([]);
                 })
             )

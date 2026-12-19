@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -233,9 +234,11 @@ test("a dynamic route reopens its account's partition from cached metadata", asy
                 let reads = 0;
                 const meta: OntologyBackendService = {
                     ...metadata,
-                    loadSubset: (subset) => Effect.suspend(() => (reads++, metadata.loadSubset(subset))),
-                    query: (document, settings) =>
-                        Effect.suspend(() => (reads++, metadata.query(document, settings))),
+                    query: queryHandler(
+                        (document, settings) =>
+                            Effect.suspend(() => (reads++, metadata.query(document, settings))),
+                        (subset) => Effect.suspend(() => (reads++, metadata.query(subset)))
+                    ),
                 };
                 let selected = context;
                 const open = makeOntologyServer({

@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -153,11 +154,21 @@ test("outbox inspection selects pending actions without unrelated retained outco
                     yield* parent.syncOnce;
                 }
                 yield* parent.enqueue(action("pending-action"));
+                yield* parent.enqueue(action("unrelated-action"));
                 const source = replicaStateSource(parent);
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    selection: { subsets: [], actionIds: ["requested-result"], inspectActions: true },
+                    selection: {
+                        subsets: [{ objectType: "Counter" }],
+                        actionIds: ["requested-result"],
+                        system: [
+                            {
+                                from: { source: { objectType: "PendingAction" }, binding: "row" },
+                                where: q.eq(q.field("row", "id"), q.literal("pending-action")),
+                            },
+                        ],
+                    },
                 };
                 const snapshot = yield* source.read(session, view);
                 expect(snapshot.state.pending.map((entry) => entry.invocation.id)).toEqual([
@@ -166,11 +177,23 @@ test("outbox inspection selects pending actions without unrelated retained outco
                 expect(snapshot.state.completed.map((entry) => entry.invocation.id)).toEqual([
                     "requested-result",
                 ]);
-                const subscription = yield* source.subscribe!(session, view);
+                const subscription = yield* source.subscribe!(session, view, { frameRecords: 1 });
                 const frames = yield* subscription.frames.pipe(
                     Stream.takeUntil((frame) => frame.end),
                     Stream.runCollect
                 );
+                const puts = frames.flatMap((frame) =>
+                    frame.changes.flatMap((c) => (c.kind === "put" ? [c.record] : []))
+                );
+                expect(puts.flatMap((record) => (record.kind === "pending" ? [record.id] : []))).toEqual([
+                    "pending-action",
+                ]);
+                expect(puts.some((record) => record.kind === "override")).toBe(true);
+                expect(new Set(frames.map((frame) => frame.sequence)).size).toBe(1);
+                expect(frames.length).toBeGreaterThan(1);
+                expect(frames.filter((f) => f.end)).toHaveLength(1);
+                // Opening the subscription itself can advance the owner's revision.
+                expect(frames.at(-1)?.metadata?.revision).toBeGreaterThanOrEqual(snapshot.state.revision);
                 const completed = frames.flatMap((frame) =>
                     frame.changes.flatMap((change) =>
                         change.kind === "put" && change.record.kind === "completed" ? [change.record.id] : []
@@ -420,10 +443,10 @@ test("owned selection delivery propagates inserts, updates and deletes without r
                     execute,
                     backend: {
                         ...owned,
-                        loadSubset: (query) => {
+                        query: queryHandler(owned.query, (query) => {
                             loads++;
-                            return owned.loadSubset(query);
-                        },
+                            return owned.query(query);
+                        }),
                         changes: {
                             ...owned.changes!,
                             pull: (request) => {
@@ -868,7 +891,7 @@ it.live.prop(
                     selection: {
                         subsets: [{ objectType: "Counter" }],
                         actionIds,
-                        inspectActions: true,
+                        system: [{ from: { source: { objectType: "PendingAction" }, binding: "row" } }],
                     },
                 };
                 for (const [index, operation] of operations.entries()) {
@@ -1050,7 +1073,7 @@ test("a readiness transition is delivered even when children capture the earlier
                         ...authority,
                         changes: undefined,
                         subscribeSelection: undefined,
-                        watchSubset: () => Effect.succeed(Stream.never),
+                        watch: () => Effect.succeed(Stream.never),
                     },
                     execute,
                     // Make the first notification observable before the load completes
@@ -1094,7 +1117,7 @@ test("idle demand retention preserves upstream watches across child selection re
                         ...authority,
                         changes: undefined,
                         subscribeSelection: undefined,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.acquireRelease(
                                 Effect.sync(() => {
                                     starts++;
@@ -1382,7 +1405,7 @@ test("overlapping subset hints invalidate each coverage row once until it is ref
                         ...authority,
                         changes: undefined,
                         subscribeSelection: undefined,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.gen(function* () {
                                 const subscription = yield* PubSub.subscribe(hints);
                                 watchers++;
@@ -1425,15 +1448,18 @@ test("an invalidation during snapshot IO prevents publishing that snapshot as co
                         ...authority,
                         changes: undefined,
                         subscribeSelection: undefined,
-                        watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
-                        loadSubset: Effect.fnUntraced(function* (request) {
-                            const snapshot = yield* authority.loadSubset(request);
-                            if (++loads === 1) {
-                                yield* Deferred.succeed(started, undefined);
-                                yield* Deferred.await(release);
-                            }
-                            return snapshot;
-                        }),
+                        watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                        query: queryHandler(
+                            authority.query,
+                            Effect.fnUntraced(function* (request) {
+                                const snapshot = yield* authority.query(request);
+                                if (++loads === 1) {
+                                    yield* Deferred.succeed(started, undefined);
+                                    yield* Deferred.await(release);
+                                }
+                                return snapshot;
+                            })
+                        ),
                     },
                 });
                 const child = yield* makePublicReplica({

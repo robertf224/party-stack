@@ -1,4 +1,6 @@
+import { objectDocument } from "@party-stack/ontology-backend";
 import { isUnknownActionOutcome } from "@party-stack/ontology-backend";
+import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
 import {
     ontologyDefinitionSignature,
@@ -7,6 +9,7 @@ import {
 } from "@party-stack/ontology-storage";
 import { tableUsage } from "@party-stack/ontology-storage/tables";
 import { alwaysOnlineConnectivity } from "@party-stack/runtime";
+import { pendingActionRecord, systemOntology } from "./systemOntology.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type { DeliveryManager, DeliveryPosition } from "@party-stack/ontology-backend/delivery";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
@@ -28,7 +31,7 @@ import {
     type DeliveryRecord,
     type DeliverySubscription,
 } from "@party-stack/ontology-backend/delivery";
-import { stateIdentity } from "@party-stack/ontology-backend/protocol";
+import { stateIdentity, type StateSelection } from "@party-stack/ontology-backend/protocol";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { setAtPath } from "@party-stack/ontology-spec/utils";
@@ -82,7 +85,6 @@ import {
     Stream,
     Tracer,
 } from "effect";
-import { makeRefreshChecks } from "./checks.js";
 import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } from "./coverage.js";
 import { cachedCopy, withCachedCopy, encryptedCacheCodec, preserveCachedCopies } from "./encryptedCache.js";
 import { guardBackend } from "./guardBackend.js";
@@ -1555,6 +1557,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     });
     // Only the queue owner can compare sequence numbers. Carry its answer with the selected
     // pending action, including through intermediate replicas with their own forwarding queue.
+    const inspectsAll = (selection: StateSelection) =>
+        selection.system?.some((s) => s.from.source.objectType === "PendingAction" && !s.where && !s.page);
     const pendingForView = (entry: LocalAction, first?: PendingAction, view?: ClientView): PendingAction => {
         const pending = publicAction(entry);
         const blocker =
@@ -1566,7 +1570,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ...pending,
             blockedBy:
                 view &&
-                !view.selection.inspectActions &&
+                !inspectsAll(view.selection) &&
                 (blocker === true || !view.selection.actionIds.includes(blocker))
                     ? true
                     : blocker,
@@ -2078,7 +2082,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         diagnostics.load(
             { operation: "loadSubset", reason, subset },
             adapter
-                .loadSubset(objectSubset(subset.objectType, subset.query))
+                .query(objectSubset(subset.objectType, subset.query))
                 .pipe(
                     Effect.flatMap((snapshot) =>
                         resolveSubsetSnapshot(
@@ -2653,7 +2657,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         if (!first) return;
         // Establish the new starting cursor before loading selected snapshots. Their
         // existing per-subset barriers prevent catch-up from overwriting newer data.
-        const anchor = yield* backend.loadSubset(objectSubset(first.name, { limit: 0 }));
+        const anchor = yield* backend.query(objectSubset(first.name, { limit: 0 }));
         if (!anchor.cursor)
             return yield* fault("NotImplemented", "History recovery requires coordinated snapshot cursors.");
         const requests = new Map<string, CompiledSubset>();
@@ -4057,6 +4061,42 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             completed: (yield* tx.query(importedCompleted)).map((row) => row.value),
         };
     });
+    // Membership is computed over exactly the public system columns, in the
+    // same transaction as the selected domain rows. Handoff records themselves
+    // stay private to the parent protocol. No second outbox or journal.
+    const pendingEntries = Effect.fnUntraced(function* (tx: ReadTransaction) {
+        const entries = new Map(
+            (yield* tx.query(importedPending)).map((row) => [row.key, { ...row.value, forwarding: false }])
+        );
+        for (const entry of yield* pendingIn(tx))
+            entries.set(entry.invocation.id, { ...entry, forwarding: Boolean(parentSession) });
+        return [...entries.values()];
+    });
+    // Undefined means the complete queue, which can be streamed in bounded pages.
+    const selectedPending = Effect.fnUntraced(function* (tx: ReadTransaction, selection: StateSelection) {
+        if (!selection.system?.length) return selection.actionIds;
+        const queries = yield* Effect.forEach(selection.system, (request) => {
+            if (request.from.source.objectType !== "PendingAction")
+                return Effect.fail(
+                    fault("InvalidRequest", "Only pending actions participate in this transaction.")
+                );
+            return compileObjectSubset(systemOntology, request);
+        });
+        if (inspectsAll(selection)) return;
+        const candidates = (yield* pendingEntries(tx)).map((entry) => ({
+            key: entry.invocation.id,
+            value: pendingActionRecord(entry),
+        }));
+        const ids = new Set(selection.actionIds);
+        for (const subset of queries) {
+            const matching = yield* Effect.try({
+                try: () => evaluateQuery(candidates, subset.query ?? {}),
+                catch: (cause) => fault("InvalidRequest", "Invalid system selection.", cause),
+            });
+            for (const row of matching) ids.add(row.value.id);
+        }
+        return [...ids];
+    });
     const snapshotStateIn = Effect.fnUntraced(function* (tx: ReadTransaction, selected?: ClientView) {
         const head = (yield* tx.get(stateHead, "head"))!;
         const parent = yield* tx.get(imported, "head");
@@ -4108,14 +4148,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }
             objects.push({ objectType, base, overrides });
         }
+        const pendingIds = selected && (yield* selectedPending(tx, selected.selection));
         const actions = Effect.fnUntraced(function* (
             table: import("@party-stack/ontology-storage/tables").Table<PendingAction>,
             pending = false
         ) {
-            if (!selected || (pending && selected.selection.inspectActions))
-                return (yield* tx.query(table)).map((row) => row.value);
+            const ids = pending ? pendingIds : selected?.selection.actionIds;
+            if (!ids) return (yield* tx.query(table)).map((row) => row.value);
             const entries: PendingAction[] = [];
-            for (const id of selected.selection.actionIds) {
+            for (const id of ids) {
                 const entry = yield* tx.get(table, id);
                 if (entry) entries.push(entry);
             }
@@ -4409,7 +4450,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         // Committed delivery contains rows only. Local action inspection must not
                         // replace its generation or rewrite metadata on a retained frame.
                         actionIds: parentSession ? [...actionIds].sort() : [],
-                        ...(parentSession && inspectActions ? { inspectActions: true } : {}),
+                        ...(parentSession && inspectActions
+                            ? { system: [objectSubset("PendingAction")] }
+                            : {}),
                     };
                     const identity = Table.make({ name: "view-identity" }).encode(selection);
                     const current = yield* position(tx);
@@ -4548,13 +4591,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         // Watching the outbox doesn't imply an action is pending. An empty
         // inspection without requested outcomes is a row-only capture. Prove
         // that in this same transaction, before allowing early replacement.
+        const pendingIds = speculative ? yield* selectedPending(tx, selected.selection) : [];
         const needsActions =
             speculative &&
-            (selected.selection.actionIds.length > 0 ||
-                (selected.selection.inspectActions &&
-                    (!withAsyncPageRead ||
-                        (yield* tx.query(importedPending, { limit: 1 })).length > 0 ||
-                        (yield* tx.query(outbox, { limit: 1 })).length > 0)));
+            (pendingIds
+                ? pendingIds.length > 0
+                : !withAsyncPageRead ||
+                  (yield* tx.query(importedPending, { limit: 1 })).length > 0 ||
+                  (yield* tx.query(outbox, { limit: 1 })).length > 0);
         const check = withAsyncPageRead && !needsActions ? checkpoint?.(selected.generation) : undefined;
         let sliceStarted = withAsyncPageRead ? yield* Clock.currentTimeMillis : 0;
         let visited = 0;
@@ -4655,7 +4699,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         if (needsActions) {
             const first = yield* boundary(firstBlockedIn(tx));
             const send = (table: Table<PendingAction>, kind: "pending" | "completed", own = false) =>
-                selected.selection.inspectActions && kind === "pending"
+                !pendingIds && kind === "pending"
                     ? boundary(
                           scanDeliveryRows(tx, table, {}, (row) =>
                               own && (row.value as LocalAction).includedInBase
@@ -4668,7 +4712,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                           )
                       )
                     : Effect.forEach(
-                          selected.selection.actionIds,
+                          kind === "pending" ? pendingIds! : selected.selection.actionIds,
                           (id) =>
                               Effect.gen(function* () {
                                   const entry = yield* boundary(tx.get(table, id));
@@ -5282,7 +5326,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 })
             ),
     });
-    const checksFor = yield* makeRefreshChecks(adapter.checks);
     const acquireDemand = Effect.fnUntraced(function* (subset: CompiledSubset) {
         yield* view(subset.objectType);
         const prepared = yield* Effect.try({
@@ -5322,18 +5365,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const backendWatch =
             parentSession || journalFor(copy.objectType)
                 ? undefined
-                : adapter.watchSubset?.(objectSubset(copy.objectType, copy.query));
+                : adapter.watch?.(objectDocument(objectSubset(copy.objectType, copy.query)));
         const watched = sourceWatch ?? backendWatch;
         const refresh = adapter.refresh?.(objectSubset(copy.objectType, copy.query));
-        const checks =
-            watched || journalFor(copy.objectType) || options.demand?.refresh?.pollIntervalMs !== undefined
-                ? undefined
-                : checksFor(
-                      copy.objectType,
-                      options.demand?.refresh?.maxCoverageAgeMs ?? refresh?.maxCoverageAgeMs ?? maxCoverageAge
-                  );
-        const configuredInterval =
-            options.demand?.refresh?.pollIntervalMs ?? checks?.intervalMs ?? refresh?.pollIntervalMs ?? false;
+        const override = options.demand?.refresh?.pollIntervalMs;
+        const configuredInterval = override ?? refresh?.pollIntervalMs ?? false;
         const demand = demands.get(key)!;
         demand.watched = Boolean(watched);
         demand.pollDisabled = !watched && configuredInterval === false;
@@ -5346,7 +5382,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const polling =
             pollIntervalMs === undefined
                 ? undefined
-                : (checks?.stream ?? Stream.fromEffectRepeat(Effect.sleep(pollIntervalMs)));
+                : override === undefined && refresh?.poll
+                  ? refresh.poll(
+                        options.demand?.refresh?.maxCoverageAgeMs ??
+                            refresh.maxCoverageAgeMs ??
+                            maxCoverageAge
+                    )
+                  : Stream.fromEffectRepeat(Effect.sleep(pollIntervalMs));
         if (!watched && demand.watchReady) {
             yield* Deferred.succeed(demand.watchReady, undefined);
             yield* wakeState;
@@ -5444,7 +5486,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             backendWatch &&
                             (initial
                                 ? backendWatch
-                                : adapter.watchSubset?.(objectSubset(copy.objectType, copy.query)));
+                                : adapter.watch?.(objectDocument(objectSubset(copy.objectType, copy.query))));
                         if (backendWatch && !acquisition)
                             return yield* fault(
                                 "InvalidConfiguration",
@@ -6282,21 +6324,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         changes: Stream.fromPubSub(events),
         subscribeChanges: access(PubSub.subscribe(events)).pipe(Effect.map(Stream.fromSubscription)),
         pending: access(tables.read(pendingIn)),
-        pendingActions: access(
-            tables.read((tx) =>
-                Effect.gen(function* () {
-                    const entries = new Map(
-                        (yield* tx.query(importedPending)).map((row) => [
-                            row.key,
-                            { ...row.value, forwarding: false },
-                        ])
-                    );
-                    for (const entry of yield* pendingIn(tx))
-                        entries.set(entry.invocation.id, { ...entry, forwarding: Boolean(parentSession) });
-                    return [...entries.values()];
-                })
-            )
-        ),
+        pendingActions: access(tables.read(pendingEntries)),
         parentState: access(tables.read(parentStateIn)),
         snapshotState: access(tables.read((tx) => snapshotStateIn(tx))),
         openClient: (resume) => access(options.tables.transaction((tx) => clients.open(tx, resume))),
@@ -6335,7 +6363,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 );
             if (
                 request.view &&
-                !request.view.selection.inspectActions &&
+                !inspectsAll(request.view.selection) &&
                 !request.view.selection.actionIds.includes(request.invocation.id)
             )
                 return yield* fault("InvalidRequest", "The submission view must include its action outcome.");

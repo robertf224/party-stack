@@ -53,7 +53,7 @@ it.live("windows of one filter and order due together make one fetch, the widest
                     supportsIdempotency: false,
                     applyAction: () => Effect.die("Unexpected action"),
                     executeFunction: () => Effect.void,
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.map(compileObjectSubset(ir, request), (subset) => {
                             requests.push(subset.query?.limit);
                             return { complete: true, rows: evaluateQuery(truth, subset.query ?? {}) };

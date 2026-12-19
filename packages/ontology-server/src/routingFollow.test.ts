@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { makeReplica } from "@party-stack/ontology-replica";
@@ -37,10 +38,13 @@ const editableMetadata = (initial: OntologyIR) =>
         const edits = yield* PubSub.unbounded<void>();
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            loadSubset: (subset) => Effect.suspend(() => makeMetadataBackend(current).loadSubset(subset)),
-            query: (document, settings) =>
-                Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
-            watchSubset: () =>
+            query: queryHandler(
+                (document, settings) =>
+                    Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
+                (subset) => Effect.suspend(() => makeMetadataBackend(current).query(subset))
+            ),
+
+            watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
                     Stream.fromSubscription(subscription).pipe(Stream.as("reset" as const))
                 ),
@@ -69,7 +73,7 @@ test("a replica binding serves the definition and backend its replica is open un
                         sourceId: "follow",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                        scan: () => Effect.succeed({ complete: true, rows: [] }),
                         applyAction: (request) =>
                             Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
                     });
@@ -124,7 +128,7 @@ test("a managed route can follow a definition and build its backend for each one
                                         sourceId: "follow",
                                         supportsIdempotency: true,
                                         executeFunction: () => Effect.void,
-                                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                                        scan: () => Effect.succeed({ complete: true, rows: [] }),
                                         applyAction: (request) =>
                                             Effect.succeed({
                                                 operationId: request.id,
@@ -169,7 +173,7 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                                         sourceId: "fence",
                                         supportsIdempotency: true,
                                         executeFunction: () => Effect.void,
-                                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                                        scan: () => Effect.succeed({ complete: true, rows: [] }),
                                         applyAction: (request) =>
                                             Effect.succeed({
                                                 operationId: request.id,
@@ -185,12 +189,12 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                 const transport = yield* makeOntologyLocalClient(server);
                 const client = yield* transport.ontology("items");
                 const item = { from: { source: { objectType: "Item" }, binding: "item" } };
-                yield* client.backend.loadSubset(item);
+                yield* client.backend.query(item);
 
                 const replica = (yield* Effect.scoped(server.bind("items"))).options.replica!;
                 yield* metadata.edit(v2);
                 yield* until(replica.definition.changes, labelled);
-                expect(yield* Effect.result(client.backend.loadSubset(item))).toMatchObject({
+                expect(yield* Effect.result(client.backend.query(item))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "SchemaMismatch" },
                 });
@@ -205,7 +209,7 @@ test("a client bound to the old definition gets SchemaMismatch after the replica
                 });
                 const fresh = yield* transport.ontology("items");
                 expect(labelled(fresh.ir!)).toBe(true);
-                expect(yield* fresh.backend.loadSubset(item)).toMatchObject({ rows: [] });
+                expect(yield* fresh.backend.query(item)).toMatchObject({ rows: [] });
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))
         )
     );
@@ -222,7 +226,7 @@ const itemsRoute = (meta: OntologyBackendService) => ({
                 sourceId: "items",
                 supportsIdempotency: true,
                 executeFunction: () => Effect.void,
-                loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                scan: () => Effect.succeed({ complete: true, rows: [] }),
                 applyAction: (request) =>
                     Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
             })

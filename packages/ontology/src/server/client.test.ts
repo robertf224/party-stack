@@ -192,7 +192,7 @@ test("automatic client namespaces separate sources under the declared context ow
                     name: sourceId,
                     sourceId,
                     supportsIdempotency: false,
-                    loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                    scan: () => Effect.succeed({ complete: true, rows: [] }),
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("No action is applied in this test."),
                 }),

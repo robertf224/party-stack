@@ -52,7 +52,7 @@ test("reference validation is rechecked in the commit transaction and returns pa
                 certain: false,
             });
             yield* owned.storage.transaction((tx) => tx.delete("Project", "project"));
-            const before = yield* owned.loadSubset(objectSubset("Issue"));
+            const before = yield* owned.query(objectSubset("Issue"));
             const failure = yield* Effect.result(
                 owned.applyAction({ id: "same-action", name: "create", parameters: { project: "project" } })
             );

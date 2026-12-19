@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
-
 import { createLiveOntology, o, type OntologyIR } from "@party-stack/ontology";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
@@ -59,11 +59,11 @@ const ontology = await createLiveOntology<Definition>({
         // This fixture specifically exercises finite-load pushdown diagnostics.
         subscribeSelection: undefined,
         acknowledgeDelivery: undefined,
-        loadSubset: (request) =>
+        query: queryHandler(backend.query, (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (query) =>
                 Effect.suspend(() => {
                     loads++;
-                    return backend.loadSubset(request).pipe(
+                    return backend.query(request).pipe(
                         Effect.map((snapshot) => ({
                             ...snapshot,
                             pushdown: {
@@ -82,7 +82,8 @@ const ontology = await createLiveOntology<Definition>({
                         }))
                     );
                 })
-            ),
+            )
+        ),
     }),
 });
 

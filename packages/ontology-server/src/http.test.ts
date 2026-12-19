@@ -1,3 +1,5 @@
+import { objectDocument } from "@party-stack/ontology-backend";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -52,9 +54,8 @@ test.each([false, true])(
                     kind: "owned",
                     backend: {
                         ...owned,
-                        watchSubset: () =>
-                            Effect.succeed(Stream.concat(Stream.succeed(undefined), Stream.never)),
-                        loadSubset: (subset) =>
+                        watch: () => Effect.succeed(Stream.concat(Stream.succeed(undefined), Stream.never)),
+                        query: queryHandler(owned.query, (subset) =>
                             hold
                                 ? Effect.acquireUseRelease(
                                       Deferred.succeed(entered, undefined),
@@ -64,7 +65,8 @@ test.each([false, true])(
                                               cancelled++;
                                           })
                                   )
-                                : owned.loadSubset(subset),
+                                : owned.query(subset)
+                        ),
                     },
                     dangerouslyAllowInternalAccess: true,
                     ...(authenticated
@@ -100,20 +102,21 @@ test.each([false, true])(
                                     server.handler(new Request(input, init))
                                 )
                             );
-                        expect((yield* client.backend.loadSubset(objectSubset("Issue"))).rows).toEqual([]);
+                        expect((yield* client.backend.query(objectSubset("Issue"))).rows).toEqual([]);
                         expect(opened).toBe(1);
                         expect(closed).toBe(0);
                         hold = true;
-                        const request = yield* Effect.forkScoped(
-                            client.backend.loadSubset(objectSubset("Issue"))
-                        );
+                        const request = yield* Effect.forkScoped(client.backend.query(objectSubset("Issue")));
                         yield* Deferred.await(entered);
                         yield* Fiber.interrupt(request);
                         yield* Effect.promise(() => vi.waitFor(() => expect(cancelled).toBe(1)));
                         yield* Effect.promise(() => vi.waitFor(() => expect(authenticating).toBe(0)));
                         hold = false;
                         const watchScope = yield* Scope.fork(yield* Effect.scope);
-                        yield* Scope.provide(client.backend.watchSubset!(objectSubset("Issue"))!, watchScope);
+                        yield* Scope.provide(
+                            client.backend.watch!(objectDocument(objectSubset("Issue")))!,
+                            watchScope
+                        );
                         expect(authenticating).toBe(authenticated ? 1 : 0);
                         yield* Scope.close(watchScope, Exit.void);
                         yield* Effect.promise(() => vi.waitFor(() => expect(authenticating).toBe(0)));
@@ -305,16 +308,16 @@ test.each(["predicate", "flag"] as const)(
                                     "id",
                                     "owner",
                                 ]);
-                                expect((yield* client.backend.loadSubset(objectSubset("Note"))).rows).toEqual(
-                                    [{ key: user, value: { id: user, owner: user } }]
-                                );
+                                expect((yield* client.backend.query(objectSubset("Note"))).rows).toEqual([
+                                    { key: user, value: { id: user, owner: user } },
+                                ]);
                                 yield* client.backend.applyAction({
                                     id: "same-id-per-caller",
                                     name: "create",
                                     parameters: { id: `new-${user}` },
                                 });
                                 expect(
-                                    (yield* client.backend.loadSubset(objectSubset("Note"))).rows.map(
+                                    (yield* client.backend.query(objectSubset("Note"))).rows.map(
                                         (row) => row.value.owner
                                     )
                                 ).toEqual([user, user]);
@@ -341,7 +344,7 @@ test.each(["predicate", "flag"] as const)(
                             "owner",
                         ]);
                         expect(client.ir!.actionTypes[0]!.parameters.map((p) => p.name)).toEqual(["id"]);
-                        expect((yield* client.backend.loadSubset(objectSubset("Note"))).rows).toEqual([
+                        expect((yield* client.backend.query(objectSubset("Note"))).rows).toEqual([
                             { key: "alice", value: { id: "alice", owner: "alice" } },
                             { key: "new-alice", value: { id: "new-alice", owner: "alice" } },
                         ]);
@@ -361,7 +364,7 @@ test.each(["predicate", "flag"] as const)(
                             name: "create",
                             parameters: { id: "admin-new", owner: "bob" },
                         });
-                        const rows = (yield* client.backend.loadSubset(objectSubset("Note"))).rows;
+                        const rows = (yield* client.backend.query(objectSubset("Note"))).rows;
                         expect(rows).toHaveLength(3);
                         expect(rows.find((row) => row.key === "admin-new")?.value).toEqual({
                             id: "admin-new",

@@ -88,7 +88,7 @@ const handoff = (options: { rapid: boolean; inPlace: boolean; idleRetentionMs?: 
                 supportsIdempotency: false,
                 executeFunction: () => Effect.void,
                 applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" }),
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const key = JSON.stringify(subset.query?.where ?? null);
@@ -197,7 +197,7 @@ it.live.prop(
                     executeFunction: () => Effect.void,
                     applyAction: (request) =>
                         Effect.succeed({ operationId: request.id, outcome: "committed" }),
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.gen(function* () {
                             const subset = yield* compileObjectSubset(ir, request);
                             const key = JSON.stringify(subset.query?.where ?? null);
@@ -323,14 +323,26 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
             const session = yield* parent.openClient();
             const delivery = yield* parent.subscribeClient(session, {
                 generation: 1,
-                selection: { inspectActions, actionIds: [], subsets: [groupA, groupB] },
+                selection: {
+                    system: inspectActions
+                        ? [{ from: { source: { objectType: "PendingAction" }, binding: "row" } }]
+                        : [],
+                    actionIds: [],
+                    subsets: [groupA, groupB],
+                },
             });
             const next = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
             const update = yield* Effect.forkScoped(
                 parent.updateClientView(session, {
                     generation: 2,
-                    selection: { inspectActions, actionIds: [], subsets: [groupB, groupC] },
+                    selection: {
+                        system: inspectActions
+                            ? [{ from: { source: { objectType: "PendingAction" }, binding: "row" } }]
+                            : [],
+                        actionIds: [],
+                        subsets: [groupB, groupC],
+                    },
                 }),
                 { startImmediately: true }
             );
@@ -629,7 +641,7 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
                     supportsIdempotency: false,
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("unexpected action"),
-                    loadSubset: () => Effect.never,
+                    scan: () => Effect.never,
                 }),
                 startSync: false,
                 execute: () => Effect.void,

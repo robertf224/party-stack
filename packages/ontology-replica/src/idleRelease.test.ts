@@ -70,7 +70,7 @@ const fixture = Effect.fnUntraced(function* (latencyMs: number) {
             refresh: () => ({ pollIntervalMs: false }),
             applyAction: () => Effect.die("No writes expected"),
             executeFunction: () => Effect.void,
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                     Effect.gen(function* () {
                         // The searched term is the filter's only string literal of this shape.

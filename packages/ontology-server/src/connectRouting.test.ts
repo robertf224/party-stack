@@ -172,7 +172,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 });
                 const oauthId = (complete.result as { connectionId: string }).connectionId;
                 const oauth = yield* open(`OAuthConnection/${oauthId}`);
-                expect((yield* oauth.backend.loadSubset(objectSubset("Issue"))).rows).toHaveLength(1);
+                expect((yield* oauth.backend.query(objectSubset("Issue"))).rows).toHaveLength(1);
                 const attached = yield* connect.backend.applyAction({
                     id: "attach",
                     name: "attachExternalSession",
@@ -181,7 +181,7 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 const external = yield* open(
                     `ExternalSessionConnection/${(attached.result as { connectionId: string }).connectionId}`
                 );
-                expect((yield* external.backend.loadSubset(objectSubset("Issue"))).rows).toHaveLength(1);
+                expect((yield* external.backend.query(objectSubset("Issue"))).rows).toHaveLength(1);
                 expect(
                     yield* Effect.result(
                         connect.backend.applyAction({
@@ -198,13 +198,11 @@ test("one ontology server uses ordinary Connect actions to acquire OAuth and ext
                 });
                 expect(sent).toContain("private-oauth-token");
                 expect(sent).toContain("valid-session");
-                const inventory = yield* connect.backend.loadSubset(objectSubset("OAuthConnection"));
+                const inventory = yield* connect.backend.query(objectSubset("OAuthConnection"));
                 expect(JSON.stringify(inventory)).not.toContain("private-oauth-token");
                 expect(JSON.stringify(inventory)).not.toContain("ciphertext");
                 expect(
-                    yield* Effect.result(
-                        connect.backend.loadSubset(objectSubset("OAuthAuthorizationAttempt"))
-                    )
+                    yield* Effect.result(connect.backend.query(objectSubset("OAuthAuthorizationAttempt")))
                 ).toMatchObject({ _tag: "Failure" });
             })
         )

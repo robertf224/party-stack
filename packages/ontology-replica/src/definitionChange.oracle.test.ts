@@ -225,7 +225,7 @@ const run = (scenario: typeof Scenario.Type) =>
                     sourceId: "definition-oracle",
                     supportsIdempotency: true,
                     executeFunction: () => Effect.void,
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.gen(function* () {
                             // The source answers with its own definition, whatever the replica runs.
                             const subset = yield* compileObjectSubset(definition(sourceShape), request);

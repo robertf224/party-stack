@@ -45,7 +45,7 @@ test("pin collections use ordinary optimistic replica writes before the owner co
                     name: "notes",
                     sourceId: "notes",
                     supportsIdempotency: true,
-                    loadSubset: () =>
+                    scan: () =>
                         Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
                     applyAction: () => Effect.die("Unexpected application action"),
                     executeFunction: () => Effect.void,
@@ -144,7 +144,7 @@ test("applications can join typed pin inputs to objects and command the family w
         name: "notes",
         sourceId: "notes",
         supportsIdempotency: true,
-        loadSubset: () => Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
+        scan: () => Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one" } }] }),
         applyAction: () => Effect.die("Unexpected application action"),
         executeFunction: () => Effect.void,
     });

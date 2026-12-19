@@ -1,4 +1,5 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
+import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { DeliveryFrameCodec } from "@party-stack/ontology-backend/delivery";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
@@ -104,9 +105,11 @@ export async function runQueryPathBenchmark() {
                 yield* child.retainActions(["pending-edit"]);
                 // Watch invalidations are subscribed before the initial finite read.
                 const notifications = yield* Queue.sliding<void>(1);
-                const watch = client.backend.watchSubset?.({
-                    from: { source: { objectType: "Note" }, binding: "row" },
-                });
+                const watch = client.backend.watch?.(
+                    objectDocument({
+                        from: { source: { objectType: "Note" }, binding: "row" },
+                    })
+                );
                 if (!watch) throw new Error("Benchmark backend does not support subset watches.");
                 const changes = yield* watch;
                 yield* changes.pipe(

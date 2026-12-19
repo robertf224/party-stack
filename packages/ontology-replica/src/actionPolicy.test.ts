@@ -42,7 +42,7 @@ const backend = (
         sourceId: "test",
         supportsIdempotency: idempotent,
         applyAction,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         executeFunction: () => Effect.void,
     });
 

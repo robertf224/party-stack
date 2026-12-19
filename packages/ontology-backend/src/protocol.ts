@@ -68,9 +68,9 @@ export interface ReplicaStateSnapshot {
 export interface StateSelection {
     readonly subsets: readonly CompiledSubset[];
     readonly actionIds: readonly string[];
-    /** Include the pending queue. Outcomes are selected by actionIds, including
-     * pending actions already observed by the child, not the parent's full history. */
-    readonly inspectActions?: boolean;
+    /** System membership shares the domain selection's transaction and resume
+     * position. Explicit handoff IDs above also track outcomes after a row leaves. */
+    readonly system?: readonly import("@party-stack/ontology-spec/query/ir").ObjectSubset[];
 }
 export interface ClientView {
     readonly generation: number;
@@ -205,7 +205,7 @@ export const CompiledSubsetSchema = Schema.Struct({
 export const StateSelectionSchema = Schema.Struct({
     subsets: Schema.Array(CompiledSubsetSchema),
     actionIds: Schema.Array(Schema.NonEmptyString),
-    inspectActions: Schema.optional(Schema.Boolean),
+    system: Schema.optional(Schema.Array(ObjectSubsetSchema)),
 });
 export const ClientViewSchema = Schema.Struct({
     generation: PositiveCounter,

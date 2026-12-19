@@ -103,7 +103,7 @@ const fixture = Effect.fnUntraced(function* (options: {
                         affected: [{ objectType: "Item", keys: ["one"] }],
                     };
                 }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     events.push(`load:${subset.objectType}`);
@@ -492,7 +492,7 @@ for (const scheduling of [undefined, "serial"] as const)
                         refresh: () => ({ pollIntervalMs: 1_000 }),
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("unused"),
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 const seen = ++version;

@@ -475,7 +475,7 @@ const simulate = (scenario: typeof Scenario.Type, source: Clock.Clock, device: {
                 supportsIdempotency: scenario.idempotent ?? false,
                 executeFunction: () => Effect.void,
                 refresh: () => ({ pollIntervalMs: scenario.poll ? pollIntervalMs : false }),
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         // The first primary-key list request after a commit is its read-back.

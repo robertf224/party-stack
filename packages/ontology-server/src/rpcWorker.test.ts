@@ -212,7 +212,7 @@ test("worker composition serves during delayed acquisition and releases its open
                 // Describe and finite helpers must resolve the same late-bound facade.
                 expect(source.description.queries).toBe(true);
                 expect(source.ir).toEqual(ir);
-                expect((yield* source.backend.loadSubset(objectSubset("Counter"))).rows).toMatchObject([
+                expect((yield* source.backend.query(objectSubset("Counter"))).rows).toMatchObject([
                     { key: "one", value: { id: "one", count: 1 } },
                 ]);
                 expect(
@@ -310,7 +310,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                 expect(client.backend.changes).toBeUndefined();
                 expect(client.backend.subscribeSelection).toBeUndefined();
                 expect(client.ir!.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id"]);
-                expect((yield* client.backend.loadSubset(objectSubset("Counter"))).rows).toEqual([
+                expect((yield* client.backend.query(objectSubset("Counter"))).rows).toEqual([
                     { key: "one", value: { id: "one" } },
                 ]);
                 const result = yield* Effect.result(
@@ -320,7 +320,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                 yield* client.operations.deleteLocalData;
                 expect(internalCalls).toBe(1);
                 expect(
-                    (yield* backend.loadSubset(objectSubset("Counter"))).rows.map((row) => row.value.count)
+                    (yield* backend.query(objectSubset("Counter"))).rows.map((row) => row.value.count)
                 ).toEqual([42, 42]);
             })
         )
@@ -433,7 +433,7 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                     ["action"]
                 );
                 expect((yield* second!.get("Counter", "one"))?.count).toBe(2);
-                expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+                expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
                 yield* owner.syncOnce;
                 for (const tab of tabs) {
                     yield* tab.syncOnce;

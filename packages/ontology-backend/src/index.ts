@@ -1,7 +1,7 @@
 import { Context, Schema } from "effect";
 import { ObjectSubsetSchema } from "./subsetSchema.js";
-import type { AttachmentTypeDef, QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSnapshot, AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
+import type { AttachmentTypeDef } from "@party-stack/ontology-spec";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";
@@ -38,12 +38,19 @@ import { BackendError } from "./errors.js";
 export {
     makeOntologyBackend,
     type ObjectRead,
-    type ReadShape,
-    type ReadSupport,
+    queryHandler,
+    watchObjects,
+    objectDocument,
+    objectRead,
+    structuralQueryKey,
+    type QueryAdapter,
+    type BackendQuery,
+    type DocumentQuery,
+    type Scan,
     type QuerySupport,
 } from "./query.js";
 
-export { changePageOntology, queryChangePage } from "./changePage.js";
+export { changePageOntology, queryChangePage, queryChanges } from "./changePage.js";
 
 export interface ObjectSelection {
     readonly subsets: readonly ObjectSubset[];
@@ -295,15 +302,8 @@ export const supportsActionRetry = (
         ? backend.supportsIdempotency
         : backend.actionCapabilities.some((action) => action.name === name && action.supportsIdempotency);
 
-/** One opaque version per authorized dataset. A missing observation cannot
- * establish freshness. Checks are optimizations and never advance a cursor. */
-export interface RefreshCheck {
-    readonly objectTypes: readonly string[];
-    readonly intervalMs: number;
-    readonly observe: Effect.Effect<string | undefined, BackendError>;
-}
+export { makeVersionPoll } from "./poll.js";
 export interface OntologyBackendService {
-    readonly checks?: Readonly<Record<string, RefreshCheck>>;
     readonly actionCapabilities?: readonly ActionCapability[];
     /** A child uses this for synchronization and outbox handoff when available.
      * Ordinary query and action methods retain their committed semantics. */
@@ -326,23 +326,9 @@ export interface OntologyBackendService {
     readonly networks?: readonly string[];
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
-    /** Return the request or explicitly describe the region actually fulfilled.
-     * Consumers use the shared subset normalizer before applying requested windows.
-     */
-    readonly loadSubset: (subset: ObjectSubset) => Effect.Effect<BackendSnapshot, BackendError>;
-    /** Finite Query IR execution using this binding's trusted context and read path.
-     * Provider adapters may evaluate through subset loads; owned storage uses one
-     * read transaction. Callers supply query inputs, never authentication context.
-     */
-    readonly query: (
-        document: QueryDocument,
-        options?: { readonly inputs?: Record<string, unknown> }
-    ) => Effect.Effect<Record<string, unknown>, BackendError>;
-    /** Optional native aggregation of one object type: filter, group by keys, reduce measures.
-     * It answers exactly what it is asked, or fails NotImplemented; it never scans rows to
-     * fake an answer. Under exact accuracy it never returns an estimate or drops groups.
-     * Grouped queries reach it through `query`'s planner. */
-    readonly aggregateSubset?: (subset: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
+    /** Query IR produces a projection. An object selection asks the same planner
+     * for complete keyed rows and the position observed with them. */
+    readonly query: import("./query.js").BackendQuery;
     /** Optional selected committed rows. Closing the Scope releases demand; delivery state expires by policy. */
     readonly subscribeSelection?: (
         selection: ObjectSelection,
@@ -365,14 +351,17 @@ export interface OntologyBackendService {
      * Must cover every change relevant to the requested subset; broader watches
      * may emit extra hints. It does not maintain broader fulfilledSubset coverage.
      */
-    readonly watchSubset?: (
-        subset: ObjectSubset
+    readonly watch?: (
+        document: import("@party-stack/ontology-spec").QueryDocument
     ) => Effect.Effect<Stream.Stream<SubsetWatchEvent, BackendError>, BackendError, Scope.Scope> | undefined;
     /** Recommended demand refresh defaults. Caller configuration wins; healthy
      * watches/journals keep coverage current independently of snapshot age. */
     readonly refresh?: (subset: ObjectSubset) =>
         | {
               readonly pollIntervalMs?: number | false;
+              /** Optional shared invalidation ticks for the recommended interval.
+               * Explicit polling overrides bypass this optimization. */
+              readonly poll?: (maxAgeMs: number) => Stream.Stream<void>;
               readonly maxCoverageAgeMs?: number;
           }
         | undefined;

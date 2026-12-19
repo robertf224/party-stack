@@ -281,9 +281,7 @@ test("schema projection includes grants from repeated types and ancestor selecti
                     "title",
                     "secret",
                 ]);
-                expect(
-                    (yield* view.backend.loadSubset(objectSubset("Item"))).rows.map((r) => r.value)
-                ).toEqual([
+                expect((yield* view.backend.query(objectSubset("Item"))).rows.map((r) => r.value)).toEqual([
                     { id: "a", secret: "a-secret" },
                     { id: "b", title: "B" },
                 ]);
@@ -487,7 +485,7 @@ test("generated action updates preserve unread properties and untouched nested f
                 secret: "private",
                 profile: { visible: "New", hidden: "keep" },
             });
-            expect((yield* view.backend.loadSubset(objectSubset("Item"))).rows[0]?.value).toEqual({
+            expect((yield* view.backend.query(objectSubset("Item"))).rows[0]?.value).toEqual({
                 id: "a",
                 title: "New",
             });
@@ -633,7 +631,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                         ],
                     },
                 });
-                expect(answer).toEqual({ items: [{ title: "Personal" }] });
+                expect(answer).toEqual({ value: { items: [{ title: "Personal" }] } });
                 expect(yield* Effect.result(client.PullChanges({}))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "NotFound" },
@@ -653,16 +651,17 @@ test("an incomplete provider subset cannot establish an authorization grant or a
         name: "partial",
         sourceId: "partial",
         supportsIdempotency: false,
-        loadSubset: () => Effect.succeed({ rows: [], complete: false }),
+        scan: () => Effect.succeed({ rows: [], complete: false }),
         applyAction: () => Effect.die("Unexpected write"),
         executeFunction: () => Effect.void,
     });
     const view = await Effect.runPromise(
         projectOntologyBackend({ backend, ir: definition(), context: principal })
     );
-    expect(
-        await Effect.runPromise(Effect.result(view.backend.loadSubset(objectSubset("Item"))))
-    ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse" } });
+    expect(await Effect.runPromise(Effect.result(view.backend.query(objectSubset("Item"))))).toMatchObject({
+        _tag: "Failure",
+        failure: { kind: "InvalidResponse" },
+    });
 });
 
 test("HTTP cached-proxy views guard warm shared data independently for each principal", async () => {
@@ -692,7 +691,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    loadSubset: owned.loadSubset,
+                    scan: owned.query,
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -726,7 +725,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                         partitions.push(contextPartition(connection.ir!, connection.context!));
                         expect(connection.context?.user).toBe(user);
                         expect(connection.backend.changes).toBeUndefined();
-                        const rows = yield* connection.backend.loadSubset(objectSubset("Item"));
+                        const rows = yield* connection.backend.query(objectSubset("Item"));
                         expect(rows.rows.map((r) => r.value)).toEqual([
                             {
                                 id: user === "alice" ? "a" : "b",
@@ -840,7 +839,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    loadSubset: owned.loadSubset,
+                    scan: owned.query,
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -945,22 +944,18 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                         expect(action.parameters[1]!.defaultValue).toBeUndefined();
                         expect(action.logic).toEqual([]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("PostApproval"))).rows.map(
+                            (yield* client.backend.query(objectSubset("PostApproval"))).rows.map(
                                 (row) => row.key
                             )
                         ).toEqual([approval]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("Person"))).rows.map(
-                                (row) => row.value
-                            )
+                            (yield* client.backend.query(objectSubset("Person"))).rows.map((row) => row.value)
                         ).toEqual([{ id: `person-${approval}`, name: `Person ${approval}` }]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("Bid"))).rows.map((row) => row.key)
+                            (yield* client.backend.query(objectSubset("Bid"))).rows.map((row) => row.key)
                         ).toEqual([`bid-${approval}`]);
                         expect(
-                            (yield* client.backend.loadSubset(objectSubset("Post"))).rows.map(
-                                (row) => row.key
-                            )
+                            (yield* client.backend.query(objectSubset("Post"))).rows.map((row) => row.key)
                         ).toEqual(["anywhere"]);
                         yield* client.backend.applyAction({
                             id: `submission-${approval}`,
@@ -987,7 +982,7 @@ test("ontology drift in policy fields, bound parameters or their types fails clo
         name: "drift",
         sourceId: "drift",
         supportsIdempotency: false,
-        loadSubset: () =>
+        scan: () =>
             Effect.sync(() => {
                 providerCalls++;
                 return { complete: true, rows: [] };

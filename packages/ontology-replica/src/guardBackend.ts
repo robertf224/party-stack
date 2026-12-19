@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { Effect } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -31,11 +32,11 @@ const guard = <A>(
 export const guardBackend = (backend: OntologyBackendService): OntologyBackendService => ({
     ...backend,
     ...(backend.maintenance && { maintenance: guard("maintenance", () => backend.maintenance!) }),
-    loadSubset: (subset) => guard("loadSubset", () => backend.loadSubset(subset)),
-    query: (document, options) => guard("query", () => backend.query(document, options)),
-    ...(backend.aggregateSubset && {
-        aggregateSubset: (subset) => guard("aggregateSubset", () => backend.aggregateSubset!(subset)),
-    }),
+    query: queryHandler(
+        (document, options) => guard("query", () => backend.query(document, options)),
+        (subset) => guard("loadSubset", () => backend.query(subset))
+    ),
+
     ...(backend.acknowledgeDelivery && {
         acknowledgeDelivery: (position) =>
             guard("acknowledgeDelivery", () => backend.acknowledgeDelivery!(position)),

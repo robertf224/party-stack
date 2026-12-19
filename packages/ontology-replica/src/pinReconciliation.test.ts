@@ -45,7 +45,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             compileObjectSubset(ir, request).pipe(
                 Effect.map((subset) => ({
                     complete: true,

@@ -1,3 +1,4 @@
+import { queryHandler, objectDocument } from "@party-stack/ontology-backend";
 import { makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -139,7 +140,9 @@ test.each(["owned", "proxy", "cached-proxy", "replica"] as const)(
                             ],
                         });
                         expect(result).toEqual({ counters: [{ id: "one", doubled: 2 }] });
-                        expect(queries).toHaveBeenCalledTimes(kind === "cached-proxy" ? 0 : 1);
+                        expect(queries.mock.calls.filter(([request]) => "select" in request)).toHaveLength(
+                            kind === "cached-proxy" ? 0 : 1
+                        );
                     }).pipe(
                         Effect.provide(FetchHttpClient.layer),
                         Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
@@ -165,8 +168,8 @@ test("automatic finite queries reject incomplete source subsets", async () => {
                     backend: makeOntologyBackend({
                         ...owned,
                         ir,
-                        query: undefined,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: false }),
+
+                        scan: () => Effect.succeed({ rows: [], complete: false }),
                     }),
                 }).pipe(
                     Effect.flatMap((server) => makeOntologyHttpHandler(server)),
@@ -296,10 +299,10 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                         change: { set: [{ name: "counters", query }] },
                     },
                 });
-                expect((yield* pins.loadSubset(objectSubset("Pin"))).rows).toHaveLength(1);
+                expect((yield* pins.query(objectSubset("Pin"))).rows).toHaveLength(1);
                 expect(yield* replica.demand.pins.list).toMatchObject([{ name: "counters" }]);
                 // The same resource serves the replica's status as its one `Replica` row.
-                const status = yield* pins.loadSubset(objectSubset("Replica")).pipe(
+                const status = yield* pins.query(objectSubset("Replica")).pipe(
                     Effect.map((snapshot) => snapshot.rows),
                     Effect.repeat({
                         until: (rows) => rows.length > 0,
@@ -321,15 +324,21 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                     })
                 );
                 expect(deniedControl).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
+                // The existing convenience client now uses the same authorized
+                // system action, even when it has no speculative session.
+                expect(yield* Effect.result(remote.operations.outbox.remove("unowned"))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "Forbidden" },
+                });
                 allowed = false;
-                const denied = yield* Effect.result(pins.loadSubset(objectSubset("Pin")));
-                expect(yield* Effect.result(pins.loadSubset(objectSubset("PendingAction")))).toMatchObject({
+                const denied = yield* Effect.result(pins.query(objectSubset("Pin")));
+                expect(yield* Effect.result(pins.query(objectSubset("PendingAction")))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "Forbidden" },
                 });
                 expect(denied).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
                 // Ordinary application reads are unaffected by the administrative denial.
-                expect((yield* remote.backend.loadSubset(objectSubset("Counter"))).complete).toBe(true);
+                expect((yield* remote.backend.query(objectSubset("Counter"))).complete).toBe(true);
             })
         )
     );
@@ -389,7 +398,7 @@ test("domain RPC carries selected state, resumable ordered actions and acknowled
                         ?.operationId
                 ).toBe("one");
                 yield* speculativeSource(source).submit(request);
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
                 const resumed = yield* speculativeSource(source).openClient(session.client);
                 expect(resumed.acceptedThrough).toBe(1);
                 expect(resumed.connectionId).not.toBe(session.connectionId);
@@ -408,7 +417,7 @@ test("speculative delivery checks its client session before acquiring upstream d
         Effect.scoped(
             Effect.gen(function* () {
                 const owned = yield* setup();
-                const loads = vi.spyOn(owned, "loadSubset");
+                const loads = vi.spyOn(owned, "query");
                 const parent = yield* makeReplica({
                     namespace: "delivery-admission",
                     ir,
@@ -1157,7 +1166,7 @@ test("stateless backend calls use the same HTTP server without opening a replica
                         parameters: {},
                     });
                     expect(receipt.outcome).toBe("committed");
-                    const snapshot = yield* backend.loadSubset(objectSubset("Counter"));
+                    const snapshot = yield* backend.query(objectSubset("Counter"));
                     expect(snapshot.rows[0]?.value.count).toBe(1);
                     expect(yield* backend.validateAction!("increment", {})).toEqual({ certain: false });
                     const changes = yield* backend.changes!.pull({});
@@ -1185,7 +1194,10 @@ test("authorization makes an owned server read-only and defects never escape as 
                 const owned = yield* setup();
                 const handleRequest = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    backend: { ...owned, loadSubset: () => Effect.die(new Error("private-token")) },
+                    backend: {
+                        ...owned,
+                        query: queryHandler(owned.query, () => Effect.die(new Error("private-token"))),
+                    },
                     ir,
                     authorize: (request) =>
                         request.operation === "ApplyAction"
@@ -1210,7 +1222,7 @@ test("authorization makes an owned server read-only and defects never escape as 
                         failure: { kind: "Forbidden", actionOutcome: "not-committed" },
                     });
                     expect(JSON.stringify(denied)).not.toContain("private policy");
-                    const defect = yield* Effect.result(backend.loadSubset(objectSubset("Counter")));
+                    const defect = yield* Effect.result(backend.query(objectSubset("Counter")));
                     expect(defect).toMatchObject({
                         _tag: "Failure",
                         failure: { kind: "Internal", actionOutcome: "unknown" },
@@ -1222,7 +1234,7 @@ test("authorization makes an owned server read-only and defects never escape as 
                         handleRequest(new Request(input, init))
                     )
                 );
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows).toEqual([]);
+                expect((yield* owned.query(objectSubset("Counter"))).rows).toEqual([]);
             })
         )
     );
@@ -1258,7 +1270,7 @@ test("a replica server keeps its committed facet separate from speculative publi
                         url: "https://ontology.test/rpc",
                     }).pipe(Effect.flatMap((server) => server.ontology()));
                     expect(connection.backend.changes).toBeDefined();
-                    expect((yield* connection.backend.loadSubset(objectSubset("Counter"))).rows).toEqual([]);
+                    expect((yield* connection.backend.query(objectSubset("Counter"))).rows).toEqual([]);
                     const source = speculativeSource(connection);
                     const session = yield* source.openClient();
                     const selected = yield* source.read(session, {
@@ -1277,7 +1289,7 @@ test("a replica server keeps its committed facet separate from speculative publi
                     )
                 );
                 expect(yield* replicaController(replica).pending).toHaveLength(1);
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows).toEqual([]);
+                expect((yield* owned.query(objectSubset("Counter"))).rows).toEqual([]);
             })
         )
     );
@@ -1382,7 +1394,7 @@ test("only replica servers advertise speculative state; owned and proxy roles ex
                             })
                         );
                         expect(connection.backend.changes).toBeDefined();
-                        expect((yield* connection.backend.loadSubset(objectSubset("Counter"))).complete).toBe(
+                        expect((yield* connection.backend.query(objectSubset("Counter"))).complete).toBe(
                             true
                         );
                     }).pipe(
@@ -1464,7 +1476,7 @@ test("committed RPC subset watching preserves provider hints and releases its sc
                             enableRealtime: true,
                             backend: {
                                 ...owned,
-                                watchSubset: () =>
+                                watch: () =>
                                     Effect.acquireRelease(
                                         Effect.sync(() => {
                                             watchers++;
@@ -1484,11 +1496,11 @@ test("committed RPC subset watching preserves provider hints and releases its sc
                 );
                 const connection = yield* makeOntologyProtocolClient(client);
                 expect(connection.description.replication).toBe("committed");
-                expect(connection.backend.watchSubset).toBeDefined();
+                expect(connection.backend.watch).toBeDefined();
                 const subscription = yield* Scope.make();
                 yield* Scope.provide(
                     Stream.runForEach(
-                        Stream.unwrap(connection.backend.watchSubset!(objectSubset("Counter"))!),
+                        Stream.unwrap(connection.backend.watch!(objectDocument(objectSubset("Counter")))!),
                         (event) =>
                             Effect.sync(() => {
                                 events.push(event);
@@ -1525,7 +1537,7 @@ test.each(["watchSubset", "changes"] as const)(
                                 enableRealtime: true,
                                 backend: {
                                     ...owned,
-                                    watchSubset: () => Effect.succeed(Stream.fail(failure)),
+                                    watch: () => Effect.succeed(Stream.fail(failure)),
                                     changes: {
                                         ...owned.changes!,
                                         watch: Effect.succeed(Stream.fail(failure)),
@@ -1541,7 +1553,7 @@ test.each(["watchSubset", "changes"] as const)(
                     const stream =
                         hook === "changes"
                             ? connection.backend.changes!.watch!
-                            : connection.backend.watchSubset!(objectSubset("Counter"))!;
+                            : connection.backend.watch!(objectDocument(objectSubset("Counter")))!;
                     const result = yield* Effect.result(
                         Stream.runDrain(Stream.unwrap(stream)).pipe(Effect.timeout(200))
                     );
@@ -1572,7 +1584,7 @@ test.each([
                             enableRealtime: true,
                             backend: {
                                 ...owned,
-                                loadSubset: () =>
+                                query: queryHandler(owned.query, () =>
                                     Effect.fail(
                                         new BackendError({
                                             operation: "loadSubset",
@@ -1580,13 +1592,14 @@ test.each([
                                             message: "private detail",
                                             retryable: false,
                                         })
-                                    ),
+                                    )
+                                ),
                             },
                             authorize: () => Effect.void,
                         })
                     )
                 );
-                const result = yield* Effect.result(client.LoadSubset(objectSubset("Counter")));
+                const result = yield* Effect.result(client.Query({ selection: objectSubset("Counter") }));
                 expect(result).toMatchObject({
                     _tag: "Failure",
                     failure: { _tag: "BackendError", kind, retryable: false },
@@ -1743,11 +1756,11 @@ test("snapshot endpoints reject direct incremental calls and retain subset inval
                 expect(yield* client.Describe()).toMatchObject({
                     delivery: false,
                     changes: false,
-                    watchSubset: true,
+                    watch: true,
                 });
                 const subscription = yield* Effect.result(
                     Stream.runDrain(
-                        client.SubscribeSelection({
+                        client.Subscribe({
                             selection: {
                                 subsets: [objectSubset("Counter")],
                             },
@@ -1764,7 +1777,9 @@ test("snapshot endpoints reject direct incremental calls and retain subset inval
                     failure: { kind: "NotImplemented" },
                 });
                 expect(
-                    yield* Stream.runCollect(client.WatchSubset(objectSubset("Counter")).pipe(Stream.take(1)))
+                    yield* Stream.runCollect(
+                        client.Watch(objectDocument(objectSubset("Counter"))).pipe(Stream.take(1))
+                    )
                 ).toEqual(["reset"]);
             })
         )
@@ -1843,7 +1858,7 @@ test("a scoped attachment source cancels its unconsumed RPC download without clo
                 expect(active).toBe(1);
                 yield* Scope.close(second, Exit.void);
                 yield* Effect.promise(() => vi.waitFor(() => expect(active).toBe(0)));
-                expect((yield* connection.backend.loadSubset(objectSubset("Counter"))).rows).toEqual([]);
+                expect((yield* connection.backend.query(objectSubset("Counter"))).rows).toEqual([]);
             })
         )
     );
@@ -1857,7 +1872,7 @@ test.each([undefined, false, true])(
                 Effect.gen(function* () {
                     const owned = yield* setup();
                     const watched = vi.fn(() => Effect.succeed(Stream.never));
-                    const backend = { ...owned, watchSubset: watched };
+                    const backend = { ...owned, watch: watched };
                     const selected = vi.spyOn(backend, "subscribeSelection");
                     const server = yield* makeOntologyServer({
                         enableRealtime,
@@ -1887,18 +1902,20 @@ test.each([undefined, false, true])(
                     ] as const) {
                         const route = selectOntology(rpc, name);
                         const description = yield* route.Describe();
-                        expect(description.watchSubset).toBe(enabled);
+                        expect(description.watch).toBe(enabled);
                         expect(description.delivery).toBe(enabled);
                         expect(description.changes).toBe(enabled);
                         yield* route.ApplyAction({ id: `action-${name}`, name: "increment", parameters: {} });
-                        expect((yield* route.LoadSubset(objectSubset("Counter"))).rows).toHaveLength(1);
+                        expect(yield* route.Query({ selection: objectSubset("Counter") })).toMatchObject({
+                            snapshot: { rows: [expect.anything()] },
+                        });
                         if (!enabled) {
                             const denied = [
-                                Stream.runDrain(route.WatchSubset(objectSubset("Counter"))),
+                                Stream.runDrain(route.Watch(objectDocument(objectSubset("Counter")))),
                                 Stream.runDrain(route.WatchChanges()),
                                 route.PullChanges({}),
                                 Stream.runDrain(
-                                    route.SubscribeSelection({
+                                    route.Subscribe({
                                         selection: { subsets: [objectSubset("Counter")] },
                                     })
                                 ),

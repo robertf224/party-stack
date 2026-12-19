@@ -281,7 +281,7 @@ test("catalog retains a portable accepted bootstrap before the next replica open
                     delivery: true,
                     changes: true,
                     watchChanges: true,
-                    watchSubset: true,
+                    watch: true,
                     actionParameterResolution: false,
                     queries: true,
                     system: false,

@@ -67,13 +67,13 @@ test("owned replay history is bounded and expired cursors require a coordinated 
     await Effect.runPromise(
         Effect.gen(function* () {
             const f = yield* setup(2);
-            const before = yield* f.backend.loadSubset(objectSubset("Counter"));
+            const before = yield* f.backend.query(objectSubset("Counter"));
             for (let n = 1; n <= 5; n++) yield* f.backend.applyAction(invocation(`action-${n}`));
             expect(yield* Effect.result(f.backend.changes!.pull({ cursor: before.cursor }))).toMatchObject({
                 _tag: "Failure",
                 failure: { kind: "HistoryExpired" },
             });
-            const snapshot = yield* f.backend.loadSubset(objectSubset("Counter"));
+            const snapshot = yield* f.backend.query(objectSubset("Counter"));
             expect(snapshot.rows[0]?.value.count).toBe(5);
             expect((yield* f.backend.changes!.pull({ cursor: snapshot.cursor })).commits).toEqual([]);
             const journal = yield* f.tables.query(
@@ -92,12 +92,12 @@ test("failed authority changes and receipts roll back, and successful receipts s
                 _tag: "Failure",
                 failure: { kind: "ValidationFailed" },
             });
-            expect((yield* f.backend.loadSubset(objectSubset("Counter"))).rows).toEqual([]);
+            expect((yield* f.backend.query(objectSubset("Counter"))).rows).toEqual([]);
             expect((yield* f.backend.changes!.pull({})).commits).toEqual([]);
             const committed = yield* f.backend.applyAction(invocation("good"));
             const reopened = yield* ownedFixture(f.options);
             expect(yield* reopened.applyAction(invocation("good"))).toEqual(committed);
-            expect((yield* reopened.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+            expect((yield* reopened.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
             expect((yield* reopened.changes!.pull({})).commits).toHaveLength(1);
         }).pipe(Effect.scoped)
     );
@@ -112,10 +112,10 @@ test("result and journal retention are independent of committed application rows
                 resultRetentionMs: 100,
                 history: { maxCommits: Infinity, maxAgeMs: 50 },
             });
-            const before = yield* backend.loadSubset(objectSubset("Counter"));
+            const before = yield* backend.query(objectSubset("Counter"));
             yield* backend.applyAction(invocation("one"));
             yield* backend.applyAction(invocation("one"));
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
             yield* TestClock.adjust(101);
             yield* backend.maintenance!;
             expect(
@@ -127,10 +127,10 @@ test("result and journal retention are independent of committed application rows
                 _tag: "Failure",
                 failure: { kind: "HistoryExpired" },
             });
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
             // Finite idempotency is explicit: after retention the same ID is a new invocation.
             yield* backend.applyAction(invocation("one"));
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(2);
+            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(2);
         })
             .pipe(Effect.provide(TestClock.layer()))
             .pipe(Effect.scoped)
@@ -141,7 +141,7 @@ test("reducing journal retention drains an old backlog in bounded batches", asyn
     await Effect.runPromise(
         Effect.gen(function* () {
             const fixture = yield* setup(Infinity);
-            const before = yield* fixture.backend.loadSubset(objectSubset("Counter"));
+            const before = yield* fixture.backend.query(objectSubset("Counter"));
             for (let n = 0; n < 450; n++) yield* fixture.backend.applyAction(invocation(`old-${n}`));
             const journal = Table.make({
                 name: JSON.stringify(["backend", fixture.options.namespace, "journal"]),
@@ -172,9 +172,9 @@ test("reducing journal retention drains an old backlog in bounded batches", asyn
             for (let n = 0; n < 3; n++) yield* backend.maintenance!;
             expect((yield* fixture.tables.query(journal)).map((row) => row.key)).toEqual([450, 451]);
             expect(Math.max(...requests)).toBeLessThanOrEqual(100);
-            expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(451);
+            expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(451);
             const reopened = yield* ownedFixture({ ...fixture.options, history: { maxCommits: 2 } });
-            const snapshot = yield* reopened.loadSubset(objectSubset("Counter"));
+            const snapshot = yield* reopened.query(objectSubset("Counter"));
             expect((yield* reopened.changes!.pull({ cursor: snapshot.cursor })).commits).toEqual([]);
         }).pipe(Effect.scoped)
     );

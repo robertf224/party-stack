@@ -4,9 +4,9 @@ import { protocolValueCodec } from "./protocol.js";
 /** The authenticated binding and capabilities needed to reopen a protocol client. The definition
  * itself is served as meta ontology rows on the `meta` resource; the hashes identify it. */
 export const OntologyDescriptionCodec = Schema.Struct({
-    /** The protocol version. 2 serves the definition on the `meta` resource instead of here;
+    /** Version 3 unifies query and subscription RPCs. 2 serves the definition on the `meta` resource instead of here;
      * a retained version 1 description is still read, with the definition it was accepted with. */
-    version: Schema.Literals([1, 2]),
+    version: Schema.Literals([1, 2, 3]),
     replication: Schema.Literals(["committed", "speculative"]),
     /** Hash of the whole definition the endpoint serves. */
     definitionHash: Schema.optional(Schema.String),
@@ -30,7 +30,7 @@ export const OntologyDescriptionCodec = Schema.Struct({
     changes: Schema.optional(Schema.Boolean),
     changeTypes: Schema.optional(Schema.Array(Schema.String)),
     watchChanges: Schema.optional(Schema.Boolean),
-    watchSubset: Schema.optional(Schema.Boolean),
+    watch: Schema.optional(Schema.Boolean),
     actionParameterResolution: Schema.optional(Schema.Boolean),
     queries: Schema.optional(Schema.Boolean),
     /** The endpoint serves its system ontology (downloads and replica status) as the `system` resource. */
@@ -42,4 +42,4 @@ export const OntologyDescriptionCodec = Schema.Struct({
 });
 export type OntologyDescription = typeof OntologyDescriptionCodec.Type;
 /** The protocol version servers describe and clients require from a fresh description. */
-export const ontologyProtocolVersion = 2 as const;
+export const ontologyProtocolVersion = 3 as const;

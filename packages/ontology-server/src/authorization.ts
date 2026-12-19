@@ -1,3 +1,4 @@
+import { queryHandler, watchObjects } from "@party-stack/ontology-backend";
 import {
     BackendError,
     classifyBackendFailure,
@@ -92,7 +93,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         ir: options.ir,
         loadSubset: (type, query) => {
             const subset = objectSubset(type, query);
-            return backend.loadSubset(subset).pipe(
+            return backend.query(subset).pipe(
                 Effect.flatMap((snapshot) => resolveSubsetSnapshot(options.ir, subset, snapshot)),
                 Effect.flatMap(({ snapshot }) =>
                     snapshot.complete
@@ -264,39 +265,42 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         actionCapabilities: backend.actionCapabilities?.filter((a) =>
             ir.actionTypes.some((t) => t.name === a.name)
         ),
-        query: (document, settings) =>
-            expose(
-                "query",
-                withRead(
-                    Effect.fnUntraced(function* (source) {
-                        const view = yield* policyView(source, context);
-                        return yield* executeQuery(document, {
-                            reader: { ...view.reader, ir },
-                            context: definition.context,
-                            inputs: settings?.inputs,
-                            canReadProperty: view.canReadProperty,
-                        }).pipe(Effect.map((result) => result.value));
-                    })
+
+        query: queryHandler(
+            (document, settings) =>
+                expose(
+                    "query",
+                    withRead(
+                        Effect.fnUntraced(function* (source) {
+                            const view = yield* policyView(source, context);
+                            return yield* executeQuery(document, {
+                                reader: { ...view.reader, ir },
+                                context: definition.context,
+                                inputs: settings?.inputs,
+                                canReadProperty: view.canReadProperty,
+                            }).pipe(Effect.map((result) => result.value));
+                        })
+                    )
+                ),
+            (request) =>
+                expose(
+                    "loadSubset",
+                    withRead(
+                        Effect.fnUntraced(function* (source) {
+                            // Paths outside the projected schema are unavailable, without exposing validation details.
+                            const subset = yield* compileObjectSubset(ir, request, context).pipe(
+                                Effect.mapError((error) =>
+                                    error.kind === "InvalidRequest" ? unavailable("loadSubset") : error
+                                )
+                            );
+                            return yield* policyView(source, context).pipe(
+                                Effect.flatMap((view) => view.tx.loadSubset(subset.objectType, subset.query)),
+                                Effect.map((rows) => ({ rows, complete: true }))
+                            );
+                        })
+                    )
                 )
-            ),
-        loadSubset: (request) =>
-            expose(
-                "loadSubset",
-                withRead(
-                    Effect.fnUntraced(function* (source) {
-                        // Paths outside the projected schema are unavailable, without exposing validation details.
-                        const subset = yield* compileObjectSubset(ir, request, context).pipe(
-                            Effect.mapError((error) =>
-                                error.kind === "InvalidRequest" ? unavailable("loadSubset") : error
-                            )
-                        );
-                        return yield* policyView(source, context).pipe(
-                            Effect.flatMap((view) => view.tx.loadSubset(subset.objectType, subset.query)),
-                            Effect.map((rows) => ({ rows, complete: true }))
-                        );
-                    })
-                )
-            ),
+        ),
         applyAction: (request) =>
             expose(
                 request.name,
@@ -483,9 +487,9 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                     );
                 })
             ),
-        watchSubset:
-            backend.watchSubset || backend.changes?.watch
-                ? (subset) => {
+        watch:
+            backend.watch || backend.changes?.watch
+                ? watchObjects((subset) => {
                       const watched = watches.watch(subset);
                       if (!watched) return undefined;
                       return Effect.gen(function* () {
@@ -493,7 +497,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                           return yield* Scope.provide(
                               Effect.gen(function* () {
                                   const stream = yield* watched;
-                                  yield* projected.loadSubset(subset);
+                                  yield* projected.query(subset);
                                   return stream.pipe(
                                       Stream.mapError((error) => projectFailure("watchSubset", error))
                                   );
@@ -505,7 +509,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                               )
                           );
                       }).pipe(Effect.mapError((error) => projectFailure("watchSubset", error)));
-                  }
+                  })
                 : undefined,
         refresh: watches.refresh,
     };
@@ -611,8 +615,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
             [
                 "Describe",
                 "Query",
-                "LoadSubset",
-                "WatchSubset",
+                "Watch",
                 "ApplyAction",
                 "ValidateAction",
                 "ResolveActionParameters",

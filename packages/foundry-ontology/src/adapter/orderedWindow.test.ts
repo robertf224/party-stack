@@ -201,7 +201,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
         expected: (query: Query) => evaluateQuery(decoded(), query).map((row) => row.key),
         load: async (query: Query) => {
             const request = objectSubset("Task", query);
-            const raw = await Effect.runPromise(backend.loadSubset(request));
+            const raw = await Effect.runPromise(backend.query(request));
             const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, raw));
             return { raw, keys: resolved.snapshot.rows.map((row) => row.key) };
         },

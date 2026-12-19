@@ -72,7 +72,7 @@ const fixture = (initial: readonly Item[]) =>
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.map(compileObjectSubset(ir, request), (subset) => ({
                         complete: true,
                         rows: evaluateQuery(truth, subset.query ?? {}),

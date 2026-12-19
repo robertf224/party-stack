@@ -49,7 +49,7 @@ test("the SDK HTTP client retains fetch configuration for requests after acquisi
                     },
                 });
                 const client = yield* root.ontology();
-                expect((yield* client.backend.loadSubset(objectSubset("Issue"))).rows).toEqual([]);
+                expect((yield* client.backend.query(objectSubset("Issue"))).rows).toEqual([]);
                 expect(requests.length).toBeGreaterThanOrEqual(2);
                 for (const request of requests) {
                     expect(request.headers.get("x-sdk-test")).toBe("present");

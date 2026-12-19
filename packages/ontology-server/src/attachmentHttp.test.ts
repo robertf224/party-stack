@@ -78,7 +78,7 @@ const setup = Effect.fnUntraced(function* (reject?: BackendError) {
         name: "provider",
         sourceId: "provider",
         supportsIdempotency: false,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         executeFunction: (_name, parameters, uploads) =>
             Effect.gen(function* () {
                 if (parameters.ignore) return yield* Effect.as(Effect.sleep(10), "ignored");

@@ -76,7 +76,7 @@ const fixture = Effect.fnUntraced(function* (settings?: { keys?: boolean; owner?
         name: "test",
         sourceId: "authority",
         supportsIdempotency: false,
-        loadSubset: () =>
+        scan: () =>
             Effect.succeed({ rows: [{ key: "1", value: { id: "1", secret: handle } }], complete: true }),
         applyAction: () => Effect.die("unused"),
         executeFunction: () => Effect.die("unused"),
@@ -299,7 +299,7 @@ test("LiveOntology decorates encrypted sources and only decrypts explicitly", as
                 name: "test",
                 sourceId: "authority",
                 supportsIdempotency: false,
-                loadSubset: () =>
+                scan: () =>
                     Effect.succeed({
                         rows: [
                             {

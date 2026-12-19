@@ -55,10 +55,10 @@ const fixture = (
             // A healthy watch that reports nothing: the data does not change.
             ...(options?.watch
                 ? {
-                      watchSubset: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
+                      watch: () => PubSub.subscribe(hints).pipe(Effect.map(Stream.fromSubscription)),
                   }
                 : {}),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     fetches.push(subset.query ?? {});

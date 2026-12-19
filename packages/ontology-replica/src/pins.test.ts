@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -92,7 +93,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => {
                     loads.push(subset);
@@ -541,15 +542,16 @@ test("removing a pending named download cancels its acquisition and cannot insta
                     cache: { objects: false },
                     backend: {
                         ...f.backend,
-                        loadSubset: (request) =>
+                        query: queryHandler(f.backend.query, (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 JSON.stringify(subset.query).includes('"b"')
                                     ? Deferred.succeed(entered, undefined).pipe(
                                           Effect.andThen(Effect.never),
                                           Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
                                       )
-                                    : f.backend.loadSubset(request)
-                            ),
+                                    : f.backend.query(request)
+                            )
+                        ),
                     },
                 });
                 const b = { name: "folders", query: document("b") };
@@ -648,7 +650,7 @@ it.live.prop(
                             ir,
                             loadSubset: (type, scan) =>
                                 Effect.map(
-                                    f.backend.loadSubset(objectSubset(type, scan)),
+                                    f.backend.query(objectSubset(type, scan)),
                                     (snapshot) => snapshot.rows
                                 ),
                         },
@@ -694,7 +696,7 @@ test("coverage age and one-shot mode do not create a hidden polling or outbox li
                     demand: { refresh: { maxCoverageAgeMs: 60_000 } },
                     backend: {
                         ...f.backend,
-                        watchSubset: () => {
+                        watch: () => {
                             watches++;
                             return Effect.succeed(Stream.never);
                         },
@@ -833,7 +835,7 @@ test("caller refresh settings override adapter recommendations while healthy wat
                     ir,
                     cache: { objects: false },
                     demand: { refresh: { maxCoverageAgeMs: 0 } },
-                    backend: { ...f.backend, watchSubset: () => Effect.succeed(Stream.never) },
+                    backend: { ...f.backend, watch: () => Effect.succeed(Stream.never) },
                 });
                 const owner = yield* Scope.make();
                 yield* Scope.provide(watched.demand.acquire(subset, { resultType: "complete" }), owner);

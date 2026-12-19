@@ -1,3 +1,4 @@
+import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -93,7 +94,7 @@ test("action checks look up typed project references without exposing administra
         supportsIdempotency: false,
         executeFunction: () => Effect.void,
         applyAction,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -109,7 +110,7 @@ test("action checks look up typed project references without exposing administra
     });
     const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: { user: "alice" } }));
     expect(view.ir.objectTypes[0]?.properties.map((p) => p.name)).toEqual(["id"]);
-    expect((await Effect.runPromise(view.backend.loadSubset(objectSubset("Project")))).rows).toEqual([
+    expect((await Effect.runPromise(view.backend.query(objectSubset("Project")))).rows).toEqual([
         { key: "allowed", value: { id: "allowed" } },
         { key: "other", value: { id: "other" } },
     ]);
@@ -175,15 +176,15 @@ test("projection preserves unsupported subset watches and provider polling defau
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                scan: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                watchSubset: () => undefined,
+                watch: () => undefined,
                 refresh: () => ({ pollIntervalMs: 60_000 }),
             }),
         })
     );
-    expect(backend.watchSubset!(objectSubset("Item"))).toBeUndefined();
+    expect(backend.watch!(objectDocument(objectSubset("Item")))).toBeUndefined();
     expect(backend.refresh!(objectSubset("Item"))).toEqual({ pollIntervalMs: 60_000 });
 });
 
@@ -210,11 +211,11 @@ test.each(["watchSubset", "changes"] as const)(
                         name: "test",
                         sourceId: "test",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                        scan: () => Effect.succeed({ rows: [], complete: true }),
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
                         ...(origin === "watchSubset"
-                            ? { watchSubset: () => Effect.succeed(watched) }
+                            ? { watch: () => Effect.succeed(watched) }
                             : {
                                   changes: {
                                       watch: Effect.succeed(watched),
@@ -228,10 +229,12 @@ test.each(["watchSubset", "changes"] as const)(
             const result = await Effect.runPromise(
                 Effect.scoped(
                     Effect.result(
-                        Stream.runForEach(Stream.unwrap(backend.watchSubset!(objectSubset("Item"))!), () =>
-                            Effect.sync(() => {
-                                hints++;
-                            })
+                        Stream.runForEach(
+                            Stream.unwrap(backend.watch!(objectDocument(objectSubset("Item")))!),
+                            () =>
+                                Effect.sync(() => {
+                                    hints++;
+                                })
                         )
                     )
                 )
@@ -298,7 +301,7 @@ test("attachment reads re-find the handle in an authorized source row and declar
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
         attachments: { read, metadata, stage },
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -433,7 +436,7 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
         name: "test",
         sourceId: "test",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     rows: evaluateQuery(
@@ -487,11 +490,11 @@ test("projection filters rows before limits, blocks hidden-field probes, and own
     expect(view.ir.actionTypes[0]?.parameters.map((parameter) => parameter.name)).toEqual(["id"]);
     await Effect.runPromise(
         Effect.gen(function* () {
-            expect((yield* view.backend.loadSubset(objectSubset("Item", { limit: 1 }))).rows).toEqual([
+            expect((yield* view.backend.query(objectSubset("Item", { limit: 1 }))).rows).toEqual([
                 { key: "visible", value: { id: "visible", owner: "alice" } },
             ]);
             const hiddenProbe = yield* view.backend
-                .loadSubset(objectSubset("Item", { where: eq(field("private"), "secret") }))
+                .query(objectSubset("Item", { where: eq(field("private"), "secret") }))
                 .pipe(Effect.flip);
             expect(hiddenProbe.kind).toBe("NotFound");
             expect(hiddenProbe.issues).toBeUndefined();
@@ -571,7 +574,7 @@ test("parameter resolution uses projected defaults and authorized row/property r
         name: "test",
         sourceId: "test",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.succeed({
                     complete: true,
@@ -686,7 +689,7 @@ test.each([
                     cursor: "private-journal-position",
                 };
             }),
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.gen(function* () {
                 if (committed && failure === "error")
                     return yield* new BackendError({
@@ -776,7 +779,7 @@ test.each([
             functions: [{ function: "summary", check: literal(true) }],
         },
     };
-    const loads = vi.fn((request: Parameters<OntologyBackendService["loadSubset"]>[0]) =>
+    const loads = vi.fn((request: Parameters<OntologyBackendService["query"]>[0]) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
             return {
@@ -793,7 +796,7 @@ test.each([
         name: "receipt-proof",
         sourceId: "receipt-proof",
         supportsIdempotency: true,
-        loadSubset: loads,
+        scan: loads,
         executeFunction: () => Effect.succeed("Public summary computed from private data"),
         applyAction: (request) =>
             Effect.succeed({

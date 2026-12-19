@@ -21,6 +21,7 @@
  * Packages are imported from their built `lib/`: rebuild a package after editing it.
  */
 import { parseArgs } from "node:util";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -75,20 +76,22 @@ const countedMetadata = (ir: OntologyIR): OntologyBackendService => {
     const backend = makeMetadataBackend(ir);
     return {
         ...backend,
-        loadSubset: (subset) =>
-            backend.loadSubset(subset).pipe(
-                Effect.tap((result) =>
-                    Effect.sync(() => {
-                        counters.metaLoads++;
-                        counters.metaRows += result.rows.length;
-                    })
+        query: queryHandler(
+            (document, settings) =>
+                Effect.suspend(() => {
+                    counters.metaQueries++;
+                    return backend.query(document, settings);
+                }),
+            (subset) =>
+                backend.query(subset).pipe(
+                    Effect.tap((result) =>
+                        Effect.sync(() => {
+                            counters.metaLoads++;
+                            counters.metaRows += result.rows.length;
+                        })
+                    )
                 )
-            ),
-        query: (document, settings) =>
-            Effect.suspend(() => {
-                counters.metaQueries++;
-                return backend.query(document, settings);
-            }),
+        ),
     };
 };
 const emptyData = (ir: OntologyIR) =>
@@ -98,7 +101,7 @@ const emptyData = (ir: OntologyIR) =>
         sourceId: "data",
         supportsIdempotency: true,
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery([], subset.query ?? {}),

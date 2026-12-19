@@ -106,7 +106,7 @@ test.each([
                         expect(after.settings).toEqual(expected);
                     });
                     yield* backend.applyAction({ id: "edit", name: "edit", parameters: {} });
-                    expect((yield* backend.loadSubset(objectSubset("Task"))).rows[0]?.value.settings).toEqual(
+                    expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toEqual(
                         expected
                     );
                 })
@@ -126,9 +126,7 @@ test("invalid structural paths fail without publishing partial writes", async ()
                     (yield* Effect.result(backend.applyAction({ id: "edit", name: "edit", parameters: {} })))
                         ._tag
                 ).toBe("Failure");
-                expect(
-                    (yield* backend.loadSubset(objectSubset("Task"))).rows[0]?.value.settings
-                ).toBeUndefined();
+                expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toBeUndefined();
             })
         )
     );
@@ -146,9 +144,7 @@ test("concurrent Promise creates serialize their existence check and roll back a
                 expect(
                     yield* Effect.result(backend.applyAction({ id: "edit", name: "edit", parameters: {} }))
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "Conflict" } });
-                expect((yield* backend.loadSubset(objectSubset("Task"))).rows.map((r) => r.key)).toEqual([
-                    "one",
-                ]);
+                expect((yield* backend.query(objectSubset("Task"))).rows.map((r) => r.key)).toEqual(["one"]);
             })
         )
     );

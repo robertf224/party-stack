@@ -56,8 +56,8 @@ const fixture = Effect.fnUntraced(function* (name: string, initial: ObjectSubset
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
-        watchSubset: () => Effect.succeed(Stream.never),
-        loadSubset: (request) =>
+        watch: () => Effect.succeed(Stream.never),
+        scan: (request) =>
             Effect.gen(function* () {
                 loads++;
                 if (held) {

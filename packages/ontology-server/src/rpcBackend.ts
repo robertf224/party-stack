@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream } from "effect";
@@ -56,7 +57,7 @@ export function makeRpcBackend(
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
         actionCapabilities: description.actionCapabilities,
-        query: (document, settings) => operations.query(document, settings?.inputs),
+
         resolveActionParameters: description.actionParameterResolution
             ? operations.resolveActionParameters
             : undefined,
@@ -87,11 +88,11 @@ export function makeRpcBackend(
                           : undefined,
                   }
                 : undefined,
-        watchSubset: description.watchSubset
+        watch: description.watch
             ? (subset) =>
                   acquireRpcWatch(
                       client
-                          .WatchSubset(subset)
+                          .Watch(subset)
                           .pipe(
                               Stream.mapError((cause) => classifyBackendFailure("remote.watchSubset", cause))
                           ),
@@ -109,7 +110,7 @@ export function makeRpcBackend(
             ? (selection, _policy, resume) =>
                   Effect.succeed({
                       frames: client
-                          .SubscribeSelection({ selection, resume })
+                          .Subscribe({ selection, resume })
                           .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause))),
                       acknowledge: (position) =>
                           client
@@ -125,10 +126,27 @@ export function makeRpcBackend(
                       .AckDelivery({ kind: "committed", position })
                       .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
             : undefined,
-        loadSubset: (subset) =>
-            client
-                .LoadSubset(subset)
-                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
+        query: queryHandler(
+            (document, settings) => operations.query(document, settings?.inputs),
+            (subset) =>
+                client
+                    .Query({ selection: subset })
+                    .pipe(
+                        Effect.flatMap((answer) =>
+                            "snapshot" in answer
+                                ? Effect.succeed(answer.snapshot)
+                                : Effect.fail(
+                                      new BackendError({
+                                          operation: "Query",
+                                          kind: "InvalidResponse",
+                                          message: "Expected entity coverage.",
+                                          retryable: false,
+                                      })
+                                  )
+                        )
+                    )
+                    .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause)))
+        ),
         applyAction: Effect.fn("OntologyBackend.invokeRemote")(function* (invocation) {
             for (const upload of invocation.attachmentUploads ?? []) {
                 const { attachment: staged } = yield* operations.attachments.create(upload.blob, {

@@ -1,10 +1,11 @@
 import { it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
+import { makeVersionPoll } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Fiber, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { makeRefreshChecks } from "../checks.js";
 import { makeReplica } from "../testing.js";
 import { ir } from "./oracle.js";
 import type { ObjectChange } from "@party-stack/ontology-backend";
@@ -186,7 +187,7 @@ it.effect("a scoped journal maintains its own type while another type still need
                     objectTypes: ["Item"],
                     pull: () => Effect.succeed({ cursor: "commit-A", commits: [], hasMore: false }),
                 },
-                loadSubset: (request) => {
+                query: queryHandler(owned.query, (request) => {
                     const covered = request.from.source.objectType === "Item";
                     if (!covered) loads++;
                     return Effect.succeed({
@@ -194,7 +195,7 @@ it.effect("a scoped journal maintains its own type while another type still need
                         cursor: covered ? "commit-A" : undefined,
                         rows: [{ key: "key", value: { id: "key", value: version, version, group: "a" } }],
                     });
-                },
+                }),
             },
         });
         const other = { objectType: "Other" };
@@ -216,20 +217,17 @@ it.effect("dataset checks share observations, skip unchanged polls and retain a 
     Effect.gen(function* () {
         let calls = 0;
         let token: string | undefined = "first";
-        const checks = yield* makeRefreshChecks({
-            shared: {
-                objectTypes: ["Item", "Other"],
-                intervalMs: 100,
-                observe: Effect.sync(() => {
-                    calls++;
-                    return token;
-                }),
-            },
+        const { poll } = yield* makeVersionPoll({
+            intervalMs: 100,
+            observe: Effect.sync(() => {
+                calls++;
+                return token;
+            }),
         });
         const count = [0, 0];
-        const fibers = yield* Effect.forEach(["Item", "Other"], (type, i) =>
+        const fibers = yield* Effect.forEach(["Item", "Other"], (_, i) =>
             Effect.forkChild(
-                Stream.runForEach(checks(type, 200)!.stream, () =>
+                Stream.runForEach(poll(200), () =>
                     Effect.sync(() => {
                         count[i] = count[i]! + 1;
                     })

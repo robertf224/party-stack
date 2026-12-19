@@ -1,12 +1,22 @@
+import {
+    sub,
+    resolveQuerySources,
+    validateQueryDocument,
+    field,
+    local,
+    selectField,
+    type AggregateSnapshot,
+    type AggregateSubset,
+    type ObjectSubset,
+} from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
 import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
-import { Effect } from "effect";
+import { Effect, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { AggregateQuery } from "@party-stack/ontology-storage";
 import type {
     QueryReader as Reader,
@@ -56,12 +66,12 @@ export const aggregateSubset = (
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
 const subsetReader = (
     ir: OntologyIR,
-    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">,
+    group: QueryAdapter["group"],
     read: (subset: ObjectSubset, select?: readonly string[]) => Effect.Effect<BackendSnapshot, BackendError>
 ): QueryReader => ({
     ir,
-    ...(backend.aggregateSubset && {
-        aggregateSubset: (objectType, query) => backend.aggregateSubset!(aggregateSubset(objectType, query)),
+    ...(group && {
+        aggregateSubset: (objectType, query) => group(aggregateSubset(objectType, query)),
     }),
     loadSubset: (objectType, query, select) =>
         read(objectSubset(objectType, query), select).pipe(
@@ -89,11 +99,7 @@ const subsetReader = (
  * the last row read, twice as many rows each time, until the request's own filter has matched
  * its whole window or the source has no more rows. The result covers the request exactly.
  */
-const fillWindow = (
-    ir: OntologyIR,
-    context: Record<string, unknown> | undefined,
-    loadSubset: OntologyBackendService["loadSubset"]
-) =>
+const fillWindow = (ir: OntologyIR, context: Record<string, unknown> | undefined, loadSubset: Scan) =>
     Effect.fnUntraced(function* (request: ObjectSubset, first: BackendSnapshot) {
         const compiled = yield* compileObjectSubset(ir, request, context);
         const query = compiled.query ?? {};
@@ -127,43 +133,90 @@ export interface ObjectRead {
     readonly subset: ObjectSubset;
     readonly select?: readonly string[];
 }
-/** Value-independent scan capabilities. Native translations that depend on
- * particular literals stay inside the adapter. The planner owns residual work. */
-export interface ReadShape {
-    readonly objectType: string;
-    readonly filter?: Expression["kind"];
-    readonly ordered: boolean;
-    readonly windowed: boolean;
-    readonly select?: readonly string[];
+type Settings = { readonly inputs?: Record<string, unknown> };
+export type DocumentQuery = (
+    document: QueryDocument,
+    options?: Settings
+) => Effect.Effect<Record<string, unknown>, BackendError>;
+export type Scan = (
+    selection: ObjectSubset,
+    select?: readonly string[]
+) => Effect.Effect<BackendSnapshot, BackendError>;
+export interface BackendQuery {
+    (document: QueryDocument, options?: Settings): Effect.Effect<Record<string, unknown>, BackendError>;
+    (selection: ObjectSubset): Effect.Effect<BackendSnapshot, BackendError>;
 }
-export type ReadSupport =
-    | { readonly kind: "exact" }
-    | { readonly kind: "broader"; readonly omit: "window" | "filter" }
-    | { readonly kind: "unsupported" };
-export interface QuerySupport {
-    readonly execute: ReadSupport;
-    readonly watch: ReadSupport;
-}
-const shapeOf = (subset: ObjectSubset, select?: readonly string[]): ReadShape => ({
-    objectType: subset.from.source.objectType,
-    filter: subset.where?.kind,
-    ordered: !!subset.orderBy?.length,
-    windowed: !!subset.page,
-    select,
-});
-// Dropping a predicate must also drop the window: the first ten candidates
-// may contain none of the first ten matches. Never widen the object type.
-const widen = (subset: ObjectSubset, plan: ReadSupport | undefined): ObjectSubset =>
-    plan?.kind !== "broader"
-        ? subset
-        : { from: subset.from, ...(plan.omit === "window" && subset.where ? { where: subset.where } : {}) };
 
-type ReadAdapter =
-    | {
-          readonly execute: (read: ObjectRead) => Effect.Effect<BackendSnapshot, BackendError>;
-          readonly loadSubset?: never;
-      }
-    | { readonly loadSubset: OntologyBackendService["loadSubset"]; readonly execute?: never };
+/** Keep coverage metadata out of projected results, even for an identity projection. */
+export function queryHandler(execute: DocumentQuery, scan: Scan): BackendQuery {
+    function query(document: QueryDocument, options?: Settings): ReturnType<DocumentQuery>;
+    function query(selection: ObjectSubset): ReturnType<Scan>;
+    function query(request: QueryDocument | ObjectSubset, options?: Settings) {
+        return "from" in request ? scan(request) : execute(request, options);
+    }
+    return query;
+}
+
+export type QuerySupport = {
+    readonly execute: "exact" | "unsupported";
+    readonly watch: "exact" | "unsupported";
+};
+/** Opt in only for capabilities invariant under replacement of a literal
+ * by one of the same primitive type. Never cache translations or results. */
+export const structuralQueryKey = (document: QueryDocument) =>
+    JSON.stringify(document, (_key, node) =>
+        node?.kind === "literal"
+            ? { kind: "literal", type: node.value?.value === null ? "null" : typeof node.value?.value }
+            : node
+    );
+
+export const objectDocument = (subset: ObjectSubset, select?: readonly string[]): QueryDocument => ({
+    select: [
+        sub("rows", {
+            ...subset,
+            select: select
+                ? select.map((name) => selectField(name, field(subset.from.binding, name)))
+                : [selectField("value", local(subset.from.binding))],
+        }),
+    ],
+});
+
+/** Recognize one independent, source-bound identity or column projection. */
+export function objectRead(document: QueryDocument): ObjectRead | undefined {
+    const item = document.select[0];
+    if (document.select.length !== 1 || item?.kind !== "sub" || item.value.cardinality !== "many") return;
+    const { from, select, groupBy, ...rest } = item.value.query;
+    if (groupBy || !from.source.objectType || from.source.related || from.source.ontology) return;
+    const subset = {
+        ...rest,
+        from: { binding: from.binding, source: { objectType: from.source.objectType } },
+    };
+    const columns: string[] = [];
+    for (const col of select) {
+        if (col.kind !== "field") return;
+        const e = col.value.expression;
+        if (select.length === 1 && e.kind === "localReference" && e.value.name === from.binding)
+            return { subset };
+        if (
+            e.kind !== "getAt" ||
+            e.value.source.kind !== "localReference" ||
+            e.value.source.value.name !== from.binding ||
+            e.value.path.length !== 1
+        )
+            return;
+        columns.push(e.value.path[0]!);
+    }
+    return { subset, select: columns };
+}
+
+export interface QueryAdapter {
+    readonly supports?: (query: QueryDocument) => QuerySupport;
+    readonly capabilityKey?: (query: QueryDocument) => string;
+    readonly execute?: DocumentQuery;
+    /** Leaf access for adapters that cannot return general projections. */
+    readonly scan?: Scan;
+    readonly group?: (query: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
+}
 
 type ActionMethods = Pick<
     OntologyBackendService,
@@ -217,87 +270,198 @@ function bindActions(ir: OntologyIR, action: NonNullable<ActionAdapter["action"]
     };
 }
 
-/** Install shared finite query execution when a provider has no native executor, and fill
- * windows a provider answered from a looser filter. */
+type Watch = NonNullable<OntologyBackendService["watch"]>;
+/** Translate a physical row watcher into a document watcher. A projection
+ * can be invalidated by a change to any of the watched objects. */
+export const watchObjects =
+    (observe: (subset: ObjectSubset) => ReturnType<Watch>): Watch =>
+    (document) => {
+        const read = objectRead(document);
+        return read && observe(read.subset);
+    };
+
+/** A fallback for a grouped or correlated projection. Watch each distinct
+ * local source, including relations and EXISTS. A dynamic lookup or another
+ * binding needs its own plan. A partial set must never establish freshness. */
+function dependencies(ir: OntologyIR, document: QueryDocument): string[] | undefined {
+    const types = new Set<string>();
+    const visit = (node: unknown): boolean => {
+        if (Array.isArray(node)) return node.every(visit);
+        if (!Predicate.isObject(node)) return true;
+        if (Predicate.hasProperty(node, "kind")) {
+            if (node.kind === "literal") return true;
+            if (node.kind === "lookup" || node.kind === "related") return false;
+        }
+        if (Predicate.hasProperty(node, "from") && Predicate.hasProperty(node.from, "source")) {
+            const source = node.from.source;
+            if (
+                !Predicate.hasProperty(source, "objectType") ||
+                typeof source.objectType !== "string" ||
+                (Predicate.hasProperty(source, "ontology") && source.ontology !== undefined)
+            )
+                return false;
+            types.add(source.objectType);
+        }
+        return Object.values(node).every(visit);
+    };
+    if (validateQueryDocument(ir, document).length) return;
+    if (visit(resolveQuerySources(ir, document).select) && types.size) return [...types];
+}
+
+// A hint from any dependency wakes the entire document. Losing even one
+// subscription invalidates the combined watch.
+function together(parts: ReturnType<Watch>[]): ReturnType<Watch> {
+    if (!parts.length || !parts.every((part) => part !== undefined)) return;
+    return Effect.all(parts).pipe(
+        Effect.map((streams) =>
+            streams
+                .map((stream) => stream.pipe(Stream.map((event) => (event === "reset" ? event : undefined))))
+                .reduce((left, right) => Stream.merge(left, right, { haltStrategy: "either" }))
+        )
+    );
+}
+
+function* candidates(subset: ObjectSubset) {
+    yield subset;
+    if (subset.page || subset.orderBy?.length) yield { from: subset.from, where: subset.where };
+    if (subset.where) yield { from: subset.from };
+}
+
+const unsupported = (message: string) =>
+    new BackendError({
+        kind: "NotImplemented",
+        operation: "query",
+        retryable: false,
+        message,
+    });
+
+/** Native fragments are attempted before the common evaluator lowers a
+ * selection into independent roots, correlated reads and residual work. */
 export function makeOntologyBackend(
-    options: Omit<OntologyBackendService, "query" | "loadSubset" | keyof ActionMethods> &
+    options: Omit<OntologyBackendService, "query" | "watch" | keyof ActionMethods> &
         ActionAdapter &
-        ReadAdapter & {
+        QueryAdapter & {
             readonly ir: OntologyIR;
             readonly context?: Record<string, unknown>;
-            readonly query?: OntologyBackendService["query"];
-            readonly supports?: (shape: ReadShape) => QuerySupport;
-            readonly watch?: OntologyBackendService["watchSubset"];
+            readonly watch?: Watch;
         }
 ): OntologyBackendService {
     const {
         ir,
         context,
-        query,
         execute,
-        loadSubset,
+        scan,
+        group,
         action: _lookup,
         supports,
+        capabilityKey,
         watch,
         ...provider
     } = options.action ? { ...options, ...bindActions(options.ir, options.action) } : options;
-    const read = (subset: ObjectSubset, select?: readonly string[]) => {
-        let plan = supports?.(shapeOf(subset, select)).execute;
-        if (plan?.kind === "unsupported" && select) {
-            select = undefined;
-            plan = supports?.(shapeOf(subset)).execute;
+    const decisions = new Map<string, QuerySupport>();
+    const support = (document: QueryDocument) => {
+        if (!supports) return undefined;
+        const key = capabilityKey?.(document);
+        if (key === undefined) return supports(document);
+        const hit = decisions.get(key);
+        if (hit) return hit;
+        const result = supports(document);
+        if (decisions.size >= 256) decisions.delete(decisions.keys().next().value!);
+        decisions.set(key, result);
+        return result;
+    };
+    const read: Scan = (subset, select) => {
+        for (const requested of candidates(subset)) {
+            for (const columns of select ? [select, undefined] : [undefined]) {
+                const fragment = objectDocument(requested, columns);
+                if (support(fragment)?.execute === "unsupported") continue;
+                const load: Scan =
+                    scan ??
+                    ((part) => {
+                        if (!execute) return Effect.fail(unsupported("No object reader."));
+                        const pk = ir.objectTypes.find(
+                            (o) => o.name === part.from.source.objectType
+                        )?.primaryKey;
+                        return execute(objectDocument(part, columns)).pipe(
+                            Effect.flatMap(({ rows }): ReturnType<Scan> => {
+                                if (!pk || !Array.isArray(rows))
+                                    return Effect.fail(unsupported("Missing query identity."));
+                                const values = rows.map((row) => (columns ? row : row.value));
+                                if (
+                                    values.some(
+                                        (v) => !v || (typeof v[pk] !== "string" && typeof v[pk] !== "number")
+                                    )
+                                )
+                                    return Effect.fail(
+                                        new BackendError({
+                                            operation: "query",
+                                            kind: "InvalidResponse",
+                                            message: "Missing object key.",
+                                            retryable: false,
+                                        })
+                                    );
+                                return Effect.succeed({
+                                    complete: true,
+                                    rows: values.map((value) => ({ key: value[pk], value })),
+                                });
+                            })
+                        );
+                    });
+                const fetch = (part: ObjectSubset) => load(part, columns);
+                if (requested !== subset)
+                    return compileObjectSubset(ir, subset, context).pipe(
+                        Effect.andThen(() => fetch(requested)),
+                        Effect.map((snapshot) => ({
+                            ...snapshot,
+                            fulfilledSubset: snapshot.fulfilledSubset ?? requested,
+                        }))
+                    );
+                return fetch(subset).pipe(
+                    Effect.flatMap((snapshot) =>
+                        snapshot.scannedThrough
+                            ? fillWindow(ir, context, fetch)(subset, snapshot)
+                            : Effect.succeed(snapshot)
+                    )
+                );
+            }
         }
-        if (plan?.kind === "unsupported")
-            return Effect.fail(
-                new BackendError({
-                    kind: "NotImplemented",
-                    operation: "loadSubset",
-                    retryable: false,
-                    message: "Unsupported object read.",
-                })
-            );
-        const requested = widen(subset, plan);
-        const load = (part: ObjectSubset) => (execute ? execute({ subset: part, select }) : loadSubset(part));
-        if (requested !== subset)
-            return compileObjectSubset(ir, subset, context).pipe(
-                Effect.andThen(() => load(requested)),
-                Effect.map((snapshot) => ({
-                    ...snapshot,
-                    fulfilledSubset: snapshot.fulfilledSubset ?? requested,
-                }))
-            );
-        return load(subset).pipe(
-            Effect.flatMap((snapshot) =>
-                snapshot.scannedThrough
-                    ? fillWindow(ir, context, load)(subset, snapshot)
-                    : Effect.succeed(snapshot)
-            )
-        );
+        return Effect.fail(unsupported("No supported object query."));
     };
-    const subscribe = watch ?? provider.watchSubset;
-    const backend = {
-        ...provider,
-        watchSubset:
-            subscribe &&
-            ((subset: ObjectSubset) => {
-                const plan = supports?.(shapeOf(subset)).watch;
-                return plan?.kind === "unsupported" ? undefined : subscribe(widen(subset, plan));
-            }),
-        loadSubset: (subset: ObjectSubset) => read(subset),
+    const reader = subsetReader(ir, group, read);
+    const planWatch: Watch = (document) => {
+        if (!watch) return;
+        if (support(document)?.watch !== "unsupported") return watch(document);
+        if (document.select.length > 1)
+            return together(document.select.map((item) => planWatch({ ...document, select: [item] })));
+        const leaf = objectRead(document);
+        if (!leaf) {
+            const types = dependencies(ir, document);
+            return types && together(types.map((type) => planWatch(objectDocument(objectSubset(type)))));
+        }
+        for (const part of candidates(leaf.subset)) {
+            const candidate = objectDocument(part);
+            if (support(candidate)?.watch === "exact") return watch(candidate);
+        }
+        return;
     };
-    const reader = subsetReader(ir, backend, read);
     return {
-        ...backend,
-        query:
-            query ??
-            ((document, options) =>
+        ...provider,
+        watch: watch && planWatch,
+        query: queryHandler(
+            (document, settings) =>
                 executeQuery(document, {
                     reader,
                     context,
-                    inputs: options?.inputs,
-                    // Provider rows are remote: a grouped query the provider cannot aggregate
-                    // natively fails rather than reading every row to group in memory.
+                    inputs: settings?.inputs,
                     aggregation: "pushdown",
-                }).pipe(Effect.map((result) => result.value))),
+                    pushdown:
+                        execute &&
+                        ((fragment, inputs) =>
+                            support(fragment)?.execute === "unsupported"
+                                ? undefined
+                                : execute(fragment, { inputs })),
+                }).pipe(Effect.map((result) => result.value)),
+            read
+        ),
     };
 }

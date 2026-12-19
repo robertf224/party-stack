@@ -210,7 +210,7 @@ export interface ReplicaService extends ReplicaReads {
     readonly executeFunction: OntologyBackendService["executeFunction"];
     /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
      * cached or synced. Grouped queries are aggregated where the source supports it. */
-    readonly query: OntologyBackendService["query"];
+    readonly query: import("@party-stack/ontology-backend").DocumentQuery;
     readonly actions: {
         readonly resolveParameters: (
             name: string,

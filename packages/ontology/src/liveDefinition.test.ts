@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -44,10 +45,13 @@ const editableMetadata = (initial: OntologyIR) =>
         const edits = yield* PubSub.unbounded<void>();
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            loadSubset: (subset) => Effect.suspend(() => makeMetadataBackend(current).loadSubset(subset)),
-            query: (document, settings) =>
-                Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
-            watchSubset: () =>
+            query: queryHandler(
+                (document, settings) =>
+                    Effect.suspend(() => makeMetadataBackend(current).query(document, settings)),
+                (subset) => Effect.suspend(() => makeMetadataBackend(current).query(subset))
+            ),
+
+            watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
                     Stream.fromSubscription(subscription).pipe(Stream.as("reset" as const))
                 ),
@@ -97,7 +101,7 @@ test("an idle view over a replica that follows its definition becomes stale, and
                                             sourceId: "items",
                                             supportsIdempotency: true,
                                             executeFunction: () => Effect.void,
-                                            loadSubset: (request) =>
+                                            scan: (request) =>
                                                 Effect.map(compileObjectSubset(ir, request), (subset) => ({
                                                     complete: true,
                                                     rows: evaluateQuery(

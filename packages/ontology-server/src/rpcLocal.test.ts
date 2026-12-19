@@ -1,3 +1,4 @@
+import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -110,12 +111,12 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                 const bob = yield* local.ontology("bob");
                 expect(alice.context).toEqual({ userId: "alice" });
                 expect(bob.context).toEqual({ userId: "bob" });
-                expect(
-                    (yield* alice.backend.loadSubset(objectSubset("Item"))).rows.map(({ key }) => key)
-                ).toEqual(["a"]);
-                expect(
-                    (yield* bob.backend.loadSubset(objectSubset("Item"))).rows.map(({ key }) => key)
-                ).toEqual(["b"]);
+                expect((yield* alice.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual(
+                    ["a"]
+                );
+                expect((yield* bob.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual([
+                    "b",
+                ]);
                 expect(
                     yield* Effect.result(
                         alice.backend.applyAction({
@@ -161,7 +162,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                     ir,
                     backend: {
                         ...backend,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.acquireRelease(
                                 Effect.gen(function* () {
                                     watchers++;
@@ -181,7 +182,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 const connection = yield* Scope.provide(local.ontology(), connectionScope);
                 const subscription = yield* Scope.provide(
                     Stream.runDrain(
-                        Stream.unwrap(connection.backend.watchSubset!(objectSubset("Item"))!)
+                        Stream.unwrap(connection.backend.watch!(objectDocument(objectSubset("Item")))!)
                     ).pipe(Effect.forkScoped),
                     connectionScope
                 );
@@ -192,7 +193,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 expect(Exit.isFailure(yield* Fiber.await(subscription))).toBe(true);
                 const replacement = yield* makeOntologyLocalClient(server);
                 const reopened = yield* replacement.ontology();
-                expect((yield* reopened.backend.loadSubset(objectSubset("Item"))).rows).toHaveLength(2);
+                expect((yield* reopened.backend.query(objectSubset("Item"))).rows).toHaveLength(2);
             })
         )
     );

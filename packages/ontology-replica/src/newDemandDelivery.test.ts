@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, like } from "@party-stack/ontology-storage";
@@ -50,9 +51,10 @@ for (const shape of ["equality", "ordered prefix window"] as const)
                         changes: undefined,
                         subscribeSelection: undefined,
                         acknowledgeDelivery: undefined,
-                        watchSubset: undefined,
-                        loadSubset: (subset: Parameters<typeof owned.loadSubset>[0]) =>
-                            Effect.delay(owned.loadSubset(subset), 300),
+                        watch: undefined,
+                        query: queryHandler(owned.query, (subset: Parameters<typeof owned.query>[0]) =>
+                            Effect.delay(owned.query(subset), 300)
+                        ),
                     };
                     const parent = yield* makeReplica({
                         namespace: "worker",

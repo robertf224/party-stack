@@ -59,7 +59,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
             name: "upstream",
             sourceId: "stable-upstream",
             supportsIdempotency: true,
-            loadSubset: (request) =>
+            scan: (request) =>
                 compileObjectSubset(ir, request).pipe(
                     Effect.map((subset) => ({
                         rows: evaluateQuery(

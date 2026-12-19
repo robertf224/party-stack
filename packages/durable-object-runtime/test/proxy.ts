@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -59,8 +60,9 @@ export const runProxyScenario = Effect.fnUntraced(function* (
         // A cache must invalidate after its own writes even without source notifications.
         changes: undefined,
         refresh: () => ({ pollIntervalMs: false as const }),
-        loadSubset: (subset: Parameters<typeof upstream.loadSubset>[0]) =>
-            Effect.sync(() => loads++).pipe(Effect.andThen(upstream.loadSubset(subset))),
+        query: queryHandler(upstream.query, (subset: Parameters<typeof upstream.query>[0]) =>
+            Effect.sync(() => loads++).pipe(Effect.andThen(upstream.query(subset)))
+        ),
         applyAction: Effect.fnUntraced(function* (request: Parameters<typeof upstream.applyAction>[0]) {
             forwards++;
             const receipt = yield* upstream.applyAction(request);
@@ -125,15 +127,15 @@ export const runProxyScenario = Effect.fnUntraced(function* (
             const denied = yield* Effect.result(connect("wrong"));
             const client = yield* connect("test");
             const subset = objectSubset("Item");
-            yield* client.backend.loadSubset(subset);
-            yield* client.backend.loadSubset(subset);
+            yield* client.backend.query(subset);
+            yield* client.backend.query(subset);
             const initialLoads = loads;
             const request = { id: "increment-1", name: "increment", parameters: {} };
             const lost = yield* Effect.result(client.backend.applyAction(request));
             const forwardsBeforeRetry = forwards;
             const receipt = yield* client.backend.applyAction(request);
             const repeated = yield* client.backend.applyAction(request);
-            const snapshot = yield* client.backend.loadSubset(subset);
+            const snapshot = yield* client.backend.query(subset);
             return {
                 denied: denied._tag === "Failure" && denied.failure.kind === "Unauthenticated",
                 committed: !client.backend.speculative,
@@ -154,7 +156,7 @@ export const runProxyScenario = Effect.fnUntraced(function* (
                 ? yield* cache.collectGarbage({ minUnusedAgeMs: 0, maxCandidates: 10 })
                 : 0;
             const client = yield* connect("test");
-            const snapshot = yield* client.backend.loadSubset(objectSubset("Item"));
+            const snapshot = yield* client.backend.query(objectSubset("Item"));
             return {
                 count: snapshot.rows[0]?.value.count,
                 pending: cache ? (yield* cache.outbox.entries).length : 0,

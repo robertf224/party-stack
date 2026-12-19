@@ -61,7 +61,7 @@ test("bounded snapshot repair protects later optimistic windows from stale rows 
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected dispatch"),
                         executeFunction: () => Effect.void,
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             compileObjectSubset(ir, request).pipe(
                                 Effect.map((subset) => {
                                     requests.push(subset.query ?? {});
@@ -148,7 +148,7 @@ test("a window reads back only the cached rows it displaces, keeps the other row
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected dispatch"),
                         executeFunction: () => Effect.void,
-                        loadSubset: (request) =>
+                        scan: (request) =>
                             Effect.gen(function* () {
                                 const subset = yield* compileObjectSubset(ir, request);
                                 if (subset.query?.where?.kind === "in")

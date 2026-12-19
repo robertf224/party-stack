@@ -140,7 +140,7 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
         yield* parent.syncOnce;
         expect((yield* child.awaitAction("new", { until: "confirmed" }))?.operationId).toBe("new");
         expect((yield* child.loadSubset("Counter"))[0]?.value.n).toBe(3);
-        expect((yield* authority.loadSubset(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
+        expect((yield* authority.query(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
         yield* Deferred.await(acknowledged);
         expect(semanticAcks.length).toBeGreaterThan(0);
         expect(semanticAcks.every((ack) => ack.generation === ack.current)).toBe(true);

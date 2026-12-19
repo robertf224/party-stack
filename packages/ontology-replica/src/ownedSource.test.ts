@@ -65,7 +65,7 @@ test("the ordinary memory Replica connects directly to owned storage and preserv
                     expect((yield* child.confirmed.get("Counter", "one"))?.count).toBe(sequence);
                     expect((yield* child.actionStatus(id)).receipt?.outcome).toBe("committed");
                 }
-                expect((yield* owned.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(10);
+                expect((yield* owned.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(10);
             })
         )
     );

@@ -40,7 +40,14 @@ export function inspectWorker(url: string, noteIds?: readonly string[]) {
                                       { objectType: "Note", query: { where: inArray(field("id"), noteIds) } },
                                   ],
                                   actionIds: [],
-                                  inspectActions: true,
+                                  system: [
+                                      {
+                                          from: {
+                                              source: { objectType: "PendingAction" },
+                                              binding: "pending",
+                                          },
+                                      },
+                                  ],
                               },
                           })
                         : undefined;

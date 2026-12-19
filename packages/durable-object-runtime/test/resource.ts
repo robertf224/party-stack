@@ -255,7 +255,7 @@ export const runOntologyResource: (
             return reopenedFetch(request);
         })
     );
-    const snapshot = yield* restored.backend.loadSubset(objectSubset("Note"));
+    const snapshot = yield* restored.backend.query(objectSubset("Note"));
     return {
         encryptionConfigured: definition.encryptionConfigured(),
         advertisesChanges: client.backend.changes !== undefined,

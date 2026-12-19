@@ -37,10 +37,10 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
         name: backend.name,
         sourceId: backend.sourceId,
         supportsIdempotency: backend.supportsIdempotency,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.gen(function* () {
                 const subset = yield* compileObjectSubset(ir, request).pipe(Effect.mapError(rejected));
-                const snapshot = yield* backend.loadSubset(request);
+                const snapshot = yield* backend.query(request);
                 return {
                     ...snapshot,
                     rows: snapshot.rows.map((row) => ({

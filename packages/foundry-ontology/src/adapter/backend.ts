@@ -1,4 +1,5 @@
 import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
+import { structuralQueryKey, objectRead, watchObjects } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -329,7 +330,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                   ),
         attachments: options.attachments,
         encrypted: options.encrypted,
-        aggregateSubset: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
+        group: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
             const name = subset.from.source.objectType;
             yield* Effect.annotateCurrentSpan("objectType", name);
             const definition = options.ir.objectTypes.find((type) => type.name === name);
@@ -372,10 +373,10 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         : classifyFoundryFailure("foundry.aggregateSubset", cause),
             });
         }),
-        execute: Effect.fn("Foundry.loadSubset")(function* ({
-            subset: request,
-            select,
-        }: import("@party-stack/ontology-backend").ObjectRead) {
+        scan: Effect.fn("foundry.scan")(function* (
+            request: import("@party-stack/ontology-spec/query/ir").ObjectSubset,
+            select?: readonly string[]
+        ) {
             const subset = yield* compileObjectSubset(options.ir, request, options.context);
             yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
             yield* Schema.decodeUnknownEffect(QuerySchema)(subset.query ?? {}).pipe(
@@ -605,17 +606,23 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             subset.from.source.objectType === options.users?.objectType
                 ? { pollIntervalMs: 60_000 }
                 : undefined,
-        supports: ({ objectType, ordered, windowed }) => ({
-            execute: { kind: "exact" },
-            watch:
-                !watcher || objectType === options.users?.objectType
-                    ? { kind: "unsupported" }
-                    : ordered || windowed
-                      ? { kind: "broader", omit: "window" }
-                      : { kind: "exact" },
-        }),
+        capabilityKey: structuralQueryKey,
+        supports: (document) => {
+            const request = objectRead(document)?.subset;
+            return {
+                execute: request ? "exact" : "unsupported",
+                watch:
+                    watcher &&
+                    request &&
+                    request.from.source.objectType !== options.users?.objectType &&
+                    !request.page &&
+                    !request.orderBy?.length
+                        ? "exact"
+                        : "unsupported",
+            };
+        },
         watch: watcher
-            ? (request: ObjectSubset) =>
+            ? watchObjects((request: ObjectSubset) =>
                   request.from.source.objectType === options.users?.objectType
                       ? undefined
                       : Effect.gen(function* () {
@@ -651,6 +658,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                                     )
                             );
                         })
+              )
             : undefined,
     });
 });

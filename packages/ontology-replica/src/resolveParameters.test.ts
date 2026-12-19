@@ -83,7 +83,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
             supportsIdempotency: false,
             executeFunction: () => Effect.die("No function"),
             applyAction: () => Effect.die("Resolving defaults cannot submit"),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.map(compileObjectSubset(ir, request), (subset) => {
                     loads.push(subset);
                     return {
@@ -96,7 +96,7 @@ const fixture = Effect.fnUntraced(function* (settings: {
                 }),
             ...(settings.watch
                 ? {
-                      watchSubset: () =>
+                      watch: () =>
                           Effect.sync(() => {
                               watches++;
                               return Stream.never;

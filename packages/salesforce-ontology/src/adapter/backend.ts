@@ -1,3 +1,4 @@
+import { structuralQueryKey, objectRead } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -32,14 +33,18 @@ export function makeSalesforceBackend(options: {
         context: options.context,
         name: "salesforce",
         sourceId: `salesforce:${options.client.instanceUrl}`,
-        supports: ({ ordered, windowed }) => ({
-            execute: ordered || windowed ? { kind: "broader", omit: "window" } : { kind: "exact" },
-            watch: { kind: "unsupported" },
-        }),
-        execute: Effect.fn("Salesforce.loadSubset")(function* ({
-            subset: request,
-            select,
-        }: import("@party-stack/ontology-backend").ObjectRead) {
+        capabilityKey: structuralQueryKey,
+        supports: (document) => {
+            const request = objectRead(document)?.subset;
+            return {
+                execute: request && !request.page && !request.orderBy?.length ? "exact" : "unsupported",
+                watch: "unsupported",
+            };
+        },
+        scan: Effect.fn("salesforce.scan")(function* (
+            request: import("@party-stack/ontology-spec/query/ir").ObjectSubset,
+            select?: readonly string[]
+        ) {
             const subset = yield* compileObjectSubset(options.ir, request, options.context);
             yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
             yield* Schema.decodeUnknownEffect(QuerySchema)(subset.query ?? {}).pipe(

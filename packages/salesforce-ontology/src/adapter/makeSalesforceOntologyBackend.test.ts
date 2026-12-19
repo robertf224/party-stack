@@ -1,4 +1,5 @@
 import { o, type OntologyIR } from "@party-stack/ontology";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, inArray, like } from "@party-stack/ontology-storage";
@@ -408,11 +409,12 @@ describe("makeSalesforceOntologyBackend", () => {
                     const backend = yield* adapter;
                     return yield* use({
                         ...backend,
-                        loadSubset: (subset) =>
-                            backend.loadSubset(subset).pipe(
+                        query: queryHandler(backend.query, (subset) =>
+                            backend.query(subset).pipe(
                                 Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, subset, snapshot)),
                                 Effect.map((result) => result.snapshot)
-                            ),
+                            )
+                        ),
                     });
                 })
             )
@@ -496,7 +498,7 @@ describe("makeSalesforceOntologyBackend", () => {
             Effect.succeed({ done: true, records: [{ Id: "three", Name: "match A" }] })
         );
         const snapshot = await runNative(createAdapter(), (backend) =>
-            backend.loadSubset(
+            backend.query(
                 objectSubset("Account", {
                     where: like(field("Name"), "match%"),
                     orderBy: [{ field: field("Name"), direction: "asc" }],
@@ -530,14 +532,14 @@ describe("makeSalesforceOntologyBackend", () => {
         expect(query).toHaveBeenCalledExactlyOnceWith("SELECT Id FROM Account");
         query.mockClear();
         query.mockReturnValue(Effect.succeed({ done: true, records: [{ Id: "one", Name: "Test" }] }));
-        await runNative(createAdapter(), (backend) => backend.loadSubset(objectSubset("Account")));
+        await runNative(createAdapter(), (backend) => backend.query(objectSubset("Account")));
         expect(query).toHaveBeenCalledExactlyOnceWith("SELECT Id, Name FROM Account");
     });
     it("pushes primary-key batches into shared SOQL reads and escapes literal values", async () => {
         const key = "one' OR Name != '";
         query.mockReturnValue(Effect.succeed({ done: true, records: [{ Id: key, Name: "Acme" }] }));
         const snapshot = await runNative(createAdapter(), (backend) =>
-            backend.loadSubset(objectSubset("Account", { where: inArray(field("Id"), [key, key]) }))
+            backend.query(objectSubset("Account", { where: inArray(field("Id"), [key, key]) }))
         );
         expect(snapshot.rows.map((row) => row.key)).toEqual([key]);
         expect(query).toHaveBeenCalledExactlyOnceWith(
@@ -545,7 +547,7 @@ describe("makeSalesforceOntologyBackend", () => {
         );
         query.mockClear();
         await runNative(createAdapter(), (backend) =>
-            backend.loadSubset(objectSubset("Account", { where: eq(field("Id"), "one") }))
+            backend.query(objectSubset("Account", { where: eq(field("Id"), "one") }))
         );
         expect(query).toHaveBeenCalledExactlyOnceWith("SELECT Id, Name FROM Account WHERE Id IN ('one')");
     });
@@ -553,7 +555,7 @@ describe("makeSalesforceOntologyBackend", () => {
     it("does not issue SOQL for empty key demand", async () => {
         expect(
             await runNative(createAdapter(), (backend) =>
-                backend.loadSubset(objectSubset("Account", { where: inArray(field("Id"), []) }))
+                backend.query(objectSubset("Account", { where: inArray(field("Id"), []) }))
             )
         ).toEqual({ rows: [], fetchedRows: 0, complete: true });
         expect(query).not.toHaveBeenCalled();
@@ -566,7 +568,7 @@ describe("makeSalesforceOntologyBackend", () => {
         ]) {
             query.mockReturnValue(Effect.succeed(response));
             const result = await runNative(createAdapter(), (backend) =>
-                Effect.result(backend.loadSubset(objectSubset("Account")))
+                Effect.result(backend.query(objectSubset("Account")))
             );
             expect(result).toMatchObject({
                 _tag: "Failure",
@@ -601,7 +603,7 @@ describe("makeSalesforceOntologyBackend", () => {
             Effect.scoped(
                 Effect.gen(function* () {
                     const backend = yield* createAdapter();
-                    return yield* Effect.result(backend.loadSubset(objectSubset("Account", { limit: -1 })));
+                    return yield* Effect.result(backend.query(objectSubset("Account", { limit: -1 })));
                 })
             )
         );
@@ -629,7 +631,7 @@ describe("makeSalesforceOntologyBackend", () => {
             Effect.scoped(
                 Effect.gen(function* () {
                     const backend = yield* adapter;
-                    yield* backend.loadSubset(objectSubset("Account"));
+                    yield* backend.query(objectSubset("Account"));
                 })
             )
         );
@@ -727,7 +729,7 @@ describe("makeSalesforceOntologyBackend", () => {
         query.mockReturnValue(Effect.succeed({ done: false, nextRecordsUrl: "/same", records: [] }));
         queryMore.mockReturnValue(Effect.succeed({ done: false, nextRecordsUrl: "/same", records: [] }));
         const outcome = await runNative(createAdapter(), (backend) =>
-            Effect.result(backend.loadSubset(objectSubset("Account")))
+            Effect.result(backend.query(objectSubset("Account")))
         );
         expect(outcome).toMatchObject({
             _tag: "Failure",
@@ -739,7 +741,7 @@ describe("makeSalesforceOntologyBackend", () => {
             query.mockReturnValue(Effect.fail(page));
             expect(
                 await runNative(createAdapter(), (backend) =>
-                    Effect.result(backend.loadSubset(objectSubset("Account")))
+                    Effect.result(backend.query(objectSubset("Account")))
                 )
             ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse", retryable: false } });
         }

@@ -58,7 +58,7 @@ test("partial synthetic receipt identities survive restart and do not hide autom
                             invocations++;
                             return receipt;
                         }),
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.flatMap(compileObjectSubset(definition, request), (subset) =>
                             Effect.suspend(() => {
                                 requests.push(subset);
@@ -135,7 +135,7 @@ test("receipt targets read only changed identities and publish read-back with ov
                     name: "test",
                     sourceId: "test",
                     supportsIdempotency: false,
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             Effect.sync(() => {
                                 requests.push(subset);
@@ -213,7 +213,7 @@ test("read-back failure retains the receipt across restart and never redispatche
                                 affected: [{ objectType: "Counter", keys: ["one"] }],
                             };
                         }),
-                    loadSubset: () =>
+                    scan: () =>
                         phase === "offline"
                             ? Effect.fail(
                                   new BackendError({
@@ -277,7 +277,7 @@ test("a complete identity read-back can remove a deleted object without evicting
                     name: "test",
                     sourceId: "test",
                     supportsIdempotency: false,
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             Effect.succeed({
                                 rows: evaluateQuery(deleted ? [rows[1]!] : rows, subset.query),
@@ -331,7 +331,7 @@ test("restart confirms a saved receipt before active demand can publish the remo
                     name: "test",
                     sourceId: "restart-demand",
                     supportsIdempotency: false,
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             Effect.suspend(() => {
                                 reads.push(subset);
@@ -423,7 +423,7 @@ test.each([false, true])(
                         sourceId: "interrupted",
                         supportsIdempotency,
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                        scan: () => Effect.succeed({ complete: true, rows: [] }),
                         applyAction: (invocation) =>
                             Effect.gen(function* () {
                                 calls++;
@@ -493,7 +493,7 @@ test("retry attempts advance once per submission, and acceptance never resets or
                         sourceId: "retry",
                         supportsIdempotency: true,
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                        scan: () => Effect.succeed({ complete: true, rows: [] }),
                         applyAction: (invocation) =>
                             Effect.suspend(() => {
                                 calls++;
@@ -559,7 +559,7 @@ test("an unkeyed receipt reads back only what the replica holds, never whole unr
                                 affected: definition.objectTypes.map(({ name }) => ({ objectType: name })),
                             } satisfies ActionReceipt;
                         }),
-                    loadSubset: (request) =>
+                    scan: (request) =>
                         Effect.flatMap(compileObjectSubset(definition, request), (subset) =>
                             Effect.sync(() => {
                                 requests.push(subset);

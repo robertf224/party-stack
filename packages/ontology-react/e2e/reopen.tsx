@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { Effect, Stream, SubscriptionRef } from "effect";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
@@ -42,8 +43,11 @@ const client: OntologyServerClient = {
                     name: "reopen-fixture",
                     sourceId: "reopen",
                     supportsIdempotency: true,
-                    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                    query: () => Effect.succeed({}),
+                    query: queryHandler(
+                        () => Effect.succeed({}),
+                        () => Effect.succeed({ rows: [], complete: true })
+                    ),
+
                     executeFunction: () => Effect.succeed(undefined),
                     applyAction: (action: { id: string }) =>
                         Effect.succeed({

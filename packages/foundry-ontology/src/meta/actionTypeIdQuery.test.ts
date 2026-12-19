@@ -100,7 +100,7 @@ describe("Foundry ActionType metadata ID queries", () => {
         const ids = Array.from({ length: 101 }, (_, index) => "action-" + index);
         mocks.getByRidBatch.mockResolvedValue({ data: [] });
         const request = objectSubset("ActionType", { where: inArray(field("id"), [...ids, ids[0]!]) });
-        const result = await Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+        const result = await Effect.runPromise(makeFoundryMetadataBackend({ client }).query(request));
         expect(result).toMatchObject({ complete: true, fulfilledSubset: request, rows: [] });
         expect(mocks.getByRidBatch.mock.calls.map(([, , body]) => body.requests)).toEqual(
             [ids.slice(0, 100), ids.slice(100)].map((batch) =>
@@ -118,7 +118,7 @@ describe("Foundry ActionType metadata ID queries", () => {
             mocks.getByRidBatch.mockRejectedValue({ statusCode });
             mocks.searchActionTypes.mockResolvedValue({ data: [] });
             const request = objectSubset("ActionType", { where: eq(field("id"), "edit-task-rid") });
-            await Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+            await Effect.runPromise(makeFoundryMetadataBackend({ client }).query(request));
             expect(mocks.getByRidBatch).toHaveBeenCalledOnce();
             expect(mocks.searchActionTypes).toHaveBeenCalledExactlyOnceWith(
                 expect.anything(),
@@ -138,7 +138,7 @@ describe("Foundry ActionType metadata ID queries", () => {
             mocks.getByRidBatch.mockRejectedValue({ statusCode });
             const request = objectSubset("ActionType", { where: eq(field("id"), "edit-task-rid") });
             const result = await Effect.runPromise(
-                Effect.result(makeFoundryMetadataBackend({ client }).loadSubset(request))
+                Effect.result(makeFoundryMetadataBackend({ client }).query(request))
             );
             expect(result).toMatchObject({ _tag: "Failure", failure: { kind } });
             expect(mocks.searchActionTypes).not.toHaveBeenCalled();
@@ -154,7 +154,7 @@ describe("Foundry ActionType metadata ID queries", () => {
             { where, orderBy: [{ field: field("displayName") }] },
             { where: or(where, eq(field("name"), "otherAction")) },
         ]) {
-            await Effect.runPromise(backend.loadSubset(objectSubset("ActionType", query)));
+            await Effect.runPromise(backend.query(objectSubset("ActionType", query)));
         }
         expect(mocks.getByRidBatch).not.toHaveBeenCalled();
         expect(mocks.searchActionTypes).toHaveBeenCalledTimes(3);
@@ -181,7 +181,7 @@ describe("Foundry ActionType metadata ID queries", () => {
         const request = objectSubset("ActionType", {
             where: inArray(field("id"), ["missing", actionType.rid]),
         });
-        const result = Effect.runPromise(makeFoundryMetadataBackend({ client }).loadSubset(request));
+        const result = Effect.runPromise(makeFoundryMetadataBackend({ client }).query(request));
         try {
             await vi.waitFor(() => {
                 expect(mocks.getFullMetadataBatch).toHaveBeenCalledExactlyOnceWith(
