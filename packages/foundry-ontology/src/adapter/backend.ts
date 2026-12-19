@@ -609,7 +609,10 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
         supports: (document) => {
             const request = objectRead(document)?.subset;
             return {
-                execute: request ? "exact" : "unsupported",
+                // Translation may narrow a pattern to a token prefix. The
+                // shared reader rechecks matches and requests continuation pages.
+                execute: !request ? "unsupported" : request.where ? "inexact" : "exact",
+                candidatePaging: "cursor",
                 watch:
                     watcher &&
                     request &&

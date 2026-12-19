@@ -485,21 +485,38 @@ const backend = makeOntologyBackend({
   observation. First, changed, unknown and expired observations cause regular reloads.
   The token grants no coverage and advances no replay position.
 
-### Planning follow-up
+### Choosing a relationship plan
 
-Keep recursive search in the shared planner. For an ordered page of issues with a
-matching project, it should compare at least these alternatives.
+Offer the complete query to the provider first. When it declines, the
+[relationship planner](../../packages/ontology-storage/src/query/relationships.ts)
+can read an ordered issue window and check the projects it references, or
+find matching projects first and fetch issues by those keys. This works for
+positive `exists` through declared links in both directions. More general
+correlations use the evaluator.
 
-- Fetch a page of issues, then check the distinct project keys on that page.
-- Start from matching projects, then retrieve issues by those project keys.
-- Offer the whole relationship query to a provider that can execute it directly.
+- A bound primary key or a small set of keys can determine the first lookup.
+  The optional `flip` hint forces a direction on eligible links.
+- An adapter can return a cheap local `estimateRows(document)` or advertise
+  already known `indexes(type)`. Equality and membership on ordinary unique
+  fields suggest a small lookup. The provider never enumerates join plans.
+- The backend remembers up to 256 counts from exhausted first pages by filter
+  shape. It keeps no rows or literal values. A full page can invalidate a
+  previous small count. This history is advisory even for the same literals.
+- A small estimate can save a speculative request. Otherwise the planner
+  probes both sides of a bounded window. It measures actual matches on the
+  ordered page and can change direction or size later pages by match density.
+  Every result still comes from verified reads. Live queries and pins retain
+  the actual dependencies, including probes, so changes can trigger replanning.
 
-A provider can report local facts about one proposed fragment, including available
-ordering, exact or inexact filters, expected candidate count, and request count for a
-given batch of keys. The planner chooses the join direction, accounts for transfers
-and rechecks, and can refine uncertain estimates with small probes. An opaque native
-operator can use its database's optimizer internally. It need never plan another
-provider's subtree.
+### Candidate scans
+
+`supports` can report `execute: "inexact"` for a physical scan that returns a
+superset. Only exact fragments qualify for native projected execution. A
+candidate scan loses the window unless the adapter declares
+`candidatePaging: "cursor"` and reads candidates in the requested order.
+It must return `scannedThrough` until exhaustion. The backend asks for a
+prefix including the offset and rejects stalled cursors and incomplete
+continuations.
 
 For example, an inexact token-prefix lookup for `title ILIKE 'abc%'` can return
 `'other abc'`. Retain the original predicate and the title column. Apply it before
@@ -508,9 +525,7 @@ keep fetching until 50 match or the source is exhausted. A candidate path must
 include every true match. An estimate can change the choice of plan and can never
 justify skipping this check.
 
-Current `supports` negotiates exact answers at the adapter boundary. The adapter
-can already recheck candidates internally. Sharing per-filter guarantees and estimates
-with the engine is future work. See [relationship planning](https://github.com/robertf224/party-stack/pull/343),
+See the [original relationship planner](https://github.com/robertf224/party-stack/pull/343),
 [DataFusion filter and limit pushdown](https://docs.rs/datafusion/latest/datafusion/catalog/trait.TableProvider.html)
 and [SQLite virtual table costing](https://www.sqlite.org/vtab.html#the_xbestindex_method).
 
@@ -523,34 +538,50 @@ Remote calls still require the existing control permission in addition to system
 
 Both delivery modes accept an ordinary multi-root `QueryDocument`. Entity delivery
 retains the union of full objects keyed by type and primary key. Each root must select
-its whole bound row. Inputs must already be bound. Aggregates, partial projections
-and correlated roots require a maintained result engine and fail before any lease
-is acquired. Scalar projections remain available through finite queries.
+its whole bound row. Inputs must already be bound. A projection such as a list of titles or a count
+cannot populate the object cache. An entity subscription rejects these roots
+before acquiring a lease.
+
+Use `ontology.observe` for maintained results. Projections and correlations
+read visible replica rows and react to optimistic edits. A document containing
+groups runs as one committed source query. `observeQuery` acquires a complete
+watch or combines journal and type watches before the first read, then
+re-evaluates on invalidation and suppresses identical results. A missing
+dependency fails the observation. `localOnly` instead evaluates the whole
+document over available local rows, including optimistic edits. Neither
+a count nor a projected row claims coverage. This mechanism does not persist
+result deltas or promise delivery of every intermediate value.
+
+Application code supplies one query. The replica derives the rest.
 
 ```ts
-const domain = [objectSubset("Issue"), objectSubset("Project")]
-const committed = yield* backend.subscribe!(objectDocument(domain))
-
-// A private parent session can add a privileged system root.
-const view = {
-    generation: 1,
-    query: objectDocument([
-        ...domain,
-        {
-            from: { source: { ontology: "system", objectType: "PendingAction" }, binding: "p" },
-            where: q.eq(q.field("p", "state"), q.literal("blocked")),
-        },
-    ]),
-    actionIds: [],
-}
-const speculative = yield* parent.subscribe!(session, view)
+const issues = query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "open"))
+const stop = ontology.observe(issues, { onData: showIssues, onError: reportError })
 ```
 
-These are alternative upstreams for the same child. `objectDocument` builds the ordinary
-identity projections. Root names identify the query selections, while the receiver
-installs each object once even when it matches several roots. The source lowers the
-query on acquisition and replacement. Physical subsets remain useful for coverage,
-index selection, demand leases and resume checks.
+The [replica](../../packages/ontology-replica/src/engine.ts) combines dependencies
+from active observers, offline pins and pending writes. Closing this observer
+can release its demand without dropping objects another consumer still needs.
+
+- `objectSubset` describes a region of one type, including its predicate,
+  order and window. It answers whether a local cache can serve a new read.
+  Knowing the first ten open issues cannot establish that the eleventh is absent.
+- `objectDocument` encodes those regions as named whole-row roots in ordinary
+  query IR. One delivery can then update every root at one position, installing
+  each object only once. A private parent can include a system root in the same view.
+- The replica increments and persists `generation` when the combined selection
+  changes. On a switch from open to assigned issues, a late response for open
+  issues cannot satisfy the replacement. The stream position identifies the data.
+- The replica derives `actionIds` from pending and accepted writes and explicit
+  local interest. An item leaving a pending query says nothing about whether
+  it committed or failed. The parent must include the corresponding outcome
+  without sending every other client's completed action history.
+
+The RPC description's `watch` flag gates the Watch endpoint. The serving
+backend plans the requested document against its own capabilities before
+opening streams. It may choose object dependencies for a grouped result.
+There is one RPC registration for this plan. Registration failures propagate
+to the observer without trying a less specific request.
 
 The owner evaluates the system predicate over safe columns in the same transaction as
 the visible domain selection. A single sequence may span many frames. Installation waits
@@ -772,47 +803,30 @@ The UI normally observes visible replica rows, including predictions. A committe
 must ignore a prediction and its rollback. Delivery adds resumable positions, leases and
 acknowledgements around that result. A live observer alone cannot establish replayable history.
 
-Today's collection bridge observes visible rows through `replica.observeSubset`. The proposed
-planner can choose either strategy for each part of a live query:
+The current `ontology.observe` chooses a strategy for the entire document.
 
-1. **Sync and evaluate locally.** Execute in entity mode, record the coverage, and maintain the
-   result incrementally from the store. This works offline and costs storage. It is today's path,
-   without the waterfall.
-2. **Execute remotely.** Execute in result mode, and run it again when `watch` reports an
-   invalidation or a poll is due. Nothing is covered. This is today's path for grouped queries,
-   and the only path for types whose freshness is `none`.
+1. **Sync and evaluate locally.** A projection or correlation holds the subsets
+   its plan reads. The observer re-evaluates on visible changes and drops
+   dependencies the new plan no longer reads. With `localOnly`, it works on
+   whatever rows are already available, even for groups.
+2. **Execute remotely.** A grouped document establishes watches, then runs at
+   the source on each invalidation. It requires support for the aggregation and
+   for observing all dependencies. Source results have no entity coverage.
 
-One-shot queries (`LiveOntology.query`) use strategy 2, except where the replica already covers
-what the query reads.
+One-shot `ontology.query` asks the source directly. It acquires no demand.
 
 ### Negotiation
 
-The planner never calls `execute` to find out what a backend can do. It asks `supports`, which is
-pure, bottom-up over the query tree, like DataFusion's `supports_filters_pushdown`, Spark's DSv2
-pushdown interfaces and Calcite's rules:
+The shared planner asks `supports` about the complete document, then independent
+roots, then physical reads. The provider may choose its own algorithm inside an
+exact fragment. The shared planner chooses the order of reads across fragments.
+For example, counting issues by status can use an exact native query, a grouped
+scan, or local grouping over resident rows. A remote query with no aggregate
+support fails explicitly so that a small count cannot silently download a table.
 
-- It offers each operator together with the operators below it that the backend has already
-  accepted.
-- `exact`: the backend runs the operator, and the fragment grows.
-- `residual`: the backend runs a weaker filter, and the executor applies the rest. For example,
-  a backend that matches prefixes but not general patterns runs `like 'ab%c'` as a prefix match
-  on `ab`.
-- `unsupported`: the fragment stops growing, and the executor runs that operator over its result.
-
-The plan is then the largest accepted fragments, each executed once, with the shared executor
-running whatever the backend refused. A round trip per parent row happens only where a backend
-refused a correlated operator.
-
-For example, counting a project's issues per status:
-
-- DuckDB or Postgres accept the whole query: one `execute`.
-- Foundry accepts the issue filter and the grouping: one `execute`, as today's `aggregateSubset`.
-- A backend that can filter but not group: one entity-mode `execute` for the issues, grouped by
-  the executor.
-
-`supports` has no I/O, so planning never blocks and gives the same plan every time.
-Capabilities that depend on a definition (whether a property is searchable, for example) come
-from `describe`.
+Capability decisions must be cheap and synchronous. Actual planning may also
+read bounded probes. See [relationship planning](#choosing-a-relationship-plan)
+and [candidate scans](#candidate-scans) for the rules.
 
 ### Target adapter API
 

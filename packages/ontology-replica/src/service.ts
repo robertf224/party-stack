@@ -1,5 +1,6 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { executeAction, resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
+import { observeQuery, referenceKeyHints } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -211,6 +212,10 @@ export interface ReplicaService extends ReplicaReads {
     /** One-shot Query IR against the upstream backend, not the replica's state: nothing is
      * cached or synced. Grouped queries are aggregated where the source supports it. */
     readonly query: import("@party-stack/ontology-backend").DocumentQuery;
+    /** Watch committed source results without acquiring or claiming replica rows. */
+    readonly observeSource: (
+        ...args: Parameters<ReplicaService["query"]>
+    ) => Stream.Stream<Record<string, unknown>, BackendError>;
     readonly actions: {
         readonly resolveParameters: (
             name: string,
@@ -515,6 +520,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             Effect.flatMap(systemRuntime, (runtime) =>
                 makeSystemControl({
                     controls: () => service.outbox,
+                    hints: referenceKeyHints(backend.query),
                     ...options,
                     engine,
                     live: options.live !== false,
@@ -721,6 +727,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             }),
         },
         query: (document, settings) => backend.query(document, settings),
+        observeSource: (document, settings) => observeQuery(backend, options.ir, document, settings),
         // Staged byte sources stay open while the call reads them.
         executeFunction: (name, parameters, attachmentUploads) =>
             Effect.scoped(

@@ -30,6 +30,7 @@ export const OntologyDescriptionCodec = Schema.Struct({
     changes: Schema.optional(Schema.Boolean),
     changeTypes: Schema.optional(Schema.Array(Schema.String)),
     watchChanges: Schema.optional(Schema.Boolean),
+    /** Watch RPC is enabled. The server plans each document at registration. */
     watch: Schema.optional(Schema.Boolean),
     actionParameterResolution: Schema.optional(Schema.Boolean),
     queries: Schema.optional(Schema.Boolean),

@@ -125,6 +125,19 @@ export interface LiveOntologyQueryOptions {
 export type LiveOntologyTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveOntologyQueryOptions, "inputs">]
     : [options: Omit<LiveOntologyQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
+export interface ObserveQueryOptions<Result> {
+    /** Each new result, never before `observe` returns nor after it is unsubscribed. */
+    readonly onData: (result: Result) => void;
+    /** A failure ends the subscription. Observe the query again to retry it. */
+    readonly onError: (error: BackendError) => void;
+    readonly inputs?: Record<string, unknown>;
+    /** Evaluate only rows already on this device, without acquiring upstream demand. */
+    readonly localOnly?: boolean;
+}
+/** A typed query's options: its inputs are required, and typed, when it reads any. */
+export type ObserveTypedQueryOptions<Q> = Omit<ObserveQueryOptions<QueryResult<Q>>, "inputs"> &
+    ([QueryInputs<Q>] extends [never] ? { readonly inputs?: never } : { readonly inputs: QueryInputs<Q> });
+
 export type LiveOntologyDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
 export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefinition> {
@@ -160,6 +173,22 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
             ...options: LiveOntologyTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
+    };
+    /**
+     * Keep a typed query, a record of queries or a query document current on this replica.
+     * The first result waits for the rows the query needs. Subsequent changes include local
+     * optimistic edits. Documents containing groups observe committed source results
+     * and require a watch covering every dependency. Use `localOnly` to group the
+     * rows already on the device, including optimistic changes.
+     *
+     * Call the returned function to unsubscribe. Cleaning up this view also stops its subscriptions.
+     */
+    readonly observe: {
+        <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+            query: Q,
+            options: ObserveTypedQueryOptions<Q>
+        ): () => void;
+        (document: QueryDocument, options: ObserveQueryOptions<Record<string, unknown>>): () => void;
     };
     attachments: LiveOntologyAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.

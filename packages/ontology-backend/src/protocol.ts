@@ -68,6 +68,8 @@ export interface ReplicaStateSnapshot {
  * inspection is privileged and must be authorized independently of row access.
  */
 export interface ClientView {
+    /** Monotonically increasing replacement of this client's selection.
+     * A late delivery for a previous selection cannot satisfy the new one. */
     readonly generation: number;
     /** Named roots share a single position. The system binding is privileged. */
     readonly query: QueryDocument;

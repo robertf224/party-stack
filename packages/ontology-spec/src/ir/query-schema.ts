@@ -91,6 +91,11 @@ export const queryTypes: NamedTypeDef[] = [
     ]),
     struct("ExistsExpression", "Whether a correlated query produces at least one result.", [
         field("query", ref("Query")),
+        {
+            ...field("flip", optional(o.boolean({}))),
+            description:
+                "A plan hint that never changes the result: true reads the related rows first, false reads the outer rows first. Omit it to let the planner choose.",
+        },
     ]),
     struct(
         "CountExpression",

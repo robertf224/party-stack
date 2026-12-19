@@ -1,6 +1,7 @@
 import { queryHandler, objectDocument } from "@party-stack/ontology-backend";
 import { makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { observeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
@@ -502,6 +503,59 @@ test("speculative delivery checks its client session before acquiring upstream d
                 );
                 expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "SessionReplaced" } });
                 expect(loads).not.toHaveBeenCalled();
+            })
+        )
+    );
+});
+
+test.each(["journal", "object"])("live grouped results over RPC with %s wakeups", async (mode) => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                const registrations: string[] = [];
+                yield* owned.applyAction({ id: "seed", name: "increment", parameters: {} });
+                const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
+                    Effect.provide(
+                        ontologyRpcHandlers({
+                            enableRealtime: true,
+                            backend:
+                                mode === "journal"
+                                    ? owned
+                                    : {
+                                          ...owned,
+                                          changes: undefined,
+                                          watch: (doc) =>
+                                              doc.select.some(
+                                                  (item) => item.kind === "sub" && item.value.query.groupBy
+                                              )
+                                                  ? undefined
+                                                  : owned.changes!.watch,
+                                      },
+                            ir,
+                            authorize: (request) =>
+                                Effect.sync(() => {
+                                    if (request.operation === "Watch" || request.operation === "WatchChanges")
+                                        registrations.push(request.operation);
+                                }),
+                        })
+                    )
+                );
+                const remote = yield* makeOntologyProtocolClient(client);
+                const document = {
+                    select: [
+                        q.sub("totals", {
+                            from: { source: { objectType: "Counter" }, binding: "c" },
+                            groupBy: { binding: "group", keys: [] },
+                            select: [q.selectField("sum", q.sum(q.field("c", "count")))],
+                        }),
+                    ],
+                };
+                const pull = yield* Stream.toPull(observeQuery(remote.backend, ir, document));
+                expect(yield* pull).toEqual([{ totals: [{ sum: 1 }] }]);
+                yield* owned.applyAction({ id: "update", name: "increment", parameters: {} });
+                expect(yield* pull).toEqual([{ totals: [{ sum: 2 }] }]);
+                expect(registrations).toEqual([mode === "journal" ? "WatchChanges" : "Watch"]);
             })
         )
     );

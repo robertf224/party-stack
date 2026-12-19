@@ -36,7 +36,12 @@ export function makeSalesforceBackend(options: {
         supports: (document) => {
             const request = objectRead(document)?.subset;
             return {
-                execute: request && !request.page && !request.orderBy?.length ? "exact" : "unsupported",
+                execute:
+                    !request || request.page || request.orderBy?.length
+                        ? "unsupported"
+                        : request.where
+                          ? "inexact"
+                          : "exact",
                 watch: "unsupported",
             };
         },
