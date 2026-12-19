@@ -16,7 +16,14 @@ const ir: OntologyIR = {
     types: [],
     linkTypes: [],
     functions: [],
-    actionTypes: [],
+    actionTypes: [
+        {
+            name: "edit",
+            displayName: "Edit",
+            logic: [],
+            parameters: [{ name: "secret", displayName: "Secret", type: o.string({}) }],
+        },
+    ],
     objectTypes: [
         {
             name: "Item",
@@ -61,13 +68,13 @@ const counted = (tables: TablesService) => {
     return { tables: wrapped, counts };
 };
 
-const fixture = Effect.fnUntraced(function* (namespace: string) {
+const fixture = Effect.fnUntraced(function* (namespace: string, online = true) {
     const storage = counted(yield* Memory.make());
     const replica = yield* makeReplica({
         namespace,
         ir,
         tables: storage.tables,
-        network: yield* makeNetworkConnectivity(true),
+        network: yield* makeNetworkConnectivity(online),
         backend: makeOntologyBackend({
             ir,
             name: "fixture",
@@ -117,6 +124,34 @@ it.effect("the status and the system Replica row never measure or read cached ob
     })
 );
 
+it.effect("the system ontology follows the local outbox without copying action arguments", () =>
+    Effect.gen(function* () {
+        const { replica } = yield* fixture("pending-row", false);
+        const system = yield* replica.demand.pins.backend;
+        const engine = replicaController(replica);
+        const events = yield* system.changes!.watch!;
+        const read = system.loadSubset({ from: { source: { objectType: "PendingAction" }, binding: "p" } });
+        const wait = (count: number) =>
+            Stream.concat(Stream.make(undefined), events).pipe(
+                Stream.mapEffect(() => read),
+                Stream.filter((page) => page.rows.length === count),
+                Stream.runHead,
+                Effect.flatMap((value) =>
+                    value._tag === "Some" ? Effect.succeed(value.value.rows) : Effect.die("stream ended")
+                )
+            );
+        yield* engine.enqueue(
+            { id: "one", name: "edit", parameters: { secret: "must stay private" } },
+            { optimistic: false }
+        );
+        const pending = yield* wait(1);
+        expect(pending[0]?.value).toMatchObject({ id: "one", actionType: "edit" });
+        expect(JSON.stringify(pending)).not.toContain("must stay private");
+        yield* system.applyAction({ id: "remove", name: "removePendingAction", parameters: { id: "one" } });
+        expect(yield* engine.pendingActions).toEqual([]);
+        expect(yield* wait(0)).toEqual([]);
+    })
+);
 it.effect("usage is measured when asked for, exactly, without reading a row", () =>
     Effect.gen(function* () {
         const { replica, counts } = yield* fixture("usage");

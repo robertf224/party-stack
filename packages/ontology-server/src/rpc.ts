@@ -16,7 +16,7 @@ import {
 } from "@party-stack/ontology-backend/protocol";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { systemOntology } from "@party-stack/ontology-replica";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
+import { replicaStateSource, pendingActionCommand } from "@party-stack/ontology-replica/infrastructure";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import {
     ontologyDefinitionSignature,
@@ -458,11 +458,21 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             contractHash,
                             sourceId: bindingSourceId(options),
                             context: options.context,
+                            actionCapabilities: options.backend?.actionCapabilities,
                             supportsIdempotency:
                                 options.backend?.supportsIdempotency ?? Boolean(privateReplica(options)),
                             delivery: !snapshots && committedDelivery,
                             stateDelivery: source !== unavailable && !snapshots && speculativeDelivery,
-                            changes: clientSync && Boolean(operationOptions.backend?.changes),
+                            // Older clients interpret changes=true as complete coverage.
+                            changes:
+                                clientSync &&
+                                Boolean(
+                                    operationOptions.backend?.changes &&
+                                    !operationOptions.backend.changes.objectTypes
+                                ),
+                            changeTypes: clientSync
+                                ? operationOptions.backend?.changes?.objectTypes
+                                : undefined,
                             watchChanges: clientSync && Boolean(operationOptions.backend?.changes?.watch),
                             watchSubset:
                                 clientSync &&
@@ -687,7 +697,18 @@ export const ontologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) =>
                             context: options.context,
                             enableRealtime: options.enableRealtime,
                             errors: options.errors,
-                            authorize: (_, headers) => options.authorize({ operation: "System" }, headers),
+                            authorize: (request, headers) =>
+                                Effect.gen(function* () {
+                                    yield* options.authorize({ operation: "System" }, headers);
+                                    if (request.operation === "ApplyAction") {
+                                        const control = yield* pendingActionCommand(request.invocation);
+                                        if (control)
+                                            yield* options.authorize(
+                                                { operation: "ControlOutbox", ...control },
+                                                headers
+                                            );
+                                    }
+                                }),
                         }),
                         scope
                     );
@@ -838,9 +859,11 @@ const protocolIdentity = (description: OntologyDescription) => ({
     version: description.version,
     replication: description.replication,
     supportsIdempotency: description.supportsIdempotency,
+    actionCapabilities: description.actionCapabilities,
     delivery: Boolean(description.delivery),
     stateDelivery: Boolean(description.stateDelivery),
     changes: Boolean(description.changes),
+    changeTypes: description.changeTypes,
     watchChanges: Boolean(description.watchChanges),
     watchSubset: Boolean(description.watchSubset),
     actionParameterResolution: Boolean(description.actionParameterResolution),

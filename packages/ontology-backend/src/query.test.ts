@@ -24,8 +24,10 @@ import { Effect, Schema } from "effect";
 import { describe, expect } from "vitest";
 import { authorizeAction, policyView } from "./policy.js";
 import { executeQuery, queryExecutor, makeOntologyBackend } from "./query.js";
+import { objectSubset } from "./subset.js";
 import { compileObjectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
+import { supportsActionRetry } from "./index.js";
 import type { QueryReader } from "./query.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Query as Scan } from "@party-stack/ontology-storage";
@@ -107,6 +109,123 @@ const projects = [
     { id: "b", title: "B", admins: [] },
 ];
 
+it("plans wider reads independently of watches and applies a limit after the residual", async () => {
+    const requests: string[] = [];
+    const backend = makeOntologyBackend({
+        ir,
+        name: "wide",
+        sourceId: "wide",
+        action: () => undefined,
+        executeFunction: () => Effect.die("unused"),
+        supports: (shape) => ({
+            execute: shape.filter ? { kind: "broader", omit: "filter" } : { kind: "exact" },
+            watch: shape.windowed ? { kind: "broader", omit: "window" } : { kind: "exact" },
+        }),
+        execute: ({ subset }) => {
+            expect(subset.where).toBeUndefined();
+            expect(subset.page).toBeUndefined();
+            requests.push("read");
+            return Effect.succeed({
+                complete: true,
+                rows: [1, 2, 3].map((rank) => ({ key: String(rank), value: { id: String(rank), rank } })),
+            });
+        },
+        watch: (subset) => {
+            expect(subset.where).toBeDefined();
+            expect(subset.page).toBeUndefined();
+            requests.push("watch");
+            return undefined;
+        },
+    });
+    const subset = {
+        from: { source: { objectType: "Issue" }, binding: "i" },
+        where: gt(field("i", "rank"), literal(1)),
+        page: { limit: 1 },
+    };
+    backend.watchSubset!(subset);
+    expect(
+        await Effect.runPromise(
+            backend.query({
+                select: [sub("rows", { ...subset, select: [selectField("rank", field("i", "rank"))] })],
+            })
+        )
+    ).toEqual({ rows: [{ rank: 2 }] });
+    expect(requests).toEqual(["watch", "read"]);
+});
+it("projects finite scans including local recheck inputs but never narrows replica loads", async () => {
+    const selections: (readonly string[] | undefined)[] = [];
+    const backend = makeOntologyBackend({
+        ir,
+        name: "projected",
+        sourceId: "projected",
+        execute: ({ select }) => {
+            selections.push(select);
+            const row = { id: "i", title: "First", rank: 2, secret: "not requested" };
+            return Effect.succeed({
+                complete: true,
+                rows: [
+                    {
+                        key: "i",
+                        value: Object.fromEntries(
+                            Object.entries(row).filter(([key]) => !select || select.includes(key))
+                        ),
+                    },
+                ],
+            });
+        },
+        action: () => undefined,
+        executeFunction: () => Effect.die("unused"),
+    });
+    const query = {
+        select: [
+            sub("issues", {
+                from: { source: { objectType: "Issue" }, binding: "i" },
+                where: gt(field("i", "rank"), literal(1)),
+                select: [selectField("label", field("i", "title"))],
+            }),
+        ],
+    };
+    expect(await Effect.runPromise(backend.query(query))).toEqual({ issues: [{ label: "First" }] });
+    expect(new Set(selections[0])).toEqual(new Set(["id", "title", "rank"]));
+    const full = await Effect.runPromise(backend.loadSubset(objectSubset("Issue")));
+    expect(full.rows[0]?.value.secret).toBe("not requested");
+    expect(selections[1]).toBeUndefined();
+});
+it("binds action operations and retry guarantees once per declared action", async () => {
+    const names: string[] = [];
+    const backend = makeOntologyBackend({
+        ir: {
+            ...ir,
+            actionTypes: ["safe", "other"].map((name) => ({
+                name,
+                displayName: name,
+                logic: [],
+                parameters: [],
+            })),
+        },
+        name: "mixed",
+        sourceId: "mixed",
+        execute: () => Effect.die("unused"),
+        executeFunction: () => Effect.die("unused"),
+        action: (name) => {
+            names.push(name);
+            return {
+                supportsIdempotency: name === "safe",
+                apply: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" }),
+                resolveParameters: name === "safe" ? () => Effect.succeed({ name }) : undefined,
+            };
+        },
+    });
+    expect(backend.supportsIdempotency).toBe(false);
+    expect(supportsActionRetry(backend, "safe")).toBe(true);
+    expect(supportsActionRetry(backend, "other")).toBe(false);
+    expect(await Effect.runPromise(backend.resolveActionParameters!("safe", {}))).toEqual({ name: "safe" });
+    const apply = (name: string) =>
+        Effect.runPromise(Effect.result(backend.applyAction({ name, id: "123", parameters: {} })));
+    expect((await apply("safe"))._tag).toBe("Success");
+    expect((await apply("toString"))._tag).toBe("Failure");
+    expect(names).toEqual(["safe", "other"]);
+});
 it("backend queries use bound context and keep caller inputs separate", async () => {
     const source = reader({ Project: projects, Issue: [] }).source;
     const backend = makeOntologyBackend({

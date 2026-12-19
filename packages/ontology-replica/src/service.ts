@@ -24,7 +24,7 @@ import { makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
-import { replicaStatusRecord } from "./systemOntology.js";
+import { pendingActionRecord, replicaStatusRecord } from "./systemOntology.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -420,32 +420,23 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             }).pipe(Effect.scoped);
     const engine = yield* makeReplicaKernel({
         ...options,
-        ...(speculative
-            ? {
-                  source: {
-                      ...speculative,
-                      sourceId: backend.sourceId,
-                      supportsIdempotency: backend.supportsIdempotency,
-                      submit: transfer(speculative.submit),
-                      accept: speculative.accept ? transfer(speculative.accept) : undefined,
-                  },
-                  backend: undefined,
-              }
-            : {
-                  source: undefined,
-                  backend: {
-                      ...backend,
-                      applyAction: (request: ActionRequest) =>
-                          Effect.gen(function* () {
-                              const prepared = yield* prepare(request);
-                              return yield* backend.applyAction({
-                                  ...request,
-                                  parameters: prepared.parameters,
-                                  attachmentUploads: prepared.attachmentUploads,
-                              });
-                          }).pipe(Effect.scoped),
-                  },
-              }),
+        backend: {
+            ...backend,
+            speculative: speculative && {
+                ...speculative,
+                submit: transfer(speculative.submit),
+                accept: speculative.accept ? transfer(speculative.accept) : undefined,
+            },
+            applyAction: (request: ActionRequest) =>
+                Effect.gen(function* () {
+                    const prepared = yield* prepare(request);
+                    return yield* backend.applyAction({
+                        ...request,
+                        parameters: prepared.parameters,
+                        attachmentUploads: prepared.attachmentUploads,
+                    });
+                }).pipe(Effect.scoped),
+        },
         startSync: options.live !== false,
         objectCacheGc: options.cache?.objects,
         storeBroaderSubsets:
@@ -524,6 +515,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         Scope.provide(
             Effect.flatMap(systemRuntime, (runtime) =>
                 makeSystemControl({
+                    controls: () => service.outbox,
                     ...options,
                     engine,
                     live: options.live !== false,
@@ -540,13 +532,20 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             )
         )
     );
-    // Keep the system ontology's `Replica` row current once something reads the system ontology:
+    // Start maintaining status and the redacted queue inventory when first serving the system ontology:
     // reconciling downloads alone does not need it, and each write wakes the reconciler.
     const statusWriter = yield* Effect.cached(
         Effect.flatMap(systemControl, (manager) =>
             Stream.runForEach(engine.statusChanges, () =>
                 engine.status.pipe(
-                    Effect.flatMap((current) => manager.writeStatus(replicaStatusRecord(current))),
+                    Effect.flatMap((current) =>
+                        Effect.flatMap(engine.pendingActions, (pending) =>
+                            manager.writeStatus(
+                                replicaStatusRecord(current),
+                                pending.map(pendingActionRecord)
+                            )
+                        )
+                    ),
                     Effect.catchCause((cause) => Effect.logWarning("Could not save replica status", cause))
                 )
             ).pipe(Effect.forkIn(pinOwner), Effect.asVoid)
@@ -697,11 +696,15 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
         attachments,
         actions: {
             resolveParameters: (name, parameters) =>
-                backend.resolveActionParameters
+                backend.resolveActionParameters &&
+                (!backend.actionCapabilities ||
+                    backend.actionCapabilities.some((a) => a.name === name && a.resolveParameters))
                     ? backend.resolveActionParameters(name, parameters)
                     : resolveLocally(name, parameters),
             validate: (name, parameters, settings) =>
-                backend.validateAction
+                backend.validateAction &&
+                (!backend.actionCapabilities ||
+                    backend.actionCapabilities.some((a) => a.name === name && a.validate))
                     ? backend.validateAction(name, parameters, settings)
                     : Effect.succeed({ certain: false as const }),
             apply: Effect.fn("Replica.applyAction")(function* (request, settings) {

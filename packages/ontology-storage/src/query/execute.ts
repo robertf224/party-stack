@@ -41,7 +41,9 @@ export interface QueryReader<E> {
     readonly untypedSources?: ReadonlySet<string>;
     readonly loadSubset: (
         objectType: string,
-        subset?: Scan
+        subset?: Scan,
+        /** Finite reads only. Includes identity and every input needed for local rechecks. */
+        select?: readonly string[]
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[], E>;
     /** Optional exact per-partition window, after this reader's filtering.
      * Authorization wrappers must omit this unless they can preserve that order. */
@@ -155,9 +157,13 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             });
             return { ...row, value };
         });
-    const fetch = Effect.fnUntraced(function* (ref: QuerySource, scan: Scan = {}) {
+    const fetch = Effect.fnUntraced(function* (
+        ref: QuerySource,
+        scan: Scan = {},
+        select?: readonly string[]
+    ) {
         const reader = yield* attempt(() => source(ref));
-        return install(ref, reader, yield* reader.loadSubset(objectType(ref), scan));
+        return install(ref, reader, yield* reader.loadSubset(objectType(ref), scan, select));
     });
     const fetchGrouped = Effect.fnUntraced(function* (ref: QuerySource, scan: Scan, partition: Field) {
         const reader = yield* attempt(() => source(ref));
@@ -544,6 +550,41 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     : (resolved.correlation ?? query.where),
         };
     };
+    // Projection is a physical read hint. Never narrow a grant, a pin, a correlated
+    // parent, or an aggregate input. A bare row reference needs the entire object.
+    const projection = (q: Query) => {
+        if (
+            options.mode === "entity" ||
+            options.strategy === "reference" ||
+            options.canReadProperty ||
+            q.groupBy ||
+            !q.select.length ||
+            q.select.some((s) => s.kind !== "field")
+        )
+            return undefined;
+        const object = source(q.from.source).ir.objectTypes.find((t) => t.name === q.from.source.objectType);
+        if (!object) return undefined;
+        const fields = new Set([object.primaryKey]);
+        const visit = (node: unknown): boolean => {
+            if (!node || typeof node !== "object") return true;
+            const e = node as Expression;
+            if (e.kind === "literal") return true;
+            if (e.kind === "localReference") return false;
+            if (e.kind === "getAt" && e.value.source.kind === "localReference") {
+                const name = e.value.path[0];
+                if (
+                    !name ||
+                    e.value.source.value.name !== q.from.binding ||
+                    !object.properties.some((p) => p.name === name)
+                )
+                    return false;
+                fields.add(name);
+                return true;
+            }
+            return Object.values(node).every(visit);
+        };
+        return visit([q.select, q.where, q.orderBy]) ? [...fields] : undefined;
+    };
     const queryRows = Effect.fnUntraced(function* (
         original: Query,
         parent: Scope,
@@ -665,7 +706,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 after = { values: [], key: rows.at(-1)!.key };
             }
         } else {
-            const rows = prefetched ?? (yield* fetch(q.from.source, scan))!;
+            const rows = prefetched ?? (yield* fetch(q.from.source, scan, projection(q)))!;
             for (const row of rows) yield* accept(row);
         }
         yield* attempt(() => accepted.sort((a, b) => compare(a.order, a.row.key, b.order, b.row.key)));

@@ -15,9 +15,20 @@ export const OntologyDescriptionCodec = Schema.Struct({
     sourceId: Schema.NonEmptyString,
     context: Schema.optional(protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))),
     supportsIdempotency: Schema.Boolean,
+    actionCapabilities: Schema.optional(
+        Schema.Array(
+            Schema.Struct({
+                name: Schema.String,
+                supportsIdempotency: Schema.Boolean,
+                validate: Schema.Boolean,
+                resolveParameters: Schema.Boolean,
+            })
+        )
+    ),
     delivery: Schema.optional(Schema.Boolean),
     stateDelivery: Schema.optional(Schema.Boolean),
     changes: Schema.optional(Schema.Boolean),
+    changeTypes: Schema.optional(Schema.Array(Schema.String)),
     watchChanges: Schema.optional(Schema.Boolean),
     watchSubset: Schema.optional(Schema.Boolean),
     actionParameterResolution: Schema.optional(Schema.Boolean),

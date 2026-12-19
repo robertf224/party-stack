@@ -35,7 +35,15 @@ export type {
     LoadSubsetError,
 } from "./errors.js";
 import { BackendError } from "./errors.js";
-export { makeOntologyBackend } from "./query.js";
+export {
+    makeOntologyBackend,
+    type ObjectRead,
+    type ReadShape,
+    type ReadSupport,
+    type QuerySupport,
+} from "./query.js";
+
+export { changePageOntology, queryChangePage } from "./changePage.js";
 
 export interface ObjectSelection {
     readonly subsets: readonly ObjectSubset[];
@@ -260,7 +268,43 @@ export type SubsetWatchEvent = void | "reset" | { readonly changes: readonly Sub
 
 export type { SpeculativeReplication } from "./protocol.js";
 
+/** Capabilities advertised by a bound action. A client must not infer the
+ * safety of retrying one action from another, or from a parent session. */
+export interface ActionCapability {
+    readonly name: string;
+    readonly supportsIdempotency: boolean;
+    readonly validate: boolean;
+    readonly resolveParameters: boolean;
+}
+export interface ActionBinding {
+    readonly supportsIdempotency: boolean;
+    readonly apply: (request: Omit<ActionRequest, "name">) => Effect.Effect<ActionReceipt, BackendError>;
+    readonly validate?: (
+        parameters: Record<string, unknown>,
+        options?: { readonly knownParameters?: readonly string[] }
+    ) => Effect.Effect<import("./errors.js").ValidationReport, BackendError>;
+    readonly resolveParameters?: (
+        parameters: Record<string, unknown>
+    ) => Effect.Effect<Record<string, unknown>, BackendError>;
+}
+export const supportsActionRetry = (
+    backend: Pick<OntologyBackendService, "actionCapabilities" | "supportsIdempotency">,
+    name: string
+) =>
+    backend.actionCapabilities === undefined
+        ? backend.supportsIdempotency
+        : backend.actionCapabilities.some((action) => action.name === name && action.supportsIdempotency);
+
+/** One opaque version per authorized dataset. A missing observation cannot
+ * establish freshness. Checks are optimizations and never advance a cursor. */
+export interface RefreshCheck {
+    readonly objectTypes: readonly string[];
+    readonly intervalMs: number;
+    readonly observe: Effect.Effect<string | undefined, BackendError>;
+}
 export interface OntologyBackendService {
+    readonly checks?: Readonly<Record<string, RefreshCheck>>;
+    readonly actionCapabilities?: readonly ActionCapability[];
     /** A child uses this for synchronization and outbox handoff when available.
      * Ordinary query and action methods retain their committed semantics. */
     readonly speculative?: import("./protocol.js").SpeculativeReplication;
@@ -347,6 +391,9 @@ export interface OntologyBackendService {
         attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
     readonly changes?: {
+        /** A single ordered feed. Omission covers every type (legacy journals).
+         * Scoped snapshots must carry a coordinated cursor for each covered type. */
+        readonly objectTypes?: readonly string[];
         readonly pull: (options: {
             readonly cursor?: string;
             readonly limit?: number;

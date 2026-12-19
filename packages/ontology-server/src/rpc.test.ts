@@ -1,4 +1,4 @@
-import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -198,6 +198,53 @@ test("automatic finite queries reject incomplete source subsets", async () => {
     );
 });
 
+test("RPC preserves scoped journals and mixed per-action retry guarantees", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const definition = {
+                    ...ir,
+                    actionTypes: [
+                        ...ir.actionTypes,
+                        { name: "export", displayName: "Export", logic: [], parameters: [] },
+                    ],
+                };
+                const backend = makeOntologyBackend({
+                    name: "scoped",
+                    sourceId: "scoped",
+                    ir: definition,
+                    execute: () => Effect.succeed({ rows: [], complete: true, cursor: "start" }),
+                    executeFunction: () => Effect.void,
+                    action: (name) => ({
+                        supportsIdempotency: name === "increment",
+                        apply: ({ id }) => Effect.succeed({ operationId: id, outcome: "committed" }),
+                    }),
+                    changes: {
+                        objectTypes: ["Counter"],
+                        pull: () => Effect.succeed({ cursor: "start", hasMore: false, commits: [] }),
+                    },
+                });
+                const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
+                    Effect.provide(
+                        ontologyRpcHandlers({
+                            backend,
+                            ir: definition,
+                            enableRealtime: true,
+                            authorize: () => Effect.void,
+                        })
+                    )
+                );
+                const remote = yield* makeOntologyProtocolClient(client);
+                expect(remote.description.changes).toBe(false);
+                expect(remote.backend.changes?.objectTypes).toEqual(["Counter"]);
+                expect((yield* remote.backend.changes!.pull({})).cursor).toBe("start");
+                expect(remote.backend.supportsIdempotency).toBe(false);
+                expect(supportsActionRetry(remote.backend, "increment")).toBe(true);
+                expect(supportsActionRetry(remote.backend, "export")).toBe(false);
+            })
+        )
+    );
+});
 test("pin inventories share ordinary ontology RPCs and require parent administrative access", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -218,7 +265,8 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                             ir,
                             enableRealtime: true,
                             authorize: (request) =>
-                                request.operation === "System" && !allowed
+                                (request.operation === "System" && !allowed) ||
+                                request.operation === "ControlOutbox"
                                     ? Effect.fail(
                                           new BackendError({
                                               operation: "system",
@@ -265,8 +313,20 @@ test("pin inventories share ordinary ontology RPCs and require parent administra
                         value: { id: "replica", reachable: true },
                     },
                 ]);
+                const deniedControl = yield* Effect.result(
+                    pins.applyAction({
+                        id: "remove",
+                        name: "removePendingAction",
+                        parameters: { id: "unowned" },
+                    })
+                );
+                expect(deniedControl).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
                 allowed = false;
                 const denied = yield* Effect.result(pins.loadSubset(objectSubset("Pin")));
+                expect(yield* Effect.result(pins.loadSubset(objectSubset("PendingAction")))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "Forbidden" },
+                });
                 expect(denied).toMatchObject({ _tag: "Failure", failure: { kind: "Forbidden" } });
                 // Ordinary application reads are unaffected by the administrative denial.
                 expect((yield* remote.backend.loadSubset(objectSubset("Counter"))).complete).toBe(true);

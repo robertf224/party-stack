@@ -95,7 +95,7 @@ export async function runQueryPathBenchmark() {
                     namespace: "query-path-memory-child",
                     ir,
                     tables: yield* Memory.make(),
-                    source,
+                    backend: { ...client.backend, speculative: source },
                     execute,
                     startSync: false,
                     objectCacheGc: false,

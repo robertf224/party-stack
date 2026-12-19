@@ -372,7 +372,10 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         : classifyFoundryFailure("foundry.aggregateSubset", cause),
             });
         }),
-        loadSubset: Effect.fn("Foundry.loadSubset")(function* (request: ObjectSubset) {
+        execute: Effect.fn("Foundry.loadSubset")(function* ({
+            subset: request,
+            select,
+        }: import("@party-stack/ontology-backend").ObjectRead) {
             const subset = yield* compileObjectSubset(options.ir, request, options.context);
             yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
             yield* Schema.decodeUnknownEffect(QuerySchema)(subset.query ?? {}).pipe(
@@ -412,7 +415,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
                 : plan.query;
-            const properties = definition.properties.map((property) => property.name);
+            const properties = select ? [...select] : definition.properties.map((property) => property.name);
             const decode = (value: Record<string, unknown>) => options.decodeObject(subset.objectType, value);
             // An ordered, limited subset is loaded as only its window (see `orderedWindow.ts`).
             // A lookup by key is already bounded by its keys.
@@ -602,7 +605,16 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             subset.from.source.objectType === options.users?.objectType
                 ? { pollIntervalMs: 60_000 }
                 : undefined,
-        watchSubset: watcher
+        supports: ({ objectType, ordered, windowed }) => ({
+            execute: { kind: "exact" },
+            watch:
+                !watcher || objectType === options.users?.objectType
+                    ? { kind: "unsupported" }
+                    : ordered || windowed
+                      ? { kind: "broader", omit: "window" }
+                      : { kind: "exact" },
+        }),
+        watch: watcher
             ? (request: ObjectSubset) =>
                   request.from.source.objectType === options.users?.objectType
                       ? undefined

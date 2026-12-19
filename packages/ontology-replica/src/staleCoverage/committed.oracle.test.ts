@@ -1,8 +1,10 @@
 import { it } from "@effect/vitest";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Fiber, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vitest";
+import { makeRefreshChecks } from "../checks.js";
 import { makeReplica } from "../testing.js";
 import { ir } from "./oracle.js";
 import type { ObjectChange } from "@party-stack/ontology-backend";
@@ -155,4 +157,98 @@ it.live("a failed journal page rolls back flushed rows and progress, then instal
             expect(repaired.rows).toHaveLength(130);
         })
     )
+);
+
+it.effect("a scoped journal maintains its own type while another type still needs refresh", () =>
+    Effect.gen(function* () {
+        const definition = {
+            ...ir,
+            objectTypes: [...ir.objectTypes, { ...ir.objectTypes[0]!, name: "Other" }],
+        };
+        const owned = yield* ownedFixture({
+            namespace: "scoped",
+            ir: definition,
+            tables: yield* Memory.make(),
+            mutators: { increment: () => Effect.void },
+        });
+        let loads = 0;
+        let version = 1;
+        const replica = yield* makeReplica({
+            namespace: "mixed",
+            ir: definition,
+            tables: yield* Memory.make(),
+            startSync: false,
+            execute: () => Effect.void,
+            backend: {
+                ...owned,
+                subscribeSelection: undefined,
+                changes: {
+                    objectTypes: ["Item"],
+                    pull: () => Effect.succeed({ cursor: "commit-A", commits: [], hasMore: false }),
+                },
+                loadSubset: (request) => {
+                    const covered = request.from.source.objectType === "Item";
+                    if (!covered) loads++;
+                    return Effect.succeed({
+                        complete: true,
+                        cursor: covered ? "commit-A" : undefined,
+                        rows: [{ key: "key", value: { id: "key", value: version, version, group: "a" } }],
+                    });
+                },
+            },
+        });
+        const other = { objectType: "Other" };
+        yield* replica.demand(subset);
+        yield* replica.demand(other);
+        yield* replica.syncOnce;
+        const first = loads;
+        expect(first).toBeGreaterThan(0);
+        yield* replica.syncOnce;
+        expect(loads).toBe(first);
+        version++;
+        yield* replica.markDemandedStale;
+        yield* replica.syncOnce;
+        expect((yield* replica.get("Other", "key"))?.version).toBe(2);
+        expect((yield* replica.get("Item", "key"))?.version).toBe(1);
+    })
+);
+it.effect("dataset checks share observations, skip unchanged polls and retain a hard refresh bound", () =>
+    Effect.gen(function* () {
+        let calls = 0;
+        let token: string | undefined = "first";
+        const checks = yield* makeRefreshChecks({
+            shared: {
+                objectTypes: ["Item", "Other"],
+                intervalMs: 100,
+                observe: Effect.sync(() => {
+                    calls++;
+                    return token;
+                }),
+            },
+        });
+        const count = [0, 0];
+        const fibers = yield* Effect.forEach(["Item", "Other"], (type, i) =>
+            Effect.forkChild(
+                Stream.runForEach(checks(type, 200)!.stream, () =>
+                    Effect.sync(() => {
+                        count[i] = count[i]! + 1;
+                    })
+                )
+            )
+        );
+        yield* TestClock.adjust(210);
+        expect(calls).toBe(2);
+        expect(count).toEqual([1, 1]);
+        yield* TestClock.adjust(100);
+        expect(count).toEqual([2, 2]);
+        token = "second";
+        yield* TestClock.adjust(100);
+        expect(count).toEqual([3, 3]);
+        token = undefined;
+        yield* TestClock.adjust(100);
+        expect(count).toEqual([4, 4]);
+        yield* Effect.forEach(fibers, (fiber) => Fiber.interrupt(fiber));
+        yield* TestClock.adjust(400);
+        expect(calls).toBe(5);
+    })
 );

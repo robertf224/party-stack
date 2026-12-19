@@ -56,14 +56,15 @@ export const aggregateSubset = (
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
 const subsetReader = (
     ir: OntologyIR,
-    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">
+    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">,
+    read: (subset: ObjectSubset, select?: readonly string[]) => Effect.Effect<BackendSnapshot, BackendError>
 ): QueryReader => ({
     ir,
     ...(backend.aggregateSubset && {
         aggregateSubset: (objectType, query) => backend.aggregateSubset!(aggregateSubset(objectType, query)),
     }),
-    loadSubset: (objectType, query) =>
-        backend.loadSubset(objectSubset(objectType, query)).pipe(
+    loadSubset: (objectType, query, select) =>
+        read(objectSubset(objectType, query), select).pipe(
             Effect.flatMap((snapshot) =>
                 resolveSubsetSnapshot(ir, objectSubset(objectType, query), snapshot)
             ),
@@ -120,29 +121,171 @@ const fillWindow = (
         return { ...rest, rows: [...rows.values()], fetchedRows: fetched } satisfies BackendSnapshot;
     });
 
+/** A physical object read. An omitted selection requests whole objects. Selected
+ * rows are transient inputs to finite execution and never populate replica coverage. */
+export interface ObjectRead {
+    readonly subset: ObjectSubset;
+    readonly select?: readonly string[];
+}
+/** Value-independent scan capabilities. Native translations that depend on
+ * particular literals stay inside the adapter. The planner owns residual work. */
+export interface ReadShape {
+    readonly objectType: string;
+    readonly filter?: Expression["kind"];
+    readonly ordered: boolean;
+    readonly windowed: boolean;
+    readonly select?: readonly string[];
+}
+export type ReadSupport =
+    | { readonly kind: "exact" }
+    | { readonly kind: "broader"; readonly omit: "window" | "filter" }
+    | { readonly kind: "unsupported" };
+export interface QuerySupport {
+    readonly execute: ReadSupport;
+    readonly watch: ReadSupport;
+}
+const shapeOf = (subset: ObjectSubset, select?: readonly string[]): ReadShape => ({
+    objectType: subset.from.source.objectType,
+    filter: subset.where?.kind,
+    ordered: !!subset.orderBy?.length,
+    windowed: !!subset.page,
+    select,
+});
+// Dropping a predicate must also drop the window: the first ten candidates
+// may contain none of the first ten matches. Never widen the object type.
+const widen = (subset: ObjectSubset, plan: ReadSupport | undefined): ObjectSubset =>
+    plan?.kind !== "broader"
+        ? subset
+        : { from: subset.from, ...(plan.omit === "window" && subset.where ? { where: subset.where } : {}) };
+
+type ReadAdapter =
+    | {
+          readonly execute: (read: ObjectRead) => Effect.Effect<BackendSnapshot, BackendError>;
+          readonly loadSubset?: never;
+      }
+    | { readonly loadSubset: OntologyBackendService["loadSubset"]; readonly execute?: never };
+
+type ActionMethods = Pick<
+    OntologyBackendService,
+    | "supportsIdempotency"
+    | "applyAction"
+    | "validateAction"
+    | "resolveActionParameters"
+    | "actionCapabilities"
+>;
+type ActionAdapter =
+    | (ActionMethods & { readonly action?: never })
+    | { readonly action: (name: string) => import("./index.js").ActionBinding | undefined };
+
+function bindActions(ir: OntologyIR, action: NonNullable<ActionAdapter["action"]>): ActionMethods {
+    const bindings = new Map<string, import("./index.js").ActionBinding>();
+    for (const type of ir.actionTypes) {
+        const binding = action(type.name);
+        if (binding) bindings.set(type.name, binding);
+    }
+    const actionCapabilities = Array.from(bindings, ([name, binding]) => ({
+        name,
+        supportsIdempotency: binding.supportsIdempotency,
+        validate: !!binding.validate,
+        resolveParameters: !!binding.resolveParameters,
+    }));
+    const unavailable = (operation: string, name: string) =>
+        Effect.fail(
+            new BackendError({
+                operation,
+                kind: ir.actionTypes.some((a) => a.name === name) ? "NotImplemented" : "InvalidRequest",
+                message: "This action operation is unavailable.",
+                retryable: false,
+                actionOutcome: "not-committed",
+            })
+        );
+    return {
+        actionCapabilities,
+        supportsIdempotency:
+            actionCapabilities.length > 0 && actionCapabilities.every((a) => a.supportsIdempotency),
+        applyAction: ({ name, ...request }) =>
+            bindings.get(name)?.apply(request) ?? unavailable("applyAction", name),
+        validateAction: actionCapabilities.some((a) => a.validate)
+            ? (name, params, settings) =>
+                  bindings.get(name)?.validate?.(params, settings) ?? unavailable("validateAction", name)
+            : undefined,
+        resolveActionParameters: actionCapabilities.some((a) => a.resolveParameters)
+            ? (name, params) =>
+                  bindings.get(name)?.resolveParameters?.(params) ??
+                  unavailable("resolveActionParameters", name)
+            : undefined,
+    };
+}
+
 /** Install shared finite query execution when a provider has no native executor, and fill
  * windows a provider answered from a looser filter. */
 export function makeOntologyBackend(
-    options: Omit<OntologyBackendService, "query"> & {
-        readonly ir: OntologyIR;
-        readonly context?: Record<string, unknown>;
-        readonly query?: OntologyBackendService["query"];
-    }
+    options: Omit<OntologyBackendService, "query" | "loadSubset" | keyof ActionMethods> &
+        ActionAdapter &
+        ReadAdapter & {
+            readonly ir: OntologyIR;
+            readonly context?: Record<string, unknown>;
+            readonly query?: OntologyBackendService["query"];
+            readonly supports?: (shape: ReadShape) => QuerySupport;
+            readonly watch?: OntologyBackendService["watchSubset"];
+        }
 ): OntologyBackendService {
-    const { ir, context, query, ...provider } = options;
-    const fill = fillWindow(ir, context, provider.loadSubset);
-    const backend: Omit<OntologyBackendService, "query"> = {
-        ...provider,
-        loadSubset: (request) =>
-            provider
-                .loadSubset(request)
-                .pipe(
-                    Effect.flatMap((snapshot) =>
-                        snapshot.scannedThrough ? fill(request, snapshot) : Effect.succeed(snapshot)
-                    )
-                ),
+    const {
+        ir,
+        context,
+        query,
+        execute,
+        loadSubset,
+        action: _lookup,
+        supports,
+        watch,
+        ...provider
+    } = options.action ? { ...options, ...bindActions(options.ir, options.action) } : options;
+    const read = (subset: ObjectSubset, select?: readonly string[]) => {
+        let plan = supports?.(shapeOf(subset, select)).execute;
+        if (plan?.kind === "unsupported" && select) {
+            select = undefined;
+            plan = supports?.(shapeOf(subset)).execute;
+        }
+        if (plan?.kind === "unsupported")
+            return Effect.fail(
+                new BackendError({
+                    kind: "NotImplemented",
+                    operation: "loadSubset",
+                    retryable: false,
+                    message: "Unsupported object read.",
+                })
+            );
+        const requested = widen(subset, plan);
+        const load = (part: ObjectSubset) => (execute ? execute({ subset: part, select }) : loadSubset(part));
+        if (requested !== subset)
+            return compileObjectSubset(ir, subset, context).pipe(
+                Effect.andThen(() => load(requested)),
+                Effect.map((snapshot) => ({
+                    ...snapshot,
+                    fulfilledSubset: snapshot.fulfilledSubset ?? requested,
+                }))
+            );
+        return load(subset).pipe(
+            Effect.flatMap((snapshot) =>
+                snapshot.scannedThrough
+                    ? fillWindow(ir, context, load)(subset, snapshot)
+                    : Effect.succeed(snapshot)
+            )
+        );
     };
-    const reader = subsetReader(ir, backend);
+    const subscribe = watch ?? provider.watchSubset;
+    const backend = {
+        ...provider,
+        watchSubset:
+            subscribe &&
+            ((subset: ObjectSubset) => {
+                const plan = supports?.(shapeOf(subset)).watch;
+                return plan?.kind === "unsupported" ? undefined : subscribe(widen(subset, plan));
+            }),
+        loadSubset: (subset: ObjectSubset) => read(subset),
+    };
+    const reader = subsetReader(ir, backend, read);
     return {
         ...backend,
         query:

@@ -1,4 +1,5 @@
 import { BackendError, BackendErrorKindSchema } from "@party-stack/ontology-backend";
+import { ActionRequestSchema } from "@party-stack/ontology-backend/protocol";
 import { o } from "@party-stack/ontology-spec";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
@@ -260,10 +261,81 @@ const replicaUsageQuery: OntologyIR["functions"][number] = {
         ],
     }),
 };
+/** Only inspectable queue state crosses this boundary. Request parameters,
+ * attachment handles, provider errors, retry tokens and receipts stay private. */
+const pendingActionType: OntologyIR["objectTypes"][number] = {
+    name: "PendingAction",
+    displayName: "Pending action",
+    pluralDisplayName: "Pending actions",
+    primaryKey: "id",
+    properties: [
+        property("id", o.string({})),
+        property("actionType", o.string({})),
+        property("state", o.string({})),
+        property("attempts", o.integer({})),
+        property("optimistic", o.boolean({})),
+        property("forwarding", o.boolean({})),
+    ],
+};
+export const pendingActionRecord = (
+    entry: import("@party-stack/ontology-backend/protocol").PendingAction & { readonly forwarding: boolean }
+) => ({
+    id: entry.invocation.id,
+    actionType: entry.invocation.name,
+    state: entry.state,
+    attempts: entry.attempts,
+    optimistic: entry.optimistic,
+    forwarding: entry.forwarding,
+});
+const commands = [
+    { name: "retryPendingAction", command: "retry", displayName: "Retry pending action" },
+    { name: "removePendingAction", command: "remove", displayName: "Remove pending action" },
+    { name: "editPendingAction", command: "edit", displayName: "Edit pending action" },
+] as const;
+
+/** Decode the same control request for authorization and dispatch. */
+export const pendingActionCommand = Effect.fnUntraced(function* (
+    request: import("@party-stack/ontology-backend").ActionRequest
+) {
+    const command = commands.find((entry) => entry.name === request.name)?.command;
+    if (!command) return undefined;
+    const invalid = () =>
+        new BackendError({
+            kind: "InvalidRequest",
+            operation: "ControlOutbox",
+            message: "Invalid pending action command.",
+            retryable: false,
+            actionOutcome: "not-committed",
+        });
+    const id = request.parameters.id;
+    if (typeof id !== "string" || !id || !request.id || request.attachmentUploads?.length)
+        return yield* invalid();
+    const invocation =
+        command === "edit"
+            ? yield* Schema.decodeUnknownEffect(ActionRequestSchema)(request.parameters.invocation).pipe(
+                  Effect.mapError(invalid)
+              )
+            : undefined;
+    if (invocation && invocation.id !== id) return yield* invalid();
+    return { command, id, invocation };
+});
+
 export const systemOntology: OntologyIR = {
     ...pinOntology,
-    objectTypes: [...pinOntology.objectTypes, replicaStatusObjectType],
+    objectTypes: [...pinOntology.objectTypes, replicaStatusObjectType, pendingActionType],
     functions: [replicaUsageQuery],
+    actionTypes: [
+        ...pinOntology.actionTypes,
+        ...commands.map(({ name, displayName, command }) => ({
+            name,
+            displayName,
+            logic: [],
+            parameters: [
+                property("id", o.string({})),
+                ...(command === "edit" ? [property("invocation", o.unknown({}))] : []),
+            ],
+        })),
+    ],
 };
 
 export interface ReplicaStatusRecord {

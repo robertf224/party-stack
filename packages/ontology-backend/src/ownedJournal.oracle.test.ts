@@ -1,8 +1,10 @@
 import { it } from "@effect/vitest";
 import { o } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
+import { queryChangePage } from "./changePage.js";
 import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -101,4 +103,46 @@ it.live.prop(
             }).pipe(Effect.scoped);
         }),
     { arbitrary: { runs: 100 } }
+);
+
+it.effect("a journal page is queryable without comparing opaque positions or losing empty commits", () =>
+    Effect.gen(function* () {
+        const page = {
+            cursor: "a",
+            hasMore: true,
+            commits: [
+                {
+                    cursor: "z",
+                    changes: [
+                        { kind: "put" as const, objectType: "Item", key: "x", value: { id: "x", value: 2 } },
+                    ],
+                },
+                { cursor: "e", changes: [] },
+                { cursor: "a", changes: [{ kind: "delete" as const, objectType: "Item", key: "x" }] },
+            ],
+        };
+        const result = yield* queryChangePage(page, {
+            select: [
+                q.sub("commits", {
+                    from: { source: { objectType: "Commit" }, binding: "c" },
+                    orderBy: [{ expression: q.field("c", "ordinal") }],
+                    select: [
+                        q.selectField("id", q.field("c", "id")),
+                        q.sub("edits", {
+                            from: { source: { objectType: "ObjectChange" }, binding: "e" },
+                            where: q.eq(q.field("e", "commitId"), q.field("c", "id")),
+                            select: [q.selectField("kind", q.field("e", "kind"))],
+                        }),
+                    ],
+                }),
+            ],
+        });
+        expect(result).toEqual({
+            commits: [
+                { id: "z", edits: [{ kind: "put" }] },
+                { id: "e", edits: [] },
+                { id: "a", edits: [{ kind: "delete" }] },
+            ],
+        });
+    })
 );

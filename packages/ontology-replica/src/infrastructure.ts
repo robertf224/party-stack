@@ -1,5 +1,6 @@
 /** Server composition adapters; authorization belongs to the enclosing server. */
 import { kernel, replicaController } from "./internal.js";
+export { pendingActionCommand } from "./systemOntology.js";
 export { replicaBackend } from "./internal.js";
 import { speculativeReplication } from "./parent.js";
 import { makeCachedProxy as cachedProxy } from "./proxy.js";

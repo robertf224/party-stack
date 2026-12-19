@@ -261,6 +261,9 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         name: backend.name,
         sourceId: backend.sourceId,
         supportsIdempotency: backend.supportsIdempotency,
+        actionCapabilities: backend.actionCapabilities?.filter((a) =>
+            ir.actionTypes.some((t) => t.name === a.name)
+        ),
         query: (document, settings) =>
             expose(
                 "query",

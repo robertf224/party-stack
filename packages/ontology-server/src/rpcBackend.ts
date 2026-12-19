@@ -55,33 +55,38 @@ export function makeRpcBackend(
         name: "protocol",
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
+        actionCapabilities: description.actionCapabilities,
         query: (document, settings) => operations.query(document, settings?.inputs),
         resolveActionParameters: description.actionParameterResolution
             ? operations.resolveActionParameters
             : undefined,
-        changes: description.changes
-            ? {
-                  pull: (request) =>
-                      client
-                          .PullChanges(request)
-                          .pipe(
-                              Effect.mapError((cause) => classifyBackendFailure("remote.pullChanges", cause))
-                          ),
-                  watch: description.watchChanges
-                      ? acquireRpcWatch(
-                            client
-                                .WatchChanges()
-                                .pipe(
-                                    Stream.mapError((cause) =>
-                                        classifyBackendFailure("remote.changes", cause)
-                                    )
-                                ),
-                            "invalidate",
-                            "remote.changes"
-                        ).pipe(Effect.map((stream) => stream.pipe(Stream.as(undefined))))
-                      : undefined,
-              }
-            : undefined,
+        changes:
+            description.changes || description.changeTypes
+                ? {
+                      objectTypes: description.changeTypes,
+                      pull: (request) =>
+                          client
+                              .PullChanges(request)
+                              .pipe(
+                                  Effect.mapError((cause) =>
+                                      classifyBackendFailure("remote.pullChanges", cause)
+                                  )
+                              ),
+                      watch: description.watchChanges
+                          ? acquireRpcWatch(
+                                client
+                                    .WatchChanges()
+                                    .pipe(
+                                        Stream.mapError((cause) =>
+                                            classifyBackendFailure("remote.changes", cause)
+                                        )
+                                    ),
+                                "invalidate",
+                                "remote.changes"
+                            ).pipe(Effect.map((stream) => stream.pipe(Stream.as(undefined))))
+                          : undefined,
+                  }
+                : undefined,
         watchSubset: description.watchSubset
             ? (subset) =>
                   acquireRpcWatch(

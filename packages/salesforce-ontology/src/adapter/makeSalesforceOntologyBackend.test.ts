@@ -1,5 +1,6 @@
 import { o, type OntologyIR } from "@party-stack/ontology";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, field, inArray, like } from "@party-stack/ontology-storage";
 import {
     apiError,
@@ -513,6 +514,25 @@ describe("makeSalesforceOntologyBackend", () => {
         expect(queryMore).toHaveBeenCalledExactlyOnceWith("/next");
     });
 
+    it("pushes a finite projection to SOQL without narrowing a subsequent replica load", async () => {
+        query.mockReturnValue(Effect.succeed({ done: true, records: [{ Id: "one" }] }));
+        const result = await runNative(createAdapter(), (backend) =>
+            backend.query({
+                select: [
+                    q.sub("ids", {
+                        from: { source: { objectType: "Account" }, binding: "a" },
+                        select: [q.selectField("id", q.field("a", "Id"))],
+                    }),
+                ],
+            })
+        );
+        expect(result).toEqual({ ids: [{ id: "one" }] });
+        expect(query).toHaveBeenCalledExactlyOnceWith("SELECT Id FROM Account");
+        query.mockClear();
+        query.mockReturnValue(Effect.succeed({ done: true, records: [{ Id: "one", Name: "Test" }] }));
+        await runNative(createAdapter(), (backend) => backend.loadSubset(objectSubset("Account")));
+        expect(query).toHaveBeenCalledExactlyOnceWith("SELECT Id, Name FROM Account");
+    });
     it("pushes primary-key batches into shared SOQL reads and escapes literal values", async () => {
         const key = "one' OR Name != '";
         query.mockReturnValue(Effect.succeed({ done: true, records: [{ Id: key, Name: "Acme" }] }));

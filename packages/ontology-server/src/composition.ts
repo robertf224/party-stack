@@ -150,7 +150,6 @@ export const replicaServerBackend = (
 ): OntologyBackendService => {
     const committed: OntologyBackendService = {
         ...backend,
-        supportsIdempotency: true,
         speculative: undefined,
         // Local staged/cached attachments still belong to this server.
         attachments: {

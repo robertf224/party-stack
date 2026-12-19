@@ -1,6 +1,6 @@
 # Backends, stores and change feeds: future layering
 
-Section 5 describes the unified replica binding. Other sections are design proposals.
+Section 5 describes the current replica binding and adapter capabilities. Other sections are design proposals.
 For the proposed adapter surface and rollout, see [Target adapter API](#target-adapter-api).
 The design extends
 [ontology composition future work](../2026-10-19-effect-tables-replica/ontology-composition-future-work.md),
@@ -419,6 +419,68 @@ const replica = yield* makeReplica({
 See [the session operations](../../packages/ontology-backend/src/protocol.ts) and
 [server composition](../../packages/ontology-server/src/composition.ts).
 
+### Current adapter surface
+
+The shared planner works in terms of logical operations. It knows that dropping a predicate
+requires applying the limit later. A provider knows whether its index can answer that predicate
+and what a native comparison means for a given property. Keep value-dependent translation
+inside the provider. For example, a case-sensitive lexical range can cover a literal prefix
+when the provider's ordering agrees with the engine. A wildcard evaluated against individual
+lowercased tokens can provide candidates even though the IR has no operator for that tokenizer.
+Recheck those candidates using the original expression before counting or limiting matches.
+
+The following is the shape of a scan adapter. The concrete types live in
+[query.ts](../../packages/ontology-backend/src/query.ts).
+
+```ts
+const backend = makeOntologyBackend({
+    ir, name, sourceId,
+    supports: shape => ({
+        execute: shape.windowed ? { kind: "broader", omit: "window" } : { kind: "exact" },
+        watch: { kind: "unsupported" },
+    }),
+    execute: ({ subset, select }) => fetchObjects(subset, select),
+    action: name => bindings.get(name),
+    executeFunction,
+})
+```
+
+- `supports` receives the object type, filter operator, presence of ordering and a window,
+  and optional required columns. Execution and watching can make different choices. The
+  supported widenings drop the window and ordering, or additionally drop the predicate.
+  Each preserves a superset by construction. A provider may also implement a more precise
+  native plan within the same logical request. An exact watch can still emit invalidations
+  if it cannot supply exact edits.
+- `select` includes the key, projected columns and columns needed to evaluate filters and
+  ordering locally. Unsupported projection falls back to a complete row. The planner requests
+  whole objects for coverage, grants and complex reads. A finite projection never establishes
+  column-level coverage. Existing adapters can still implement `loadSubset` and `watchSubset`.
+- `action(name)` binds apply, validation, parameter resolution and retry safety for each declared
+  action. The same bindings drive dispatch and RPC discovery. Older clients see a conservative
+  global guarantee. Session acceptance and provider retry safety are independent.
+- `changes.objectTypes` limits the current single journal to specific types. Omission preserves
+  the whole-binding contract. A covered snapshot must have a coordinated position. Uncovered
+  types keep their watches and age checks. Changing a stored feed scope requires a fresh namespace.
+- `checks` groups opaque dataset observations within a local binding. Demands share one poller
+  while active. The first observation, a changed token, an unknown token or an expired age bound
+  requests a normal reload. The baseline is deliberately volatile. These checks are local
+  optimizations and have no effect on replay positions.
+
+### Querying changes and system state
+
+The system resource presents the local and inherited outbox as `PendingAction` rows. It copies
+only the invocation ID, action type, state, attempt count and two flags. The edit, remove and
+retry actions call the owner directly so a blocked outbox cannot block its own controls.
+Remote calls still require the existing control permission in addition to system access.
+
+To inspect retained history, pull one authorized page and pass it to `queryChangePage`.
+[The executable example](../../packages/ontology-backend/src/ownedJournal.oracle.test.ts)
+correlates `Commit` with `ObjectChange` and preserves commits with no row edits. The view has
+no row payloads, no second write path and no separate retention. Ordinals order one page.
+Always advance using the page cursor after successful processing, even if the query selected
+nothing. An opaque cursor cannot be ordered by a comparison in a query. A filtered result
+does not give the caller permission to read the underlying feed.
+
 ### Committed changes and replication
 
 The replica has one transactional writer for committed puts and removals from journal pages,
@@ -666,9 +728,9 @@ from `describe`.
 
 ### Target adapter API
 
-This is the proposed authoring interface. [The current service](../../packages/ontology-backend/src/index.ts)
-still has `loadSubset`, `aggregateSubset`, `query`, `watchSubset` and one optional `changes.pull`.
-The public replica constructor already takes a single binding. The rest can migrate independently.
+This is an earlier proposal for whole-fragment negotiation and multiple feeds. See
+[the current surface](#current-adapter-surface) for the implemented scan API. In particular,
+`mode` below is a planning concern. Adapter authors receive a physical selection instead.
 
 ```ts
 type Op<A> = Effect<A, BackendError>;
