@@ -227,4 +227,4 @@ SQL currently retains the shared rows table and JSON projections, with native
 SQLite/PostgreSQL planning and indexes. Native
 per-property SQL columns remain future work. The former SQLite ontology wrapper
 has been replaced by the shared storage backend composition; Durable Object SQL/R2
-bridges live in `@party-stack/durable-object-ontology-storage`.
+bridges live in `@party-stack/durable-object-runtime/storage`.

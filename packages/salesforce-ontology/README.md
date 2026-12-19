@@ -6,6 +6,7 @@ Salesforce service integration, metadata, and ontology backends.
 
 ```ts
 import { makeConnectManager } from "@party-stack/connect";
+import { Runtime } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
 import { makeSalesforceBackend } from "@party-stack/salesforce-ontology/connect";
 import { Effect } from "effect";
@@ -43,6 +44,7 @@ export const openSalesforceBackend = Effect.fn("App.openSalesforceBackend")(func
             },
         ],
     });
+    yield* (yield* Runtime).scheduler.start;
     const access = yield* connect.connections.acquire({
         objectType: "OAuthConnection",
         id: connectionId,

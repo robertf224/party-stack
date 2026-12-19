@@ -169,6 +169,9 @@ export const makeSalesforcePullBackend = Effect.fn("Salesforce.makePullBackend")
             },
         ],
     }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start.pipe(
+        Effect.mapError((cause) => classifyBackendFailure("pull.runtime", cause))
+    );
     const access = yield* acquireConfiguredConnection({
         manager,
         serviceInstanceId: options.instanceUrl,

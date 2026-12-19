@@ -24,7 +24,7 @@ A PostgreSQL driver layer can replace the SQLite driver without changing the Tab
 API. Tests use Node's SQLite driver, PostgreSQL via PGlite, and real multi-connection PostgreSQL. Other drivers must
 preserve Effect SQL's transaction/connection semantics; they have not all been
 individually certified. Cloudflare Durable Object native transactions are supplied by
-`@party-stack/durable-object-ontology-storage`.
+`@party-stack/durable-object-runtime/storage`.
 
 The layer initializes two physical tables plus native expression indexes. Their
 prefix defaults to `party_tables` and can be configured with `{ prefix: "app" }`.

@@ -1,6 +1,6 @@
 {
     "$schema": "node_modules/wrangler/config-schema.json",
-    "name": "party-stack-durable-object-ontology-storage-fixture",
+    "name": "party-stack-durable-object-runtime-fixture",
     "main": "fixtures/worker.ts",
     "compatibility_date": "2026-08-27",
     "durable_objects": {

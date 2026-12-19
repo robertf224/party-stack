@@ -16,6 +16,7 @@ import { Stack } from "alchemy/Stack";
 import { Redacted } from "effect";
 import { ConfigProvider, Context, Effect, Result, type Scope } from "effect";
 import { FetchHttpClient, HttpEffect } from "effect/http";
+import { TestClock } from "effect/testing";
 import { OntologyDurableObject } from "../src/alchemy/index.js";
 import { withTestRuntime } from "./bindings.js";
 import type { OntologyDurableObjectOptions } from "../src/alchemy/index.js";
@@ -27,7 +28,11 @@ class TestWorker extends Context.Service<Worker, Effect.Success<typeof Worker>>(
 /** Exercise Alchemy's actual binding/export registration, deferring IO to its instance constructor.
  * The fake host captures declarations only; SQL, R2, alarm storage and RPC run in real workerd.
  */
-const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OntologyDurableObjectOptions["gc"]) {
+const declare = Effect.fnUntraced(function* (
+    bucket: R2Bucket,
+    gc: OntologyDurableObjectOptions["gc"],
+    enableRealtime?: boolean
+) {
     const runtime = makeWorkerRuntimeContext("resource-test");
     const bindings: Array<{ bindings: readonly { type: string; name: string; className?: string }[] }> = [];
     const host = {
@@ -50,7 +55,8 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OntologyDurab
         ir: sqliteOntologyConformanceIR,
         bucket: Bucket.ref("BLOBS"),
         gc,
-        ...(gc === false
+        enableRealtime,
+        ...(gc?.intervalMs === undefined
             ? {
                   encryptionKeys: {
                       active: "v2",
@@ -119,7 +125,7 @@ const declare = Effect.fnUntraced(function* (bucket: R2Bucket, gc: OntologyDurab
         namespace,
         exported,
         bindings,
-        encryptionConfigured: () => secretReads === (gc === false ? 4 : 2),
+        encryptionConfigured: () => secretReads === (gc?.intervalMs === undefined ? 4 : 2),
     };
 });
 
@@ -128,6 +134,7 @@ export interface ResourceResult {
     bindingRegistered: boolean;
     schemaDeferred: boolean;
     encryptionConfigured: boolean;
+    advertisesChanges: boolean;
     denied: boolean;
     firstAlarm: boolean;
     scheduled: boolean;
@@ -139,21 +146,24 @@ export interface ResourceResult {
 export const runOntologyResource: (
     state: Parameters<typeof fromDurableObjectState>[0],
     bucket: R2Bucket,
-    disabled: boolean
+    hourly: boolean,
+    enableRealtime?: boolean
 ) => Effect.Effect<ResourceResult, BackendError, Scope.Scope> = Effect.fnUntraced(function* (
     state: Parameters<typeof fromDurableObjectState>[0],
     bucket: R2Bucket,
-    disabled: boolean
+    hourly: boolean,
+    enableRealtime?: boolean
 ) {
     const definition = yield* declare(
         bucket,
-        disabled ? false : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 }
+        hourly ? { orphanGraceMs: 0 } : { intervalMs: 60_000, orphanGraceMs: 0, limit: 10 },
+        enableRealtime
     ).pipe(Effect.orDie);
     const schemaBefore = state.storage.sql
         .exec("SELECT name FROM sqlite_master WHERE name = 'party_tables_rows'")
         .toArray();
-    const earlier = Date.now() + 30_000;
-    if (!disabled) yield* Effect.promise(() => state.storage.setAlarm(earlier));
+    const stale = Date.now() + 2 * 60 * 60_000;
+    yield* Effect.promise(() => state.storage.setAlarm(stale));
     // Construction failures are test failures; Alchemy 2.0.0-beta.87 types them as unknown.
     const construct = definition.exported.constructor.pipe(
         Effect.provideService(DurableObjectState, fromDurableObjectState(state)),
@@ -212,7 +222,14 @@ export const runOntologyResource: (
         name: "createAsset",
         parameters: { id: "asset", attachment: retained.attachment },
     });
-    if (shape.alarm) yield* withTestRuntime(shape.alarm(), bucket).pipe(Effect.orDie);
+    if (shape.alarm) {
+        // Deliver at the stored deadline without sleeping or relying on wall-clock timing.
+        yield* TestClock.setTime(firstAlarm ?? Date.now()).pipe(
+            Effect.andThen(withTestRuntime(shape.alarm(), bucket)),
+            Effect.provide(TestClock.layer()),
+            Effect.orDie
+        );
+    }
     const afterAlarm = yield* Effect.promise(() => state.storage.getAlarm());
     const readOrphan = yield* Effect.result(client.operations.attachments.blob(orphan.attachment));
     const blob = yield* client.operations.attachments.blob(retained.attachment);
@@ -241,6 +258,7 @@ export const runOntologyResource: (
     const snapshot = yield* restored.backend.loadSubset(objectSubset("Note"));
     return {
         encryptionConfigured: definition.encryptionConfigured(),
+        advertisesChanges: client.backend.changes !== undefined,
         name: definition.namespace.name,
         bindingRegistered: definition.bindings.some((registration) =>
             registration.bindings.some(
@@ -252,8 +270,8 @@ export const runOntologyResource: (
         ),
         schemaDeferred: schemaBefore.length === 0,
         denied: Result.isFailure(denied) && denied.failure.kind === "Unauthenticated",
-        firstAlarm: disabled ? firstAlarm === null : firstAlarm === earlier,
-        scheduled: disabled ? afterAlarm === null : afterAlarm !== null && afterAlarm >= earlier,
+        firstAlarm: firstAlarm !== null && firstAlarm < stale,
+        scheduled: firstAlarm !== null && afterAlarm === firstAlarm + (hourly ? 60 : 1) * 60_000,
         preservedAlarm: secondAlarm === afterAlarm,
         orphanCollected: Result.isFailure(readOrphan),
         content,

@@ -1,24 +1,21 @@
-import { makeHelpers } from "@alchemy.run/cloudflare/R2/BucketBinding";
-import { makeReadWrite } from "@alchemy.run/cloudflare/R2/ReadWriteBucketBinding";
-import {
-    DurableObjectState,
-    fromDurableObjectState,
-} from "@alchemy.run/cloudflare/Workers/DurableObjectState";
 import { o } from "@party-stack/ontology";
 import { BackendError } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { collectByteBlob, byteChunks } from "@party-stack/ontology-storage/blobs";
+import {
+    collectByteBlob,
+    byteChunks,
+    exclusiveOwnerLiveness,
+    makeBlobStorage,
+} from "@party-stack/ontology-storage/blobs";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
-import { Runtime, RuntimePartition } from "@party-stack/runtime";
-import { RuntimeContext } from "alchemy/RuntimeContext";
+import { Runtime } from "@party-stack/runtime";
 import { DurableObject } from "cloudflare:workers";
-import { Deferred, Effect, Fiber, Result, Stream } from "effect";
-import { makeAlchemyOntology } from "../src/alchemy/index.js";
-import { makeDurableObjectOntologyStorage, makeR2Bytes } from "../src/index.js";
+import { Deferred, Effect, Exit, Fiber, Result, Scope, Stream } from "effect";
+import { makeDurableObjectRuntime } from "../src/index.js";
 import { r2Prefix } from "../src/r2Keys.js";
+import { makeR2Bytes } from "../src/storage.js";
 import { testBucket, withTestRuntime } from "./bindings.js";
 import { runOntologyResource, type ResourceResult } from "./resource.js";
-import type { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import type { OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 
 interface Environment {
@@ -27,13 +24,14 @@ interface Environment {
 
 /** Real Alchemy binding clients over workerd SQLite and R2; no cloud deployment. */
 export class AlchemyOntologyTest extends DurableObject<Environment> {
-    runResource(disabled: boolean): Promise<ResourceResult> {
+    runResource(hourly: boolean, enableRealtime?: boolean): Promise<ResourceResult> {
         return Effect.runPromise(
             Effect.scoped(
                 runOntologyResource(
                     this.ctx as unknown as Parameters<typeof runOntologyResource>[0],
                     this.env.BLOBS,
-                    disabled
+                    hourly,
+                    enableRealtime
                 )
             )
         );
@@ -51,9 +49,10 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                             installationId: state.id.toString(),
                             ontologyId: "crash",
                         });
-                        const { blobs } = yield* makeDurableObjectOntologyStorage({
+                        const runtime = yield* makeDurableObjectRuntime({
                             storage: state.storage,
-                            ontologyId: "crash",
+                            owner: state.id.toString(),
+                            namespace: "crash",
                             bytes: {
                                 ...bytes,
                                 write: (id, value) =>
@@ -68,6 +67,10 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                                         ),
                             },
                         });
+                        const { blobs } = yield* makeOwnedBackend({
+                            ir: sqliteOntologyConformanceIR,
+                            ownerLiveness: exclusiveOwnerLiveness(state.storage),
+                        }).pipe(Effect.provideService(Runtime, runtime));
                         yield* blobs.stage("interrupted", new Blob(["unpublished"]));
                     })
                 ),
@@ -88,11 +91,16 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                             installationId: state.id.toString(),
                             ontologyId: "crash",
                         });
-                        const { blobs } = yield* makeDurableObjectOntologyStorage({
+                        const runtime = yield* makeDurableObjectRuntime({
                             storage: state.storage,
-                            ontologyId: "crash",
+                            owner: state.id.toString(),
+                            namespace: "crash",
                             bytes,
                         });
+                        const { blobs } = yield* makeOwnedBackend({
+                            ir: sqliteOntologyConformanceIR,
+                            ownerLiveness: exclusiveOwnerLiveness(state.storage),
+                        }).pipe(Effect.provideService(Runtime, runtime));
                         yield* blobs.stage("interrupted", new Blob(["reader"]));
                         yield* blobs.readScoped("interrupted");
                         yield* Effect.sync(() => state.abort("Intentional crash during scoped read"));
@@ -115,26 +123,26 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                             installationId: state.id.toString(),
                             ontologyId: "crash",
                         });
-                        const storage = yield* makeDurableObjectOntologyStorage({
+                        const runtime = yield* makeDurableObjectRuntime({
                             storage: state.storage,
-                            ontologyId: "crash",
+                            owner: state.id.toString(),
+                            namespace: "crash",
                             bytes,
                         });
-                        const before = yield* storage.blobs.metadata("interrupted");
-                        const runtime = yield* Runtime.make({
-                            tables: storage.tables,
-                            blobBytes: storage.bytes,
-                        }).pipe(
-                            Effect.provideService(RuntimePartition, { owner: "fixture", namespace: "crash" })
+                        // Inspect the interrupted write before makeOwnedBackend runs recovery.
+                        const blobs = yield* makeBlobStorage({
+                            namespace: runtime.namespace,
+                            tables: runtime.tables,
+                            bytes: runtime.bytes,
+                            attachmentBytesRetentionMode: "authoritative",
+                            ...exclusiveOwnerLiveness(state.storage),
+                        });
+                        const before = yield* blobs.metadata("interrupted");
+                        yield* makeOwnedBackend({ ir: sqliteOntologyConformanceIR, blobs }).pipe(
+                            Effect.provideService(Runtime, runtime)
                         );
-                        yield* makeOwnedBackend({
-                            ir: sqliteOntologyConformanceIR,
-                            namespace: "crash",
-                            blobs: storage.blobs,
-                            maintenance: false,
-                        }).pipe(Effect.provideService(Runtime, runtime));
-                        const recovered = yield* storage.blobs.metadata("interrupted");
-                        const collected = yield* storage.blobs.collectGarbage({
+                        const recovered = yield* blobs.metadata("interrupted");
+                        const collected = yield* blobs.collectGarbage({
                             olderThanMs: 0,
                             orphanGraceMs: 0,
                         });
@@ -142,8 +150,8 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                             r2Prefix({ installationId: state.id.toString(), ontologyId: "crash" })
                         );
                         const remaining = yield* Effect.promise(() => bucket.list({ prefix }));
-                        yield* storage.blobs.stage("interrupted", new Blob(["recovered"]));
-                        const content = yield* storage.blobs.read("interrupted");
+                        yield* blobs.stage("interrupted", new Blob(["recovered"]));
+                        const content = yield* blobs.read("interrupted");
                         return {
                             wasWriting: Boolean(before?.writing),
                             writing: Boolean(recovered?.writing),
@@ -208,10 +216,8 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
     }
 
     runRetention() {
-        // Runtime binding helpers use only the resource's logical binding name.
-        const bucket = makeReadWrite(
-            makeHelpers({ BLOBS: this.env.BLOBS }, { LogicalId: "BLOBS" } as Bucket)
-        );
+        const state = this.ctx;
+        const bucket = this.env.BLOBS;
         const definition = {
             ...sqliteOntologyConformanceIR,
             actionTypes: [
@@ -246,8 +252,23 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                                 })
                             ),
                     };
-                    const options = { ir: definition, bucket, ontologyId: "alchemy", mutators };
-                    const { backend, blobs } = yield* makeAlchemyOntology(options);
+                    const runtime = yield* makeDurableObjectRuntime({
+                        storage: state.storage,
+                        owner: state.id.toString(),
+                        namespace: "alchemy",
+                        bytes: yield* makeR2Bytes({
+                            bucket: testBucket(bucket),
+                            installationId: state.id.toString(),
+                            ontologyId: "alchemy",
+                        }),
+                    });
+                    const open = makeOwnedBackend({
+                        ir: definition,
+                        mutators,
+                        ownerLiveness: exclusiveOwnerLiveness(state.storage),
+                    }).pipe(Effect.provideService(Runtime, runtime));
+                    const first = yield* Scope.fork(yield* Effect.scope);
+                    const backend = yield* open.pipe(Scope.provide(first));
                     const upload = {
                         attachment: { id: "shared" },
                         blob: new File(["shared bytes"], "shared.txt", { type: "text/plain" }),
@@ -279,28 +300,31 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                     });
                     const rangeBlob = yield* collectByteBlob(range);
                     const rangeText = yield* Effect.promise(() => rangeBlob.text());
-                    const protectedCount = yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 });
-                    const reopened = yield* makeAlchemyOntology(options);
-                    const content = yield* reopened.backend.attachments!.read(upload.attachment);
+                    const protectedCount = yield* backend.blobs.collectGarbage({
+                        olderThanMs: 0,
+                        orphanGraceMs: 0,
+                    });
+                    yield* Scope.close(first, Exit.void);
+                    const reopened = yield* open;
+                    const { blobs } = reopened;
+                    const content = yield* reopened.attachments!.read(upload.attachment);
                     const contentBlob = yield* collectByteBlob(content);
                     const text = yield* Effect.promise(() => contentBlob.text());
-                    yield* reopened.backend.applyAction({
+                    yield* reopened.applyAction({
                         id: "remove-one",
                         name: "removeAsset",
                         parameters: { id: "first" },
                     });
                     const stillShared = yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 });
-                    yield* reopened.backend.applyAction({
+                    yield* reopened.applyAction({
                         id: "remove-two",
                         name: "removeAsset",
                         parameters: { id: "second" },
                     });
                     const collected = yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 });
-                    const missing = yield* Effect.result(
-                        reopened.backend.attachments!.read(upload.attachment)
-                    );
+                    const missing = yield* Effect.result(reopened.attachments!.read(upload.attachment));
                     const rejected = yield* Effect.result(
-                        backend.applyAction({
+                        reopened.applyAction({
                             id: "rejected",
                             name: "rejectAsset",
                             parameters: { attachment: { id: "orphan" } },
@@ -324,22 +348,7 @@ export class AlchemyOntologyTest extends DurableObject<Environment> {
                         orphanCount,
                     };
                 })
-            ).pipe(
-                Effect.provideService(
-                    DurableObjectState,
-                    fromDurableObjectState(
-                        // Alchemy and the test runner currently ship different Workers type versions.
-                        this.ctx as unknown as Parameters<typeof fromDurableObjectState>[0]
-                    )
-                ),
-                Effect.provideService(RuntimeContext, {
-                    Type: "Cloudflare.Worker",
-                    id: "alchemy-test",
-                    env: { BLOBS: this.env.BLOBS },
-                    get: () => Effect.succeed(undefined),
-                    set: (id) => Effect.succeed(id),
-                })
-            )
+            ).pipe((effect) => withTestRuntime(effect, bucket))
         );
     }
 }

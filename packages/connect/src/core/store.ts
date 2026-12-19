@@ -42,7 +42,7 @@ export const makeConnectPersistence = Effect.fn("Connect.persistence")(function*
     runtime: RuntimeService;
     namespace: string;
     ir?: OntologyIR;
-    maintenance?: false | { readonly intervalMs?: number };
+    maintenance?: { readonly intervalMs?: number };
 }) {
     const ir = options.ir ?? connectOntology;
     const protect = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

@@ -246,6 +246,7 @@ const openDevice = Effect.gen(function* () {
                 },
             ],
         }).pipe(Effect.provideService(Runtime, credentialRuntime));
+        yield* credentialRuntime.scheduler.start;
         const server = yield* makeOntologyServer({
             enableRealtime: true,
             routes: {

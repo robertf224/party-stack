@@ -21,6 +21,8 @@ export interface SchedulerService {
     readonly refresh: Effect.Effect<void>;
     /** Bind the partition's alarm after installing its sources. Safe to repeat. */
     readonly start: Effect.Effect<void, RuntimeError>;
+    /** Await in a host's alarm handler after startup. Dispatch due sources and rearm for the next deadline. */
+    readonly wake: Effect.Effect<void, RuntimeError>;
 }
 
 export class Scheduler extends Context.Service<Scheduler, SchedulerService>()(

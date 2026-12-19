@@ -170,8 +170,8 @@ test("one storage owner preserves partitioned receipts across authenticated bind
 });
 
 test.each([true, false])(
-    "storage owner periodic maintenance enabled=%s includes orphan bytes and preserves roots",
-    async (periodic) => {
+    "storage owner GC collects orphan bytes and preserves roots (due=%s)",
+    async (due) => {
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
@@ -204,14 +204,14 @@ test.each([true, false])(
                         ir,
                         tables,
                         blobs,
-                        maintenance: periodic ? undefined : false,
+                        maintenance: { intervalMs: (due ? 1 : 2) * 60 * 60_000 },
                     });
                     yield* backend.attachments!.stage!({ id: "orphan" }, new Blob(["orphan"]));
                     yield* backend.attachments!.stage!({ id: "retained" }, new Blob(["retained"]));
                     yield* tables.transaction((tx) => blobs.in(tx).retain("object-reference", ["retained"]));
                     expect(files.size).toBe(2);
                     yield* TestClock.adjust(60 * 60_000);
-                    expect(files.size).toBe(periodic ? 1 : 2);
+                    expect(files.size).toBe(due ? 1 : 2);
                     yield* backend.collectGarbage();
                     expect(files.size).toBe(1);
                     expect(yield* blobs.metadata("orphan")).toBeUndefined();

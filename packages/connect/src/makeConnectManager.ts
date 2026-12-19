@@ -38,7 +38,7 @@ export interface ConnectManagerOptions {
     readonly actionHandlers?: Readonly<Record<string, ConnectActionHandler>>;
     readonly namespace?: string;
     readonly services: readonly ConnectServiceConfiguration[];
-    /** Start the scoped periodic sweep. Alarms/jobs call maintenance.run themselves. */
+    /** Start the scoped credential expiry sweep. Storage GC follows the runtime scheduler. */
     readonly startMaintenance?: boolean;
     readonly maintenance?: { readonly intervalMs?: number };
 }
@@ -98,7 +98,8 @@ export const makeConnectManager = Effect.fn("ConnectManager.make")(function* (
         namespace,
         values,
         services: options.services.map((entry) => entry.connector),
-        maintenance: options.startMaintenance === false ? false : options.maintenance,
+        maintenance: options.maintenance,
+        startMaintenance: options.startMaintenance,
     });
     yield* authority.store
         .transaction(

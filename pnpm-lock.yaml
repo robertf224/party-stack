@@ -1231,7 +1231,7 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
 
-  packages/durable-object-ontology-storage:
+  packages/durable-object-runtime:
     dependencies:
       '@party-stack/ontology-backend':
         specifier: workspace:*

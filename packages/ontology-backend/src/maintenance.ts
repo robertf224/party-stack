@@ -4,9 +4,8 @@ import { BackendError, classifyBackendFailure } from "./index.js";
 import type { SchedulerService } from "@party-stack/runtime";
 
 export const maintenanceInterval = Effect.fnUntraced(function* (
-    policy: false | { readonly intervalMs?: number } | undefined
+    policy: { readonly intervalMs?: number } | undefined
 ) {
-    if (policy === false) return false as const;
     const interval = policy?.intervalMs ?? 60_000;
     if (!Number.isSafeInteger(interval) || interval < 1)
         return yield* new BackendError({
@@ -25,9 +24,8 @@ const progress = Table.make<{ at: number }>({ name: "party-stack:backend:mainten
 export const scheduleMaintenance = Effect.fnUntraced(function* (
     options: { tables: TablesService; namespace: string; scheduler: SchedulerService },
     maintenance: Effect.Effect<void, BackendError>,
-    interval: number | false
+    interval: number
 ) {
-    if (interval === false) return;
     const { tables, namespace, scheduler } = options;
     const next = Effect.map(tables.get(progress, namespace), (row) => (row ? row.at + interval : null));
     const advance = Effect.gen(function* () {

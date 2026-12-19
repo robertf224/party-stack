@@ -153,8 +153,10 @@ For recovery of interrupted byte IO, supply `ownerLiveness` only when the host
 can distinguish a dead process from another active owner of the same store.
 GC persists the time of installation or the last successful pass in Tables so
 reopening a backend cannot keep pushing its deadline forward. A late wake runs
-one pass. Interrupted collection can repeat. Set `maintenance: false` for manual
-collection with `backend.collectGarbage()`.
+one pass. Interrupted collection can repeat. Every owned backend registers a source.
+For a one-off migration or a test, leave the dedicated runtime's scheduler unstarted
+and call `backend.collectGarbage()` directly. Manual collection also works alongside
+scheduled collection and leaves the next deadline unchanged.
 
 To migrate a host that owns its storage, provide the existing Tables and byte
 service to `Runtime.make`. Pass an existing authoritative blob store as `blobs`

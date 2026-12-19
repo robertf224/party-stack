@@ -181,31 +181,32 @@ test("reducing journal retention drains an old backlog in bounded batches", asyn
 });
 
 test.each([true, false])(
-    "owned periodic maintenance enabled=%s belongs to the acquisition scope",
-    async (periodic) => {
+    "owned GC follows host startup (started=%s) and the backend scope",
+    async (started) => {
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
                     const tables = yield* Memory.make();
                     const owner = yield* Scope.make();
                     yield* Effect.addFinalizer(() => Scope.close(owner, Exit.void));
-                    const backend = yield* Scope.provide(
-                        ownedFixture({
-                            namespace: "maintenance",
-                            ir,
-                            tables,
-                            resultRetentionMs: 1,
-                            maintenance: periodic ? undefined : false,
-                            mutators: { increment: () => Effect.void },
-                        }),
-                        owner
+                    const runtime = yield* Runtime.make({
+                        tables,
+                        blobBytes: new MemoryBlobBytesStore(),
+                    }).pipe(
+                        Effect.provideService(RuntimePartition, { owner: "test", namespace: "maintenance" })
                     );
+                    const backend = yield* makeOwnedBackend({
+                        ir,
+                        resultRetentionMs: 1,
+                        mutators: { increment: () => Effect.void },
+                    }).pipe(Effect.provideService(Runtime, runtime), Scope.provide(owner));
+                    if (started) yield* runtime.scheduler.start;
                     const receipts = Table.make({
                         name: JSON.stringify(["backend", "maintenance", "receipts"]),
                     });
                     yield* backend.applyAction(invocation("before-close"));
                     yield* TestClock.adjust(60_000);
-                    expect(yield* tables.query(receipts)).toHaveLength(periodic ? 0 : 1);
+                    expect(yield* tables.query(receipts)).toHaveLength(started ? 0 : 1);
                     yield* backend.maintenance!;
                     expect(yield* tables.query(receipts)).toHaveLength(0);
                     yield* backend.applyAction(invocation("after-close"));

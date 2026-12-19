@@ -3,15 +3,18 @@ import { ReadWriteBucketBinding } from "@alchemy.run/cloudflare/R2/ReadWriteBuck
 import { ReadSecret, ReadSecretBinding, Secret, Store } from "@alchemy.run/cloudflare/SecretsStore";
 import { DurableObject } from "@alchemy.run/cloudflare/Workers/DurableObject";
 import { DurableObjectState } from "@alchemy.run/cloudflare/Workers/DurableObjectState";
+import { makeOwnedBackend, type OwnedBackendOptions } from "@party-stack/ontology-backend/owned";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
+import { Runtime } from "@party-stack/runtime";
 import { Random } from "alchemy/Random";
 import { Stack } from "alchemy/Stack";
-import { Redacted } from "effect";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { makeAlchemyOntology } from "./backend.js";
-import type { AlchemyOntologyOptions } from "./backend.js";
+import { claimDurableObjectOntology } from "../identity.js";
+import { makeR2Bytes } from "../r2.js";
+import { makeDurableObjectRuntime } from "../runtime.js";
 import type { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import type { ReadSecretClient } from "@alchemy.run/cloudflare/SecretsStore";
 import type { DurableObjectShape } from "@alchemy.run/cloudflare/Workers/DurableObject";
@@ -27,25 +30,26 @@ export interface AlchemyEncryptionKeys {
     readonly secrets: Readonly<Record<string, Secret | Effect.Effect<Secret, never, PlatformServices>>>;
 }
 
-export interface OntologyDurableObjectOptions extends Omit<AlchemyOntologyOptions, "bucket" | "ontologyId"> {
+export interface OntologyDurableObjectOptions {
+    readonly ir: OwnedBackendOptions["ir"];
+    readonly context?: OwnedBackendOptions["context"];
+    readonly mutators?: OwnedBackendOptions["mutators"];
+    readonly functions?: OwnedBackendOptions["functions"];
+    /** One bounded pass per hour by default. */
+    readonly gc?: OwnedBackendOptions["maintenance"];
+    /** Overrides the generated key. Mutually exclusive with encryptionKeys. */
+    readonly encryptionKeyring?: EncryptionKeyringService;
+    /** Required R2 binding for attachment bytes. Rows and metadata stay in SQLite. */
     readonly bucket: Bucket | Effect.Effect<Bucket, never, PlatformServices>;
     /** Defaults to the resource name. Instances remain isolated by their DO IDs. */
     readonly ontologyId?: string;
     readonly authenticate: OntologyAuthenticate;
-    /** Opt into downstream watches and replication sessions. */
+    /** Permit clients to watch subsets, read changes and open replication sessions. Defaults to false. */
     readonly enableRealtime?: boolean;
     /** Enables endpoint-wide diagnostics/admin commands. Never bypasses the IR policy. */
     readonly dangerouslyAllowInternalAccess?: OntologyInternalAccess;
     /** Supply existing versioned secrets instead of provisioning the default key. Mutually exclusive with encryptionKeyring. */
     readonly encryptionKeys?: AlchemyEncryptionKeys;
-    /** Defaults to an hourly bounded pass with the shared one-hour orphan grace. */
-    readonly gc?:
-        | false
-        | {
-              readonly intervalMs?: number;
-              readonly orphanGraceMs?: number;
-              readonly limit?: number;
-          };
 }
 const PositiveInteger = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }));
 const GC = Schema.Struct({
@@ -65,9 +69,8 @@ export function OntologyDurableObject(
         name,
         Effect.gen(function* () {
             const options = yield* Effect.isEffect(input) ? input : Effect.succeed(input);
-            const gc = options.gc === false ? false : Schema.decodeUnknownSync(GC)(options.gc ?? {});
+            const gc = Schema.decodeUnknownSync(GC)(options.gc ?? {});
             const bucket = yield* ReadWriteBucket(options.bucket);
-            const state = yield* DurableObjectState;
             if (options.encryptionKeyring && options.encryptionKeys)
                 return yield* Effect.die(new Error("Supply encryptionKeys or encryptionKeyring, not both."));
             const configured = options.encryptionKeys;
@@ -126,12 +129,26 @@ export function OntologyDurableObject(
                     active: Effect.succeed({ id: active, key: keys.get(active)! }),
                     get: (id) => Effect.succeed(keys.get(id)),
                 };
-                const { backend } = yield* makeAlchemyOntology({
-                    ...options,
+                const state = yield* DurableObjectState;
+                const owner = state.id.toString();
+                const ontologyId = options.ontologyId ?? name;
+                const bytes = yield* makeR2Bytes({ bucket, installationId: owner, ontologyId });
+                const runtime = yield* makeDurableObjectRuntime({
+                    storage: state.raw.storage,
+                    owner,
+                    namespace: ontologyId,
                     encryptionKeyring,
-                    bucket,
-                    ontologyId: options.ontologyId ?? name,
+                    bytes,
                 }).pipe(Effect.orDie);
+                yield* claimDurableObjectOntology(runtime.tables, ontologyId).pipe(Effect.orDie);
+                const backend = yield* makeOwnedBackend({
+                    ir: options.ir,
+                    context: options.context,
+                    mutators: options.mutators,
+                    functions: options.functions,
+                    ownerLiveness: exclusiveOwnerLiveness(state.raw.storage),
+                    maintenance: { ...gc, intervalMs: gc.intervalMs ?? 60 * 60_000 },
+                }).pipe(Effect.provideService(Runtime, runtime), Effect.orDie);
                 const server = yield* makeOntologyServer({
                     kind: "owned",
                     backend,
@@ -141,16 +158,7 @@ export function OntologyDurableObject(
                     dangerouslyAllowInternalAccess: options.dangerouslyAllowInternalAccess,
                 }).pipe(Effect.orDie);
                 const handleRequest = yield* makeOntologyHttpHandler(server);
-                const schedule =
-                    gc === false
-                        ? Effect.void
-                        : Effect.gen(function* () {
-                              yield* state.storage.setAlarm(
-                                  (yield* Clock.currentTimeMillis) + (gc.intervalMs ?? 60 * 60_000)
-                              );
-                          });
-                // Preserve an earlier alarm when waking/reconstructing the instance.
-                if (gc !== false && (yield* state.storage.getAlarm()) === null) yield* schedule;
+                yield* runtime.scheduler.start.pipe(Effect.orDie);
                 return {
                     fetch: Effect.gen(function* () {
                         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -159,12 +167,7 @@ export function OntologyDurableObject(
                             yield* Effect.promise(() => handleRequest(webRequest))
                         );
                     }),
-                    alarm: () =>
-                        gc === false
-                            ? Effect.void
-                            : backend
-                                  .collectGarbage({ orphanGraceMs: gc.orphanGraceMs, limit: gc.limit })
-                                  .pipe(Effect.andThen(schedule), Effect.orDie),
+                    alarm: () => runtime.scheduler.wake.pipe(Effect.orDie),
                 };
             });
         }).pipe(Effect.provide(ReadWriteBucketBinding), Effect.provide(ReadSecretBinding))

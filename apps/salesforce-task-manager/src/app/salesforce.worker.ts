@@ -53,6 +53,7 @@ const server = Effect.gen(function* () {
             },
         ],
     }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start;
     const route = (meta: boolean) =>
         Effect.fnUntraced(function* ({ type, connection }: Readonly<Record<string, string>>) {
             const ref = yield* Schema.decodeUnknownEffect(

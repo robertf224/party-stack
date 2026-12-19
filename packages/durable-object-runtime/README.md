@@ -1,65 +1,100 @@
-# @party-stack/durable-object-ontology-storage
+# @party-stack/durable-object-runtime
 
-Cloudflare platform bridges for the shared SQL ontology storage and blob services.
-The package replaces the previous Durable Object/SQLite attachment coordinator;
-there is no separate DO action, retention, or garbage-collection implementation.
+Host a Party Stack runtime in a SQLite-backed Durable Object. The root export
+`makeDurableObjectRuntime` supplies Tables, bytes, capacity and a scheduler that
+shares one native alarm. It works with owned backends and replicas.
+
+## Migrating from @party-stack/durable-object-ontology-storage
+
+- Install `@party-stack/durable-object-runtime` and change storage imports to
+  `@party-stack/durable-object-runtime/storage`.
+- Import `OntologyDurableObject` from `@party-stack/durable-object-runtime/alchemy`.
+  The resource still hosts an owned ontology and uses R2 for attachment bytes.
+- For a custom host, replace `makeAlchemyOntology` or `makeDurableObjectOntologyStorage`
+  with `makeDurableObjectRuntime` and `makeOwnedBackend` as shown below. Read blobs
+  from `backend.blobs` and call `backend.collectGarbage()` for a manual pass.
+- Keep your resource name, object IDs, ontology ID and R2 bucket unchanged.
+  They identify the existing data.
 
 ## Storage composition
 
-The root export provides:
+The `/storage` entry point provides:
 
 - `sqlLayer(state.storage)`: Effect `SqlClient` over DO SQLite and native transactions.
 - `makeR2Bytes` / `r2BytesLayer`: `BlobBytes` backed by Alchemy's `ReadWriteBucketClient`.
-- `makeDurableObjectOntologyStorage`: shared SQL Tables and authoritative BlobStorage,
-  with an optional byte service. Omitting `bytes` uses inline SQLite bytes.
 - `destroyDurableObjectOntologyStorage`: whole-installation destruction, after the
   caller closes every storage user inside an exclusive lifecycle gate.
 
-For example, inside a scoped Effect with Alchemy's RuntimeContext available:
+For an owned backend with R2, pass the result of
+`makeR2Bytes({ bucket, installationId, ontologyId })` as `bytes` to
+`makeDurableObjectRuntime` in the example below. The runtime supplies Tables
+and bytes to the backend. Use the same ontology ID as its namespace.
+This package targets `alchemy@2.0.0-beta.87` with `@alchemy.run/cloudflare`, and Effect 4.1.
+
+## Hosting a runtime
+
+Acquire one runtime for the lifetime of a SQLite-backed object. Use its scheduler
+for every subsystem that needs the object's alarm. The constructor must install
+the complete set of sources before starting the scheduler. The following example
+assumes an application definition named `ir`.
 
 ```ts
-import { makeDurableObjectOntologyStorage, makeR2Bytes } from "@party-stack/durable-object-ontology-storage";
+import { makeDurableObjectRuntime } from "@party-stack/durable-object-runtime";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { Runtime, RuntimePartition } from "@party-stack/runtime";
-import { Effect } from "effect";
-import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2/ReadWriteBucket";
-import type { DurableObjectSQLiteStorage } from "@party-stack/durable-object-ontology-storage";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
+import { Runtime } from "@party-stack/runtime";
+import { DurableObject } from "cloudflare:workers";
+import { Effect, Scope } from "effect";
 
-export const openPrimaryBackend = Effect.fn("Project.openPrimaryBackend")(function* (options: {
-    readonly ir: OntologyIR;
-    readonly bucket: ReadWriteBucketClient;
-    readonly storage: DurableObjectSQLiteStorage; // state.storage
-    readonly installationId: string; // state.id.toString()
-}) {
-    const { ir, bucket, installationId } = options;
-    const bytes = yield* makeR2Bytes({ bucket, installationId, ontologyId: "primary" });
-    const storage = yield* makeDurableObjectOntologyStorage({
-        storage: options.storage,
-        ontologyId: "primary",
-        bytes,
+const open = (state: DurableObjectState) =>
+    Effect.gen(function* () {
+        const runtime = yield* makeDurableObjectRuntime({
+            storage: state.storage,
+            owner: state.id.toString(),
+            namespace: "notes",
+        });
+        const backend = yield* makeOwnedBackend({
+            ir,
+            ownerLiveness: exclusiveOwnerLiveness(state.storage),
+        }).pipe(Effect.provideService(Runtime, runtime));
+        yield* runtime.scheduler.start;
+        return { runtime, backend };
     });
-    const runtime = yield* Runtime.make({ tables: storage.tables, blobBytes: bytes }).pipe(
-        Effect.provideService(RuntimePartition, { owner: installationId, namespace: "primary" })
+
+export class Notes extends DurableObject {
+    private readonly scope = Effect.runSync(Scope.make());
+    private readonly host = this.ctx.blockConcurrencyWhile(() =>
+        Effect.runPromise(open(this.ctx).pipe(Scope.provide(this.scope)))
     );
-    return yield* makeOwnedBackend({ ir, blobs: storage.blobs, maintenance: false }).pipe(
-        Effect.provideService(Runtime, runtime)
-    );
-});
+
+    override async alarm() {
+        await Effect.runPromise((await this.host).runtime.scheduler.wake);
+    }
+}
 ```
 
-Supply another `BlobBytes` service to use another byte store. The SQL and R2
-layers can also be composed independently; attachment metadata always belongs to
-the same Tables service as application rows. One Durable Object hosts one ontology.
-This package targets `alchemy@2.0.0-beta.87` with `@alchemy.run/cloudflare`, and Effect 4.1.
+A write that moves a deadline calls `yield* runtime.scheduler.refresh` inside
+`runtime.tables.withTransaction(...)`. The SQL bridge binds the object's native
+transaction to the Effect context. The scheduler reads and stages the new alarm
+in that same transaction. Rollback restores both the rows and the previous alarm.
+Startup reconciles the slot against registered sources, replacing stale alarms.
+Keep deadline reads local to those Tables. External IO such as R2 writes stays
+outside the transaction. Make a pass safe to repeat.
+
+The runtime uses inline SQLite bytes when `bytes` is omitted. Use the same byte
+store on every activation. Supply `encryptionKeyring` for encrypted properties.
+The optional `storageLimitBytes` lets `runtime.capacity.storage` estimate remaining
+SQLite space from the database size. It excludes R2 and enforces no quota.
+The host owns the whole alarm slot.
+Closing its scope detaches delivery and preserves any pending native wake.
 
 ## Alchemy construction
 
-`@party-stack/durable-object-ontology-storage/alchemy` provides a DO resource factory:
+`@party-stack/durable-object-runtime/alchemy` provides a DO resource factory:
 
 ```ts
 import { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
-import { OntologyDurableObject } from "@party-stack/durable-object-ontology-storage/alchemy";
+import { OntologyDurableObject } from "@party-stack/durable-object-runtime/alchemy";
 import { authenticateRequest } from "./authorization.js";
 import { ir } from "./ontology.js";
 
@@ -86,24 +121,31 @@ a policy, this explicit opt-in also exposes raw backend capabilities.
 `ontologyId` defaults to the resource name; each DO instance has isolated SQL state
 and its own R2 key prefix.
 
+By default, clients can make ordinary queries and apply actions. Set
+`enableRealtime: true` to also expose authorized watches, change reads and
+replication sessions. This setting has no effect on the GC alarm.
+
 Options may also be an Effect resolved during Alchemy initialization, for example to
 read `Config.Redacted` and construct the authorization function. `context`, `mutators`
 and `functions` pass through to the shared backend. Optional `gc` settings are
-`intervalMs`, `orphanGraceMs` and `limit`; `gc: false` disables collection/scheduling.
+`intervalMs`, `orphanGraceMs` and `limit`. The factory always schedules collection.
+For a one-off operation, use the low-level runtime and call `backend.collectGarbage()`
+without starting the scheduler.
 Supply `encryptionKeyring` to override the default key service. The generated 256-bit
 key is retained in Alchemy deployment state and Cloudflare Secrets Store; protect both.
 Do not replace/delete it while retaining ciphertext without a key-rotation plan.
 There is no automatic rotation yet. The runtime imports it with WebCrypto as a
 non-extractable AES-GCM key.
 
-The default orphan grace is one hour. Reconstruction preserves an existing alarm.
+The default orphan grace is one hour. Reconstruction uses persisted GC progress.
+The first activation after migration starts the new interval if there is no progress
+row yet.
 
 The [complete Alchemy example](./examples/alchemy/alchemy.run.ts) adds a forwarding
-Worker and Stack. It is an owned server. For custom handlers or replica-server
-composition, `makeAlchemyOntology({ ir, ontologyId, bucket, context, mutators })`
-remains available: acquire it in an Alchemy DO's inner constructor to get the shared
-`backend`, `blobs` and `collectGarbage` Effect. Both entrypoints use the same services.
-Declaring the resource does not deploy it; deployment remains an Alchemy operation.
+Worker and Stack. For a custom replica or proxy, use the same runtime with the
+corresponding backend and server. Start the scheduler after installing sources and
+await `runtime.scheduler.wake` in the object's handler. The Alchemy resource handles both
+steps for an owned server.
 
 Rows, attachment references, ID mappings, receipts, and journal entries share SQL
 transactions. R2 IO uses the common write/delete intents. An action validates its
@@ -121,8 +163,8 @@ range caching, resumable uploads and direct byte grants remain future work.
 ## Local verification
 
 ```sh
-pnpm exec vp run -F @party-stack/durable-object-ontology-storage test
-pnpm --filter @party-stack/durable-object-ontology-storage dev:fixture
+pnpm exec vp run -F @party-stack/durable-object-runtime test
+pnpm --filter @party-stack/durable-object-runtime dev:fixture
 ```
 
 The inline SQLite fixture routes ontologies to separate DOs. Workerd/Miniflare

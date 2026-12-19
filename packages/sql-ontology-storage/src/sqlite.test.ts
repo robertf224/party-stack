@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { layer as sqliteLayer } from "@effect/sql-sqlite-node/SqliteClient";
 import { byteChunks } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Exit, Stream } from "effect";
+import { Context, Effect, Exit, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, test } from "vitest";
 import { makeBytes } from "./sqlite-bytes.js";
@@ -26,6 +26,31 @@ test("storage composes with an Effect-owned SQLite client and carries its namesp
                 expect(yield* Effect.promise(() => blob!.text())).toBe("photo bytes");
             }).pipe(Effect.provide(sqliteLayer({ filename: ":memory:" })))
         )
+    );
+});
+
+test("native transaction services are scoped to the callback and preserve the caller context", async () => {
+    const local = Context.Reference<number>("test/native", { defaultValue: () => 0 });
+    const caller = Context.Reference<string>("test/caller", { defaultValue: () => "none" });
+    let attempt = 0;
+    const database: SQLiteDatabase = {
+        prepare: () => {
+            throw new Error("Unexpected query");
+        },
+        exec: () => {},
+        transactionAsync: (body) => body(Context.make(local, ++attempt)),
+    };
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const values = Effect.gen(function* () {
+                return [yield* caller, yield* local];
+            });
+            expect(yield* sql.withTransaction(values)).toEqual(["outer", 1]);
+            expect(yield* values).toEqual(["outer", 0]);
+            expect(yield* sql.withTransaction(values)).toEqual(["outer", 2]);
+            expect(yield* local).toBe(0);
+        }).pipe(Effect.provide(layer(database)), Effect.provideService(caller, "outer"))
     );
 });
 

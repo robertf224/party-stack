@@ -1,11 +1,6 @@
-import { BackendError } from "@party-stack/ontology-backend";
-import { exclusiveOwnerLiveness, type BlobBytesService } from "@party-stack/ontology-storage/blobs";
-import { Table } from "@party-stack/ontology-storage/tables";
-import { cloudflareCapacity } from "@party-stack/runtime";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
-import { Effect } from "effect";
-export { makeR2Bytes, r2BytesLayer, destroyDurableObjectOntologyStorage } from "./r2.js";
-export type { R2BytesOptions } from "./r2.js";
+import { Context } from "effect";
+import { NativeAlarm, type DurableObjectAlarmStorage } from "./nativeAlarm.js";
 import type { SQLiteDatabase, SQLiteStatement } from "@party-stack/sql-ontology-storage/sqlite";
 
 export interface DurableObjectSqlCursor {
@@ -22,7 +17,7 @@ export interface DurableObjectSqlStorage {
 export interface DurableObjectSQLiteStorage {
     readonly sql: DurableObjectSqlStorage;
     transactionSync<Result>(callback: () => Result): Result;
-    transaction?<Result>(callback: () => Promise<Result>): Promise<Result>;
+    transaction?<Result>(callback: (txn: DurableObjectAlarmStorage) => Promise<Result>): Promise<Result>;
     deleteAll(): Promise<void>;
 }
 
@@ -72,7 +67,10 @@ export function createDurableObjectSQLiteDatabase(
             storage.transactionSync(callback);
         },
         ...(storage.transaction
-            ? { transactionAsync: <A>(callback: () => Promise<A>) => storage.transaction!(callback) }
+            ? {
+                  transactionAsync: <A>(callback: (services?: Context.Context<never>) => Promise<A>) =>
+                      storage.transaction!((txn) => callback(Context.make(NativeAlarm, { storage, txn }))),
+              }
             : {}),
         destroy: () => storage.deleteAll(),
     };
@@ -83,51 +81,3 @@ export function createDurableObjectSQLiteDatabase(
 /** Supply the standard Effect SQL client from DO SQL and its native transaction boundary. */
 export const sqlLayer = (storage: DurableObjectSQLiteStorage) =>
     SQLite.layer(createDurableObjectSQLiteDatabase(storage));
-
-export interface DurableObjectOntologyStorageOptions {
-    /** Quota depends on the deployment plan; omitted quotas remain unknown. */
-    readonly storageLimitBytes?: number;
-    readonly storage: DurableObjectSQLiteStorage;
-    readonly ontologyId: string;
-    readonly namespace?: string;
-    /** Defaults to the shared inline SQLite byte store. */
-    readonly bytes?: BlobBytesService;
-}
-
-/** Shared SQL Tables/blob composition. Platform bridges add no action or GC implementation. */
-export const makeDurableObjectOntologyStorage = Effect.fn("DurableObjectStorage.make")(function* (
-    options: DurableObjectOntologyStorageOptions
-) {
-    const namespace = options.namespace ?? options.ontologyId;
-    const storage = yield* SQLite.makeStorage(createDurableObjectSQLiteDatabase(options.storage), {
-        namespace,
-        bytes: options.bytes,
-        attachmentBytesRetentionMode: "authoritative",
-        ownerLiveness: exclusiveOwnerLiveness(options.storage),
-    });
-    const identity = Table.make<{ ontologyId: string }>({ name: "party-stack:durable-object:ontology" });
-    yield* storage.tables.transaction((tx) =>
-        Effect.gen(function* () {
-            const previous = yield* tx.get(identity, "identity");
-            if (previous && previous.ontologyId !== options.ontologyId)
-                return yield* new BackendError({
-                    operation: "ontology",
-                    kind: "Conflict",
-                    message:
-                        "A Durable Object hosts one ontology; use a different object for another ontology.",
-                    retryable: false,
-                });
-            yield* tx.put(identity, "identity", { ontologyId: options.ontologyId });
-        })
-    );
-    return {
-        ...storage,
-        capacity: cloudflareCapacity({
-            sql:
-                typeof options.storage.sql.databaseSize === "number"
-                    ? (options.storage.sql as { readonly databaseSize: number })
-                    : undefined,
-            storageLimitBytes: options.storageLimitBytes,
-        }),
-    };
-});

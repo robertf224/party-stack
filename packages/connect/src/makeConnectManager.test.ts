@@ -1,6 +1,6 @@
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { Effect } from "effect";
+import { Effect, Exit, Scope } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
 import { makeConnectManager } from "./makeConnectManager.js";
@@ -47,7 +47,8 @@ test("manager expands its service tree and updates configuration without deletin
                     makeConnectManager({ services, startMaintenance: false }).pipe(
                         Effect.provideService(Runtime, native)
                     );
-                const first = yield* open([service]);
+                const owner = yield* Scope.fork(yield* Effect.scope);
+                const first = yield* open([service]).pipe(Scope.provide(owner));
                 expect(yield* first.store.get("ServiceInstance", "stack")).toMatchObject({
                     service: "example",
                     title: "Stack",
@@ -64,6 +65,7 @@ test("manager expands its service tree and updates configuration without deletin
                     title: "Alice",
                     status: "inactive",
                 });
+                yield* Scope.close(owner, Exit.void);
                 const second = yield* open([
                     { ...service, instances: [{ ...service.instances![0]!, title: "Renamed" }] },
                 ]);
@@ -121,7 +123,10 @@ test("derived identities survive URL normalization, title changes and applicatio
                             },
                         ],
                     }).pipe(Effect.provideService(Runtime, native));
-                const first = yield* open("Example", "https://EXAMPLE.test:443/", ["one", "two"]);
+                const owner = yield* Scope.fork(yield* Effect.scope);
+                const first = yield* open("Example", "https://EXAMPLE.test:443/", ["one", "two"]).pipe(
+                    Scope.provide(owner)
+                );
                 const [instance] = yield* first.store.load("ServiceInstance", {});
                 const applications = yield* first.store.load("OAuthApplication", {});
                 expect(instance).toMatchObject({ title: "Example", service: "example" });
@@ -133,6 +138,7 @@ test("derived identities survive URL normalization, title changes and applicatio
                         scopes: ["read"],
                         serviceInstance: instance!.id,
                     });
+                yield* Scope.close(owner, Exit.void);
                 const second = yield* open("Renamed", "https://example.test", ["two", "one"]);
                 expect(yield* second.store.load("ServiceInstance", {})).toMatchObject([
                     { id: instance!.id, title: "Renamed" },
@@ -198,7 +204,8 @@ test("a restarted manager releases a refresh lease its previous process left beh
                 const open = makeConnectManager({ services: [service], startMaintenance: false }).pipe(
                     Effect.provideService(Runtime, native)
                 );
-                const first = yield* open;
+                const owner = yield* Scope.fork(yield* Effect.scope);
+                const first = yield* open.pipe(Scope.provide(owner));
                 yield* first.store.put("OAuthConnection", {
                     id: "interrupted",
                     title: "Alice",
@@ -209,6 +216,7 @@ test("a restarted manager releases a refresh lease its previous process left beh
                     operationId: "previous-process",
                     operationExpiresAt: Temporal.Now.instant().add({ seconds: 60 }),
                 });
+                yield* Scope.close(owner, Exit.void);
                 const second = yield* open;
                 // The new process does not wait out the old lease: it refreshes again. (This
                 // fixture configures no provider, so the attempt itself fails.)

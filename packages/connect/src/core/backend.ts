@@ -50,6 +50,8 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
     function* (
         options: Omit<OAuthAuthorityOptions, "store" | "oauth"> &
             Parameters<typeof makeConnectPersistence>[0] & {
+                /** Controls credential expiry only. Owned storage GC uses the runtime scheduler. */
+                readonly startMaintenance?: boolean;
                 readonly oauth?: OAuthAuthorityOptions["oauth"];
                 readonly services?: readonly ServiceConnector[];
                 /** Declared application workflow actions; parameters and results use the supplied IR. */
@@ -68,10 +70,7 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
                     message: "Application handlers must declare a new action in the Connect ontology.",
                 });
         }
-        const { store, backend: persistence } = yield* makeConnectPersistence({
-            ...options,
-            maintenance: false,
-        });
+        const { store, backend: persistence } = yield* makeConnectPersistence(options);
         const services = new Map(options.services?.map((service) => [service.service, service]));
         if (services.size !== (options.services?.length ?? 0))
             return yield* connectBackendError(
@@ -101,12 +100,13 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
         // Do not expose `storage`: server projection must check/bind inputs before IO,
         // rather than relying on the owned backend's transaction authorization hook.
         const { storage: _storage, blobs: _blobs, attachments: _attachments, ...reads } = persistence;
+        const expireCredentials = connect.collectExpired().pipe(Effect.mapError(connectBackendError));
         const backend: OntologyBackendService = {
             ...reads,
             name: "connect",
             maintenance: Effect.gen(function* () {
                 yield* persistence.maintenance ?? Effect.void;
-                yield* connect.collectExpired().pipe(Effect.mapError(connectBackendError));
+                yield* expireCredentials;
             }),
             encrypted: makePropertyDecryption({
                 ir: options.ir ?? connectOntology,
@@ -392,7 +392,9 @@ export const makeConnectBackend = Effect.fn("Connect.backend")(
                 return { operationId: request.id, outcome: "committed" as const, result: encoded };
             }),
         };
-        yield* maintainConnect(backend.maintenance!, options.maintenance);
+        // Persistence already registers its own GC on the runtime. Never run it twice per tick.
+        if (options.startMaintenance !== false)
+            yield* maintainConnect(expireCredentials, options.maintenance);
         return { backend, connect, store };
     },
     Effect.mapError((error) => (error instanceof BackendError ? error : connectBackendError(error)))

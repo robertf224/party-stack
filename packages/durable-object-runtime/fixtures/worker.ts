@@ -1,11 +1,13 @@
 import { createLiveOntology } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { sqliteOntologyConformanceIR } from "@party-stack/ontology/testing/sqlite";
-import { Runtime, RuntimePartition } from "@party-stack/runtime";
+import { Runtime } from "@party-stack/runtime";
 import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Effect } from "effect";
-import { makeDurableObjectOntologyStorage } from "../src/index.js";
+import { claimDurableObjectOntology } from "../src/identity.js";
+import { makeDurableObjectRuntime } from "../src/index.js";
 
 interface FixtureEnvironment {
     BLOBS: R2Bucket;
@@ -28,25 +30,16 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                         if (ontologyId !== "primary" && ontologyId !== "secondary") {
                             return json({ error: "Missing ontology routing context." }, 400);
                         }
-                        const storage = yield* makeDurableObjectOntologyStorage({
+                        const runtime = yield* makeDurableObjectRuntime({
                             storage: this.ctx.storage,
-                            ontologyId,
+                            owner: this.ctx.id.toString(),
+                            namespace: ontologyId,
                         });
-                        const runtime = yield* Runtime.make({
-                            tables: storage.tables,
-                            blobBytes: storage.bytes,
-                        }).pipe(
-                            Effect.provideService(RuntimePartition, {
-                                owner: "fixture",
-                                namespace: ontologyId,
-                            })
-                        );
+                        yield* claimDurableObjectOntology(runtime.tables, ontologyId);
                         const backend = yield* makeOwnedBackend({
                             ir: sqliteOntologyConformanceIR,
-                            namespace: ontologyId,
                             context: { user: request.headers.get("x-user-id") ?? "local-user" },
-                            blobs: storage.blobs,
-                            maintenance: false,
+                            ownerLiveness: exclusiveOwnerLiveness(this.ctx.storage),
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.promise(() =>
                             createLiveOntology({

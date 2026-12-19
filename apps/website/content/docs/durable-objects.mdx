@@ -25,13 +25,13 @@ policy-projected read/action endpoint.
 
 ## Create an owned server with Alchemy
 
-Install `@party-stack/durable-object-ontology-storage`, `@party-stack/ontology-server`,
-`@party-stack/ontology-spec`, `effect`, and the supported `alchemy@2.0.0-beta.83`.
+Install `@party-stack/durable-object-runtime`, `@party-stack/ontology-server`,
+`@party-stack/ontology-spec`, `effect`, and `alchemy@2.0.0-beta.87` and `@alchemy.run/cloudflare@2.0.0-beta.87`.
 Define your IR as in [Run a server](/docs/server#define-objects-and-an-action).
 
 ```ts title="src/ontology-resource.ts"
-import { OntologyDurableObject } from "@party-stack/durable-object-ontology-storage/alchemy";
-import { Bucket } from "alchemy/Cloudflare/R2/Bucket";
+import { OntologyDurableObject } from "@party-stack/durable-object-runtime/alchemy";
+import { Bucket } from "@alchemy.run/cloudflare/R2/Bucket";
 import { ir } from "./ontology";
 import { authenticateRequest } from "./authentication";
 
@@ -46,11 +46,13 @@ export const Notes = OntologyDurableObject("Notes", {
 context, such as `{ userId }`, and fails for an invalid session. Declare an
 [IR policy](/docs/authorization) for those callers. The factory owns SQLite,
 R2 bytes, encryption keys, HTTP handlers, and garbage-collection alarms.
+Set `enableRealtime: true` to support downstream watches, change reads and
+replication sessions. Ordinary queries and actions work with it off.
 
 Forward requests from an Alchemy Worker:
 
 ```ts title="src/worker.ts"
-import { Worker } from "alchemy/Cloudflare/Workers/Worker";
+import { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
 import { Effect } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { Notes } from "./ontology-resource";
@@ -70,7 +72,7 @@ export default Worker(
 );
 ```
 
-The [complete deployable example](https://github.com/robertf224/party-stack/tree/codex/effect-ontology-migration/packages/durable-object-ontology-storage/examples/alchemy)
+The [complete deployable example](https://github.com/robertf224/party-stack/tree/main/packages/durable-object-runtime/examples/alchemy)
 includes the Alchemy Stack. For multiple projects, choose a stable instance name
 from an authenticated project route instead of `primary`; instance selection is
 not itself an authorization check.
@@ -82,43 +84,33 @@ configured keyring for rotation.
 
 ## Compose a cached proxy
 
-For a custom role, provide the DO SQLite client to the shared SQL tables and
-byte stores, then acquire a cache in that runtime. Inside your Durable Object's
-owned Effect Scope:
+The same runtime can host a replica that caches an upstream backend. Acquire
+the runtime and cache once in the Durable Object's Effect scope.
 
 ```ts title="src/cached-proxy.ts"
-import { sqlLayer } from "@party-stack/durable-object-ontology-storage";
+import {
+    makeDurableObjectRuntime,
+    type DurableObjectRuntimeStorage,
+} from "@party-stack/durable-object-runtime";
 import { makeReplica } from "@party-stack/ontology-replica";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
-import { Runtime, RuntimePartition } from "@party-stack/runtime";
-import { make as makeTables } from "@party-stack/sql-ontology-storage/tables";
-import { makeBytes } from "@party-stack/sql-ontology-storage/sqlite";
+import { Runtime } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { SqlClient } from "effect/sql";
 import { authenticateRequest } from "./authentication";
 import { ir } from "./ontology";
-import type { DurableObjectSQLiteStorage } from "@party-stack/durable-object-ontology-storage";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
-// Call with the Durable Object's `state.storage`; the returned handler serves its requests.
+// Acquire once with state.storage and the upstream adapter.
 export const makeCachedProxy = Effect.fn("Project.makeCachedProxy")(function* (
-    storage: DurableObjectSQLiteStorage,
+    storage: DurableObjectRuntimeStorage,
     upstreamBackend: OntologyBackendService
 ) {
-    const runtime = yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        return yield* Runtime.make({
-            tables: yield* makeTables(),
-            blobBytes: yield* makeBytes(sql),
-        });
-    }).pipe(
-        Effect.provide(sqlLayer(storage)),
-        Effect.provideService(RuntimePartition, {
-            owner: "project",
-            namespace: "project-cache",
-        })
-    );
+    const runtime = yield* makeDurableObjectRuntime({
+        storage,
+        owner: "project",
+        namespace: "project-cache",
+    });
     const cache = yield* makeReplica({
         definition: { kind: "static", ir },
         backend: upstreamBackend,
@@ -133,19 +125,24 @@ export const makeCachedProxy = Effect.fn("Project.makeCachedProxy")(function* (
         ir,
         authenticate: authenticateRequest,
     });
-    return yield* makeOntologyHttpHandler(server);
+    const handleRequest = yield* makeOntologyHttpHandler(server);
+    yield* runtime.scheduler.start;
+    return { runtime, handleRequest };
 });
 ```
 
 Here `upstreamBackend` is an acquired adapter, such as a Foundry backend. This is
-an acquisition excerpt: your DO owns the Scope and handler across requests. The
+an acquisition excerpt. Your DO owns the scope and handler across requests. The
 IR includes the public policy. The cache is shared; final reads still apply each
 caller's grants. `live: false` leaves work request-driven, and `objects: false`
-disables the background object sweep; schedule bounded cleanup from an alarm.
+disables the background object sweep. Call `handleRequest` from the object's
+`fetch` handler. Register any additional deadline sources before starting the
+scheduler and await `runtime.scheduler.wake` from the object's `alarm` handler.
 
 The high-level `OntologyDurableObject` factory currently creates **owned** servers.
-It does not accept a cached-proxy switch. Custom roles use the composition above
-and the DO lifecycle you provide.
+The cached proxy keeps the upstream backend authoritative and forwards writes.
+A server with the `replica` role also exposes local speculative state and requires
+explicit internal access. Choose the server role separately from runtime placement.
 
 ## Plan for eviction and background work
 

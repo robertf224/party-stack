@@ -55,7 +55,6 @@ test("closing an owned backend releases watches opened by independent request sc
                         ir,
                         tables: yield* Memory.make(),
                         mutators: {},
-                        maintenance: false,
                     }),
                     owner
                 );
@@ -531,7 +530,6 @@ test("acquired owned watches buffer commits before stream consumption", async ()
                                 count: invocation.parameters.amount,
                             }),
                     },
-                    maintenance: false,
                 });
                 const scope = yield* Scope.fork(yield* Effect.scope);
                 const watch = yield* Scope.provide(backend.changes!.watch!, scope);

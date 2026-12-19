@@ -109,6 +109,7 @@ const server = Effect.gen(function* () {
             },
         ],
     }).pipe(Effect.provideService(Runtime, runtime));
+    yield* runtime.scheduler.start;
 
     return yield* makeOntologyServer({
         enableRealtime: true,
@@ -165,9 +166,9 @@ credentials and coordinates OAuth refresh; closing the route releases its reques
 and sockets. This acquisition does not sign the user in or create a replication session.
 
 `makeConnectManager` expands the service tree into configuration records. Signing
-in creates or refreshes saved connections. It runs scoped maintenance by default;
-set `startMaintenance: false` and call `manager.maintenance.run` from an alarm or job
-when another owner schedules it.
+in creates or refreshes saved connections. The runtime scheduler handles storage GC.
+The manager runs its own credential expiry sweep by default. Set `startMaintenance: false`
+when another owner calls `manager.connect.collectExpired()` for credential expiry.
 
 Instance/application IDs and titles are optional. Derived IDs use the service URL
 and client ID; titles come from the connector, and flow defaults to `authorization-code`.

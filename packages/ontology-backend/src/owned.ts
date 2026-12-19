@@ -986,12 +986,14 @@ export interface OwnedBackendOptions extends Omit<OwnedCoreOptions, "mutators" |
     readonly mutators?: OwnedCoreOptions["mutators"];
     /**
      * Periodic maintenance, every 60 seconds by default: journal, receipts and delivery state,
-     * and, with `blobs`, unreferenced attachment bytes (at most `limit` per pass, after
-     * `orphanGraceMs`). Set to false for manual collection only.
+     * and unreferenced attachment bytes (at most `limit` per pass, after `orphanGraceMs`).
+     * The host starts the runtime scheduler after installing its sources.
      */
-    readonly maintenance?:
-        | false
-        | { readonly intervalMs?: number; readonly orphanGraceMs?: number; readonly limit?: number };
+    readonly maintenance?: {
+        readonly intervalMs?: number;
+        readonly orphanGraceMs?: number;
+        readonly limit?: number;
+    };
 }
 
 export interface OwnedBackendService extends OwnedCoreService {
@@ -1204,13 +1206,12 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
         attachments: options.attachments ?? attachments(blobs),
     });
 
-    const bounds = maintenancePolicy === false ? {} : maintenancePolicy;
     const collectAttachments = (pass?: { readonly orphanGraceMs?: number; readonly limit?: number }) =>
         ownedBoundary(
             blobs.collectGarbage({
                 olderThanMs: 0,
-                orphanGraceMs: pass?.orphanGraceMs ?? bounds?.orphanGraceMs,
-                limit: pass?.limit ?? bounds?.limit,
+                orphanGraceMs: pass?.orphanGraceMs ?? maintenancePolicy?.orphanGraceMs,
+                limit: pass?.limit ?? maintenancePolicy?.limit,
             })
         );
     const collectGarbage: OwnedBackendService["collectGarbage"] = (pass) =>

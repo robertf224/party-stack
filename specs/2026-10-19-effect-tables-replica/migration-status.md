@@ -321,17 +321,17 @@ No Cloudflare resources were deployed. Deferred blob features live in
 
 ## Alchemy resource convenience
 
-`OntologyDurableObject(name, { ir, bucket, authorize, ... })` now declares the owned
+`OntologyDurableObject(name, { ir, bucket, authenticate, ... })` now declares the owned
 DO resource without an application subclass. The factory registers Alchemy's
 namespace/export and supplies the same storage, RPC and bounded GC alarm wiring.
-Options may be an initialization Effect; custom construction can still use
-`makeAlchemyOntology`. The example Worker yields the resource and routes requests
+Options may be an initialization Effect. Custom hosts provide the result of
+`makeDurableObjectRuntime` to `makeOwnedBackend`. The example Worker routes requests
 to a named instance. This does not change auth/connection migration scope.
 
 Local workerd coverage exercises the actual Alchemy namespace/export registration,
 deferred schema initialization, authenticated HTTP RPC, row persistence across
 reconstruction, retained versus orphan attachments, alarm preservation/rescheduling
-and disabled GC. The package has 17 local workerd tests; the example is type-checked
+and custom GC intervals. The example is type-checked
 and the compiled Worker dependency guard remains enabled. No cloud deployment was
 performed for this convenience helper.
 
