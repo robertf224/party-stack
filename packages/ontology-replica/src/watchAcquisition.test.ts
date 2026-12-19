@@ -467,7 +467,9 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                     () =>
                         Effect.gen(function* () {
                             yield* Effect.forkScoped(
-                                Effect.sleep(0).pipe(
+                                // Queue a timer for the next turn. The test clock runs
+                                // equal deadlines in the order they were registered.
+                                Effect.sleep(1).pipe(
                                     Effect.andThen(
                                         Effect.sync(() => {
                                             events.push("send");
@@ -490,10 +492,14 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                 const selection = { inspectActions: false, actionIds: [], subsets: [] };
                 yield* f.replica.subscribeClient(session, { generation: 1, selection });
                 events.length = 0;
-                yield* f.replica.updateClientView(session, {
-                    generation: 2,
-                    selection: { ...selection, subsets: [point("b")] },
-                });
+                const update = yield* f.replica
+                    .updateClientView(session, {
+                        generation: 2,
+                        selection: { ...selection, subsets: [point("b")] },
+                    })
+                    .pipe(Effect.forkScoped({ startImmediately: true }));
+                yield* TestClock.adjust(1);
+                yield* Fiber.join(update);
                 yield* until(Effect.sync(() => events.includes("scan") && events.includes("send")));
                 expect(events[0]).toBe("send");
                 expect(f.loads).toBe(0);
@@ -501,7 +507,7 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                 yield* f.replica.syncSubset(point("b"));
                 expect(f.loads).toBe(1);
             })
-        ).pipe(Effect.timeout("2 seconds"))
+        ).pipe(Effect.provide(TestClock.layer()), Effect.timeout("2 seconds"))
     );
 });
 
