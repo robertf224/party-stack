@@ -68,7 +68,7 @@ export class Notes extends DurableObject {
     );
 
     override async alarm() {
-        await Effect.runPromise((await this.host).runtime.alarm);
+        await Effect.runPromise((await this.host).runtime.scheduler.wake);
     }
 }
 ```
@@ -144,7 +144,7 @@ row yet.
 The [complete Alchemy example](./examples/alchemy/alchemy.run.ts) adds a forwarding
 Worker and Stack. For a custom replica or proxy, use the same runtime with the
 corresponding backend and server. Start the scheduler after installing sources and
-await `runtime.alarm` in the object's handler. The Alchemy resource handles both
+await `runtime.scheduler.wake` in the object's handler. The Alchemy resource handles both
 steps for an owned server.
 
 Rows, attachment references, ID mappings, receipts, and journal entries share SQL

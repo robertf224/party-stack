@@ -83,10 +83,16 @@ the earliest deadline without rebinding. A past deadline requests an immediate
 wake. Each wake checks each registered source at most once for dispatch and
 awaits its work. Multiple deliveries run serially.
 
-The adapter receives the wake Effect. Await it from the platform event handler
-and propagate delivery failures for platform retry. Releasing the binding must
-preserve a pending durable wake. One partition needs one active alarm owner.
-Independent partitions can bind independent native alarms.
+Hosts with an external alarm handler await `runtime.scheduler.wake` after
+`start` succeeds. For example, a Durable Object forwards its native event with
+`await Effect.runPromise(runtime.scheduler.wake)`. Propagate delivery failures
+so the platform can retry. A wake before successful startup or after scope
+closure fails without dispatching work.
+
+Callback-based adapters such as the process timer receive the same wake Effect
+during binding. Each platform delivers a wake through one of these paths.
+Releasing the binding preserves a pending durable wake. One partition needs
+one active alarm owner.
 
 The platform reports wake delivery as `while-running`, `best-effort` or
 `at-least-once`. This is independent of the persistence of source data.

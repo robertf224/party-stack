@@ -137,7 +137,7 @@ IR includes the public policy. The cache is shared; final reads still apply each
 caller's grants. `live: false` leaves work request-driven, and `objects: false`
 disables the background object sweep. Call `handleRequest` from the object's
 `fetch` handler. Register any additional deadline sources before starting the
-scheduler and await `runtime.alarm` from the object's `alarm` handler.
+scheduler and await `runtime.scheduler.wake` from the object's `alarm` handler.
 
 The high-level `OntologyDurableObject` factory currently creates **owned** servers.
 The cached proxy keeps the upstream backend authoritative and forwards writes.

@@ -167,7 +167,7 @@ export function OntologyDurableObject(
                             yield* Effect.promise(() => handleRequest(webRequest))
                         );
                     }),
-                    alarm: () => runtime.alarm.pipe(Effect.orDie),
+                    alarm: () => runtime.scheduler.wake.pipe(Effect.orDie),
                 };
             });
         }).pipe(Effect.provide(ReadWriteBucketBinding), Effect.provide(ReadSecretBinding))

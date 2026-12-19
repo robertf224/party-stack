@@ -25,6 +25,8 @@ export const makeScheduler = Effect.fnUntraced(function* (
     const retry = yield* FiberHandle.make<void, RuntimeError>();
     const sources = new Map<string, Entry>();
     let alarm: Alarm | undefined;
+    // A successful bind can outlive a failed initial arm so start can retry without rebinding.
+    let started = false;
     let closed = false;
 
     // A failing subsystem must neither starve its peers nor spin on an overdue deadline.
@@ -95,12 +97,19 @@ export const makeScheduler = Effect.fnUntraced(function* (
         yield* afterCommit(tables, notify);
     });
 
-    const wake = running.withPermits(1)(
+    // An immediate alarm may arrive while start is still arming the slot. Wait for
+    // startup to finish, then snapshot membership without holding control over callbacks.
+    const snapshot = control.withPermits(1)(
         Effect.gen(function* () {
             if (closed) return yield* failure("Closed runtime.");
-            // Snapshot membership only. An earlier callback can move a later
-            // deadline. Never hold control while running a writer or its refresh.
-            for (const entry of Array.from(sources.values())) {
+            if (!started) return yield* failure("Start the scheduler before delivering a wake.");
+            return Array.from(sources.values());
+        })
+    );
+    const wake = running.withPermits(1)(
+        Effect.gen(function* () {
+            // Earlier callbacks can move later deadlines, so read each one just before dispatch.
+            for (const entry of yield* snapshot) {
                 const at = yield* control.withPermits(1)(
                     Effect.suspend(() =>
                         sources.get(entry.name) === entry ? next(entry) : Effect.succeed(null)
@@ -149,6 +158,7 @@ export const makeScheduler = Effect.fnUntraced(function* (
             if (closed) return yield* failure("Closed runtime.");
             if (!alarm) alarm = yield* bind(wake, tables).pipe(Scope.provide(scope));
             yield* arm;
+            started = true;
         }).pipe(Effect.uninterruptible)
     );
     yield* Effect.addFinalizer(() =>
@@ -159,5 +169,5 @@ export const makeScheduler = Effect.fnUntraced(function* (
             })
         )
     );
-    return { register, refresh, start };
+    return { register, refresh, start, wake };
 });

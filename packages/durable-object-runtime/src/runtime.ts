@@ -3,7 +3,6 @@ import {
     Runtime,
     RuntimePartition,
     type ResourceCapacity,
-    type RuntimeError,
     type RuntimeService,
 } from "@party-stack/runtime";
 import { makeBytes } from "@party-stack/sql-ontology-storage/sqlite";
@@ -36,8 +35,6 @@ export interface DurableObjectRuntimeOptions {
 
 export interface DurableObjectRuntime extends RuntimeService {
     readonly capacity: ResourceCapacity;
-    /** Await from the object's alarm handler. Failures propagate for native retry. */
-    readonly alarm: Effect.Effect<void, RuntimeError>;
 }
 
 /** Acquire once per object, install all sources, then start runtime.scheduler. */
@@ -48,7 +45,6 @@ export const makeDurableObjectRuntime = Effect.fn("DurableObjectRuntime.make")(f
         sql: options.storage.sql,
         storageLimitBytes: options.storageLimitBytes,
     });
-    const { bind, alarm } = makeNativeAlarm(options.storage);
     const sql = yield* Layer.build(sqlLayer(options.storage));
     const runtime = yield* Effect.gen(function* () {
         const client = yield* SqlClient.SqlClient;
@@ -57,12 +53,12 @@ export const makeDurableObjectRuntime = Effect.fn("DurableObjectRuntime.make")(f
             blobBytes: options.bytes ?? (yield* makeBytes(client)),
             encryptionKeyring: options.encryptionKeyring,
             capacity,
-            alarm: bind,
+            alarm: () => Effect.succeed(makeNativeAlarm(options.storage)),
         });
     }).pipe(
         Effect.provideContext(sql),
         Effect.provideService(RuntimePartition, { owner: options.owner, namespace: options.namespace })
     );
-    const result: DurableObjectRuntime = { ...runtime, capacity, alarm };
+    const result: DurableObjectRuntime = { ...runtime, capacity };
     return result;
 });

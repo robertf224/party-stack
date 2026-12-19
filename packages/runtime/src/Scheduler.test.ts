@@ -67,6 +67,38 @@ test("a failed native alarm binding fails startup without falling back to a proc
         })
     ));
 
+test("external wakes require successful startup and a live host", () =>
+    run(
+        Effect.gen(function* () {
+            const { bind, state } = platform();
+            let runs = 0;
+            const wake = yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const { scheduler } = yield* make(yield* Memory.make(), bind);
+                    yield* scheduler.register("due", {
+                        next: Effect.sync(() => (runs ? 100 : 0)),
+                        runDue: Effect.sync(() => {
+                            runs++;
+                        }),
+                    });
+                    expect((yield* Effect.result(scheduler.wake))._tag).toBe("Failure");
+                    state.fail = true;
+                    expect((yield* Effect.result(scheduler.start))._tag).toBe("Failure");
+                    expect((yield* Effect.result(scheduler.wake))._tag).toBe("Failure");
+                    expect(runs).toBe(0);
+                    state.fail = false;
+                    yield* scheduler.start;
+                    yield* scheduler.wake;
+                    expect(runs).toBe(1);
+                    expect(state.at).toBe(100);
+                    return scheduler.wake;
+                })
+            );
+            expect((yield* Effect.result(wake))._tag).toBe("Failure");
+            expect(state.at).toBe(100);
+        })
+    ));
+
 test("a host binds once and reconstructs overdue work solely from the source after eviction", () =>
     run(
         Effect.gen(function* () {
@@ -272,7 +304,7 @@ test("a callback can refresh during dispatch and postpone a sibling, even with c
             yield* advance(20);
             const one = yield* Effect.forkChild(fire);
             yield* Deferred.await(started);
-            const two = yield* Effect.forkChild(fire);
+            const two = yield* Effect.forkChild(scheduler.wake);
             yield* settle;
             yield* Deferred.succeed(finish, undefined);
             yield* Fiber.join(one);

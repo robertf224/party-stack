@@ -280,6 +280,6 @@ export class RuntimeAlarmTest extends DurableObject<TestEnvironment> {
     }
 
     override async alarm() {
-        await Effect.runPromise((await this.runtime).alarm);
+        await Effect.runPromise((await this.runtime).scheduler.wake);
     }
 }

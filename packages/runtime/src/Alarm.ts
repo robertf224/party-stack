@@ -17,8 +17,9 @@ export interface Alarm {
 }
 
 /**
- * Bind the host's alarm entry point once. Await wake and propagate failures for retry.
- * Releasing the binding must leave a durable wake intact. Invoke only after startup.
+ * Bind one alarm. Callback-based adapters receive scheduler.wake here. Platforms
+ * with their own event handler can await scheduler.wake directly after startup.
+ * Releasing the binding must leave a durable wake intact.
  */
 export type MakeAlarm = (
     wake: Effect.Effect<void, RuntimeError>,

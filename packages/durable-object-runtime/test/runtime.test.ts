@@ -1,4 +1,3 @@
-import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Effect } from "effect";
@@ -54,18 +53,16 @@ it("leaves an unchanged native slot alone and rejects a different object's trans
         },
     };
     await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const alarm = yield* makeNativeAlarm(storage).bind(Effect.void, yield* Memory.make());
-                const foreign = yield* Effect.result(
-                    alarm.set(1).pipe(Effect.provideService(NativeAlarm, { storage: {}, txn }))
-                );
-                expect(foreign._tag).toBe("Failure");
-                for (const deadline of [null, 100, 100, 200, null, null]) {
-                    yield* alarm.set(deadline).pipe(Effect.provideService(NativeAlarm, { storage, txn }));
-                }
-                expect(writes).toEqual([100, 200, null]);
-            })
-        )
+        Effect.gen(function* () {
+            const alarm = makeNativeAlarm(storage);
+            const foreign = yield* Effect.result(
+                alarm.set(1).pipe(Effect.provideService(NativeAlarm, { storage: {}, txn }))
+            );
+            expect(foreign._tag).toBe("Failure");
+            for (const deadline of [null, 100, 100, 200, null, null]) {
+                yield* alarm.set(deadline).pipe(Effect.provideService(NativeAlarm, { storage, txn }));
+            }
+            expect(writes).toEqual([100, 200, null]);
+        })
     );
 });
