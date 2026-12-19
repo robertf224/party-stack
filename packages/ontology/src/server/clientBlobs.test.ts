@@ -79,7 +79,7 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     )
                 );
                 const client = yield* makeOntologyProtocolClient(rpc);
-                expect(client.description.replication).toBe("committed");
+                expect(client.description.speculative).toBeUndefined();
                 const childRuntime = yield* makeTestRuntime({
                     owner: "user",
                     namespace: "committed-child",

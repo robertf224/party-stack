@@ -53,8 +53,9 @@ registered and buffering, even if the returned stream stays quiet indefinitely.
 Closing the acquisition Scope releases the subscription.
 
 ```ts
-import { objectDocument, type OntologyBackendService } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { Effect } from "effect";
+import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
 // Runs in the caller's Scope, which owns the subscription.
@@ -76,9 +77,9 @@ Changes between acquisition and snapshot consumption remain observable. Merely
 returning a lazy `Stream.fromPubSub` inside `Effect.succeed` does not establish this
 guarantee: acquire its subscription first. Parent acceptance is a separate replica
 handoff operation; an ordinary action receipt reports authoritative commitment.
-A future
-query-scoped data subscription is deferred; see the
-[subscription design note](../../specs/2026-10-19-effect-tables-replica/subset-subscriptions.md).
+A native `subscribe(document)` maintains a selection of full objects in one ordered
+stream. The replica owns its demand, receipt interests and generation. Applications
+use `ontology.liveQuery(query)` for derived results, including projections and groups.
 
 ## Failures and validation
 

@@ -1,8 +1,8 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { DeliveryFrameCodec } from "@party-stack/ontology-backend/delivery";
 import { protocolValueCodec } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { makeOntologyWorkerClient } from "@party-stack/ontology-server/rpc/worker";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Queue, Schema, Stream } from "effect";

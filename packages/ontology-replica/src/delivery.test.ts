@@ -1,7 +1,8 @@
 import { it } from "@effect/vitest";
-import { objectDocument } from "@party-stack/ontology-backend";
 import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { trackActions } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -159,19 +160,36 @@ test("outbox inspection selects pending actions without unrelated retained outco
                 yield* parent.enqueue(action("unrelated-action"));
                 const source = replicaStateSource(parent);
                 const session = yield* source.openClient();
+                expect(
+                    yield* Effect.result(
+                        source.read(session, {
+                            generation: 1,
+                            query: objectDocument([
+                                {
+                                    from: {
+                                        source: { ontology: "system", objectType: "Action" },
+                                        binding: "row",
+                                    },
+                                },
+                            ]),
+                        })
+                    )
+                ).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidRequest" } });
                 const view = {
                     generation: 1,
-                    query: objectDocument([
-                        objectSubset("Counter"),
-                        {
-                            from: {
-                                source: { ontology: "system", objectType: "PendingAction" },
-                                binding: "row",
+                    query: trackActions(
+                        objectDocument([
+                            objectSubset("Counter"),
+                            {
+                                from: {
+                                    source: { ontology: "system", objectType: "PendingAction" },
+                                    binding: "row",
+                                },
+                                where: q.eq(q.field("row", "id"), q.literal("pending-action")),
                             },
-                            where: q.eq(q.field("row", "id"), q.literal("pending-action")),
-                        },
-                    ]),
-                    actionIds: ["requested-result"],
+                        ]),
+                        ["requested-result"]
+                    ),
                 };
                 const snapshot = yield* source.read(session, view);
                 expect(snapshot.state.pending.map((entry) => entry.invocation.id)).toEqual([
@@ -583,6 +601,7 @@ test("speculative acceptance and confirmation use the stream without applying a 
                 yield* parent.demand({ objectType: "Counter" });
                 yield* parent.syncOnce;
                 const source = replicaStateSource(parent);
+                let acceptedView: unknown;
                 let accepts = 0;
                 let snapshots = 0;
                 const child = yield* makeReplica({
@@ -598,6 +617,7 @@ test("speculative acceptance and confirmation use the stream without applying a 
                             return source.read(...args);
                         },
                         submit: (request) => {
+                            acceptedView = request.view;
                             accepts++;
                             return source.submit(request);
                         },
@@ -625,6 +645,10 @@ test("speculative acceptance and confirmation use the stream without applying a 
                 );
                 expect((yield* child.get("Counter", "one"))?.count).toBe(2);
                 expect((yield* child.confirmed.get("Counter", "one"))?.count).toBe(2);
+                expect(acceptedView).not.toHaveProperty("actionIds");
+                expect(acceptedView).toMatchObject({
+                    query: trackActions(objectDocument(objectSubset("Counter")), ["child-increment"]),
+                });
                 expect(accepts).toBe(1);
                 expect(snapshots).toBe(0);
             })
@@ -891,16 +915,18 @@ it.live.prop(
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    query: objectDocument([
-                        objectSubset("Counter"),
-                        {
-                            from: {
-                                source: { ontology: "system", objectType: "PendingAction" },
-                                binding: "row",
+                    query: trackActions(
+                        objectDocument([
+                            objectSubset("Counter"),
+                            {
+                                from: {
+                                    source: { ontology: "system", objectType: "PendingAction" },
+                                    binding: "row",
+                                },
                             },
-                        },
-                    ]),
-                    actionIds: actionIds,
+                        ]),
+                        actionIds
+                    ),
                 };
                 for (const [index, operation] of operations.entries()) {
                     if (operation === "reconnect") {
@@ -1142,10 +1168,7 @@ test("idle demand retention preserves upstream watches across child selection re
                 const client = yield* source.openClient();
                 const query = objectDocument(objectSubset("Counter"));
                 const first = yield* Scope.make();
-                yield* Scope.provide(
-                    source.subscribe!(client, { generation: 1, query, actionIds: [] }),
-                    first
-                );
+                yield* Scope.provide(source.subscribe!(client, { generation: 1, query }), first);
                 expect(starts).toBe(1);
                 // Retention keeps a subset that has loaded; one that had not is cancelled.
                 yield* parent.syncSubset({ objectType: "Counter" });
@@ -1155,8 +1178,7 @@ test("idle demand retention preserves upstream watches across child selection re
                 yield* Scope.provide(
                     source.subscribe!(client, {
                         generation: 2,
-                        query,
-                        actionIds: ["observe-result"],
+                        query: trackActions(query, ["observe-result"]),
                     }),
                     second
                 );
@@ -1599,7 +1621,7 @@ test("retiring a parent ends its delivery streams with an error the child reconn
                 );
                 const source = replicaStateSource(parent);
                 const session = yield* source.openClient();
-                const view = { generation: 1, query: { select: [] }, actionIds: [] };
+                const view = { generation: 1, query: { select: [] } };
                 const subscription = yield* source.subscribe!(session, view);
                 const delivered = yield* Deferred.make<void>();
                 const consumer = yield* subscription.frames.pipe(

@@ -23,7 +23,7 @@ export function makeRpcBackend(
                             operations.attachments
                                 .create(bytes, {
                                     id: value.id,
-                                    eager: description.replication === "committed",
+                                    eager: !description.speculative,
                                 })
                                 .pipe(Effect.map((created) => created.attachment))
                       : undefined,
@@ -58,46 +58,41 @@ export function makeRpcBackend(
         supportsIdempotency: description.supportsIdempotency,
         actionCapabilities: description.actionCapabilities,
 
-        resolveActionParameters: description.actionParameterResolution
+        resolveActionParameters: description.resolveActionParameters
             ? operations.resolveActionParameters
             : undefined,
-        changes:
-            description.changes || description.changeTypes
-                ? {
-                      objectTypes: description.changeTypes,
-                      pull: (request) =>
-                          client
-                              .PullChanges(request)
-                              .pipe(
-                                  Effect.mapError((cause) =>
-                                      classifyBackendFailure("remote.pullChanges", cause)
-                                  )
-                              ),
-                      watch: description.watchChanges
-                          ? acquireRpcWatch(
-                                client
-                                    .WatchChanges()
-                                    .pipe(
-                                        Stream.mapError((cause) =>
-                                            classifyBackendFailure("remote.changes", cause)
-                                        )
-                                    ),
-                                "invalidate",
-                                "remote.changes"
-                            ).pipe(Effect.map((stream) => stream.pipe(Stream.as(undefined))))
-                          : undefined,
-                  }
-                : undefined,
+        changes: description.changes
+            ? {
+                  objectTypes: description.changes.objectTypes,
+                  pull: (request) =>
+                      client
+                          .PullChanges(request)
+                          .pipe(
+                              Effect.mapError((cause) => classifyBackendFailure("remote.pullChanges", cause))
+                          ),
+                  watch: description.changes.watch
+                      ? acquireRpcWatch(
+                            client
+                                .WatchChanges()
+                                .pipe(
+                                    Stream.mapError((cause) =>
+                                        classifyBackendFailure("remote.changes", cause)
+                                    )
+                                ),
+                            "invalidate",
+                            "remote.changes"
+                        ).pipe(Effect.map((stream) => stream.pipe(Stream.as(undefined))))
+                      : undefined,
+              }
+            : undefined,
         watch: description.watch
-            ? (subset) =>
+            ? (document) =>
                   acquireRpcWatch(
                       client
-                          .Watch(subset)
-                          .pipe(
-                              Stream.mapError((cause) => classifyBackendFailure("remote.watchSubset", cause))
-                          ),
+                          .Watch(document)
+                          .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.watch", cause))),
                       "reset",
-                      "remote.watchSubset"
+                      "remote.watch"
                   ).pipe(
                       Effect.map((stream) =>
                           stream.pipe(
@@ -106,7 +101,7 @@ export function makeRpcBackend(
                       )
                   )
             : undefined,
-        subscribe: description.delivery
+        subscribe: description.subscribe
             ? (query, _policy, resume) =>
                   Effect.succeed({
                       frames: client
@@ -120,33 +115,46 @@ export function makeRpcBackend(
                               ),
                   })
             : undefined,
-        acknowledgeDelivery: description.delivery
+        acknowledgeDelivery: description.subscribe
             ? (position) =>
                   client
                       .AckDelivery({ kind: "committed", position })
                       .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
             : undefined,
-        query: queryHandler(
-            (document, settings) => operations.query(document, settings?.inputs),
-            (subset) =>
-                client
-                    .Query({ selection: subset })
-                    .pipe(
-                        Effect.flatMap((answer) =>
-                            "snapshot" in answer
-                                ? Effect.succeed(answer.snapshot)
-                                : Effect.fail(
-                                      new BackendError({
-                                          operation: "Query",
-                                          kind: "InvalidResponse",
-                                          message: "Expected entity coverage.",
-                                          retryable: false,
-                                      })
+        query:
+            description.query === false
+                ? () =>
+                      Effect.fail(
+                          new BackendError({
+                              operation: "Query",
+                              kind: "NotImplemented",
+                              retryable: false,
+                              message: "This endpoint only serves replica sessions.",
+                          })
+                      )
+                : queryHandler(
+                      (document, settings) => operations.query(document, settings?.inputs),
+                      (subset) =>
+                          client
+                              .Query({ selection: subset })
+                              .pipe(
+                                  Effect.flatMap((answer) =>
+                                      "snapshot" in answer
+                                          ? Effect.succeed(answer.snapshot)
+                                          : Effect.fail(
+                                                new BackendError({
+                                                    operation: "Query",
+                                                    kind: "InvalidResponse",
+                                                    message: "Expected entity coverage.",
+                                                    retryable: false,
+                                                })
+                                            )
                                   )
-                        )
-                    )
-                    .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause)))
-        ),
+                              )
+                              .pipe(
+                                  Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))
+                              )
+                  ),
         applyAction: Effect.fn("OntologyBackend.invokeRemote")(function* (invocation) {
             for (const upload of invocation.attachmentUploads ?? []) {
                 const { attachment: staged } = yield* operations.attachments.create(upload.blob, {

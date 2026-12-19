@@ -1,6 +1,6 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { queryHandler } from "@party-stack/ontology-backend";
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
@@ -350,7 +350,7 @@ test.each(["predicate", "flag"] as const)(
                         ]);
                         expect(client.backend.changes).toBeUndefined();
                         expect(client.backend.subscribe).toBeUndefined();
-                        expect(client.description.replication).toBe("committed");
+                        expect(client.description.speculative).toBeUndefined();
                         const rejected = yield* Effect.result(
                             client.backend.applyAction({
                                 id: "forbidden-action",

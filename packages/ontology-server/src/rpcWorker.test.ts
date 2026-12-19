@@ -1,7 +1,7 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
@@ -211,7 +211,7 @@ test("worker composition serves during delayed acquisition and releases its open
                 yield* Deferred.succeed(gate, undefined);
                 const source = yield* Fiber.join(connecting);
                 // Describe and finite helpers must resolve the same late-bound facade.
-                expect(source.description.queries).toBe(true);
+                expect(source.description.query).toBe(true);
                 expect(source.ir).toEqual(ir);
                 expect((yield* source.backend.query(objectSubset("Counter"))).rows).toMatchObject([
                     { key: "one", value: { id: "one", count: 1 } },
@@ -230,7 +230,6 @@ test("worker composition serves during delayed acquisition and releases its open
                 const batch = yield* speculativeSource(source).read(session, {
                     generation: 1,
                     query: objectDocument(objectSubset("Counter")),
-                    actionIds: [],
                 });
                 expect(batch.state.objects[0]?.base[0]?.value.count).toBe(1);
                 expect(cleanup).not.toHaveBeenCalled();
@@ -306,7 +305,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                 const client = yield* makeOntologyWorkerClient()
                     .pipe(Effect.flatMap((server) => server.ontology()))
                     .pipe(Effect.provide(BrowserWorker.layer(() => channel.port2)));
-                expect(client.description.replication).toBe("committed");
+                expect(client.description.speculative).toBeUndefined();
                 expect(client.backend.speculative).toBeUndefined();
                 expect(client.backend.sourceId).toBe(backend.sourceId);
                 expect(client.backend.changes).toBeUndefined();
@@ -410,7 +409,7 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                 for (const namespace of ["first", "second"]) {
                     const source = yield* openPort({ replica: owner, dangerouslyAllowInternalAccess: true });
                     expect(source.backend.sourceId).toBe(owner.sourceId);
-                    expect(source.description.queries).toBe(false);
+                    expect(source.description.query).toBe(false);
                     expect(source.backend.speculative).toBeDefined();
                     const tab = yield* makeReplica({
                         namespace,

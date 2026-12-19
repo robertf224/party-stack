@@ -1,13 +1,12 @@
-import { Schema } from "effect";
+import { Schema, SchemaGetter } from "effect";
 import { protocolValueCodec } from "./protocol.js";
 
 /** The authenticated binding and capabilities needed to reopen a protocol client. The definition
  * itself is served as meta ontology rows on the `meta` resource; the hashes identify it. */
-export const OntologyDescriptionCodec = Schema.Struct({
+const binding = {
     /** Version 3 unifies query and subscription RPCs. 2 serves the definition on the `meta` resource instead of here;
      * a retained version 1 description is still read, with the definition it was accepted with. */
     version: Schema.Literals([1, 2, 3]),
-    replication: Schema.Literals(["committed", "speculative"]),
     /** Hash of the whole definition the endpoint serves. */
     definitionHash: Schema.optional(Schema.String),
     /** Hash of its contract (without presentation); requests and delivery frames carry it. */
@@ -25,22 +24,74 @@ export const OntologyDescriptionCodec = Schema.Struct({
             })
         )
     ),
-    delivery: Schema.optional(Schema.Boolean),
-    stateDelivery: Schema.optional(Schema.Boolean),
-    changes: Schema.optional(Schema.Boolean),
-    changeTypes: Schema.optional(Schema.Array(Schema.String)),
-    watchChanges: Schema.optional(Schema.Boolean),
     /** Watch RPC is enabled. The server plans each document at registration. */
     watch: Schema.optional(Schema.Boolean),
-    actionParameterResolution: Schema.optional(Schema.Boolean),
-    queries: Schema.optional(Schema.Boolean),
     /** The endpoint serves its system ontology (downloads and replica status) as the `system` resource. */
     system: Schema.optional(Schema.Boolean),
     /** The definition is also served as meta ontology rows on the `meta` resource. */
     meta: Schema.optional(Schema.Boolean),
     attachments: Schema.optional(Schema.Struct({ stage: Schema.Boolean })),
     encrypted: Schema.optional(Schema.Boolean),
+};
+const Current = Schema.Struct({
+    ...binding,
+    subscribe: Schema.optional(Schema.Boolean),
+    speculative: Schema.optional(Schema.Struct({ subscribe: Schema.Boolean, updateView: Schema.Boolean })),
+    changes: Schema.optional(
+        Schema.Struct({
+            objectTypes: Schema.optional(Schema.Array(Schema.String)),
+            watch: Schema.Boolean,
+        })
+    ),
+    resolveActionParameters: Schema.optional(Schema.Boolean),
+    query: Schema.optional(Schema.Boolean),
 });
+
+// Decode the old wire shape only at the storage boundary. A device can
+// open its saved binding offline, then validate it against a fresh Describe.
+const Legacy = Schema.Struct({
+    ...binding,
+    version: Schema.Literals([1, 2]),
+    replication: Schema.Literals(["committed", "speculative"]),
+    delivery: Schema.optional(Schema.Boolean),
+    stateDelivery: Schema.optional(Schema.Boolean),
+    changes: Schema.optional(Schema.Boolean),
+    changeTypes: Schema.optional(Schema.Array(Schema.String)),
+    watchChanges: Schema.optional(Schema.Boolean),
+    actionParameterResolution: Schema.optional(Schema.Boolean),
+    queries: Schema.optional(Schema.Boolean),
+});
+export const OntologyDescriptionCodec = Schema.Union([Legacy, Current]).pipe(
+    Schema.decodeTo(Schema.toType(Current), {
+        decode: SchemaGetter.transform((value) => {
+            if (!("replication" in value)) return value;
+            const {
+                replication,
+                delivery,
+                stateDelivery,
+                changes,
+                changeTypes,
+                watchChanges,
+                actionParameterResolution,
+                queries,
+                ...rest
+            } = value;
+            return {
+                ...rest,
+                subscribe: delivery,
+                speculative:
+                    replication === "speculative"
+                        ? { subscribe: !!stateDelivery, updateView: !!stateDelivery }
+                        : undefined,
+                changes:
+                    changes || changeTypes ? { objectTypes: changeTypes, watch: !!watchChanges } : undefined,
+                resolveActionParameters: actionParameterResolution,
+                query: queries,
+            };
+        }),
+        encode: SchemaGetter.transform((value) => value),
+    })
+);
 export type OntologyDescription = typeof OntologyDescriptionCodec.Type;
 /** The protocol version servers describe and clients require from a fresh description. */
 export const ontologyProtocolVersion = 3 as const;

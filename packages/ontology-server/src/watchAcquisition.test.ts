@@ -1,5 +1,5 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";

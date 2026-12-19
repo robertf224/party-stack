@@ -2,9 +2,38 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Schema } from "effect";
 import { expect, test } from "vitest";
 import { DeliveryFrameCodec } from "./delivery.js";
+import { OntologyDescriptionCodec } from "./description.js";
 import { ClientStateCodec, ClientViewCodec, PendingActionSchema, protocolValueCodec } from "./protocol.js";
 import type { DeliveryFrame } from "./delivery.js";
 import type { ClientState } from "./protocol.js";
+
+test("offline bindings normalize old capabilities and keep them across another save", () => {
+    const decode = Schema.decodeUnknownSync(OntologyDescriptionCodec);
+    const saved = decode({
+        version: 2,
+        sourceId: "cached",
+        supportsIdempotency: true,
+        replication: "speculative",
+        stateDelivery: true,
+        delivery: true,
+        changes: true,
+        changeTypes: ["Task"],
+        watchChanges: true,
+        queries: true,
+        actionParameterResolution: true,
+    });
+    expect(saved).toMatchObject({
+        subscribe: true,
+        speculative: { subscribe: true, updateView: true },
+        changes: { objectTypes: ["Task"], watch: true },
+        query: true,
+        resolveActionParameters: true,
+    });
+    expect(saved).not.toHaveProperty("replication");
+    expect(decode(JSON.parse(JSON.stringify(Schema.encodeSync(OntologyDescriptionCodec)(saved))))).toEqual(
+        saved
+    );
+});
 
 test("protocol codecs preserve storage values through an actual JSON round trip", () => {
     const value = {
@@ -61,7 +90,6 @@ test("protocol decoding rejects invalid counters and unsupported query operators
     const view = {
         generation: 1,
         query: { select: [{ kind: "rawSql", text: "DROP TABLE items" }] },
-        actionIds: [],
     };
     expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode(view))).toThrow();
     expect(() => Schema.decodeUnknownSync(ClientViewCodec)(encode({ ...view, generation: -1 }))).toThrow(/./);

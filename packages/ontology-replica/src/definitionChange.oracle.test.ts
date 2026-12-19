@@ -184,7 +184,7 @@ const changed = (shape: Shape, to: typeof Change.Type): Shape => ({
 });
 const description = (shape: Shape): OntologyDescription => ({
     version: 1,
-    replication: "committed",
+
     sourceId: "definition-oracle",
     definitionHash: JSON.stringify(shape),
     context: {},

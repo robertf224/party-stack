@@ -1,4 +1,4 @@
-import { objectDocument } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { and, contains, eq, field, inArray, ilike, like, or } from "@party-stack/ontology-storage";

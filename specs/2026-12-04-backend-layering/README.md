@@ -384,10 +384,10 @@ The speculative extension is what a parent replica sends a child beyond committe
 Around it are:
 
 - **Sessions:** `openClient` leases a session, and a resume token survives reconnects.
-- **Views** carry the child's multi-root query, tracked submission IDs and a generation number.
-  `updateView` changes them in place.
+- **Views** carry the child's multi-root query and a generation number. The replica adds a
+  private query root for the action outcomes it needs. `updateView` changes the selection in place.
 - **Submission** via `submit` confirms durable parent acceptance. The child marks the action
-  acknowledged before consuming its next update. Snapshot clients read separately. A failed
+  acknowledged before consuming its next update. Parents without selected delivery need a separate read. A failed
   read after acceptance requires state repair and never requeues a successful submission.
 - **Acknowledgements:** let the parent collect delivery state.
 
@@ -410,8 +410,8 @@ const replica = yield* makeReplica({
   through that session and hands off pending actions to the parent. It never submits the
   same action directly as well. A parent acknowledgement can precede upstream commitment.
 - **Identity** comes from the binding. A factory following a changing definition returns a
-  replacement backend as a unit. The transport description retains its replication mode for
-  compatibility. Clients use the negotiated methods on the backend.
+  replacement backend as a unit. The transport describes the negotiated methods, including
+  `speculative` when sessions are available. Older persisted descriptions normalize on open.
 - **Serving** a replica can publish both paths. A private worker port that only serves sessions
   passes `replica`, `enableRealtime: true`, `dangerouslyAllowInternalAccess: true` and `authorize`
   to `serveOntologyWorker`. Neither a proxy nor a policy projection forwards raw
@@ -542,12 +542,12 @@ its whole bound row. Inputs must already be bound. A projection such as a list o
 cannot populate the object cache. An entity subscription rejects these roots
 before acquiring a lease.
 
-Use `ontology.observe` for maintained results. Projections and correlations
+Use `ontology.liveQuery` for maintained results. Projections and correlations
 read visible replica rows and react to optimistic edits. A document containing
 groups runs as one committed source query. `observeQuery` acquires a complete
 watch or combines journal and type watches before the first read, then
 re-evaluates on invalidation and suppresses identical results. A missing
-dependency fails the observation. `localOnly` instead evaluates the whole
+dependency fails the observation. `{ consistency: "local" }` evaluates the whole
 document over available local rows, including optimistic edits. Neither
 a count nor a projected row claims coverage. This mechanism does not persist
 result deltas or promise delivery of every intermediate value.
@@ -556,7 +556,8 @@ Application code supplies one query. The replica derives the rest.
 
 ```ts
 const issues = query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "open"))
-const stop = ontology.observe(issues, { onData: showIssues, onError: reportError })
+const handle = ontology.liveQuery(issues)
+const stop = handle.subscribe({ onData: showIssues, onError: reportError })
 ```
 
 The [replica](../../packages/ontology-replica/src/engine.ts) combines dependencies
@@ -572,10 +573,16 @@ can release its demand without dropping objects another consumer still needs.
 - The replica increments and persists `generation` when the combined selection
   changes. On a switch from open to assigned issues, a late response for open
   issues cannot satisfy the replacement. The stream position identifies the data.
-- The replica derives `actionIds` from pending and accepted writes and explicit
+- The replica derives a private `system.Action` ID predicate from pending and accepted writes and explicit
   local interest. An item leaving a pending query says nothing about whether
   it committed or failed. The parent must include the corresponding outcome
   without sending every other client's completed action history.
+
+Both snapshot and incremental servers with native delivery use the same subscription
+for initial state, changes, replacement, acknowledgments and release. Snapshot mode
+replaces the selected state every time and restarts with a fresh baseline on reconnect.
+Incremental mode sends patches after the baseline and can resume a retained stream.
+A parent without selected delivery still needs a demand lease, invalidations and reads.
 
 The RPC description's `watch` flag gates the Watch endpoint. The serving
 backend plans the requested document against its own capabilities before
@@ -586,7 +593,7 @@ to the observer without trying a less specific request.
 The owner evaluates the system predicate over safe columns in the same transaction as
 the visible domain selection. A single sequence may span many frames. Installation waits
 for the final frame. The public system resource exposes summaries. The trusted session still
-transfers full pending records for handoff and follows specific `actionIds` through settlement.
+transfers full pending records for handoff and follows selected action IDs through settlement.
 These IDs remain selected even if a row leaves the inspection query. Pins and detailed
 diagnostics live outside that transaction.
 
@@ -803,15 +810,19 @@ The UI normally observes visible replica rows, including predictions. A committe
 must ignore a prediction and its rollback. Delivery adds resumable positions, leases and
 acknowledgements around that result. A live observer alone cannot establish replayable history.
 
-The current `ontology.observe` chooses a strategy for the entire document.
+The SDK exposes `ontology.liveQuery(query)`. Each handle shares one replica stream across
+subscribers. It acquires resources on the first subscription and releases them on the last
+unsubscribe. A listener reads `getSnapshot()` or receives `onData` and `onError` callbacks.
+A headless consumer can use `replica.liveQuery(document)` directly as an Effect stream.
+The replica chooses a strategy for the whole document.
 
 1. **Sync and evaluate locally.** A projection or correlation holds the subsets
    its plan reads. The observer re-evaluates on visible changes and drops
-   dependencies the new plan no longer reads. With `localOnly`, it works on
+   dependencies the new plan no longer reads. With `consistency: "local"`, it works on
    whatever rows are already available, even for groups.
-2. **Execute remotely.** A grouped document establishes watches, then runs at
-   the source on each invalidation. It requires support for the aggregation and
-   for observing all dependencies. Source results have no entity coverage.
+2. **Execute remotely.** A grouped document or a query with `consistency: "committed"`
+   establishes watches, then runs at the source on each invalidation. The backend
+   must support the query and watch all dependencies. Source results have no entity coverage.
 
 One-shot `ontology.query` asks the source directly. It acquires no demand.
 

@@ -269,7 +269,7 @@ test("the same typed relationship filter runs at the source, in a view and as a 
             expect(once.map((row) => row.id)).toEqual(["b"]);
             const received = vi.fn();
             const error = vi.fn();
-            const stop = live.observe(tasks, { inputs, onData: received, onError: error });
+            const stop = live.liveQuery(tasks, { inputs }).subscribe({ onData: received, onError: error });
             try {
                 await vi.waitFor(() => {
                     expect(error.mock.calls).toEqual([]);

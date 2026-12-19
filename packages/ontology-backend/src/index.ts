@@ -40,7 +40,6 @@ export {
     type ObjectRead,
     queryHandler,
     watchObjects,
-    objectDocument,
     objectRead,
     structuralQueryKey,
     type QueryAdapter,

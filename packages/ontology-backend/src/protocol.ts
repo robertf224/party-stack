@@ -1,4 +1,5 @@
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
+import { sub, field, local, selectField, inArray, literal } from "@party-stack/ontology-spec/query/ir";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, SchemaGetter, SchemaIssue } from "effect";
@@ -73,8 +74,24 @@ export interface ClientView {
     readonly generation: number;
     /** Named roots share a single position. The system binding is privileged. */
     readonly query: QueryDocument;
-    /** Keep following these submissions through settlement even after they leave the query. */
-    readonly actionIds: readonly string[];
+}
+
+/** The replica owns this private selection. A key continues to identify its
+ * action after it leaves PendingAction. No second list on the wire can drift
+ * from the subscribed query. Only a trusted session can select these records. */
+export function trackActions(query: QueryDocument, ids: readonly string[]): QueryDocument {
+    if (!ids.length) return query;
+    return {
+        ...query,
+        select: [
+            ...query.select,
+            sub("trackedActions", {
+                from: { source: { ontology: "system", objectType: "Action" }, binding: "action" },
+                where: inArray(field("action", "id"), literal([...ids])),
+                select: [selectField("value", local("action"))],
+            }),
+        ],
+    };
 }
 
 export interface ClientState {
@@ -205,7 +222,6 @@ export const CompiledSubsetSchema = Schema.Struct({
 export const ClientViewSchema = Schema.Struct({
     generation: PositiveCounter,
     query: QueryDocumentSchema,
-    actionIds: Schema.Array(Schema.NonEmptyString),
 });
 export const ReplicaStateSnapshotSchema = Schema.Struct({
     sourceId: Schema.NonEmptyString,

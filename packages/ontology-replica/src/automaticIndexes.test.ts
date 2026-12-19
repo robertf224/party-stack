@@ -1,4 +1,4 @@
-import { objectDocument } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -203,7 +203,7 @@ test.each(["committed", "speculative"] as const)(
                     const delivery = client
                         ? yield* replica.subscribeClient(
                               { client: client.client, connectionId: client.connectionId },
-                              { generation: 1, query, actionIds: [] }
+                              { generation: 1, query }
                           )
                         : yield* replica.subscribe(query);
                     const revision = (yield* replica.snapshotState).revision;

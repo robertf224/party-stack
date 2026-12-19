@@ -1,5 +1,5 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { isUnknownActionOutcome } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileSubscription } from "@party-stack/ontology-backend/subset";
 import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -9,7 +9,7 @@ import {
 } from "@party-stack/ontology-storage";
 import { tableUsage } from "@party-stack/ontology-storage/tables";
 import { alwaysOnlineConnectivity } from "@party-stack/runtime";
-import { pendingActionRecord, systemOntology } from "./systemOntology.js";
+import { pendingActionRecord, sessionOntology } from "./systemOntology.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
 import type { DeliveryManager, DeliveryPosition } from "@party-stack/ontology-backend/delivery";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
@@ -31,7 +31,7 @@ import {
     type DeliveryRecord,
     type DeliverySubscription,
 } from "@party-stack/ontology-backend/delivery";
-import { stateIdentity } from "@party-stack/ontology-backend/protocol";
+import { stateIdentity, trackActions } from "@party-stack/ontology-backend/protocol";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { resolveType } from "@party-stack/ontology-spec/utils";
 import { setAtPath } from "@party-stack/ontology-spec/utils";
@@ -44,6 +44,7 @@ import {
     eq,
     ne,
     inArray,
+    fieldValues,
     inValues,
     not,
     indexesForQuery,
@@ -186,7 +187,7 @@ const clientView = ({ generation, selection }: PlannedView): ClientView => {
             from: { ...subset.from, source: { ...subset.from.source, ontology: "system" } },
         });
     }
-    return { generation, query: objectDocument(roots), actionIds: selection.actionIds };
+    return { generation, query: trackActions(objectDocument(roots), selection.actionIds) };
 };
 interface Position {
     changeScope?: string;
@@ -1577,10 +1578,45 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const planView = Effect.fnUntraced(function* (
         view: ClientView
     ): Effect.fn.Return<PlannedView, BackendError> {
-        const roots = yield* compileSubscription(options.ir, view.query, options.context, systemOntology);
-        if (roots.system?.some((root) => root.objectType !== "PendingAction"))
-            return yield* fault("InvalidRequest", "Only pending actions share the domain transaction.");
-        return { generation: view.generation, selection: { ...roots, actionIds: view.actionIds } };
+        const roots = yield* compileSubscription(options.ir, view.query, options.context, sessionOntology);
+        const system: CompiledSubset[] = [];
+        const tracked = new Set<string>();
+        for (const root of roots.system ?? []) {
+            if (root.objectType === "PendingAction") {
+                system.push(root);
+                continue;
+            }
+            // Retained outcomes are point lookups, never a history scan. The
+            // physical plan keeps their keys for bounded reads and settlement.
+            const scan = root.query;
+            const keys =
+                root.objectType === "Action" &&
+                scan &&
+                !scan.orderBy?.length &&
+                scan.limit === undefined &&
+                scan.offset === undefined &&
+                !scan.after
+                    ? fieldValues(scan.where, ["id"])
+                    : undefined;
+            if (!keys)
+                return yield* fault(
+                    "InvalidRequest",
+                    "Session actions require an id equality or membership query."
+                );
+            for (const id of keys) {
+                if (typeof id !== "string" || !id)
+                    return yield* fault("InvalidRequest", "Invalid action id.");
+                tracked.add(id);
+            }
+        }
+        return {
+            generation: view.generation,
+            selection: {
+                subsets: roots.subsets,
+                ...(system.length ? { system } : {}),
+                actionIds: [...tracked].sort(),
+            },
+        };
     });
     const inspectsAll = (selection: PlannedView["selection"]) =>
         selection.system?.some(

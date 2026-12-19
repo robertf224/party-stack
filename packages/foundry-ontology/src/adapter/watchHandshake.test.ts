@@ -1,4 +1,4 @@
-import { objectDocument } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect, Exit, Fiber, Queue, Scope, Stream } from "effect";

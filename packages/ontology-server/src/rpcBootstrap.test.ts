@@ -1,5 +1,5 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
@@ -127,9 +127,9 @@ test.each([
                 };
                 const description = {
                     ...fixture.description,
-                    replication,
-                    delivery: true,
-                    stateDelivery: true,
+                    speculative:
+                        replication === "speculative" ? { subscribe: true, updateView: true } : undefined,
+                    subscribe: true,
                 };
                 const describe = vi.fn(() => Effect.succeed({ ...description, contractHash: metadataHash }));
                 const raw = withDescribe(fixture.raw, describe);
@@ -155,7 +155,7 @@ test.each([
                               },
                               connectionId: "test",
                           },
-                          { generation: 1, query: { select: [] }, actionIds: [] }
+                          { generation: 1, query: { select: [] } }
                       )
                     : yield* client.backend.subscribe!({ select: [] });
                 expect(yield* Effect.result(Stream.runCollect(delivery.frames))).toMatchObject({

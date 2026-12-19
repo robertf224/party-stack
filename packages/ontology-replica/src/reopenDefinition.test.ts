@@ -66,7 +66,7 @@ const setup = Effect.gen(function* () {
     });
     const bootstrap: OntologyDescription = {
         version: 1,
-        replication: "committed",
+
         sourceId: backend.sourceId,
         context: {},
         supportsIdempotency: true,

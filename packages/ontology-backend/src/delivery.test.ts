@@ -24,10 +24,11 @@ const operation = Schema.Struct({
 });
 
 it.live.prop(
-    "incremental delivery agrees with an independent full-snapshot oracle after every write",
+    "incremental and snapshot delivery agree with an independent full-snapshot oracle after every write",
     [
         Schema.Array(operation).check(Schema.isMaxLength(35)),
         Schema.Struct({
+            snapshotOnly: Schema.Boolean,
             minimum: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10 })),
             limit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 })),
             offset: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
@@ -47,7 +48,7 @@ it.live.prop(
                     const subscription = yield* deliveries.open({
                         binding: "test",
                         identity: "selection",
-                        policy: { frameRecords: 2, frameBytes: 2048 },
+                        policy: { snapshotOnly: selection.snapshotOnly, frameRecords: 2, frameBytes: 2048 },
                         changes: PubSub.subscribe(events).pipe(Effect.map(Stream.fromSubscription)),
                         capture: (tx, emit) =>
                             Effect.gen(function* () {
@@ -126,6 +127,7 @@ it.live.prop(
                         revision++;
                         yield* PubSub.publish(events, undefined);
                         const batch = yield* Queue.take(complete).pipe(Effect.timeout("2 seconds"));
+                        expect(batch.kind).toBe(selection.snapshotOnly ? "snapshot" : "patch");
                         const selected = [...oracle]
                             .filter(([key]) => key >= selection.minimum)
                             .sort(([a, av], [b, bv]) => (selection.descending ? bv - av : av - bv) || a - b)
@@ -660,6 +662,45 @@ test("frame buffers retain a valid prefix after rejected data without staging in
                     positions.map((key) => ({ id: key, n: key === 3 ? 999 : key }))
                 );
                 expect(stagingWrites).toBe(0);
+            })
+        )
+    );
+});
+
+test("snapshot reconnect releases the slot and replaces a missed revision with a fresh baseline", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                const deliveries = yield* makeDeliveryManager({ tables, namespace: "replace" });
+                const read = (revision: number, resume?: DeliveryFrame) =>
+                    Effect.scoped(
+                        Effect.gen(function* () {
+                            const stream = yield* deliveries.open({
+                                binding: "test",
+                                identity: "selection",
+                                resume,
+                                policy: { snapshotOnly: true, maxSubscriptions: 1 },
+                                changes: Effect.succeed(Stream.never),
+                                capture: () => Effect.succeed({ ...metadata, revision }),
+                            });
+                            const pull = yield* Stream.toPull(stream.frames);
+                            const [end] = yield* pull;
+                            yield* stream.acknowledge(end);
+                            return end;
+                        })
+                    );
+                const before = yield* read(1);
+                const after = yield* read(3, before);
+                expect(after).toMatchObject({
+                    kind: "snapshot",
+                    sequence: 1,
+                    previous: 0,
+                    metadata: { revision: 3 },
+                });
+                expect(after.streamId).not.toBe(before.streamId);
+                const sessions = Table.make({ name: JSON.stringify(["replace", "delivery", "sessions"]) });
+                expect(yield* tables.query(sessions)).toEqual([]);
             })
         )
     );

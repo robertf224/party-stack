@@ -1,5 +1,6 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { trackActions } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
@@ -228,8 +229,7 @@ test("the local replica protocol accepts speculative actions and streams state",
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    query: objectDocument(objectSubset("Item")),
-                    actionIds: ["edit-one"],
+                    query: trackActions(objectDocument(objectSubset("Item")), ["edit-one"]),
                 };
                 yield* source.submit({
                     session,
@@ -369,7 +369,7 @@ test("managed replica routes resolve action parameters from the replica without 
                 });
                 const local = yield* makeOntologyLocalClient(server);
                 const client = yield* local.ontology("items");
-                expect(client.description.actionParameterResolution).toBe(true);
+                expect(client.description.resolveActionParameters).toBe(true);
                 expect(
                     yield* client.backend.resolveActionParameters!("edit", { title: "Kept" })
                 ).toMatchObject({

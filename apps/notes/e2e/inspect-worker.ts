@@ -1,4 +1,4 @@
-import { objectDocument } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { field, inArray } from "@party-stack/ontology-storage";
 import { workerClient } from "@party-stack/ontology/worker";
@@ -46,7 +46,6 @@ export function inspectWorker(url: string, noteIds?: readonly string[]) {
                                       },
                                   },
                               ]),
-                              actionIds: [],
                           })
                         : undefined;
                 return { status, traces, selected };

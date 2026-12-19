@@ -1,4 +1,4 @@
-import { objectDocument } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Predicate, Stream } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";

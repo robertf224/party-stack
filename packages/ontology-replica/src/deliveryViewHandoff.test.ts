@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
-import { objectDocument } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -339,7 +339,6 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
                           ]
                         : []),
                 ]),
-                actionIds: [],
             });
             const next = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
@@ -360,7 +359,6 @@ const updateDuringCapture = (outboxMode: "unobserved" | "empty" | "pending") =>
                               ]
                             : []),
                     ]),
-                    actionIds: [],
                 }),
                 { startImmediately: true }
             );
@@ -616,7 +614,6 @@ const interruptWorkerRead = () =>
             const subscription = yield* parent.subscribeClient(session, {
                 generation: 1,
                 query: objectDocument(objectSubset("Item", groupA.query)),
-                actionIds: [],
             });
             const capture = yield* Effect.forkScoped(
                 Stream.runHead(subscription.frames).pipe(
@@ -698,7 +695,6 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
             const delivery = yield* parent.subscribeClient(session, {
                 generation: 1,
                 query: objectDocument(objectSubset("Item", groupA.query)),
-                actionIds: [],
             });
             const first = yield* Effect.forkScoped(Stream.runHead(delivery.frames));
             yield* Deferred.await(entered);
@@ -711,7 +707,6 @@ it.effect("a replacement queued during coverage lookup wins before an obsolete v
                 parent.updateClientView(session, {
                     generation: 2,
                     query: objectDocument(objectSubset("Item", groupB.query)),
-                    actionIds: [],
                 }),
                 { startImmediately: true }
             );

@@ -459,7 +459,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                 return receipt;
             }),
         },
-        observeSource: (document, settings) => follow((service) => service.observeSource(document, settings)),
+        liveQuery: (document, settings) => follow((service) => service.liveQuery(document, settings)),
         observeSubset: (subset) => follow((service) => service.observeSubset(subset)),
         demand: {
             acquire,

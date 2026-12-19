@@ -377,7 +377,8 @@ const issues = query
     .limit(50);
 
 const page = await ontology.query(issues);
-const stop = ontology.observe(issues, {
+const live = ontology.liveQuery(issues);
+const stop = live.subscribe({
     onData: (rows) => console.log(rows),
     onError: (error) => console.error(error),
 });
@@ -441,19 +442,26 @@ The planner handles an `exists` that the query requires on a declared link. Othe
 expressions, such as a negated `exists` or one inside `or`, use ordinary query
 evaluation, and `flip` has no effect there.
 
+For a UI store, use `live.subscribe(listener)` with `live.getSnapshot()`. A snapshot
+has status `loading`, `ready` with `data`, or `error` with `error`. Both subscriber
+styles share the same work on this handle. The first listener starts the query
+and the last unsubscribe releases it. Pass `{ consistency: "committed" }` to
+follow source results without local predictions. Use `ontology.system.liveQuery`
+to follow a query on `Pin`, `Replica` or the safe columns of `PendingAction`.
+
 An observer follows changes on both sides, including a first reference to a
 project. The probes are part of the subscription, so an edit that changes which
 side is selective changes the plan. It waits for the requested rows before
 publishing a result. During continuous edits you may see intermediate results
-while the reads catch up. An error ends the subscription. Call `ontology.observe`
+while the reads catch up. An error ends the subscription. Call `ontology.liveQuery`
 again to retry.
 
-For a live aggregate, pass the same grouped query to `ontology.observe`.
+For a live aggregate, pass the same grouped query to `ontology.liveQuery`.
 When any part of a document groups rows, the entire document runs at the
 source. It refreshes on committed changes and skips identical results.
 This requires source aggregation and a watch covering every dependency.
 If either is unavailable, use `ontology.query` for a one-time read where
-supported, or pass `localOnly: true` to `observe` to group just the rows
+supported, or pass `{ consistency: "local" }` to `liveQuery` to group just the rows
 on this device. Local results include pending edits and may cover only
 part of the source.
 

@@ -377,3 +377,19 @@ export function replicaStatusRecord(status: ReplicaStatus): ReplicaStatusRecord 
         Object.entries(record).filter(([, value]) => value !== undefined)
     ) as unknown as ReplicaStatusRecord;
 }
+
+/** Action records contain private parameters and receipts. They are available
+ * by ID only inside a trusted replica session, never on the public system backend. */
+export const sessionOntology: OntologyIR = {
+    ...systemOntology,
+    objectTypes: [
+        ...systemOntology.objectTypes,
+        {
+            name: "Action",
+            displayName: "Action",
+            pluralDisplayName: "Actions",
+            primaryKey: "id",
+            properties: [property("id", o.string({}))],
+        },
+    ],
+};

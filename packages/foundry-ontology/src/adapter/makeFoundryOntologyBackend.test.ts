@@ -1,5 +1,5 @@
 import { o } from "@party-stack/ontology";
-import { objectDocument } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpBackend, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";

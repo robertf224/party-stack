@@ -142,7 +142,7 @@ export const makeReplicaPartitionCatalog = Effect.fn("ReplicaPartitions.make")(f
               )
             : stored?.bootstrap &&
                 (stored.bootstrap.sourceId !== description.sourceId ||
-                    stored.bootstrap.replication !== description.replication)
+                    Boolean(stored.bootstrap.speculative) !== Boolean(description.speculative))
               ? Effect.fail(
                     new BackendError({
                         operation: "replica.bootstrap",

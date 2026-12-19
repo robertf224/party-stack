@@ -1,5 +1,5 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure, isUnauthenticatedError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
 import { accessTokenNeedsRefresh } from "./core/accessToken.js";

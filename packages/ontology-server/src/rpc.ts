@@ -1,4 +1,3 @@
-import { objectDocument } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import {
     ClientLeaseSchema,
@@ -15,6 +14,7 @@ import {
     ClientViewCodec,
     QueryDocumentCodec,
 } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { systemOntology } from "@party-stack/ontology-replica";
 import { replicaStateSource, pendingActionCommand } from "@party-stack/ontology-replica/infrastructure";
@@ -332,6 +332,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             });
     });
     const snapshots = options.deliveryStrategy === "snapshot";
+    const deliveryPolicy = snapshots ? { ...options.delivery, snapshotOnly: true } : options.delivery;
     // Snapshot readers must not silently switch to the committed journal path.
     // Its watch stream can still provide ordinary subset invalidation hints.
     const operationOptions = snapshots
@@ -452,10 +453,13 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                 : undefined;
                         return {
                             version: ontologyProtocolVersion,
-                            replication:
+                            speculative:
                                 clientSync && source !== unavailable
-                                    ? ("speculative" as const)
-                                    : ("committed" as const),
+                                    ? {
+                                          subscribe: speculativeDelivery,
+                                          updateView: speculativeDelivery && !!source.updateView,
+                                      }
+                                    : undefined,
                             definitionHash,
                             contractHash,
                             sourceId: bindingSourceId(options),
@@ -463,19 +467,14 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             actionCapabilities: options.backend?.actionCapabilities,
                             supportsIdempotency:
                                 options.backend?.supportsIdempotency ?? Boolean(privateReplica(options)),
-                            delivery: !snapshots && committedDelivery,
-                            stateDelivery: source !== unavailable && !snapshots && speculativeDelivery,
-                            // Older clients interpret changes=true as complete coverage.
+                            subscribe: committedDelivery,
                             changes:
-                                clientSync &&
-                                Boolean(
-                                    operationOptions.backend?.changes &&
-                                    !operationOptions.backend.changes.objectTypes
-                                ),
-                            changeTypes: clientSync
-                                ? operationOptions.backend?.changes?.objectTypes
-                                : undefined,
-                            watchChanges: clientSync && Boolean(operationOptions.backend?.changes?.watch),
+                                clientSync && operationOptions.backend?.changes
+                                    ? {
+                                          objectTypes: operationOptions.backend.changes.objectTypes,
+                                          watch: !!operationOptions.backend.changes.watch,
+                                      }
+                                    : undefined,
                             watch:
                                 clientSync &&
                                 Boolean(
@@ -487,10 +486,10 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                             )?.pollIntervalMs === "number"
                                     )
                                 ),
-                            actionParameterResolution: Boolean(
+                            resolveActionParameters: Boolean(
                                 operationOptions.backend?.resolveActionParameters || options.replica
                             ),
-                            queries: Boolean(operationOptions.backend),
+                            query: Boolean(operationOptions.backend),
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: operationOptions.backend
@@ -517,11 +516,10 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             { operation: "SubscribeSelection", query: request.query },
                             context.headers
                         );
-                        if (snapshots || !operationOptions.backend?.subscribe)
-                            return yield* unavailableDelivery();
+                        if (!operationOptions.backend?.subscribe) return yield* unavailableDelivery();
                         const delivery = yield* operationOptions.backend.subscribe(
                             request.query,
-                            options.delivery,
+                            deliveryPolicy,
                             request.resume
                         );
                         return delivery.frames.pipe(
@@ -542,11 +540,11 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                     }
                     yield* authorize({ operation: "SubscribeState", ...request }, context.headers);
                     const source = parent();
-                    if (snapshots || !source.subscribe) return yield* unavailableDelivery();
+                    if (!source.subscribe) return yield* unavailableDelivery();
                     const delivery = yield* source.subscribe(
                         request.session,
                         request.view,
-                        options.delivery,
+                        deliveryPolicy,
                         request.resume
                     );
                     return delivery.frames.pipe(
@@ -572,7 +570,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             authorize({ operation: "UpdateView", ...request }, context.headers).pipe(
                 Effect.andThen(() => {
                     const source = parent();
-                    if (snapshots || !source.subscribe) return unavailableDelivery();
+                    if (!source.subscribe) return unavailableDelivery();
                     return source.updateView
                         ? source.updateView(request.session, request.view)
                         : Effect.fail(
@@ -588,7 +586,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         AckDelivery: (request, context) =>
             authorize({ operation: "AckDelivery", ...request }, context.headers).pipe(
                 Effect.andThen(() => {
-                    if (snapshots) return unavailableDelivery();
                     const ack =
                         request.kind === "committed"
                             ? operationOptions.backend?.acknowledgeDelivery
@@ -843,17 +840,14 @@ const sameDescriptionValue = (left: unknown, right: unknown) =>
     descriptionValue.encode(left) === descriptionValue.encode(right);
 const protocolIdentity = (description: OntologyDescription) => ({
     version: description.version,
-    replication: description.replication,
+    speculative: description.speculative,
     supportsIdempotency: description.supportsIdempotency,
     actionCapabilities: description.actionCapabilities,
-    delivery: Boolean(description.delivery),
-    stateDelivery: Boolean(description.stateDelivery),
-    changes: Boolean(description.changes),
-    changeTypes: description.changeTypes,
-    watchChanges: Boolean(description.watchChanges),
+    subscribe: Boolean(description.subscribe),
+    changes: description.changes,
     watch: Boolean(description.watch),
-    actionParameterResolution: Boolean(description.actionParameterResolution),
-    queries: Boolean(description.queries),
+    resolveActionParameters: Boolean(description.resolveActionParameters),
+    query: Boolean(description.query),
     system: Boolean(description.system),
     meta: Boolean(description.meta),
     attachments: Boolean(description.attachments),
@@ -1219,13 +1213,13 @@ const openProtocolClient = Effect.fnUntraced(function* (
             ...(options?.networks && { networks: options.networks }),
         },
     };
-    if (description.replication === "committed") return common;
+    if (!description.speculative) return common;
     const speculative: SpeculativeReplication = {
         outbox: operations.outbox,
         openClient: (resume) => client.OpenClient({ resume }).pipe(Effect.mapError(unavailable)),
         read: (session, view) => client.Read({ session, view }).pipe(Effect.mapError(unavailable)),
         submit: (request) => client.Submit(request).pipe(Effect.mapError(unavailable)),
-        subscribe: description.stateDelivery
+        subscribe: description.speculative.subscribe
             ? (session, view, _policy, resume) =>
                   Effect.succeed({
                       frames: client.Subscribe({ session, view, resume }).pipe(Stream.mapError(unavailable)),
@@ -1235,11 +1229,11 @@ const openProtocolClient = Effect.fnUntraced(function* (
                               .pipe(Effect.mapError(unavailable)),
                   })
             : undefined,
-        acknowledgeDelivery: description.stateDelivery
+        acknowledgeDelivery: description.speculative.subscribe
             ? (position) =>
                   client.AckDelivery({ kind: "speculative", position }).pipe(Effect.mapError(unavailable))
             : undefined,
-        updateView: description.stateDelivery
+        updateView: description.speculative.updateView
             ? (session, view) => client.UpdateView({ session, view }).pipe(Effect.mapError(unavailable))
             : undefined,
         acknowledge: (session, revision, through, viewGeneration) =>
