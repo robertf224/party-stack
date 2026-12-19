@@ -308,7 +308,7 @@ export function validateQuery(query: Query): void {
     if (query.after && query.after.values.length !== (query.orderBy?.length ?? 0))
         throw new Error("Cursor must include one value for every ordering field.");
 }
-function compareCursors(left: Cursor, right: Cursor, query: Query): number {
+export function compareCursors(left: Cursor, right: Cursor, query: Query): number {
     for (let i = 0; i < (query.orderBy?.length ?? 0); i++) {
         const nulls = query.orderBy![i]!.nulls;
         if (nulls && (left.values[i] == null || right.values[i] == null)) {

@@ -204,7 +204,7 @@ const backend = makeOntologyBackend({
     sourceId: "data",
     supportsIdempotency: true,
     executeFunction: () => Effect.void,
-    loadSubset: (request) =>
+    scan: (request) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
             yield* Effect.sleep(latencyMs);
@@ -226,7 +226,7 @@ const backend = makeOntologyBackend({
             };
         }).pipe(Effect.withSpan("Bench.backend.loadSubset")),
     // A healthy watch with nothing to report keeps coverage current, as a websocket feed does.
-    watchSubset: () => Effect.succeed(Stream.never),
+    watch: () => Effect.succeed(Stream.never),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
 });
 

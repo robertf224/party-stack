@@ -218,7 +218,7 @@ describe("createLiveOntologyAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                scan: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.die("Unexpected query"),
                 attachments: {
@@ -279,7 +279,7 @@ describe("createLiveOntologyAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                scan: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.die("Unexpected query"),
             })
@@ -311,7 +311,7 @@ describe("createLiveOntologyAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                scan: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.die("Unexpected query"),
             })
@@ -349,7 +349,7 @@ describe("createLiveOntologyAttachments", () => {
                 name: "test",
                 sourceId: "test",
                 supportsIdempotency: false,
-                loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                scan: () => Effect.succeed({ rows: [], complete: true }),
                 applyAction: (action) =>
                     Effect.succeed({
                         operationId: action.id,

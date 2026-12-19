@@ -1,4 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
@@ -74,12 +75,12 @@ for (const kind of ["subset", "journal"] as const) {
                     const connection = yield* connect({
                         ...source,
                         changes: kind === "journal" ? { ...source.changes!, watch: acquire } : undefined,
-                        watchSubset: kind === "subset" ? () => acquire : undefined,
+                        watch: kind === "subset" ? () => acquire : undefined,
                     });
                     const scope = yield* Scope.fork(yield* Effect.scope);
                     const acquisition =
                         kind === "subset"
-                            ? connection.backend.watchSubset!(objectSubset("Item"))!
+                            ? connection.backend.watch!(objectDocument(objectSubset("Item")))!
                             : connection.backend.changes!.watch!;
                     const opening = yield* Scope.provide(acquisition, scope).pipe(Effect.forkScoped);
                     yield* Deferred.await(registered);
@@ -118,11 +119,11 @@ for (const kind of ["subset", "journal"] as const) {
                     const connection = yield* connect({
                         ...source,
                         changes: kind === "journal" ? { ...source.changes!, watch: acquire } : undefined,
-                        watchSubset: kind === "subset" ? () => acquire : undefined,
+                        watch: kind === "subset" ? () => acquire : undefined,
                     });
                     const acquisition =
                         kind === "subset"
-                            ? connection.backend.watchSubset!(objectSubset("Item"))!
+                            ? connection.backend.watch!(objectDocument(objectSubset("Item")))!
                             : connection.backend.changes!.watch!;
                     const opening = yield* Effect.scoped(acquisition).pipe(Effect.forkScoped);
                     yield* Deferred.await(registered);
@@ -211,9 +212,11 @@ test("RPC acquisition rejects the provider's setup failure before advertising re
                 const connection = yield* connect({
                     ...source,
                     changes: undefined,
-                    watchSubset: () => Effect.fail(failure),
+                    watch: () => Effect.fail(failure),
                 });
-                const result = yield* Effect.result(connection.backend.watchSubset!(objectSubset("Item"))!);
+                const result = yield* Effect.result(
+                    connection.backend.watch!(objectDocument(objectSubset("Item")))!
+                );
                 expect(result).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "RateLimited", retryAfterMs: 9000 },

@@ -50,7 +50,7 @@ const fixture = (name: string) =>
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         if (subset.objectType === "Secret")

@@ -1,6 +1,7 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { BackendError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
@@ -15,11 +16,10 @@ import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { makeOntologyWorkerClient, serveOntologyWorker, serveOpenedOntologyWorker } from "./rpcWorker.js";
 import type { OntologyClient } from "./rpc.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const speculativeSource = (connection: OntologyClient) => {
-    if (connection.replication.kind !== "speculative") throw new Error("Expected speculative replication.");
-    return connection.replication.source;
+    if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
+    return connection.backend.speculative;
 };
 const holdDemand = Effect.fnUntraced(function* (stream: Stream.Stream<void, BackendError>) {
     const pull = yield* Stream.toPull(stream);
@@ -50,8 +50,10 @@ const increment = (tx: OwnedTransaction) =>
         yield* tx.put("Counter", { id: "one", count: Number(row?.count ?? 0) + 1 });
     });
 const openPort = Effect.fnUntraced(function* (
-    source: OntologySource | undefined,
-    backend?: import("@party-stack/ontology-backend").OntologyBackendService
+    options: Pick<
+        import("./rpc.js").OntologyRpcServerOptions,
+        "replica" | "backend" | "dangerouslyAllowInternalAccess"
+    >
 ) {
     const channel = new MessageChannel();
     yield* Effect.addFinalizer(() =>
@@ -60,9 +62,11 @@ const openPort = Effect.fnUntraced(function* (
             channel.port2.close();
         })
     );
-    yield* serveOntologyWorker({ enableRealtime: true, source, backend, authorize: () => Effect.void }).pipe(
-        Effect.provide(BrowserWorkerRunner.layerMessagePort(channel.port1))
-    );
+    yield* serveOntologyWorker({
+        enableRealtime: true,
+        ...options,
+        authorize: () => Effect.void,
+    }).pipe(Effect.provide(BrowserWorkerRunner.layerMessagePort(channel.port1)));
     return yield* makeOntologyWorkerClient()
         .pipe(Effect.flatMap((server) => server.ontology()))
         .pipe(Effect.provide(BrowserWorker.layer(() => channel.port2)));
@@ -113,14 +117,14 @@ test("multipart worker delivery carries a rejection after successful actions fro
                     mutators: { increment },
                     outbox: { failureStrategy: "discard-all" },
                 });
-                const source = replicaStateSource(parent);
+                const source = { sourceId: parent.sourceId, speculative: replicaStateSource(parent) };
                 const connect = Effect.fnUntraced(function* (namespace: string) {
-                    const connection = yield* openPort(source, backend);
+                    const connection = yield* openPort({ backend: { ...backend, ...source } });
                     return yield* makeReplica({
                         namespace,
                         ir,
                         tables: yield* Memory.make(),
-                        source: speculativeSource(connection),
+                        backend: connection.backend,
                         mutators: { increment },
                     });
                 });
@@ -207,9 +211,9 @@ test("worker composition serves during delayed acquisition and releases its open
                 yield* Deferred.succeed(gate, undefined);
                 const source = yield* Fiber.join(connecting);
                 // Describe and finite helpers must resolve the same late-bound facade.
-                expect(source.description.queries).toBe(true);
+                expect(source.description.query).toBe(true);
                 expect(source.ir).toEqual(ir);
-                expect((yield* source.backend.loadSubset(objectSubset("Counter"))).rows).toMatchObject([
+                expect((yield* source.backend.query(objectSubset("Counter"))).rows).toMatchObject([
                     { key: "one", value: { id: "one", count: 1 } },
                 ]);
                 expect(
@@ -225,7 +229,7 @@ test("worker composition serves during delayed acquisition and releases its open
                 const session = yield* speculativeSource(source).openClient();
                 const batch = yield* speculativeSource(source).read(session, {
                     generation: 1,
-                    selection: { subsets: [{ objectType: "Counter" }], actionIds: [] },
+                    query: objectDocument(objectSubset("Counter")),
                 });
                 expect(batch.state.objects[0]?.base[0]?.value.count).toBe(1);
                 expect(cleanup).not.toHaveBeenCalled();
@@ -281,6 +285,8 @@ test("private worker commands preserve a declared IR policy", async () => {
                     mutators: { increment },
                     live: false,
                 });
+                const restricted = yield* openPort({ replica, dangerouslyAllowInternalAccess: true });
+                expect(restricted.backend.speculative).toBeUndefined();
                 let internalCalls = 0;
                 yield* serveOpenedOntologyWorker({
                     enableRealtime: true,
@@ -299,11 +305,13 @@ test("private worker commands preserve a declared IR policy", async () => {
                 const client = yield* makeOntologyWorkerClient()
                     .pipe(Effect.flatMap((server) => server.ontology()))
                     .pipe(Effect.provide(BrowserWorker.layer(() => channel.port2)));
-                expect(client.replication.kind).toBe("committed");
+                expect(client.description.speculative).toBeUndefined();
+                expect(client.backend.speculative).toBeUndefined();
+                expect(client.backend.sourceId).toBe(backend.sourceId);
                 expect(client.backend.changes).toBeUndefined();
-                expect(client.backend.subscribeSelection).toBeUndefined();
+                expect(client.backend.subscribe).toBeUndefined();
                 expect(client.ir!.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id"]);
-                expect((yield* client.backend.loadSubset(objectSubset("Counter"))).rows).toEqual([
+                expect((yield* client.backend.query(objectSubset("Counter"))).rows).toEqual([
                     { key: "one", value: { id: "one" } },
                 ]);
                 const result = yield* Effect.result(
@@ -313,7 +321,7 @@ test("private worker commands preserve a declared IR policy", async () => {
                 yield* client.operations.deleteLocalData;
                 expect(internalCalls).toBe(1);
                 expect(
-                    (yield* backend.loadSubset(objectSubset("Counter"))).rows.map((row) => row.value.count)
+                    (yield* backend.query(objectSubset("Counter"))).rows.map((row) => row.value.count)
                 ).toEqual([42, 42]);
             })
         )
@@ -395,14 +403,19 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                     cache: { objects: false },
                 });
                 yield* owner.syncOnce;
+                const restricted = yield* openPort({ replica: owner });
+                expect(restricted.backend.speculative).toBeUndefined();
                 const tabs = [];
                 for (const namespace of ["first", "second"]) {
-                    const source = yield* openPort(replicaStateSource(owner));
+                    const source = yield* openPort({ replica: owner, dangerouslyAllowInternalAccess: true });
+                    expect(source.backend.sourceId).toBe(owner.sourceId);
+                    expect(source.description.query).toBe(false);
+                    expect(source.backend.speculative).toBeDefined();
                     const tab = yield* makeReplica({
                         namespace,
                         ir,
                         tables: yield* Memory.make(),
-                        source: speculativeSource(source),
+                        backend: source.backend,
                         mutators: { increment },
                         cache: { objects: false },
                         live: false,
@@ -421,7 +434,7 @@ test("two memory tabs hand off actions to one owner through native MessagePorts"
                     ["action"]
                 );
                 expect((yield* second!.get("Counter", "one"))?.count).toBe(2);
-                expect((yield* backend.loadSubset(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
+                expect((yield* backend.query(objectSubset("Counter"))).rows[0]?.value.count).toBe(1);
                 yield* owner.syncOnce;
                 for (const tab of tabs) {
                     yield* tab.syncOnce;
@@ -452,8 +465,13 @@ test("closing one port releases its demands without closing the shared source", 
                     backend,
                     mutators: { increment },
                 });
+                const binding = {
+                    ...backend,
+                    sourceId: parent.sourceId,
+                    speculative: replicaStateSource(parent),
+                };
                 const source = {
-                    ...replicaStateSource(parent),
+                    ...binding.speculative,
                     demand: () =>
                         Stream.concat(
                             Stream.fromEffect(
@@ -471,8 +489,11 @@ test("closing one port releases its demands without closing the shared source", 
                         ).pipe(Stream.scoped),
                 };
                 const firstScope = yield* Scope.make();
-                const first = yield* Scope.provide(openPort(source), firstScope);
-                const second = yield* openPort(source);
+                const first = yield* Scope.provide(
+                    openPort({ backend: { ...binding, speculative: source } }),
+                    firstScope
+                );
+                const second = yield* openPort({ backend: { ...binding, speculative: source } });
                 yield* Scope.provide(
                     holdDemand(speculativeSource(first).demand({ objectType: "Counter" })),
                     firstScope
@@ -656,7 +677,7 @@ test("streams attachment transfers over MessagePorts into a source-only backend"
                             }),
                     },
                 };
-                const connection = yield* openPort(undefined, backend);
+                const connection = yield* openPort({ backend });
                 const data = new Uint8Array(170_000).map((_, index) => index % 251);
                 const { attachment } = yield* connection.operations.attachments.create(
                     new Blob([data], { type: "image/png" }),

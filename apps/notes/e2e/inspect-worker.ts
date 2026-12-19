@@ -1,3 +1,5 @@
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { field, inArray } from "@party-stack/ontology-storage";
 import { workerClient } from "@party-stack/ontology/worker";
 import { Effect } from "effect";
@@ -30,19 +32,20 @@ export function inspectWorker(url: string, noteIds?: readonly string[]) {
                     const stop = store.subscribe(() => resume(Effect.succeed(store.getSnapshot())));
                     return Effect.sync(stop);
                 }).pipe(Effect.timeoutOrElse({ duration: 5_000, orElse: () => Effect.succeed([]) }));
-                const source =
-                    client.replication.kind === "speculative" ? client.replication.source : undefined;
+                const source = client.backend.speculative;
                 const selected =
                     source && noteIds
                         ? yield* source.read(yield* source.openClient(), {
                               generation: 1,
-                              selection: {
-                                  subsets: [
-                                      { objectType: "Note", query: { where: inArray(field("id"), noteIds) } },
-                                  ],
-                                  actionIds: [],
-                                  inspectActions: true,
-                              },
+                              query: objectDocument([
+                                  objectSubset("Note", { where: inArray(field("id"), noteIds) }),
+                                  {
+                                      from: {
+                                          source: { ontology: "system", objectType: "PendingAction" },
+                                          binding: "pending",
+                                      },
+                                  },
+                              ]),
                           })
                         : undefined;
                 return { status, traces, selected };

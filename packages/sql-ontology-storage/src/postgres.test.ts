@@ -292,7 +292,7 @@ test("owned journal follows publication order, supports snapshot catch-up, and d
                     Effect.timeout("3 seconds"),
                     Effect.onError(() => Deferred.succeed(release, undefined))
                 );
-            const snapshot = yield* backend.loadSubset(objectSubset("Counter"));
+            const snapshot = yield* backend.query(objectSubset("Counter"));
             expect(snapshot.rows.map((row) => row.key)).toEqual(["fast"]);
             yield* Deferred.succeed(release, undefined);
             const late = yield* Fiber.join(slow);
@@ -306,8 +306,8 @@ test("owned journal follows publication order, supports snapshot catch-up, and d
             );
             expect(first).toEqual(second);
             expect(
-                (yield* backend.loadSubset(objectSubset("Counter"))).rows.find((row) => row.key === "same")
-                    ?.value.count
+                (yield* backend.query(objectSubset("Counter"))).rows.find((row) => row.key === "same")?.value
+                    .count
             ).toBe(1);
             yield* backend.storage.transaction((tx) =>
                 Effect.forEach(
@@ -327,7 +327,7 @@ test("owned journal follows publication order, supports snapshot catch-up, and d
                 { concurrency: 8 }
             );
             expect(parallelAttempts).toBe(16);
-            const rows = (yield* backend.loadSubset(objectSubset("Counter"))).rows;
+            const rows = (yield* backend.query(objectSubset("Counter"))).rows;
             expect(
                 rows.filter((row) => String(row.key).startsWith("parallel-") && row.value.count === 1)
             ).toHaveLength(16);
@@ -475,7 +475,7 @@ test("journal compaction preserves the head after all entries expire", async () 
                 const next = JSON.parse(receipt.cursor!).revision as number;
                 expect(next).toBeGreaterThan(revision);
                 revision = next;
-                const snapshot = yield* backend.loadSubset(objectSubset("Counter"));
+                const snapshot = yield* backend.query(objectSubset("Counter"));
                 expect(JSON.parse(snapshot.cursor!).revision).toBe(revision);
                 expect((yield* backend.changes!.pull({ cursor: snapshot.cursor })).commits).toEqual([]);
             }

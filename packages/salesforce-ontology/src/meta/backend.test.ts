@@ -40,7 +40,7 @@ test("the ontology descriptor is a local singleton, not a link-type fetch", asyn
 
 function loadSubset(subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset) {
     return backend()
-        .loadSubset(subset)
+        .query(subset)
         .pipe(
             Effect.flatMap((snapshot) => resolveSubsetSnapshot(metaOntology, subset, snapshot)),
             Effect.map((result) => result.snapshot)

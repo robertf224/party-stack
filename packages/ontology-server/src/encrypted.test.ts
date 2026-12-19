@@ -1,6 +1,5 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -128,7 +127,7 @@ test("memory clients forward cache policy to their persistent ontology owner", a
                 const replica = { ...owner, decrypt };
                 const handler = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    source: replicaStateSource(owner),
+                    dangerouslyAllowInternalAccess: true,
                     replica,
                     authorize: () => Effect.void,
                 });
@@ -235,7 +234,7 @@ test("cancelling decrypt RPC aborts the persistent owner's operation", async () 
                 };
                 const handler = yield* makeOntologyHttpHandler({
                     enableRealtime: true,
-                    source: replicaStateSource(owner),
+                    dangerouslyAllowInternalAccess: true,
                     replica,
                     authorize: () => Effect.void,
                 });

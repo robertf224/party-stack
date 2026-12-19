@@ -1,4 +1,5 @@
 import { makeObjectSetWatcher } from "@party-stack/foundry-client/object-set-watcher";
+import { objectRead, watchObjects } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
@@ -329,7 +330,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                   ),
         attachments: options.attachments,
         encrypted: options.encrypted,
-        aggregateSubset: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
+        group: Effect.fn("Foundry.aggregateSubset")(function* (subset: AggregateSubset) {
             const name = subset.from.source.objectType;
             yield* Effect.annotateCurrentSpan("objectType", name);
             const definition = options.ir.objectTypes.find((type) => type.name === name);
@@ -372,7 +373,10 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                         : classifyFoundryFailure("foundry.aggregateSubset", cause),
             });
         }),
-        loadSubset: Effect.fn("Foundry.loadSubset")(function* (request: ObjectSubset) {
+        scan: Effect.fn("foundry.scan")(function* (
+            request: import("@party-stack/ontology-spec/query/ir").ObjectSubset,
+            select?: readonly string[]
+        ) {
             const subset = yield* compileObjectSubset(options.ir, request, options.context);
             yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
             yield* Schema.decodeUnknownEffect(QuerySchema)(subset.query ?? {}).pipe(
@@ -412,7 +416,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             const pushed = keys
                 ? { type: "in" as const, field: definition.primaryKey, value: [...new Set(keys)] }
                 : plan.query;
-            const properties = definition.properties.map((property) => property.name);
+            const properties = select ? [...select] : definition.properties.map((property) => property.name);
             const decode = (value: Record<string, unknown>) => options.decodeObject(subset.objectType, value);
             // An ordered, limited subset is loaded as only its window (see `orderedWindow.ts`).
             // A lookup by key is already bounded by its keys.
@@ -602,8 +606,25 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
             subset.from.source.objectType === options.users?.objectType
                 ? { pollIntervalMs: 60_000 }
                 : undefined,
-        watchSubset: watcher
-            ? (request: ObjectSubset) =>
+        supports: (document) => {
+            const request = objectRead(document)?.subset;
+            return {
+                // Translation may narrow a pattern to a token prefix. The
+                // shared reader rechecks matches and requests continuation pages.
+                execute: !request ? "unsupported" : request.where ? "inexact" : "exact",
+                candidatePaging: "cursor",
+                watch:
+                    watcher &&
+                    request &&
+                    request.from.source.objectType !== options.users?.objectType &&
+                    !request.page &&
+                    !request.orderBy?.length
+                        ? "exact"
+                        : "unsupported",
+            };
+        },
+        watch: watcher
+            ? watchObjects((request: ObjectSubset) =>
                   request.from.source.objectType === options.users?.objectType
                       ? undefined
                       : Effect.gen(function* () {
@@ -639,6 +660,7 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
                                     )
                             );
                         })
+              )
             : undefined,
     });
 });

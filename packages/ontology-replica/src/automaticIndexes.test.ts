@@ -1,3 +1,5 @@
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
@@ -184,32 +186,26 @@ test.each(["committed", "speculative"] as const)(
                     });
                     yield* replica.demand({ objectType: "Item" });
                     yield* replica.syncOnce;
-                    const selection = {
-                        actionIds: [],
-                        subsets: [
-                            {
-                                objectType: "Item",
-                                query: {
-                                    orderBy: [
-                                        {
-                                            field: field("rank"),
-                                            direction: "desc" as const,
-                                            nulls: "first" as const,
-                                        },
-                                        { field: field("id"), nulls: "first" as const },
-                                    ],
-                                    limit: 51,
+                    const query = objectDocument(
+                        objectSubset("Item", {
+                            orderBy: [
+                                {
+                                    field: field("rank"),
+                                    direction: "desc" as const,
+                                    nulls: "first" as const,
                                 },
-                            },
-                        ],
-                    };
+                                { field: field("id"), nulls: "first" as const },
+                            ],
+                            limit: 51,
+                        })
+                    );
                     const client = kind === "speculative" ? yield* replica.openClient() : undefined;
                     const delivery = client
                         ? yield* replica.subscribeClient(
                               { client: client.client, connectionId: client.connectionId },
-                              { generation: 1, selection }
+                              { generation: 1, query }
                           )
-                        : yield* replica.subscribeSelection(selection);
+                        : yield* replica.subscribe(query);
                     const revision = (yield* replica.snapshotState).revision;
                     orderedReads.length = 0;
                     const first = yield* Stream.runHead(delivery.frames);

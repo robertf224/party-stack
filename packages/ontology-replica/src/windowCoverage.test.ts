@@ -82,7 +82,7 @@ const fixture = Effect.fnUntraced(function* (settings?: {
             executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     if (settings?.latencyMs) yield* Effect.sleep(settings.latencyMs);
@@ -94,7 +94,7 @@ const fixture = Effect.fnUntraced(function* (settings?: {
                     return { complete: true, rows: found };
                 }),
             // Like Foundry: every change to a row of the watched filter, whatever the window.
-            watchSubset: () =>
+            watch: () =>
                 Effect.gen(function* () {
                     const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();
                     yield* Effect.acquireRelease(

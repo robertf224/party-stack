@@ -1,0 +1,843 @@
+import { BackendError, makeOntologyBackend, queryHandler, watchObjects } from "@party-stack/ontology-backend";
+import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { o } from "@party-stack/ontology-spec";
+import { count, eq, exists, queryBuilder, related } from "@party-stack/ontology-spec/query";
+import * as q from "@party-stack/ontology-spec/query/ir";
+import { evaluateQuery } from "@party-stack/ontology-storage";
+import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
+import { asRuntimeLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
+import { Effect, Queue, Stream } from "effect";
+import { expect, expectTypeOf, test, vi } from "vite-plus/test";
+import { makeReplicaOntologyView } from "../runtime/view.js";
+import { createLiveOntology, type CreateLiveOntologyOpts, type LiveQueryListener } from "./LiveOntology.js";
+import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
+import type { OntologyIR } from "@party-stack/ontology-spec";
+
+const property = (name: string, type: OntologyIR["objectTypes"][number]["properties"][number]["type"]) => ({
+    name,
+    displayName: name,
+    type,
+});
+const optionalString = o.optional({ type: o.string({}) });
+const ir: OntologyIR = {
+    types: [],
+    functions: [],
+    linkTypes: [
+        {
+            source: { objectType: "Task", name: "tasks", displayName: "Tasks" },
+            target: { objectType: "Project", name: "project", displayName: "Project" },
+            foreignKey: "projectId",
+            cardinality: "many",
+        },
+    ],
+    actionTypes: [
+        {
+            name: "save",
+            displayName: "Save",
+            parameters: [property("edits", o.unknown({}))],
+            logic: [],
+        },
+    ],
+    objectTypes: [
+        {
+            name: "Task",
+            displayName: "Task",
+            pluralDisplayName: "Tasks",
+            primaryKey: "id",
+            properties: [
+                property("id", o.string({})),
+                property("title", o.string({})),
+                property("projectId", optionalString),
+            ],
+        },
+        {
+            name: "Project",
+            displayName: "Project",
+            pluralDisplayName: "Projects",
+            primaryKey: "id",
+            properties: [property("id", o.string({})), property("region", o.string({}))],
+        },
+    ],
+};
+type Task = { id: string; title: string; projectId?: string };
+type Project = { id: string; region: string };
+type Tracker = {
+    objectTypes: { Task: Task; Project: Project };
+    links: {
+        Task: { project: { objectType: "Project"; cardinality: "one" } };
+        Project: { tasks: { objectType: "Task"; cardinality: "many" } };
+    };
+    actionTypes: {};
+    functions: {};
+};
+const query = queryBuilder<Tracker>();
+type Edit =
+    | { objectType: "Task"; value: Task; create?: boolean }
+    | { objectType: "Project"; value: Project; create?: boolean };
+type Load = { objectType: string; limit?: number };
+
+/** A live view over a source that counts its loads, reports its changes, and can be held. */
+const open = async (initial: readonly Edit[], runtime?: CreateLiveOntologyOpts["runtime"]) => {
+    const rows: Record<string, Map<string, Task | Project>> = { Task: new Map(), Project: new Map() };
+    for (const { objectType, value } of initial) rows[objectType]!.set(value.id, value);
+    const loads: Load[] = [];
+    const watches = new Set<{
+        objectType: string;
+        matches: (value: Task | Project | undefined) => boolean;
+        events: Queue.Queue<SubsetWatchEvent, BackendError>;
+    }>();
+    const source = {
+        /** Runs while a load is in flight, and while an action is being sent. */
+        load: (_load: Load): Effect.Effect<void, BackendError> => Effect.void,
+        apply: Effect.void as Effect.Effect<void>,
+        queries: 0,
+        cancelled: 0,
+    };
+    const backend = makeOntologyBackend({
+        ir,
+        name: "tracker",
+        sourceId: "tracker",
+        supportsIdempotency: true,
+        group: (request) =>
+            Effect.sync(() => {
+                const projects = [...rows.Task!.values()].map((row) => (row as Task).projectId);
+                return {
+                    rows: [...new Set(projects)].map((key) => ({
+                        [request.keys[0]!.name]: key,
+                        ...Object.fromEntries(
+                            request.measures.map(({ name }) => [
+                                name,
+                                projects.filter((k) => k === key).length,
+                            ])
+                        ),
+                    })),
+                    approximate: false,
+                    truncated: false,
+                };
+            }),
+        executeFunction: () => Effect.void,
+        applyAction: (request) =>
+            Effect.gen(function* () {
+                yield* source.apply;
+                const edits = request.parameters.edits as Edit[];
+                for (const { objectType, value } of edits) rows[objectType]!.set(value.id, value);
+                return {
+                    operationId: request.id,
+                    outcome: "committed" as const,
+                    affected: edits.map(({ objectType, value }) => ({ objectType, keys: [value.id] })),
+                };
+            }),
+        scan: (request) =>
+            Effect.gen(function* () {
+                const subset = yield* compileObjectSubset(ir, request);
+                const load = { objectType: subset.objectType, limit: subset.query?.limit };
+                loads.push(load);
+                yield* source.load(load).pipe(
+                    Effect.onInterrupt(() =>
+                        Effect.sync(() => {
+                            source.cancelled++;
+                        })
+                    )
+                );
+                return {
+                    complete: true,
+                    rows: evaluateQuery(
+                        [...rows[subset.objectType]!.values()].map((value) => ({
+                            key: value.id,
+                            value: { ...value } as Record<string, unknown>,
+                        })),
+                        subset.query ?? {}
+                    ),
+                };
+            }),
+        watch: watchObjects((request) =>
+            Effect.gen(function* () {
+                const { objectType, query } = yield* compileObjectSubset(ir, request);
+                const watch = {
+                    objectType,
+                    matches: (value: Task | Project | undefined) =>
+                        value !== undefined &&
+                        evaluateQuery([{ key: value.id, value }], { where: query?.where }).length > 0,
+                    events: yield* Queue.unbounded<SubsetWatchEvent, BackendError>(),
+                };
+                yield* Effect.acquireRelease(
+                    Effect.sync(() => watches.add(watch)),
+                    () => Effect.sync(() => watches.delete(watch))
+                );
+                return Stream.fromQueue(watch.events);
+            })
+        ),
+    });
+    const live = await createLiveOntology({
+        ir,
+        backend: {
+            ...backend,
+            query: queryHandler(
+                (...args) =>
+                    Effect.suspend(() => {
+                        source.queries++;
+                        return backend.query(...args);
+                    }),
+                backend.query
+            ),
+        },
+        runtime,
+        demand: { idleRetentionMs: 0 },
+        writes: {
+            defaultVisibility: "optimistic",
+            mutators: {
+                save: async ({ tx, args }) => {
+                    for (const { objectType, value, create } of args.edits as Edit[])
+                        if (create) await tx.mutate[objectType]!.create(value);
+                        else await tx.mutate[objectType]!.update(value.id, value);
+                },
+            },
+        },
+    });
+    return {
+        live,
+        loads,
+        watches,
+        source,
+        /** Change the source, and report it to the watches whose filter the row passes or passed. */
+        change: ({ objectType, value }: Edit) => {
+            const previous = rows[objectType]!.get(value.id);
+            rows[objectType]!.set(value.id, value);
+            for (const watch of watches) {
+                if (watch.objectType !== objectType) continue;
+                if (watch.matches(value))
+                    Queue.offerUnsafe(watch.events, {
+                        changes: [{ kind: "put", key: value.id, value: { ...value } }],
+                    });
+                else if (watch.matches(previous))
+                    Queue.offerUnsafe(watch.events, { changes: [{ kind: "exit", key: value.id }] });
+            }
+        },
+        /** Edit optimistically. Rejects only when the view closes first. */
+        save: (...edits: Edit[]) => void live.actions.save!({ edits }).catch(() => undefined),
+    };
+};
+/** Records what a subscription reports. */
+const record = <Result>() => {
+    const results: Result[] = [];
+    const errors: BackendError[] = [];
+    return {
+        results,
+        errors,
+        onData: (result: Result) => void results.push(result),
+        onError: (error: BackendError) => void errors.push(error),
+    } satisfies LiveQueryListener<Result> & Record<string, unknown>;
+};
+const task = (id: string, projectId?: string, title = id): Edit & { objectType: "Task" } => ({
+    objectType: "Task",
+    value: { id, title, ...(projectId ? { projectId } : {}) },
+});
+const project = (id: string, region: string): Edit & { objectType: "Project" } => ({
+    objectType: "Project",
+    value: { id, region },
+});
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const tasks = query
+    .from({ task: "Task" })
+    .orderBy(({ task }) => task.title)
+    .select(({ task }) => ({
+        id: task.id,
+        title: task.title,
+        project: query
+            .from({ project: related(task, "project") })
+            .select(({ project }) => ({ region: project.region }))
+            .first(),
+    }));
+const inputs = query({ inputs: { region: o.string({}) } });
+/** The first two tasks, by title, whose project is in a region. */
+const inRegion = inputs
+    .from({ task: "Task" })
+    .where(({ task, $inputs }) =>
+        exists(
+            inputs
+                .from({ project: related(task, "project") })
+                .where(({ project }) => eq(project.region, $inputs.region))
+        )
+    )
+    .orderBy(({ task }) => task.title)
+    .limit(2)
+    .select(({ task }) => ({ id: task.id }));
+
+test("optimistic edits to either side of a link update an ordered, limited result at once", async () => {
+    const f = await open([
+        task("a", "west"),
+        task("b", "east"),
+        task("c", "west"),
+        task("d", "west"),
+        task("e"),
+        project("west", "West"),
+        project("east", "East"),
+    ]);
+    const seen = record<{ id: string }[]>();
+    const ids = () => seen.results.map((rows) => rows.map((row) => row.id).join(""));
+    try {
+        f.live.liveQuery(inRegion, { inputs: { region: "West" } }).subscribe(seen);
+        await expect.poll(ids).toEqual(["ac"]);
+        // Membership follows bounded reads; the type is never read whole.
+        expect(f.loads.every((load) => load.limit !== undefined)).toBe(true);
+        expect(f.loads.length).toBeLessThan(5);
+        // Another screen holds the rows the edits below change.
+        const others = record();
+        f.live.liveQuery({ tasks, projects: query.from({ project: "Project" }) }).subscribe(others);
+        await expect.poll(() => others.results.length).toBe(1);
+        // The source never confirms: every result below is the prediction.
+        f.source.apply = Effect.never;
+        f.save(task("b", "west"));
+        await expect.poll(ids).toEqual(["ac", "ab"]);
+        f.save(task("a", "west", "z"));
+        await expect.poll(ids).toEqual(["ac", "ab", "bc"]);
+        // Reordering nothing it shows publishes nothing.
+        f.save(task("b", "west", "bb"));
+        await pause(50);
+        f.save(project("west", "North"));
+        await expect.poll(ids).toEqual(["ac", "ab", "bc", ""]);
+        f.save(task("e", "east"), project("east", "West"));
+        await expect.poll(ids).toEqual(["ac", "ab", "bc", "", "e"]);
+        // A task can name a project that does not exist until later.
+        f.save(task("d", "new"));
+        f.save({ ...project("new", "West"), create: true });
+        await expect.poll(ids).toEqual(["ac", "ab", "bc", "", "e", "de"]);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a new foreign key shows its row once loaded, and drops the demand it replaced", async () => {
+    const f = await open([task("a", "p"), project("p", "West"), project("q", "East")]);
+    const seen = record<{ id: string; title: string; project: { region: string } | undefined }[]>();
+    try {
+        f.live.liveQuery(tasks).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        const held = f.watches.size;
+        f.source.load = () => Effect.sleep(400);
+        f.change(task("a", "q"));
+        await expect.poll(() => seen.results.length, { timeout: 3_000 }).toBe(2);
+        // Never published without the row it was still loading.
+        expect(seen.results.map(([row]) => row!.project?.region)).toEqual(["West", "East"]);
+        await expect.poll(() => f.watches.size).toBe(held);
+        // An edit that leaves the result as it was publishes nothing.
+        f.change(project("p", "North"));
+        await pause(50);
+        expect(seen.results).toHaveLength(2);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test.each([30, 450])("an edit after %i ms stops waiting for rows it no longer needs", async (delay) => {
+    const f = await open([task("a", "p"), project("p", "West"), project("q", "East")]);
+    const seen = record<{ id: string; title: string; project: { region: string } | undefined }[]>();
+    try {
+        f.live.liveQuery(tasks).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        f.source.load = () => Effect.never;
+        f.change(task("a", "q"));
+        // Exercise edits on both sides of the initial grace period.
+        await pause(delay);
+        f.change(task("a", "p", "renamed"));
+        await expect.poll(() => seen.results.at(-1)![0]!.title).toBe("renamed");
+        expect(seen.results.map(([row]) => row!.project?.region)).toEqual(["West", "West"]);
+        expect(f.source.cancelled).toBe(1);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a list reads the objects its rows link to together", async () => {
+    const links = Array.from({ length: 30 }, (_, index) => `p${index}`);
+    const f = await open(links.flatMap((id) => [task(id, id), project(id, "West")]));
+    const seen = record<{ id: string; title: string; project: { region: string } | undefined }[]>();
+    try {
+        f.live.liveQuery(tasks).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        expect(seen.results[0]!.map((row) => row.project?.region)).toEqual(links.map(() => "West"));
+        expect(f.loads.map((load) => load.objectType)).toEqual(["Task", "Project"]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a commit that changes several subsets is never shown halfway", async () => {
+    const f = await open([
+        ...Array.from({ length: 20 }, (_, index) => task(`t${index}`, "p", "0")),
+        project("p", "0"),
+    ]);
+    const seen = record<{ id: string; title: string; project: { region: string } | undefined }[]>();
+    try {
+        f.live.liveQuery(tasks).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        for (let version = 1; version <= 10; version++) {
+            f.save(project("p", String(version)), task("t3", "p", String(version)));
+            await pause(version % 3);
+        }
+        await expect.poll(() => seen.results.at(-1)![0]!.project?.region).toBe("10");
+        for (const rows of seen.results) {
+            const row = rows.find(({ id }) => id === "t3")!;
+            expect(row.project?.region).toBe(row.title);
+        }
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("edits that keep arriving faster than the rows they need do not starve the result", async () => {
+    const f = await open([task("t0", "p0"), project("p0", "West")]);
+    const seen = record<{ id: string; title: string; project: { region: string } | undefined }[]>();
+    try {
+        f.live.liveQuery(tasks).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        f.source.load = () => Effect.sleep(60);
+        for (let index = 1; index <= 60; index++) {
+            f.change(project(`p${index}`, "West"));
+            f.change(task(`t${index}`, `p${index}`));
+            await pause(25);
+        }
+        // Checked before the edits stop: it followed them, with every project loaded.
+        expect(seen.results.length).toBeGreaterThan(2);
+        expect(seen.results.flat().every((row) => row.project?.region === "West")).toBe(true);
+        await expect.poll(() => seen.results.at(-1)!.length, { timeout: 5_000 }).toBe(61);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("unsubscribing cancels loads, releases demand and silences callbacks", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    try {
+        f.source.load = ({ objectType }) => (objectType === "Project" ? Effect.never : Effect.void);
+        const loading = record();
+        const stopLoading = f.live.liveQuery(tasks).subscribe(loading);
+        await expect.poll(() => f.loads.length).toBe(2);
+        stopLoading();
+        stopLoading();
+        await expect.poll(() => [f.source.cancelled, f.watches.size]).toEqual([1, 0]);
+        expect([loading.results, loading.errors]).toEqual([[], []]);
+
+        // From within a callback, which is never called before the subscription is returned.
+        f.source.load = () => Effect.void;
+        let calls = 0;
+        const stop = f.live.liveQuery(tasks).subscribe({
+            onData: () => {
+                calls++;
+                stop();
+            },
+            onError: () => calls++,
+        });
+        await expect.poll(() => calls).toBe(1);
+        f.change(task("a", "p", "renamed"));
+        await expect.poll(() => f.watches.size).toBe(0);
+        expect(calls).toBe(1);
+
+        const unstarted = record();
+        f.live.liveQuery(tasks).subscribe(unstarted)();
+        await pause(20);
+        expect([unstarted.results, unstarted.errors, f.watches.size]).toEqual([[], [], 0]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("closing one view releases only its subscriptions on a shared replica", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    const first = record<Task[]>();
+    const second = record();
+    const watched = () => [...f.watches].map((watch) => watch.objectType).sort();
+    try {
+        f.live.liveQuery(query.from({ task: "Task" }).orderBy(({ task }) => task.title)).subscribe(first);
+        await expect.poll(() => first.results.length).toBe(1);
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const runtime = yield* makeTestRuntime(memoryRuntimeFixture("test", "second-view"));
+                    const view = yield* makeReplicaOntologyView({
+                        ir,
+                        context: {},
+                        replica: f.live.replica,
+                        attachments: f.live.attachments,
+                    }).pipe(Effect.provideService(Runtime, runtime));
+                    view.liveQuery(tasks).subscribe(second);
+                    yield* Effect.promise(async () => {
+                        await expect.poll(() => second.results.length).toBe(1);
+                        await expect.poll(watched).toEqual(["Project", "Task"]);
+                    });
+                })
+            )
+        );
+        await expect.poll(watched).toEqual(["Task"]);
+        f.change(task("a", "p", "renamed"));
+        await expect.poll(() => first.results.at(-1)?.[0]?.title).toBe("renamed");
+        expect([second.results.length, second.errors, first.errors]).toEqual([1, [], []]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("cleaning up the view ends its queries without a partial result or an error", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    const current = record();
+    f.live.liveQuery(query.from({ task: "Task" })).subscribe(current);
+    await expect.poll(() => current.results.length).toBe(1);
+    f.source.load = () => Effect.never;
+    const loading = record();
+    f.live.liveQuery(tasks).subscribe(loading);
+    await expect.poll(() => f.loads.length).toBe(2);
+    await f.live.cleanup();
+    await pause(20);
+    expect([loading.results, loading.errors]).toEqual([[], []]);
+    expect([current.results.length, current.errors, f.watches.size]).toEqual([1, [], 0]);
+});
+
+test("pending actions are live system rows while committed results exclude predictions", async () => {
+    const f = await open([task("a")]);
+    try {
+        const pending = record<Record<string, unknown>>();
+        f.live.system
+            .liveQuery({
+                select: [
+                    q.sub("actions", {
+                        from: { source: { objectType: "PendingAction" }, binding: "row" },
+                        select: [q.selectField("value", q.local("row"))],
+                    }),
+                ],
+            })
+            .subscribe(pending);
+        const committed = record();
+        f.live.liveQuery(tasks, { consistency: "committed" }).subscribe(committed);
+        await expect.poll(() => committed.results.length).toBe(1);
+        await expect.poll(() => pending.results.at(-1)).toEqual({ actions: [] });
+        f.source.apply = Effect.never;
+        f.save({ ...task("b"), create: true });
+        await expect
+            .poll(() => pending.results.at(-1))
+            .toMatchObject({ actions: [{ value: { actionType: "save" } }] });
+        expect(JSON.stringify(pending.results)).not.toContain("parameters");
+        expect(committed.results).toHaveLength(1);
+        expect([pending.errors, committed.errors]).toEqual([[], []]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("groups refresh at the source without downloading rows or publishing unchanged results", async () => {
+    const f = await open([task("a", "p"), task("b", "p")]);
+    const byProject = query
+        .from({ task: "Task" })
+        .groupBy(({ task }) => ({ projectId: task.projectId }))
+        .select(({ projectId }) => ({ projectId, count: count() }));
+    try {
+        const grouped = record();
+        const stop = f.live.liveQuery(byProject).subscribe(grouped);
+        await expect
+            .poll(() => (grouped.errors.length ? grouped.errors : grouped.results))
+            .toEqual([[{ projectId: "p", count: 2 }]]);
+        f.change(task("a", "p", "different title"));
+        await expect.poll(() => f.source.queries).toBe(2);
+        f.change(task("c", "p"));
+        await expect
+            .poll(() => grouped.results)
+            .toEqual([[{ projectId: "p", count: 2 }], [{ projectId: "p", count: 3 }]]);
+        expect([f.loads, grouped.errors]).toEqual([[], []]);
+        stop();
+        await expect.poll(() => f.watches.size).toBe(0);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("failures end the query once", async () => {
+    const f = await open([task("a", "p"), task("b"), project("p", "West")]);
+    try {
+        const invalid = record();
+        f.live.liveQuery(inRegion, { inputs: { region: 1 as never } }).subscribe(invalid);
+        await expect.poll(() => invalid.errors[0]?.kind).toBe("InvalidRequest");
+        expect(f.loads).toEqual([]);
+
+        f.source.load = ({ objectType }) =>
+            objectType === "Project"
+                ? Effect.fail(
+                      new BackendError({
+                          operation: "loadSubset",
+                          kind: "Forbidden",
+                          retryable: false,
+                          message: "Projects are private.",
+                      })
+                  )
+                : Effect.void;
+        const failed = record();
+        f.live.liveQuery(tasks).subscribe(failed);
+        await expect.poll(() => failed.errors.length).toBe(1);
+        f.change(task("a", "p", "renamed"));
+        await expect.poll(() => f.watches.size).toBe(0);
+        expect(failed.errors[0]).toMatchObject({ kind: "Forbidden", message: "Projects are private." });
+        expect([failed.results, failed.errors.length]).toEqual([[], 1]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("localOnly reads the rows on this device, and groups them, without upstream demand", async () => {
+    const f = await open([task("a", "p"), task("b", "p"), project("p", "West")]);
+    const byProject = query
+        .from({ task: "Task" })
+        .groupBy(({ task }) => ({ projectId: task.projectId }))
+        .select(({ projectId }) => ({ projectId, count: count() }));
+    try {
+        const seen = record<{ projectId: string | undefined; count: number }[]>();
+        f.live.liveQuery(byProject, { consistency: "local" }).subscribe(seen);
+        await expect.poll(() => seen.results).toEqual([[]]);
+        expect([f.loads, f.watches.size, f.source.queries]).toEqual([[], 0, 0]);
+        f.live.liveQuery(query.from({ task: "Task" })).subscribe(record());
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "p", count: 2 }]);
+        f.source.apply = Effect.never;
+        f.save({ ...task("c", "p"), create: true });
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "p", count: 3 }]);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a lagging page cannot publish the same task twice while the next page catches up", async () => {
+    const f = await open([]);
+    try {
+        // The first page still shows a task at its old position. The next page
+        // already shows the same task after an edit moved it across the cursor.
+        vi.spyOn(f.live.replica, "observeSubset").mockImplementation((subset) => {
+            const projects = subset.from.source.objectType === "Project";
+            const first = !projects && !subset.page?.after;
+            const edits = projects
+                ? [project("west", "West")]
+                : first
+                  ? [
+                        task("a", "west", "0"),
+                        ...Array.from({ length: 16 }, (_, i) => task("x" + i, undefined, "1")),
+                    ]
+                  : [task("a", "west", "2"), task("b", "west", "3")];
+            const rows = edits.map(({ value }) => ({ key: value.id, value: { ...value } }));
+            return Stream.concat(
+                Stream.make({ revision: first ? 1 : 2, reset: true, rows, removed: [] }),
+                Stream.never
+            );
+        });
+        const linked = query
+            .from({ task: "Task" })
+            .where(({ task }) => exists(query.from({ project: related(task, "project") }), { flip: false }))
+            .orderBy(({ task }) => task.title)
+            .limit(2)
+            .select(({ task }) => ({ id: task.id }));
+        const seen = record<{ id: string }[]>();
+        const stop = f.live.liveQuery(linked, { consistency: "local" }).subscribe(seen);
+        await expect.poll(() => seen.results).toEqual([[{ id: "a" }, { id: "b" }]]);
+        expect(seen.errors).toEqual([]);
+        stop();
+    } finally {
+        vi.restoreAllMocks();
+        await f.live.cleanup();
+    }
+});
+
+test("a broad inverse link observes new witnesses without loading every project", async () => {
+    const f = await open([
+        ...Array.from({ length: 40 }, (_, i) => project("p" + String(i).padStart(2, "0"), "West")),
+        ...Array.from({ length: 300 }, (_, i) => task("t" + i, "p02")),
+        task("z", "p04"),
+    ]);
+    const seen = record<{ id: string }[]>();
+    try {
+        const active = query
+            .from({ project: "Project" })
+            .where(({ project }) => exists(query.from({ task: related(project, "tasks") })))
+            .orderBy(({ project }) => project.id)
+            .limit(2)
+            .select(({ project }) => ({ id: project.id }));
+        f.live.liveQuery(active).subscribe(seen);
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "p02" }, { id: "p04" }]);
+        expect(f.loads.length).toBeLessThanOrEqual(4);
+        expect(f.loads.every(({ limit }) => (limit ?? Infinity) < 32)).toBe(true);
+        f.change(task("new", "p00"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "p00" }, { id: "p02" }]);
+        f.change(task("new", "p05"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "p02" }, { id: "p04" }]);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a subscription re-plans when an edit changes which side of a link is selective", async () => {
+    const projects = Array.from({ length: 30 }, (_, index) =>
+        project(`p${index}`, index === 1 ? "West" : "East")
+    );
+    const f = await open([
+        ...Array.from({ length: 40 }, (_, index) =>
+            task(`t${String(index).padStart(2, "0")}`, `p${index % 30}`)
+        ),
+        ...projects,
+    ]);
+    const seen = record<{ id: string }[]>();
+    try {
+        f.live.liveQuery(inRegion, { inputs: { region: "West" } }).subscribe(seen);
+        // One project in the region: its key narrows one ordered read of the tasks.
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "t01" }, { id: "t31" }]);
+        const reads = f.loads.filter((load) => load.objectType === "Task").map((load) => load.limit!);
+        // The probe of tasks, then the window of the one project's tasks (each with headroom).
+        expect(reads).toHaveLength(2);
+        expect(reads[1]).toBeLessThan(reads[0]!);
+        const watched = () => [...f.watches].filter((watch) => watch.objectType === "Task").length;
+        expect(watched()).toBe(2);
+        const before = f.loads.length;
+        // Every project joins it: the tasks the probe already holds are read first, and only
+        // their projects are checked. The narrower read of tasks is released.
+        for (const { value } of projects) f.change(project(value.id, "West"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "t00" }, { id: "t01" }]);
+        await expect.poll(watched).toBe(1);
+        expect(f.loads.slice(before).some((load) => load.objectType === "Task")).toBe(false);
+        expect(seen.errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("asks the source for reference keys once per subscription, and not at all offline", async () => {
+    // More matching targets than a plan checks without knowing which of them are referenced, and
+    // a first page of tasks that all belong to a project outside the region.
+    const projects = Array.from({ length: 40 }, (_, index) =>
+        project(`p${index}`, index === 4 || index === 5 ? "East" : "West")
+    );
+    const others = Array.from({ length: 20 }, (_, index) =>
+        task(`f${index}`, "p5", `0-${String(index).padStart(2, "0")}`)
+    );
+    const f = await open([task("a", "p1"), task("b", "p2"), task("c", "p3"), ...others, ...projects]);
+    const offline = await open(
+        [],
+        asRuntimeLayer(() => ({
+            owner: "user",
+            namespace: "offline",
+            blobBytes: new MemoryBlobBytesStore(),
+            connectivity: { isConnected: false, subscribe: () => () => undefined },
+        }))
+    );
+    try {
+        const seen = record<{ id: string }[]>();
+        f.live.liveQuery(inRegion, { inputs: { region: "West" } }).subscribe(seen);
+        await expect.poll(() => seen.results.length).toBe(1);
+        expect(f.loads.every((load) => (load.limit ?? Infinity) < 64)).toBe(true);
+        f.change(task("a", "p4", "0"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "b" }, { id: "c" }]);
+        f.change(project("p4", "West"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "a" }, { id: "b" }]);
+        expect(f.source.queries).toBe(1);
+        // A watch exit can look up the task by ID. Projects stay bounded throughout.
+        expect(
+            f.loads
+                .filter((load) => load.objectType === "Project")
+                .every((load) => (load.limit ?? Infinity) < 64)
+        ).toBe(true);
+
+        const local = record<{ id: string }[]>();
+        offline.live.liveQuery(inRegion, { inputs: { region: "West" } }).subscribe(local);
+        await expect.poll(() => local.results).toEqual([[]]);
+        offline.save(...projects.map((edit) => ({ ...edit, create: true })), {
+            ...task("b", "p2"),
+            create: true,
+        });
+        await expect.poll(() => local.results.at(-1)).toEqual([{ id: "b" }]);
+        expect([offline.loads, offline.source.queries, local.errors]).toEqual([[], 0, []]);
+    } finally {
+        await f.live.cleanup();
+        await offline.live.cleanup();
+    }
+});
+
+test("results and inputs are typed for typed queries, and documents take plain inputs", async () => {
+    const f = await open([task("a", "p"), task("b"), project("p", "West")]);
+    const errors: BackendError[] = [];
+    const onError = (error: BackendError) => void errors.push(error);
+    try {
+        let both: unknown;
+        f.live
+            .liveQuery(
+                { inRegion, projects: query.from({ project: "Project" }) },
+                { inputs: { region: "West" } }
+            )
+            .subscribe({
+                onData: (result) => {
+                    expectTypeOf(result).toEqualTypeOf<{ inRegion: { id: string }[]; projects: Project[] }>();
+                    both = result;
+                },
+                onError,
+            });
+        // @ts-expect-error The query reads an input.
+        const missing = () => f.live.liveQuery(inRegion);
+        // @ts-expect-error The query reads none.
+        const extra = () => f.live.liveQuery(tasks, { inputs: {} });
+        expect([missing, extra]).toHaveLength(2);
+        let document: unknown;
+        f.live
+            .liveQuery(
+                {
+                    inputs: [property("id", o.string({}))],
+                    select: [
+                        q.sub("tasks", {
+                            from: { source: { objectType: "Task" }, binding: "task" },
+                            where: q.eq(q.field("task", "id"), q.input("id")),
+                            select: [q.selectField("title", q.field("task", "title"))],
+                        }),
+                    ],
+                },
+                { inputs: { id: "b" } }
+            )
+            .subscribe({ onData: (result) => (document = result), onError });
+        await expect
+            .poll(() => [both, document])
+            .toEqual([
+                { inRegion: [{ id: "a" }], projects: [{ id: "p", region: "West" }] },
+                { tasks: [{ title: "b" }] },
+            ]);
+        expect(errors).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a live query shares demand, publishes stable snapshots, and releases the last subscriber", async () => {
+    const f = await open([task("a", "p")]);
+    try {
+        const live = f.live.liveQuery(query.from({ task: "Task" }));
+        const { getSnapshot, subscribe } = live;
+        expect(getSnapshot()).toEqual({ status: "loading" });
+        expect(f.watches.size).toBe(0);
+        let calls = 0;
+        const stop = subscribe(() => {
+            calls++;
+        });
+        await expect.poll(() => getSnapshot().status).toBe("ready");
+        const snapshot = getSnapshot();
+        expect(getSnapshot()).toBe(snapshot);
+        const other = record();
+        const release = subscribe(other);
+        await expect.poll(() => other.results.length).toBe(1);
+        expect(f.loads).toHaveLength(1);
+        stop();
+        stop();
+        f.change(task("a", "p", "edited"));
+        await expect.poll(() => other.results.length).toBe(2);
+        expect(getSnapshot()).not.toBe(snapshot);
+        expect(calls).toBe(1);
+        release();
+        await expect.poll(() => f.watches.size).toBe(0);
+        expect(getSnapshot()).toEqual({ status: "loading" });
+        const again = subscribe(() => {});
+        await expect.poll(() => getSnapshot().status).toBe("ready");
+        again();
+    } finally {
+        await f.live.cleanup();
+    }
+});

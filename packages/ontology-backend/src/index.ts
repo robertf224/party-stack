@@ -1,7 +1,7 @@
 import { Context, Schema } from "effect";
 import { ObjectSubsetSchema } from "./subsetSchema.js";
-import type { AttachmentTypeDef, QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSnapshot, AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
+import type { AttachmentTypeDef } from "@party-stack/ontology-spec";
+import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 import type { attachment, Encrypted } from "@party-stack/ontology-spec/values";
 import type { Cursor, Key, Row } from "@party-stack/ontology-storage";
 import type { ByteInput } from "@party-stack/ontology-storage/blobs";
@@ -35,11 +35,22 @@ export type {
     LoadSubsetError,
 } from "./errors.js";
 import { BackendError } from "./errors.js";
-export { makeOntologyBackend } from "./query.js";
+export {
+    makeOntologyBackend,
+    type ObjectRead,
+    queryHandler,
+    watchObjects,
+    objectRead,
+    structuralQueryKey,
+    type QueryAdapter,
+    type BackendQuery,
+    type DocumentQuery,
+    type Scan,
+    type QuerySupport,
+} from "./query.js";
 
-export interface ObjectSelection {
-    readonly subsets: readonly ObjectSubset[];
-}
+export { changePageOntology, queryChangePage, queryChanges } from "./changePage.js";
+
 export interface BackendSnapshot {
     /** Region represented by these rows, including any window already applied.
      * Omitted means the requested subset. A broader unwindowed region lets the
@@ -258,7 +269,41 @@ export type SubsetWatchChange =
  */
 export type SubsetWatchEvent = void | "reset" | { readonly changes: readonly SubsetWatchChange[] };
 
+export type { SpeculativeReplication } from "./protocol.js";
+
+/** Capabilities advertised by a bound action. A client must not infer the
+ * safety of retrying one action from another, or from a parent session. */
+export interface ActionCapability {
+    readonly name: string;
+    readonly supportsIdempotency: boolean;
+    readonly validate: boolean;
+    readonly resolveParameters: boolean;
+}
+export interface ActionBinding {
+    readonly supportsIdempotency: boolean;
+    readonly apply: (request: Omit<ActionRequest, "name">) => Effect.Effect<ActionReceipt, BackendError>;
+    readonly validate?: (
+        parameters: Record<string, unknown>,
+        options?: { readonly knownParameters?: readonly string[] }
+    ) => Effect.Effect<import("./errors.js").ValidationReport, BackendError>;
+    readonly resolveParameters?: (
+        parameters: Record<string, unknown>
+    ) => Effect.Effect<Record<string, unknown>, BackendError>;
+}
+export const supportsActionRetry = (
+    backend: Pick<OntologyBackendService, "actionCapabilities" | "supportsIdempotency">,
+    name: string
+) =>
+    backend.actionCapabilities === undefined
+        ? backend.supportsIdempotency
+        : backend.actionCapabilities.some((action) => action.name === name && action.supportsIdempotency);
+
+export { makeVersionPoll } from "./poll.js";
 export interface OntologyBackendService {
+    readonly actionCapabilities?: readonly ActionCapability[];
+    /** A child uses this for synchronization and outbox handoff when available.
+     * Ordinary query and action methods retain their committed semantics. */
+    readonly speculative?: import("./protocol.js").SpeculativeReplication;
     readonly name: string;
     /** Stable identity for the source whose cursors and receipts this binding returns. */
     readonly sourceId: string;
@@ -277,26 +322,12 @@ export interface OntologyBackendService {
     readonly networks?: readonly string[];
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
-    /** Return the request or explicitly describe the region actually fulfilled.
-     * Consumers use the shared subset normalizer before applying requested windows.
-     */
-    readonly loadSubset: (subset: ObjectSubset) => Effect.Effect<BackendSnapshot, BackendError>;
-    /** Finite Query IR execution using this binding's trusted context and read path.
-     * Provider adapters may evaluate through subset loads; owned storage uses one
-     * read transaction. Callers supply query inputs, never authentication context.
-     */
-    readonly query: (
-        document: QueryDocument,
-        options?: { readonly inputs?: Record<string, unknown> }
-    ) => Effect.Effect<Record<string, unknown>, BackendError>;
-    /** Optional native aggregation of one object type: filter, group by keys, reduce measures.
-     * It answers exactly what it is asked, or fails NotImplemented; it never scans rows to
-     * fake an answer. Under exact accuracy it never returns an estimate or drops groups.
-     * Grouped queries reach it through `query`'s planner. */
-    readonly aggregateSubset?: (subset: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
-    /** Optional selected committed rows. Closing the Scope releases demand; delivery state expires by policy. */
-    readonly subscribeSelection?: (
-        selection: ObjectSelection,
+    /** Query IR produces a projection. An object selection asks the same planner
+     * for complete keyed rows and the position observed with them. */
+    readonly query: import("./query.js").BackendQuery;
+    /** Maintain the union of full-object query roots at one committed position. Closing the Scope releases demand; delivery state expires by policy. */
+    readonly subscribe?: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
         policy?: import("./delivery.js").DeliveryPolicy,
         resume?: import("./delivery.js").DeliveryPosition
     ) => Effect.Effect<import("./delivery.js").DeliverySubscription, BackendError, Scope.Scope>;
@@ -316,14 +347,17 @@ export interface OntologyBackendService {
      * Must cover every change relevant to the requested subset; broader watches
      * may emit extra hints. It does not maintain broader fulfilledSubset coverage.
      */
-    readonly watchSubset?: (
-        subset: ObjectSubset
+    readonly watch?: (
+        document: import("@party-stack/ontology-spec").QueryDocument
     ) => Effect.Effect<Stream.Stream<SubsetWatchEvent, BackendError>, BackendError, Scope.Scope> | undefined;
     /** Recommended demand refresh defaults. Caller configuration wins; healthy
      * watches/journals keep coverage current independently of snapshot age. */
     readonly refresh?: (subset: ObjectSubset) =>
         | {
               readonly pollIntervalMs?: number | false;
+              /** Optional shared invalidation ticks for the recommended interval.
+               * Explicit polling overrides bypass this optimization. */
+              readonly poll?: (maxAgeMs: number) => Stream.Stream<void>;
               readonly maxCoverageAgeMs?: number;
           }
         | undefined;
@@ -342,6 +376,9 @@ export interface OntologyBackendService {
         attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
     readonly changes?: {
+        /** A single ordered feed. Omission covers every type (legacy journals).
+         * Scoped snapshots must carry a coordinated cursor for each covered type. */
+        readonly objectTypes?: readonly string[];
         readonly pull: (options: {
             readonly cursor?: string;
             readonly limit?: number;

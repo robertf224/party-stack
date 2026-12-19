@@ -5,7 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
-import { replicaStateSource } from "../infrastructure.js";
+import { replicaStateSource as sessions } from "../infrastructure.js";
 import { makeReplica } from "../service.js";
 import { makeActionAttachmentInputs } from "./inputs.js";
 import { makeBlobManagerFromStorage } from "./manager.js";
@@ -87,7 +87,7 @@ const offlineBackend = () =>
         supportsIdempotency: true,
         applyAction: () => Effect.die("Offline action was dispatched"),
         executeFunction: () => Effect.die("Unexpected function"),
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
     });
 
 test("native action inputs stage declared files with scoped roots and preserve remote handles", async () => {
@@ -251,7 +251,7 @@ test("enqueue freezes handles offline, deduplicates files and rejects changed co
                         supportsIdempotency: true,
                         applyAction: () => Effect.die("Offline action was dispatched"),
                         executeFunction: () => Effect.die("Unexpected function"),
-                        loadSubset: () => Effect.die("Unexpected load"),
+                        scan: () => Effect.die("Unexpected load"),
                     }),
                 });
                 const original = request(new Blob(["one"]));
@@ -295,7 +295,12 @@ test("file edits hand bytes to an accepting parent and repeated handoffs preserv
                     ir,
                     namespace: "child-inputs",
                     ...local,
-                    source: replicaStateSource(parent),
+                    backend: {
+                        ...offlineBackend(),
+                        sourceId: parent.sourceId,
+                        supportsIdempotency: true,
+                        speculative: sessions(parent),
+                    },
                     attachments: {
                         read: (value) => parent.attachments.source(value),
                         stage: (value, bytes) =>

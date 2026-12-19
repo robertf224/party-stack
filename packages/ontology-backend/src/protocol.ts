@@ -1,12 +1,15 @@
+import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
+import { sub, field, local, selectField, inArray, literal } from "@party-stack/ontology-spec/query/ir";
 import { QuerySchema } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, SchemaGetter, SchemaIssue } from "effect";
 import { ClientLeaseSchema, ClientSessionSchema } from "./clients.js";
-import { ObjectSubsetSchema, ObjectSelectionSchema } from "./subset.js";
+import { ObjectSubsetSchema } from "./subset.js";
 import { ActionReceiptSchema, BackendErrorKindSchema, ValidationIssueSchema } from "./index.js";
 import type { ClientLease, ClientSession, ClientToken } from "./clients.js";
 import type { ActionRequest, ActionReceipt, BackendError } from "./index.js";
 import type { CompiledSubset } from "./subset.js";
+import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { Row } from "@party-stack/ontology-storage";
 import type { Override } from "@party-stack/ontology-storage/overlay";
 import type { Scope, Stream } from "effect";
@@ -65,16 +68,30 @@ export interface ReplicaStateSnapshot {
 /** Membership is evaluated against the source's composed visible state. Action
  * inspection is privileged and must be authorized independently of row access.
  */
-export interface StateSelection {
-    readonly subsets: readonly CompiledSubset[];
-    readonly actionIds: readonly string[];
-    /** Include the pending queue. Outcomes are selected by actionIds, including
-     * pending actions already observed by the child, not the parent's full history. */
-    readonly inspectActions?: boolean;
-}
 export interface ClientView {
+    /** Monotonically increasing replacement of this client's selection.
+     * A late delivery for a previous selection cannot satisfy the new one. */
     readonly generation: number;
-    readonly selection: StateSelection;
+    /** Named roots share a single position. The system binding is privileged. */
+    readonly query: QueryDocument;
+}
+
+/** The replica owns this private selection. A key continues to identify its
+ * action after it leaves PendingAction. No second list on the wire can drift
+ * from the subscribed query. Only a trusted session can select these records. */
+export function trackActions(query: QueryDocument, ids: readonly string[]): QueryDocument {
+    if (!ids.length) return query;
+    return {
+        ...query,
+        select: [
+            ...query.select,
+            sub("trackedActions", {
+                from: { source: { ontology: "system", objectType: "Action" }, binding: "action" },
+                where: inArray(field("action", "id"), literal([...ids])),
+                select: [selectField("value", local("action"))],
+            }),
+        ],
+    };
 }
 
 export interface ClientState {
@@ -97,18 +114,16 @@ export interface ClientSubmission {
     readonly view?: ClientView;
 }
 
-/** A protocol source need not contain a Replica or an upstream outbox. Ordered
- * submission idempotency is scoped to a valid resumable client lease. A transport
- * must bind authorization and decode data before exposing this interface.
+/** Optional parent operations on a backend. Identity and retry guarantees belong to
+ * the binding. Ordered submissions are deduplicated within a resumable client lease.
+ * Only expose these operations to peers allowed to inspect predictions and pending actions.
  */
-export interface OntologySource {
-    readonly sourceId: string;
+export interface SpeculativeReplication {
     readonly outbox?: {
         readonly remove: (id: string) => Effect.Effect<void, BackendError>;
         readonly retry: (id: string) => Effect.Effect<void, BackendError>;
         readonly edit: (id: string, request: ActionRequest) => Effect.Effect<void, BackendError>;
     };
-    readonly supportsIdempotency: boolean;
     readonly openClient: (resume?: ClientToken) => Effect.Effect<ClientLease, BackendError>;
     readonly read: (session: ClientSession, view?: ClientView) => Effect.Effect<ClientState, BackendError>;
     readonly subscribe?: (
@@ -125,15 +140,15 @@ export interface OntologySource {
      * on the same stream. A source that cannot fails `ViewReplaced`, and the client
      * subscribes again with the new view. */
     readonly updateView?: (session: ClientSession, view: ClientView) => Effect.Effect<void, BackendError>;
-    /** Acceptance only; selected delivery carries the resulting state. */
-    readonly accept?: (request: ClientSubmission) => Effect.Effect<void, BackendError>;
+    /** Success confirms the parent durably accepted this sequence. Observe
+     * settlement through the selected stream or a subsequent snapshot. */
+    readonly submit: (request: ClientSubmission) => Effect.Effect<void, BackendError>;
     /** Snapshot-mode interest lease. The first element confirms acquisition;
      * failures/EOF remain observable, and closing the stream releases interest.
      * Replica supervision owns retries, not the transport.
      */
     readonly demand: (subset: CompiledSubset) => Stream.Stream<void, BackendError>;
     readonly subscribeChanges: Effect.Effect<Stream.Stream<void, BackendError>, BackendError, Scope.Scope>;
-    readonly submit: (request: ClientSubmission) => Effect.Effect<ClientState, BackendError>;
     readonly acknowledge: (
         session: ClientSession,
         revision: number,
@@ -204,14 +219,9 @@ export const CompiledSubsetSchema = Schema.Struct({
     objectType: Schema.NonEmptyString,
     query: Schema.optional(QuerySchema),
 });
-export const StateSelectionSchema = Schema.Struct({
-    subsets: Schema.Array(CompiledSubsetSchema),
-    actionIds: Schema.Array(Schema.NonEmptyString),
-    inspectActions: Schema.optional(Schema.Boolean),
-});
 export const ClientViewSchema = Schema.Struct({
     generation: PositiveCounter,
-    selection: StateSelectionSchema,
+    query: QueryDocumentSchema,
 });
 export const ReplicaStateSnapshotSchema = Schema.Struct({
     sourceId: Schema.NonEmptyString,
@@ -286,7 +296,6 @@ export const ClientSubmissionCodec = protocolValueCodec(ClientSubmissionSchema);
 export const ClientViewCodec = protocolValueCodec(ClientViewSchema);
 export const CompiledSubsetCodec = protocolValueCodec(CompiledSubsetSchema);
 
-export const StateSelectionCodec = protocolValueCodec(StateSelectionSchema);
+export const QueryDocumentCodec = protocolValueCodec(QueryDocumentSchema);
 
 export const ObjectSubsetCodec = protocolValueCodec(ObjectSubsetSchema);
-export const ObjectSelectionCodec = protocolValueCodec(ObjectSelectionSchema);

@@ -79,7 +79,7 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     )
                 );
                 const client = yield* makeOntologyProtocolClient(rpc);
-                expect(client.replication.kind).toBe("committed");
+                expect(client.description.speculative).toBeUndefined();
                 const childRuntime = yield* makeTestRuntime({
                     owner: "user",
                     namespace: "committed-child",
@@ -99,7 +99,7 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     child.attachments.create(new Blob(["committed bytes"]))
                 );
                 yield* Effect.promise(() => child.actions.save!({ id: "one", file: attachment }));
-                expect((yield* backend.loadSubset(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
+                expect((yield* backend.query(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
                     id: attachment.id,
                 });
                 const content = yield* backend
@@ -240,7 +240,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                 expect(childBytes.blobs.size).toBe(1);
                 expect(parentBytes.blobs.size).toBe(0);
                 yield* Effect.promise(() => child.actions.save!({ id: "one", file: created.attachment }));
-                expect((yield* owned.loadSubset(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
+                expect((yield* owned.query(objectSubset("Item"))).rows[0]?.value.file).toMatchObject({
                     id: created.attachment.id,
                 });
                 expect(parentBytes.blobs.size).toBe(1);
@@ -332,27 +332,22 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     )
                 );
                 const protocol = yield* makeOntologyProtocolClient(rpc);
-                const replication = protocol.replication;
-                if (replication.kind !== "speculative") throw new Error("Expected a speculative parent.");
+                const source = protocol.backend.speculative;
+                if (!source) throw new Error("Expected a speculative parent.");
                 // Record every submission the parent turns away.
                 const rejected: string[] = [];
                 const record = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
                     effect.pipe(
                         Effect.tapError((error) => Effect.sync(() => rejected.push(error.operation)))
                     );
-                const source = replication.source;
                 const client = {
                     ...protocol,
-                    replication: {
-                        kind: "speculative" as const,
-                        source: {
+                    backend: {
+                        ...protocol.backend,
+                        speculative: {
                             ...source,
                             submit: (request: Parameters<typeof source.submit>[0]) =>
                                 record(source.submit(request)),
-                            ...(source.accept && {
-                                accept: (request: Parameters<NonNullable<typeof source.accept>>[0]) =>
-                                    record(source.accept!(request)),
-                            }),
                         },
                     },
                 };

@@ -47,12 +47,12 @@ const document: QueryDocument = {
     ],
 };
 const provider = (
-    extra: Partial<Pick<OntologyBackendService, "aggregateSubset">> = {}
-): Omit<OntologyBackendService, "query"> => ({
+    extra: Pick<import("./query.js").QueryAdapter, "group"> = {}
+): Omit<OntologyBackendService, "query"> & import("./query.js").QueryAdapter => ({
     name: "test",
     sourceId: "test",
     supportsIdempotency: false,
-    loadSubset: () => Effect.succeed({ rows, complete: true }),
+    scan: () => Effect.succeed({ rows, complete: true }),
     applyAction: () => Effect.die("unused"),
     executeFunction: () => Effect.die("unused"),
     ...extra,
@@ -65,7 +65,7 @@ describe("provider grouped queries", () => {
             const backend = makeOntologyBackend({
                 ir,
                 ...provider({
-                    aggregateSubset: (subset) =>
+                    group: (subset) =>
                         Effect.sync(() => {
                             requests.push(subset);
                             return {

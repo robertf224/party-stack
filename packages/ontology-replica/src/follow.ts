@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { ontologyDefinitionContractHash, ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import {
@@ -62,11 +63,11 @@ export const revalidateOnMismatch = (
             );
     return {
         ...backend,
-        loadSubset: (subset) => check(subsetType(subset))(backend.loadSubset(subset)),
-        query: (document, settings) => check([])(backend.query(document, settings)),
-        ...(backend.aggregateSubset && {
-            aggregateSubset: (subset) => check(subsetType(subset))(backend.aggregateSubset!(subset)),
-        }),
+        query: queryHandler(
+            (document, settings) => check([])(backend.query(document, settings)),
+            (subset) => check(subsetType(subset))(backend.query(subset))
+        ),
+
         // An action the source rejected before committing it, because it was sent under a
         // definition the source no longer serves, stays queued: it is sent again once the
         // replica reopens under the definition the source has now.
@@ -458,6 +459,7 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                 return receipt;
             }),
         },
+        liveQuery: (document, settings) => follow((service) => service.liveQuery(document, settings)),
         observeSubset: (subset) => follow((service) => service.observeSubset(subset)),
         demand: {
             acquire,

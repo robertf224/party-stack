@@ -132,11 +132,12 @@ export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBacken
         });
     const unavailable = (operation: string) => () =>
         Effect.fail(failure(operation, "NotImplemented", "DuckDB backends are read-only."));
-    const provider: Omit<OntologyBackendService, "query"> = {
+    const provider: Omit<OntologyBackendService, "query"> &
+        import("@party-stack/ontology-backend").QueryAdapter = {
         name: options.name ?? "duckdb",
         sourceId: options.sourceId ?? "duckdb",
         supportsIdempotency: false,
-        loadSubset: (subset) =>
+        scan: (subset) =>
             Effect.gen(function* () {
                 const compiled = yield* compileObjectSubset(ir, subset);
                 const { object, sql } = yield* source("duckdb.loadSubset", compiled.objectType);
@@ -163,7 +164,7 @@ export function makeDuckDbBackend(options: DuckDbBackendOptions): OntologyBacken
                     fetchedRows: rows.length,
                 };
             }),
-        aggregateSubset: (subset: AggregateSubset) =>
+        group: (subset: AggregateSubset) =>
             Effect.gen(function* () {
                 const name = subset.from.source.objectType;
                 const { object, sql } = yield* source("duckdb.aggregateSubset", name);

@@ -59,7 +59,7 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
             executeFunction: () => Effect.void,
             applyAction: () => Effect.die("No actions"),
             refresh: () => ({ pollIntervalMs: false }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     loads.push(subset);
@@ -79,7 +79,7 @@ const fixture = Effect.fnUntraced(function* (settings: { readonly watch: boolean
                         ),
                     };
                 }),
-            ...(settings.watch ? { watchSubset: () => Effect.succeed(Stream.never) } : {}),
+            ...(settings.watch ? { watch: () => Effect.succeed(Stream.never) } : {}),
         }),
     });
     /** Let forked work run without moving the clock. */

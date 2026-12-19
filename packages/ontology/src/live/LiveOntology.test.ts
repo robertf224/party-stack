@@ -24,13 +24,15 @@ const ir: OntologyIR = {
         { name: "currentUser", displayName: "Current user", parameters: [], returnType: o.string({}) },
     ],
 };
-const native = (overrides: Partial<OntologyBackendService> = {}): OntologyBackendService =>
+const native = (
+    overrides: Partial<OntologyBackendService> & import("@party-stack/ontology-backend").QueryAdapter = {}
+): OntologyBackendService =>
     makeOntologyBackend({
         ir,
         name: "test",
         sourceId: "test",
         supportsIdempotency: true,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         applyAction: (action) =>
             Effect.succeed({ operationId: action.id, outcome: "committed", affected: [] }),
         executeFunction: () => Effect.succeed("user-1"),
@@ -77,7 +79,7 @@ describe("native LiveOntology construction", () => {
             name: "uploads",
             sourceId: "uploads",
             supportsIdempotency: true,
-            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+            scan: () => Effect.succeed({ rows: [], complete: true }),
             executeFunction: () => Effect.void,
             applyAction: (action) =>
                 Effect.gen(function* () {
@@ -133,7 +135,7 @@ describe("native LiveOntology construction", () => {
                     },
                 ],
             },
-            backend: adapter(native({ loadSubset })),
+            backend: adapter(native({ scan: loadSubset })),
             runtime: asRuntimeLayer(() => platform()),
         });
         const collections = vi.spyOn(live.dbClient, "collection");

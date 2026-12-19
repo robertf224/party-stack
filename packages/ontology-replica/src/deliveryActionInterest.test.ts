@@ -7,9 +7,9 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Stream, Scope, Exit } from "effect";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
+import type { BoundParent } from "./parent.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 
 const ir: OntologyIR = {
     types: [],
@@ -63,7 +63,7 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
             heldFrame: DeliveryFrame | undefined,
             latestGeneration = 0;
         const semanticAcks: { generation: number; current: number }[] = [];
-        const source: OntologySource = {
+        const source: BoundParent = {
             ...actual,
             // This exercises replacing the subscription, which replays a held target.
             updateView: undefined,
@@ -140,7 +140,7 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
         yield* parent.syncOnce;
         expect((yield* child.awaitAction("new", { until: "confirmed" }))?.operationId).toBe("new");
         expect((yield* child.loadSubset("Counter"))[0]?.value.n).toBe(3);
-        expect((yield* authority.loadSubset(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
+        expect((yield* authority.query(objectSubset("Counter"))).rows[0]?.value.n).toBe(3);
         yield* Deferred.await(acknowledged);
         expect(semanticAcks.length).toBeGreaterThan(0);
         expect(semanticAcks.every((ack) => ack.generation === ack.current)).toBe(true);

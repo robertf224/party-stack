@@ -1,4 +1,5 @@
 import { o } from "@party-stack/ontology";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyHttpBackend, makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
@@ -384,7 +385,9 @@ describe("Foundry live behavior", () => {
                 Effect.gen(function* () {
                     const backend = yield* adapter;
                     yield* Effect.forkScoped(
-                        backend.watchSubset!(objectSubset("Task"))!.pipe(Effect.flatMap(Stream.runDrain)),
+                        backend.watch!(objectDocument(objectSubset("Task")))!.pipe(
+                            Effect.flatMap(Stream.runDrain)
+                        ),
                         {
                             startImmediately: true,
                         }

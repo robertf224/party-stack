@@ -94,7 +94,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
             sourceId: "empty",
             supportsIdempotency: false,
             executeFunction: () => Effect.void,
-            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+            scan: () => Effect.succeed({ rows: [], complete: true }),
             applyAction: () => Effect.die("No action is expected."),
         }),
     });
@@ -323,7 +323,9 @@ test.each([true, false])(
                     expect(yield* f.blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
                     expect((yield* f.blobs.metadata("old"))?.byteKey).toBeUndefined();
                     const singles = reads.filter((n) => n === 1).length;
-                    expect(singles < 10).toBe(batch);
+                    // Selection reads stay batched even on drivers with only scalar deletes.
+                    expect(singles).toBeLessThan(10);
+                    expect(reads).toContain(128);
                 })
             )
         );

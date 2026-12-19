@@ -1,4 +1,6 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { eq, evaluateQuery, field, type Query } from "@party-stack/ontology-storage";
@@ -35,7 +37,7 @@ const point = (id: string) => ({ objectType: "Item", query: { where: eq(field("i
 const until = <E, R>(predicate: Effect.Effect<boolean, E, R>) =>
     Effect.repeat(Effect.yieldNow, { until: () => predicate }).pipe(Effect.asVoid);
 const fixture = Effect.fnUntraced(function* (
-    watchSubset: NonNullable<OntologyBackendService["watchSubset"]>,
+    watch: NonNullable<OntologyBackendService["watch"]>,
     settings?: {
         withAsyncPageRead?: TablesService["withAsyncPageRead"];
         beforeResponse?: Effect.Effect<void>;
@@ -86,8 +88,8 @@ const fixture = Effect.fnUntraced(function* (
             supportsIdempotency: false,
             applyAction: settings?.applyAction ?? (() => Effect.die("Unexpected action")),
             executeFunction: () => Effect.void,
-            watchSubset,
-            loadSubset: (request) =>
+            watch,
+            scan: (request) =>
                 Effect.gen(function* () {
                     const compiled = yield* compileObjectSubset(ir, request);
                     loads++;
@@ -123,7 +125,7 @@ test("fresh reads wait for actual watch acquisition while demand and unrelated s
                 const release = yield* Deferred.make<void>();
                 const f = yield* fixture((request) =>
                     Effect.gen(function* () {
-                        if (request.where && JSON.stringify(request.where).includes('"a"')) {
+                        if (JSON.stringify(request).includes('"a"')) {
                             yield* Deferred.succeed(opening, undefined);
                             yield* Deferred.await(release);
                         }
@@ -335,9 +337,9 @@ test("marking demanded data stale reloads a subset a healthy watch keeps current
 
 const changeFeed = Effect.fnUntraced(function* () {
     const events = yield* PubSub.unbounded<SubsetWatchEvent>();
-    const watchSubset: NonNullable<OntologyBackendService["watchSubset"]> = () =>
+    const watch: NonNullable<OntologyBackendService["watch"]> = () =>
         Effect.map(PubSub.subscribe(events), (subscription) => Stream.fromSubscription(subscription));
-    return { events, watchSubset };
+    return { events, watch };
 });
 const valueOf = (
     replica: { get: (type: string, key: string) => Effect.Effect<unknown, BackendError> },
@@ -349,7 +351,7 @@ test("watch row changes apply without reloading, and an exit is read back by key
         Effect.scoped(
             Effect.gen(function* () {
                 const feed = yield* changeFeed();
-                const f = yield* fixture(feed.watchSubset);
+                const f = yield* fixture(feed.watch);
                 yield* f.replica.demand(subset);
                 yield* f.replica.syncSubset(subset);
                 expect(f.loads).toBe(1);
@@ -391,7 +393,7 @@ test("watch row changes wait while our own action is in flight, then reload", as
                 const sending = yield* Deferred.make<void>();
                 const reply = yield* Deferred.make<void>();
                 let f: Effect.Success<ReturnType<typeof fixture>> | undefined;
-                f = yield* fixture(feed.watchSubset, {
+                f = yield* fixture(feed.watch, {
                     applyAction: (action) =>
                         Effect.gen(function* () {
                             yield* Deferred.succeed(sending, undefined);
@@ -489,13 +491,16 @@ test("a worker lets a queued watch send run before coverage scans without waitin
                     }
                 );
                 const session = yield* f.replica.openClient();
-                const selection = { inspectActions: false, actionIds: [], subsets: [] };
-                yield* f.replica.subscribeClient(session, { generation: 1, selection });
+
+                yield* f.replica.subscribeClient(session, {
+                    generation: 1,
+                    query: { select: [] },
+                });
                 events.length = 0;
                 const update = yield* f.replica
                     .updateClientView(session, {
                         generation: 2,
-                        selection: { ...selection, subsets: [point("b")] },
+                        query: objectDocument(objectSubset("Item", point("b").query)),
                     })
                     .pipe(Effect.forkScoped({ startImmediately: true }));
                 yield* TestClock.adjust(1);
@@ -570,7 +575,7 @@ test("opening a quiet watch wakes readers without recapturing unchanged client r
                 const client = yield* f.replica.openClient();
                 const delivery = yield* f.replica.subscribeClient(client, {
                     generation: 1,
-                    selection: { inspectActions: false, actionIds: [], subsets: [point("a")] },
+                    query: objectDocument(objectSubset("Item", point("a").query)),
                 });
                 const received: boolean[] = [];
                 yield* Stream.runForEach(delivery.frames, (frame) =>

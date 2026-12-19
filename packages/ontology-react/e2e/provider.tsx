@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { useDbClient } from "@tanstack/react-db";
 import { Effect, Layer } from "effect";
 import { Component, StrictMode, Suspense, useEffect, useState, type ReactNode } from "react";
@@ -33,8 +34,11 @@ const setups = Object.fromEntries(
                                             name: "provider-fixture",
                                             sourceId: userId,
                                             supportsIdempotency: true,
-                                            loadSubset: () => Effect.succeed({ rows: [], complete: true }),
-                                            query: () => Effect.succeed({}),
+                                            query: queryHandler(
+                                                () => Effect.succeed({}),
+                                                () => Effect.succeed({ rows: [], complete: true })
+                                            ),
+
                                             executeFunction: () => Effect.succeed(undefined),
                                             applyAction: (action: { id: string; name: string }) =>
                                                 Effect.sync(() => {
@@ -70,7 +74,6 @@ const clients: OntologyServerClient = {
                 context: setup.context,
                 sourceId: ontology,
                 backend,
-                replication: { kind: "committed" as const },
                 operations: {},
             } as unknown as OntologyClient;
         }),

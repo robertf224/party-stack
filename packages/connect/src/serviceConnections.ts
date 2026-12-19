@@ -1,4 +1,5 @@
 import { BackendError, classifyBackendFailure, isUnauthenticatedError } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Fiber, Queue, RcMap, Schema, Stream, Schedule, Semaphore } from "effect";
 import { accessTokenNeedsRefresh } from "./core/accessToken.js";
@@ -283,10 +284,12 @@ export const makeServiceConnections = Effect.fn("Connect.connections")(function*
             };
             const watch =
                 backend.changes?.watch ??
-                backend.watchSubset?.({
-                    from: { source: { objectType: ref.objectType }, binding: "connection" },
-                    where: q.eq(q.field("connection", "id"), q.literal(ref.id)),
-                });
+                backend.watch?.(
+                    objectDocument({
+                        from: { source: { objectType: ref.objectType }, binding: "connection" },
+                        where: q.eq(q.field("connection", "id"), q.literal(ref.id)),
+                    })
+                );
             if (watch)
                 yield* Stream.runForEach(
                     Stream.unwrap(

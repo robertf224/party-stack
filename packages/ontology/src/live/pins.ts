@@ -19,6 +19,8 @@ import { BasicIndex, createLiveQueryCollection, eq, and, type Collection } from 
 import { Effect, Fiber, Scope, Stream, Schema } from "effect";
 import { persistedCollectionOptions, scopedCollection } from "../tanstack/collections.js";
 import { ontologySubset } from "../tanstack/subset.js";
+import { makeLiveQuery } from "./liveQuery.js";
+import type { LiveOntology } from "./LiveOntology.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery, QueryInputs } from "@party-stack/ontology-spec/query";
@@ -88,6 +90,8 @@ export interface OntologyPins {
  * server, otherwise the view's own.
  */
 export interface OntologySystem {
+    /** Query this view's control replica, including redacted PendingAction rows. */
+    readonly liveQuery: LiveOntology["liveQuery"];
     readonly objects: {
         readonly Pin: Collection<PinRecord, string>;
         readonly Replica: Collection<ReplicaStatusRecord, string>;
@@ -260,6 +264,7 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
         clear: (name: string) => update({ clearName: name }),
     }) satisfies OntologyPins;
     const system: OntologySystem = {
+        liveQuery: makeLiveQuery(control, owner, captured),
         objects: { Pin: collection, Replica: replicaCollection },
         actions: { updatePins: ({ change }) => update(change) },
         functions: {

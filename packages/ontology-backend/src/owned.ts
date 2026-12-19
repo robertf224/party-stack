@@ -25,9 +25,10 @@ import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecutionContext } from "./policy.js";
+import { queryHandler } from "./query.js";
 import { executeQuery } from "./query.js";
 import { actionReferenceIssues } from "./references.js";
-import { compileObjectSubset } from "./subset.js";
+import { compileObjectSubset, compileSubscription } from "./subset.js";
 import {
     classifyBackendFailure,
     schemaValidationIssues,
@@ -719,18 +720,19 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 : Effect.void
         )
     );
-    const subscribeSelection: NonNullable<OntologyBackendService["subscribeSelection"]> = Effect.fnUntraced(
-        function* (selection, policy, resume) {
-            const context = yield* CurrentExecutionContext;
-            const subsets = yield* Effect.forEach(selection.subsets, (subset) =>
-                compileObjectSubset(options.ir, subset, context)
+    const subscribe: NonNullable<OntologyBackendService["subscribe"]> = Effect.fnUntraced(
+        function* (document, policy, resume) {
+            const { subsets } = yield* compileSubscription(
+                options.ir,
+                document,
+                yield* CurrentExecutionContext
             );
             return yield* deliveries.open({
                 policy: { ...options.delivery, ...policy },
                 resume,
                 binding: JSON.stringify([source, schemaHash]),
                 // Through the value codec: filter values may be dates, bigints or undefined.
-                identity: selectionIdentity.encode(selection),
+                identity: selectionIdentity.encode(subsets),
                 changes: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
                 capture: (_tx, emit) =>
                     boundary(
@@ -764,49 +766,52 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         sourceId: source,
         maintenance,
         supportsIdempotency: true,
-        subscribeSelection,
+        subscribe,
         acknowledgeDelivery: deliveries.acknowledge,
-        query: (document, settings) =>
-            boundary(
-                storage.read((native) =>
+
+        query: queryHandler(
+            (document, settings) =>
+                boundary(
+                    storage.read((native) =>
+                        Effect.gen(function* () {
+                            const tx = read(native);
+                            return (yield* executeQuery(document, {
+                                reader: {
+                                    ir: options.ir,
+                                    loadSubset: (type, scan) => tx.loadSubset(type, scan),
+                                    loadGroupedSubset: tx.loadGroupedSubset,
+                                },
+                                context: yield* CurrentExecutionContext,
+                                inputs: settings?.inputs,
+                            })).value;
+                        })
+                    )
+                ),
+            (request) =>
+                boundary(
                     Effect.gen(function* () {
-                        const tx = read(native);
-                        return (yield* executeQuery(document, {
-                            reader: {
-                                ir: options.ir,
-                                loadSubset: (type, scan) => tx.loadSubset(type, scan),
-                                loadGroupedSubset: tx.loadGroupedSubset,
-                            },
-                            context: yield* CurrentExecutionContext,
-                            inputs: settings?.inputs,
-                        })).value;
+                        const subset = yield* compileObjectSubset(
+                            options.ir,
+                            request,
+                            yield* CurrentExecutionContext
+                        );
+                        const object = model.objects[subset.objectType];
+                        if (object)
+                            for (const index of indexesForQuery(
+                                subset.query ?? {},
+                                options.ir,
+                                object.definition
+                            ))
+                                yield* storage.ensureIndex(object, index);
+                        return yield* storage.read((native) =>
+                            Effect.gen(function* () {
+                                const rows = yield* read(native).loadSubset(subset.objectType, subset.query);
+                                return { rows, complete: true, cursor: cursor(yield* current) };
+                            })
+                        );
                     })
                 )
-            ),
-        loadSubset: (request) =>
-            boundary(
-                Effect.gen(function* () {
-                    const subset = yield* compileObjectSubset(
-                        options.ir,
-                        request,
-                        yield* CurrentExecutionContext
-                    );
-                    const object = model.objects[subset.objectType];
-                    if (object)
-                        for (const index of indexesForQuery(
-                            subset.query ?? {},
-                            options.ir,
-                            object.definition
-                        ))
-                            yield* storage.ensureIndex(object, index);
-                    return yield* storage.read((native) =>
-                        Effect.gen(function* () {
-                            const rows = yield* read(native).loadSubset(subset.objectType, subset.query);
-                            return { rows, complete: true, cursor: cursor(yield* current) };
-                        })
-                    );
-                })
-            ),
+        ),
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {
             const prepared = yield* prepare(invocation);
             // Keep retrying retained receipts from older shared owners idempotent.
@@ -1221,12 +1226,15 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (option
     const service: OwnedBackendService = {
         ...core,
         maintenance,
-        query: (document, settings) =>
-            Effect.flatMap(CurrentExecutionContext, (context) =>
-                core
-                    .query(document, settings)
-                    .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
-            ),
+        query: queryHandler(
+            (document, settings) =>
+                Effect.flatMap(CurrentExecutionContext, (context) =>
+                    core
+                        .query(document, settings)
+                        .pipe(Effect.provideService(CurrentExecutionContext, context ?? options.context))
+                ),
+            core.query
+        ),
         // Incoming HTTP sources may be one-shot. Owned storage accepts bytes into its final
         // byte store first; fingerprinting and retries reopen that store.
         applyAction: Effect.fn("OwnedBackend.applyAction")(function* (invocation: ActionRequest) {

@@ -1,4 +1,5 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
@@ -58,10 +59,10 @@ const setup = Effect.fnUntraced(function* (readError?: BackendError) {
         name: "test",
         sourceId: binding.sourceId,
         supportsIdempotency: true,
-        loadSubset: loads,
+        scan: loads,
         applyAction: actions,
         executeFunction: () => Effect.succeed("ok"),
-        watchSubset: watches,
+        watch: watches,
     });
     const backend = {
         ...native,
@@ -126,9 +127,9 @@ test.each([
                 };
                 const description = {
                     ...fixture.description,
-                    replication,
-                    delivery: true,
-                    stateDelivery: true,
+                    speculative:
+                        replication === "speculative" ? { subscribe: true, updateView: true } : undefined,
+                    subscribe: true,
                 };
                 const describe = vi.fn(() => Effect.succeed({ ...description, contractHash: metadataHash }));
                 const raw = withDescribe(fixture.raw, describe);
@@ -136,9 +137,7 @@ test.each([
                 const client = yield* makeOntologyProtocolClient(
                     {
                         ...raw,
-                        SubscribeSelection: (() =>
-                            Stream.make(frame)) as OntologyRpcClient["SubscribeSelection"],
-                        SubscribeState: (() => Stream.make(frame)) as OntologyRpcClient["SubscribeState"],
+                        Subscribe: (() => Stream.make(frame)) as OntologyRpcClient["Subscribe"],
                     },
                     {
                         description,
@@ -146,20 +145,19 @@ test.each([
                         onIncompatible: (error) => Deferred.succeed(notified, error).pipe(Effect.asVoid),
                     }
                 );
-                const delivery =
-                    client.replication.kind === "speculative"
-                        ? yield* client.replication.source.subscribe!(
-                              {
-                                  client: {
-                                      sourceId: description.sourceId,
-                                      clientId: "test",
-                                      resumeKey: "test",
-                                  },
-                                  connectionId: "test",
+                const delivery = client.backend.speculative
+                    ? yield* client.backend.speculative.subscribe!(
+                          {
+                              client: {
+                                  sourceId: description.sourceId,
+                                  clientId: "test",
+                                  resumeKey: "test",
                               },
-                              { generation: 1, selection: { subsets: [], actionIds: [] } }
-                          )
-                        : yield* client.backend.subscribeSelection!({ subsets: [] });
+                              connectionId: "test",
+                          },
+                          { generation: 1, query: { select: [] } }
+                      )
+                    : yield* client.backend.subscribe!({ select: [] });
                 expect(yield* Effect.result(Stream.runCollect(delivery.frames))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: expectedKind },
@@ -195,11 +193,13 @@ test("retained construction and ordinary operations never require a Describe rou
                 expect(yield* client.definition.get).toEqual({ status: "retained", refreshing: false });
                 const refresh = yield* Effect.forkScoped(client.definition.refresh);
                 yield* Deferred.await(started);
-                expect((yield* client.backend.loadSubset(objectSubset("Item"))).rows).toHaveLength(1);
+                expect((yield* client.backend.query(objectSubset("Item"))).rows).toHaveLength(1);
                 expect(
                     yield* client.backend.applyAction({ id: "one", name: "edit", parameters: {} })
                 ).toMatchObject({ operationId: "one" });
-                yield* Stream.runDrain(Stream.unwrap(client.backend.watchSubset!(objectSubset("Item"))!));
+                yield* Stream.runDrain(
+                    Stream.unwrap(client.backend.watch!(objectDocument(objectSubset("Item")))!)
+                );
                 expect(fixture.loads).toHaveBeenCalledOnce();
                 expect(fixture.actions).toHaveBeenCalledOnce();
                 expect(fixture.watches).toHaveBeenCalledOnce();
@@ -247,7 +247,7 @@ test("explicit refresh coalesces concurrent attempts and retries transient failu
                     refreshing: false,
                     error,
                 });
-                yield* client.backend.loadSubset(objectSubset("Item"));
+                yield* client.backend.query(objectSubset("Item"));
                 expect(describe).toHaveBeenCalledOnce();
                 const first = yield* Effect.forkScoped(client.definition.refresh);
                 yield* Deferred.await(started);
@@ -332,7 +332,7 @@ test("incompatible definition errors are observable without gating subsequent or
                 });
                 expect(client.description.definitionHash).toBe(fixture.description.definitionHash);
                 expect(validate).toHaveBeenCalledWith(fresh);
-                yield* client.backend.loadSubset(objectSubset("Item"));
+                yield* client.backend.query(objectSubset("Item"));
                 expect(fixture.loads).toHaveBeenCalledOnce();
             })
         )
@@ -364,7 +364,7 @@ test("closing a client scope interrupts its refresh without closing the borrowed
                 yield* Scope.close(scope, Exit.void);
                 yield* Deferred.await(stopped);
                 expect(Exit.isFailure(yield* Fiber.await(pending))).toBe(true);
-                yield* fixture.raw.LoadSubset(objectSubset("Item"));
+                yield* fixture.raw.Query({ selection: objectSubset("Item") });
                 expect(fixture.loads).toHaveBeenCalledOnce();
             })
         )
@@ -421,9 +421,10 @@ test.each(["source", "context"] as const)(
                     });
                     expect(fixture.actions).not.toHaveBeenCalled();
                     expect((yield* Deferred.await(notified)).kind).toBe("SourceMismatch");
-                    expect(
-                        yield* Effect.result(client.backend.loadSubset(objectSubset("Item")))
-                    ).toMatchObject({ _tag: "Failure", failure: { kind: "SourceMismatch" } });
+                    expect(yield* Effect.result(client.backend.query(objectSubset("Item")))).toMatchObject({
+                        _tag: "Failure",
+                        failure: { kind: "SourceMismatch" },
+                    });
                     expect(fixture.loads).not.toHaveBeenCalled();
                 })
             )
@@ -525,7 +526,7 @@ test("context expectation encoding is canonical and supports non-ASCII values", 
                 fixture.binding.context = { account: "élise", region: "日本" };
                 const client = yield* makeOntologyProtocolClient(fixture.raw);
                 fixture.binding.context = { region: "日本", account: "élise" };
-                yield* client.backend.loadSubset(objectSubset("Item"));
+                yield* client.backend.query(objectSubset("Item"));
                 expect(fixture.loads).toHaveBeenCalledOnce();
             })
         )
@@ -555,9 +556,10 @@ test.each(["SchemaMismatch", "InvalidRequest", "Unavailable"] as const)(
                         ir,
                         onIncompatible: notify,
                     });
-                    expect(
-                        yield* Effect.result(client.backend.loadSubset(objectSubset("Item")))
-                    ).toMatchObject({ _tag: "Failure", failure: { kind } });
+                    expect(yield* Effect.result(client.backend.query(objectSubset("Item")))).toMatchObject({
+                        _tag: "Failure",
+                        failure: { kind },
+                    });
                     if (kind === "SchemaMismatch") {
                         yield* Deferred.await(started);
                         expect(describe).toHaveBeenCalledOnce();
@@ -590,7 +592,7 @@ test("a client requires the current protocol from a fresh description, and still
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "NotImplemented" } });
                 // A device keeps the description it accepted before upgrading, with its definition.
                 const retained = yield* makeOntologyProtocolClient(fixture.raw, { description: older, ir });
-                expect((yield* retained.backend.loadSubset(objectSubset("Item"))).rows).toHaveLength(1);
+                expect((yield* retained.backend.query(objectSubset("Item"))).rows).toHaveLength(1);
             })
         )
     );

@@ -87,7 +87,7 @@ export interface PullResult {
 }
 
 const pullDefinitions = Effect.fn("Metadata.pull")(function* (
-    backend: Pick<OntologyBackendService, "query">,
+    backend: { readonly query: import("./query.js").DocumentQuery },
     options: PullOptions = {}
 ) {
     const select = (objectType: string, scan: Parameters<typeof objectSubset>[1]) => ({
@@ -250,9 +250,9 @@ const pullDefinitions = Effect.fn("Metadata.pull")(function* (
  * The Ontology descriptor's context definition alone, in one request: what a storage partition is
  * chosen by (`contextPartition`), without reading the rest of the definition.
  */
-export const pullContext = Effect.fn("Metadata.pullContext")(function* (
-    backend: Pick<OntologyBackendService, "query">
-) {
+export const pullContext = Effect.fn("Metadata.pullContext")(function* (backend: {
+    readonly query: import("./query.js").DocumentQuery;
+}) {
     const result = yield* backend.query({
         select: [
             q.sub("descriptors", {
@@ -287,15 +287,15 @@ export const pullContext = Effect.fn("Metadata.pullContext")(function* (
  * rather than failing the pull. Pass `includeOmitted: true` to also receive what was omitted.
  */
 export function pull(
-    backend: Pick<OntologyBackendService, "query">,
+    backend: { readonly query: import("./query.js").DocumentQuery },
     options: PullOptions & { readonly includeOmitted: true }
 ): Effect.Effect<PullResult, BackendError>;
 export function pull(
-    backend: Pick<OntologyBackendService, "query">,
+    backend: { readonly query: import("./query.js").DocumentQuery },
     options?: PullOptions
 ): Effect.Effect<OntologyIR, BackendError>;
 export function pull(
-    backend: Pick<OntologyBackendService, "query">,
+    backend: { readonly query: import("./query.js").DocumentQuery },
     options: PullOptions = {}
 ): Effect.Effect<OntologyIR | PullResult, BackendError> {
     const result = pullDefinitions(backend, options);
@@ -305,7 +305,8 @@ export function pull(
 /** Assemble a runtime definition through ordinary metadata queries. Completeness
  * is the adapter's query contract; this does not invent an atomic provider revision.
  */
-export const loadDefinition = (backend: Pick<OntologyBackendService, "query">) => pull(backend);
+export const loadDefinition = (backend: { readonly query: import("./query.js").DocumentQuery }) =>
+    pull(backend);
 
 export interface MetadataBackendOptions {
     /** Emits when the definition this backend describes has been replaced. Watches report it as
@@ -325,7 +326,7 @@ export function makeMetadataBackend(
         name: "local-metadata",
         sourceId: "local-metadata",
         supportsIdempotency: false,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(metaOntology, request), (subset) =>
                 Effect.suspend(() => {
                     const rows: Record<string, readonly object[]> = {
@@ -367,7 +368,7 @@ export function makeMetadataBackend(
                 })
             ),
         ...(options.replaced && {
-            watchSubset: () => Effect.succeed(Stream.map(options.replaced!, (): SubsetWatchEvent => "reset")),
+            watch: () => Effect.succeed(Stream.map(options.replaced!, (): SubsetWatchEvent => "reset")),
         }),
         applyAction: () =>
             Effect.fail(

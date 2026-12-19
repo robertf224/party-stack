@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -47,18 +48,25 @@ const editableMetadata = (initial: OntologyIR, options: { readonly slow?: string
             });
         const backend: OntologyBackendService = {
             ...makeMetadataBackend(initial),
-            loadSubset: (subset) =>
-                Effect.suspend(() => {
-                    if (offline) return Effect.fail(unavailable());
-                    const objectType = subset.from.source.objectType;
-                    reads.push(objectType);
-                    const load = makeMetadataBackend(current).loadSubset(subset);
-                    // After an edit, this type's metadata arrives later than the rest.
-                    return edited && objectType === options.slow ? Effect.delay(load, "300 millis") : load;
-                }),
-            query: (document, settings) =>
-                offline ? Effect.fail(unavailable()) : makeMetadataBackend(current).query(document, settings),
-            watchSubset: () =>
+            query: queryHandler(
+                (document, settings) =>
+                    offline
+                        ? Effect.fail(unavailable())
+                        : makeMetadataBackend(current).query(document, settings),
+                (subset) =>
+                    Effect.suspend(() => {
+                        if (offline) return Effect.fail(unavailable());
+                        const objectType = subset.from.source.objectType;
+                        reads.push(objectType);
+                        const load = makeMetadataBackend(current).query(subset);
+                        // After an edit, this type's metadata arrives later than the rest.
+                        return edited && objectType === options.slow
+                            ? Effect.delay(load, "300 millis")
+                            : load;
+                    })
+            ),
+
+            watch: () =>
                 Effect.map(PubSub.subscribe(edits), (subscription) =>
                     Stream.fromSubscription(subscription).pipe(Stream.as("reset" as const))
                 ),
@@ -86,7 +94,7 @@ const dataBackend = (ir: OntologyIR) =>
         sourceId: "data",
         supportsIdempotency: true,
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery(
@@ -190,7 +198,7 @@ test("a SchemaMismatch from the data backend revalidates the metadata", async ()
             Effect.gen(function* () {
                 const metadata = yield* editableMetadata(v1);
                 // No watch: only the mismatch can tell the replica the metadata changed.
-                const meta = { ...metadata.backend, watchSubset: undefined };
+                const meta = { ...metadata.backend, watch: undefined };
                 let provider = v1;
                 const runtime = yield* (yield* Runtimes).acquire({
                     owner: "anonymous",
@@ -203,9 +211,9 @@ test("a SchemaMismatch from the data backend revalidates the metadata", async ()
                             const backend = dataBackend(ir);
                             return {
                                 ...backend,
-                                loadSubset: (subset) =>
+                                query: queryHandler(backend.query, (subset) =>
                                     ir === provider || itemProperties(ir).includes("label")
-                                        ? backend.loadSubset(subset)
+                                        ? backend.query(subset)
                                         : Effect.fail(
                                               new BackendError({
                                                   operation: "loadSubset",
@@ -213,7 +221,8 @@ test("a SchemaMismatch from the data backend revalidates the metadata", async ()
                                                   retryable: false,
                                                   message: "Item changed.",
                                               })
-                                          ),
+                                          )
+                                ),
                             };
                         }),
                     demand: { refresh: { pollIntervalMs: false } },

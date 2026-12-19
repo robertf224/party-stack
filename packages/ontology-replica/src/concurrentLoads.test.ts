@@ -48,7 +48,7 @@ const fixture = Effect.fnUntraced(function* (options: { hold?: boolean }) {
             executeFunction: () => Effect.void,
             applyAction: (request) =>
                 Effect.succeed({ operationId: request.id, outcome: "committed", affected: [] }),
-            loadSubset: (request) =>
+            scan: (request) =>
                 Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                     Effect.gen(function* () {
                         const type = subset.objectType as "Item" | "Tag";

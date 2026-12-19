@@ -58,7 +58,7 @@ test("snapshot prior-value reads use native keys and distinguish inserts, change
                         supportsIdempotency: false,
                         applyAction: () => Effect.die("Unexpected action"),
                         executeFunction: () => Effect.void,
-                        loadSubset: () => Effect.succeed({ rows, complete: true }),
+                        scan: () => Effect.succeed({ rows, complete: true }),
                     }),
                     tables: {
                         ...storage,

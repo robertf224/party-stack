@@ -73,7 +73,7 @@ const provider = (executeFunction: Handler) =>
         sourceId: "pages",
         supportsIdempotency: false,
         ir,
-        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+        scan: () => Effect.succeed({ rows: [], complete: true }),
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction,
     });

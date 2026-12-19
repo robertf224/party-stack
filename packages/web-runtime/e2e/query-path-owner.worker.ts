@@ -61,7 +61,7 @@ Effect.runFork(
                 name: "benchmark-visible-read-only",
                 sourceId: parent.sourceId,
                 supportsIdempotency: false,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const began = performance.now();
@@ -73,7 +73,7 @@ Effect.runFork(
                         });
                         return snapshot;
                     }),
-                watchSubset: () => parent.subscribeChanges,
+                watch: () => parent.subscribeChanges,
                 applyAction: () =>
                     Effect.fail(
                         new BackendError({
@@ -96,8 +96,12 @@ Effect.runFork(
             });
             const server = yield* serveOntologyWorker({
                 enableRealtime: true,
-                source: replicaStateSource(parent),
-                backend: visibleReader,
+                backend: {
+                    ...visibleReader,
+                    sourceId: parent.sourceId,
+                    supportsIdempotency: true,
+                    speculative: replicaStateSource(parent),
+                },
                 ir,
                 authorize: () => Effect.void,
             }).pipe(Effect.provide(BrowserWorkerRunner.layerMessagePort(rpcPort)));
@@ -120,7 +124,7 @@ Effect.runFork(
                           })
                         : command === "summary"
                           ? Effect.gen(function* () {
-                                const committed = yield* authority.loadSubset(
+                                const committed = yield* authority.query(
                                     objectSubset("Note", {
                                         where: eq(field("id"), targetId),
                                     })

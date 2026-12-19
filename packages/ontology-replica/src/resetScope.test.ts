@@ -1,3 +1,4 @@
+import { watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -116,7 +117,7 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
             applyAction: () => Effect.die("Unexpected action"),
             executeFunction: () => Effect.void,
             refresh: () => ({ pollIntervalMs: 60_000 }),
-            watchSubset: (request) =>
+            watch: watchObjects((request) =>
                 pollWhole && !request.where
                     ? undefined
                     : Effect.gen(function* () {
@@ -134,8 +135,9 @@ const fixture = Effect.fnUntraced(function* (pollWhole = false) {
                                         )
                               )
                           );
-                      }),
-            loadSubset: (request) =>
+                      })
+            ),
+            scan: (request) =>
                 Effect.gen(function* () {
                     const subset = yield* compileObjectSubset(ir, request);
                     loads.push(subset);

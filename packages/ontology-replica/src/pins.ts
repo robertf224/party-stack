@@ -66,6 +66,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     readonly engine: ReplicaService;
     readonly tables: TablesService;
     readonly namespace: string;
+    readonly hints?: ReturnType<typeof import("@party-stack/ontology-backend/query").referenceKeyHints>;
     readonly ir: OntologyIR;
     readonly context?: Record<string, unknown>;
     readonly live: boolean;
@@ -75,7 +76,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
     readonly id?: string;
     readonly onStatusChanged?: Effect.Effect<void, BackendError>;
 }) {
-    const { engine, tables, ir } = options;
+    const { engine, tables, ir, hints } = options;
     const tracer = yield* Tracer.Tracer;
     // Pins retain whole objects. Scalar query projections must not narrow which
     // attachment bytes "all" retains from those objects.
@@ -226,6 +227,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                 const candidate = yield* Scope.fork(parent);
                 const acquired = new Map<string, CompiledSubset>();
                 let retained = false;
+                let offlineRefresh = false;
                 const acquire = Effect.fn("Replica.pin.acquire")(function* (subset: CompiledSubset) {
                     yield* Effect.annotateCurrentSpan("objectType", subset.objectType);
                     const key = Table.make<CompiledSubset>({ name: "scan" }).encode(subset);
@@ -254,13 +256,20 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                             return next._tag === "Some" ? next.value : first;
                         })
                     );
-                    if (!snapshot.complete)
+                    if (!snapshot.complete) {
+                        // Reopening can choose different subsets without the previous session's
+                        // key hints. Missing coverage for a refresh while offline does not
+                        // invalidate the exact graph already installed for this generation.
+                        offlineRefresh =
+                            current.installed?.generation === desired.generation &&
+                            !(yield* engine.connectivity.online);
                         return yield* new BackendError({
                             operation: "replica.pin",
                             kind: "Unavailable",
                             retryable: true,
                             message: "Offline pin is waiting for complete upstream coverage.",
                         });
+                    }
                     return snapshot.rows;
                 });
                 const execute = (reader: Parameters<typeof executeQuery>[1]["reader"]) =>
@@ -277,6 +286,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                         for (let pass = 0; pass < 16; pass++) {
                             const discovered = yield* execute({
                                 ir,
+                                ...((yield* engine.connectivity.online) ? hints : hints?.cached),
                                 loadSubset: (objectType, query) => acquire({ objectType, query }),
                             });
                             const references = discovered.entities.flatMap(attachmentReferences);
@@ -327,6 +337,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                             return undefined;
                                         const evaluated = yield* execute({
                                             ir,
+                                            ...hints?.cached,
                                             loadSubset: (objectType, query) =>
                                                 Effect.gen(function* () {
                                                     const subset = { objectType, query };
@@ -462,7 +473,7 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                         tables.transaction((tx) =>
                             Effect.gen(function* () {
                                 const latest = yield* tx.get(state, id);
-                                if (latest?.desired.generation === desired.generation)
+                                if (!offlineRefresh && latest?.desired.generation === desired.generation)
                                     yield* tx.put(state, id, {
                                         ...latest,
                                         error: { kind: result.failure.kind, message: result.failure.message },

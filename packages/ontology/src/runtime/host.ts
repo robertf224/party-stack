@@ -5,7 +5,6 @@ import { actionMutators } from "./transactions.js";
 import type { LiveOntology, LiveOntologyWrites } from "../live/LiveOntology.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
 import type { ReplicaOptions, ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Runtime } from "@party-stack/runtime";
@@ -25,7 +24,6 @@ interface ReplicaHostCommonOptions {
 /** A native connection can additionally publish speculative parent state. */
 export type ReplicaHostOptions = ReplicaHostCommonOptions & {
     readonly backend: OntologyBackendService;
-    readonly source?: OntologySource;
 };
 export interface ReplicaHostService {
     readonly replica: ReplicaService;
@@ -44,7 +42,6 @@ export const makeReplicaHost = Effect.fn("OntologyHost.open")(function* (
         definition: { kind: "static", ir: options.ir },
         context: options.context,
         backend,
-        source: options.source,
         mutators: actionMutators(options.ir, options.writes?.mutators),
         outbox: options.writes?.outbox,
         authentication: options.authentication,

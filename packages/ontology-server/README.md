@@ -142,7 +142,9 @@ Use a dedicated read-cache replica, bound to the same trusted upstream identity.
 
 `kind: "replica"` publishes composed state through its speculative extension. Its
 ordinary backend facet still serves committed upstream rows and journal. Protocol
-`Submit` returns parent acceptance; stateless `ApplyAction` waits for upstream confirmation.
+`Submit` confirms durable parent acceptance. A child consumes the resulting state through its
+subscription or a separate snapshot read. A failed read cannot undo acceptance. Stateless
+`ApplyAction` waits for upstream confirmation.
 The replica's surrounding scope must own its synchronization loop.
 
 ## Client synchronization
@@ -178,7 +180,7 @@ export const readAndApply = Effect.fn("App.readAndApply")(function* (options: {
 }) {
     const { url, query, invocation } = options;
     const backend = yield* makeOntologyHttpBackend({ url }).pipe(Effect.provide(FetchHttpClient.layer));
-    const snapshot = yield* backend.loadSubset(objectSubset("Issue", query));
+    const snapshot = yield* backend.query(objectSubset("Issue", query));
     const receipt = yield* backend.applyAction(invocation);
     return { snapshot, receipt };
 });
@@ -209,14 +211,14 @@ its upstream identity, while an intermediate replica has its own persisted ident
 Clients learn it from Describe; it is independent from schema revisions and login/session IDs.
 
 `changes.watch` acquires wake-up hints for `changes.pull(cursor)`, not row payloads.
-`watchSubset` acquires subset invalidations independently of a journal. Both return
+`watch` acquires subset invalidations independently of a journal. Both return
 scoped Effects that establish and buffer the real subscription before returning its
 stream. Policy composition establishes every dependency feed before it reports ready.
 RPC sends its opening notification after acquisition; the remote backend client
 consumes that notification as readiness rather than invalidating a just-started read.
 Subsequent notifications still invalidate data or request reconnect repair.
 
-Foundry uses `watchSubset`; Salesforce currently uses polling because its CDC client does not yet
+Foundry uses `watch`. Salesforce currently uses polling because its CDC client does not yet
 report reconnect gaps/stream health. Neither currently exposes a resumable native journal.
 
 ## Authorization and error disclosure
@@ -434,10 +436,12 @@ export const openClient = Effect.gen(function* () {
 The HttpClient service supplies authentication/fetch behavior; its Layer constructs
 that service. The surrounding Scope owns client/server fibers and subscription
 leases. Cancelling a demand releases it; reconnecting a change stream invalidates
-the view so missed hints are repaired. Incremental `SubscribeState` owns upstream
-demand for its selected subsets; there is no parallel `Demand` RPC in that path.
-Committed `SubscribeSelection` owns demand in the same way. The snapshot strategy
-uses separate demand leases with finite state reads. Rich storage values retain their representation
+the view so missed hints are repaired. Protocol v3 uses `Subscribe` for both committed and parent views.
+Both paths use one multi-root `QueryDocument` for entity membership. Each root selects a whole
+object and the subscription holds its own demand. Parents can select pending actions through
+the privileged `system` binding alongside domain rows in a single revision. The first request
+uses the same stream as subsequent frames. The snapshot strategy uses separate demand
+leases with finite state reads. Rich storage values retain their representation
 through the shared codec.
 
 Snapshot demand leases are streams: the first element confirms acquisition and later

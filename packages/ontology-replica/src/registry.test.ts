@@ -273,17 +273,15 @@ test("catalog retains a portable accepted bootstrap before the next replica open
                 const context = { user: "alice", at, labels: new Set(["saved"]), optional: undefined };
                 const bootstrap: OntologyDescription = {
                     version: 1,
-                    replication: "committed",
                     sourceId: backend.sourceId,
                     definitionHash: "accepted-definition",
                     context,
                     supportsIdempotency: true,
-                    delivery: true,
-                    changes: true,
-                    watchChanges: true,
-                    watchSubset: true,
-                    actionParameterResolution: false,
-                    queries: true,
+                    subscribe: true,
+                    changes: { watch: true },
+                    watch: true,
+                    resolveActionParameters: false,
+                    query: true,
                     system: false,
                     attachments: { stage: false },
                     encrypted: false,
@@ -340,7 +338,6 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                 const context = { user: "alice" };
                 const bootstrap: OntologyDescription = {
                     version: 1,
-                    replication: "committed",
                     sourceId: backend.sourceId,
                     context,
                     supportsIdempotency: true,
@@ -361,7 +358,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                 for (const description of [
                     { ...bootstrap, context: { user: "bob" } },
                     { ...bootstrap, sourceId: "different-source" },
-                    { ...bootstrap, replication: "speculative" as const },
+                    { ...bootstrap, speculative: { subscribe: false, updateView: false } },
                 ]) {
                     expect(yield* Effect.result(catalog.saveBootstrap("issues", description))).toMatchObject({
                         _tag: "Failure",
@@ -373,7 +370,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                     _tag: "Failure",
                     failure: { kind: "NotFound" },
                 });
-                const refreshed = { ...bootstrap, definitionHash: "accepted-current-hash", queries: true };
+                const refreshed = { ...bootstrap, definitionHash: "accepted-current-hash", query: true };
                 yield* catalog.saveBootstrap("issues", refreshed);
                 expect((yield* catalog.lookup("issues"))?.bootstrap).toEqual(refreshed);
             }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)))

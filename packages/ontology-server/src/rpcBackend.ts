@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream } from "effect";
@@ -22,7 +23,7 @@ export function makeRpcBackend(
                             operations.attachments
                                 .create(bytes, {
                                     id: value.id,
-                                    eager: description.replication === "committed",
+                                    eager: !description.speculative,
                                 })
                                 .pipe(Effect.map((created) => created.attachment))
                       : undefined,
@@ -55,19 +56,21 @@ export function makeRpcBackend(
         name: "protocol",
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
-        query: (document, settings) => operations.query(document, settings?.inputs),
-        resolveActionParameters: description.actionParameterResolution
+        actionCapabilities: description.actionCapabilities,
+
+        resolveActionParameters: description.resolveActionParameters
             ? operations.resolveActionParameters
             : undefined,
         changes: description.changes
             ? {
+                  objectTypes: description.changes.objectTypes,
                   pull: (request) =>
                       client
                           .PullChanges(request)
                           .pipe(
                               Effect.mapError((cause) => classifyBackendFailure("remote.pullChanges", cause))
                           ),
-                  watch: description.watchChanges
+                  watch: description.changes.watch
                       ? acquireRpcWatch(
                             client
                                 .WatchChanges()
@@ -82,16 +85,14 @@ export function makeRpcBackend(
                       : undefined,
               }
             : undefined,
-        watchSubset: description.watchSubset
-            ? (subset) =>
+        watch: description.watch
+            ? (document) =>
                   acquireRpcWatch(
                       client
-                          .WatchSubset(subset)
-                          .pipe(
-                              Stream.mapError((cause) => classifyBackendFailure("remote.watchSubset", cause))
-                          ),
+                          .Watch(document)
+                          .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.watch", cause))),
                       "reset",
-                      "remote.watchSubset"
+                      "remote.watch"
                   ).pipe(
                       Effect.map((stream) =>
                           stream.pipe(
@@ -100,11 +101,11 @@ export function makeRpcBackend(
                       )
                   )
             : undefined,
-        subscribeSelection: description.delivery
-            ? (selection, _policy, resume) =>
+        subscribe: description.subscribe
+            ? (query, _policy, resume) =>
                   Effect.succeed({
                       frames: client
-                          .SubscribeSelection({ selection, resume })
+                          .Subscribe({ query, resume })
                           .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause))),
                       acknowledge: (position) =>
                           client
@@ -114,16 +115,46 @@ export function makeRpcBackend(
                               ),
                   })
             : undefined,
-        acknowledgeDelivery: description.delivery
+        acknowledgeDelivery: description.subscribe
             ? (position) =>
                   client
                       .AckDelivery({ kind: "committed", position })
                       .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
             : undefined,
-        loadSubset: (subset) =>
-            client
-                .LoadSubset(subset)
-                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))),
+        query:
+            description.query === false
+                ? () =>
+                      Effect.fail(
+                          new BackendError({
+                              operation: "Query",
+                              kind: "NotImplemented",
+                              retryable: false,
+                              message: "This endpoint only serves replica sessions.",
+                          })
+                      )
+                : queryHandler(
+                      (document, settings) => operations.query(document, settings?.inputs),
+                      (subset) =>
+                          client
+                              .Query({ selection: subset })
+                              .pipe(
+                                  Effect.flatMap((answer) =>
+                                      "snapshot" in answer
+                                          ? Effect.succeed(answer.snapshot)
+                                          : Effect.fail(
+                                                new BackendError({
+                                                    operation: "Query",
+                                                    kind: "InvalidResponse",
+                                                    message: "Expected entity coverage.",
+                                                    retryable: false,
+                                                })
+                                            )
+                                  )
+                              )
+                              .pipe(
+                                  Effect.mapError((cause) => classifyBackendFailure("remote.request", cause))
+                              )
+                  ),
         applyAction: Effect.fn("OntologyBackend.invokeRemote")(function* (invocation) {
             for (const upload of invocation.attachmentUploads ?? []) {
                 const { attachment: staged } = yield* operations.attachments.create(upload.blob, {

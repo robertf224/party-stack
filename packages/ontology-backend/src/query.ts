@@ -1,19 +1,36 @@
-import { evaluateQuery, rebindFilter } from "@party-stack/ontology-storage";
-import { executeQuery as execute, queryExecutor as executor } from "@party-stack/ontology-storage/query";
-import { Effect } from "effect";
+import {
+    sub,
+    equalValues,
+    resolveQuerySources,
+    validateQueryDocument,
+    field,
+    local,
+    selectField,
+    type AggregateSnapshot,
+    type AggregateSubset,
+    type ObjectSubset,
+} from "@party-stack/ontology-spec/query/ir";
+import { evaluateQuery, fieldValues, rebindFilter } from "@party-stack/ontology-storage";
+import {
+    compareCursors,
+    executeQuery as execute,
+    queryExecutor as executor,
+} from "@party-stack/ontology-storage/query";
+import { Effect, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
+import { referenceKeyHints } from "./referenceKeys.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateSubset, ObjectSubset } from "@party-stack/ontology-spec/query/ir";
-import type { AggregateQuery } from "@party-stack/ontology-storage";
+import type { AggregateQuery, Index, Query as StorageQuery } from "@party-stack/ontology-storage";
 import type {
     QueryReader as Reader,
     QueryExecutionOptions as ExecutionOptions,
     QueryFailure,
 } from "@party-stack/ontology-storage/query";
 
+export { referenceKeyHints };
 export type { QueryEntity } from "@party-stack/ontology-storage/query";
 export type QueryReader = Reader<BackendError>;
 export type QueryExecutionOptions = Omit<ExecutionOptions<BackendError>, "error">;
@@ -56,14 +73,15 @@ export const aggregateSubset = (
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
 const subsetReader = (
     ir: OntologyIR,
-    backend: Pick<OntologyBackendService, "loadSubset" | "aggregateSubset">
+    group: QueryAdapter["group"],
+    read: (subset: ObjectSubset, select?: readonly string[]) => Effect.Effect<BackendSnapshot, BackendError>
 ): QueryReader => ({
     ir,
-    ...(backend.aggregateSubset && {
-        aggregateSubset: (objectType, query) => backend.aggregateSubset!(aggregateSubset(objectType, query)),
+    ...(group && {
+        aggregateSubset: (objectType, query) => group(aggregateSubset(objectType, query)),
     }),
-    loadSubset: (objectType, query) =>
-        backend.loadSubset(objectSubset(objectType, query)).pipe(
+    loadSubset: (objectType, query, select) =>
+        read(objectSubset(objectType, query), select).pipe(
             Effect.flatMap((snapshot) =>
                 resolveSubsetSnapshot(ir, objectSubset(objectType, query), snapshot)
             ),
@@ -85,31 +103,54 @@ const subsetReader = (
 
 /**
  * Fills a window a provider answered from a looser filter (`scannedThrough`): asks again from
- * the last row read, twice as many rows each time, until the request's own filter has matched
+ * the last row read, doubling up to 4096 candidates at a time, until the request's own filter has matched
  * its whole window or the source has no more rows. The result covers the request exactly.
  */
-const fillWindow = (
-    ir: OntologyIR,
-    context: Record<string, unknown> | undefined,
-    loadSubset: OntologyBackendService["loadSubset"]
-) =>
+const fillWindow = (ir: OntologyIR, context: Record<string, unknown> | undefined, loadSubset: Scan) =>
     Effect.fnUntraced(function* (request: ObjectSubset, first: BackendSnapshot) {
         const compiled = yield* compileObjectSubset(ir, request, context);
         const query = compiled.query ?? {};
         const wanted = (query.offset ?? 0) + (query.limit ?? Infinity);
         const rows = new Map(first.rows.map((row) => [row.key, row]));
         const matching = () =>
-            evaluateQuery([...rows.values()], { where: query.where, orderBy: query.orderBy }).length;
+            evaluateQuery([...rows.values()], {
+                where: query.where,
+                orderBy: query.orderBy,
+                after: query.after,
+            }).length;
         let through = first.scannedThrough;
         let size = Math.max(1, first.rows.length);
         let fetched = first.fetchedRows ?? first.rows.length;
         let pages = 1;
+        let previous = query.after;
         while (through && matching() < wanted) {
-            size *= 2;
+            if (
+                through.values.length !== (query.orderBy?.length ?? 0) ||
+                (previous && compareCursors(through, previous, query) <= 0)
+            )
+                return yield* Effect.fail(
+                    new BackendError({
+                        operation: "query",
+                        kind: "InvalidResponse",
+                        retryable: false,
+                        message: "The candidate cursor did not advance in query order.",
+                    })
+                );
+            previous = through;
+            size = Math.min(size * 2, 4096);
             const next = yield* loadSubset({
                 ...request,
                 page: { limit: size, after: { values: [...through.values], key: through.key } },
             });
+            if (!next.complete)
+                return yield* Effect.fail(
+                    new BackendError({
+                        operation: "query",
+                        kind: "InvalidResponse",
+                        retryable: false,
+                        message: "Incomplete candidate page.",
+                    })
+                );
             for (const row of next.rows) rows.set(row.key, row);
             fetched += next.fetchedRows ?? next.rows.length;
             through = next.scannedThrough;
@@ -120,41 +161,495 @@ const fillWindow = (
         return { ...rest, rows: [...rows.values()], fetchedRows: fetched } satisfies BackendSnapshot;
     });
 
-/** Install shared finite query execution when a provider has no native executor, and fill
- * windows a provider answered from a looser filter. */
-export function makeOntologyBackend(
-    options: Omit<OntologyBackendService, "query"> & {
-        readonly ir: OntologyIR;
-        readonly context?: Record<string, unknown>;
-        readonly query?: OntologyBackendService["query"];
+/** A physical object read. An omitted selection requests whole objects. Selected
+ * rows are transient inputs to finite execution and never populate replica coverage. */
+export interface ObjectRead {
+    readonly subset: ObjectSubset;
+    readonly select?: readonly string[];
+}
+type Settings = { readonly inputs?: Record<string, unknown> };
+export type DocumentQuery = (
+    document: QueryDocument,
+    options?: Settings
+) => Effect.Effect<Record<string, unknown>, BackendError>;
+export type Scan = (
+    selection: ObjectSubset,
+    select?: readonly string[]
+) => Effect.Effect<BackendSnapshot, BackendError>;
+export interface BackendQuery {
+    (document: QueryDocument, options?: Settings): Effect.Effect<Record<string, unknown>, BackendError>;
+    (selection: ObjectSubset): Effect.Effect<BackendSnapshot, BackendError>;
+}
+
+/** Keep coverage metadata out of projected results, even for an identity projection. */
+export function queryHandler(execute: DocumentQuery, scan: Scan): BackendQuery {
+    function query(document: QueryDocument, options?: Settings): ReturnType<DocumentQuery>;
+    function query(selection: ObjectSubset): ReturnType<Scan>;
+    function query(request: QueryDocument | ObjectSubset, options?: Settings) {
+        return "from" in request ? scan(request) : execute(request, options);
     }
-): OntologyBackendService {
-    const { ir, context, query, ...provider } = options;
-    const fill = fillWindow(ir, context, provider.loadSubset);
-    const backend: Omit<OntologyBackendService, "query"> = {
-        ...provider,
-        loadSubset: (request) =>
-            provider
-                .loadSubset(request)
-                .pipe(
-                    Effect.flatMap((snapshot) =>
-                        snapshot.scannedThrough ? fill(request, snapshot) : Effect.succeed(snapshot)
-                    )
-                ),
-    };
-    const reader = subsetReader(ir, backend);
+    return query;
+}
+
+export type QuerySupport = {
+    /** Exact projections may run natively. Inexact scans must return a
+     * superset. The engine retains the predicate and applies it before paging. */
+    readonly execute: "exact" | "inexact" | "unsupported";
+    /** A cursor-capable scan can page candidates in the requested order.
+     * It must report scannedThrough until the candidate set is exhausted. */
+    readonly candidatePaging?: "cursor";
+    readonly watch: "exact" | "unsupported";
+};
+/** Opt in only for capabilities invariant under replacement of a literal
+ * by one of the same primitive type. Never cache translations or results. */
+export const structuralQueryKey = (document: QueryDocument) =>
+    JSON.stringify(document, (_key, node) =>
+        node?.kind === "literal"
+            ? { kind: "literal", type: node.value?.value === null ? "null" : typeof node.value?.value }
+            : node
+    );
+
+/** One named root per object region. Replication retains the union by primary key. */
+export const objectDocument = (
+    input: ObjectSubset | readonly ObjectSubset[],
+    select?: readonly string[]
+): QueryDocument => {
+    const subsets = "from" in input ? [input] : input;
     return {
-        ...backend,
-        query:
-            query ??
-            ((document, options) =>
-                executeQuery(document, {
-                    reader,
-                    context,
-                    inputs: options?.inputs,
-                    // Provider rows are remote: a grouped query the provider cannot aggregate
-                    // natively fails rather than reading every row to group in memory.
-                    aggregation: "pushdown",
-                }).pipe(Effect.map((result) => result.value))),
+        select: subsets.map((subset, i) =>
+            sub(subsets.length === 1 ? "rows" : "rows" + i, {
+                ...subset,
+                select: select
+                    ? select.map((name) => selectField(name, field(subset.from.binding, name)))
+                    : [selectField("value", local(subset.from.binding))],
+            })
+        ),
+    };
+};
+
+/** Recognize one independent, source-bound identity or column projection. */
+export function objectRead(document: QueryDocument): ObjectRead | undefined {
+    const item = document.select[0];
+    if (document.select.length !== 1 || item?.kind !== "sub" || item.value.cardinality !== "many") return;
+    const { from, select, groupBy, ...rest } = item.value.query;
+    if (groupBy || !from.source.objectType || from.source.related || from.source.ontology) return;
+    const subset = {
+        ...rest,
+        from: { binding: from.binding, source: { objectType: from.source.objectType } },
+    };
+    const columns: string[] = [];
+    for (const col of select) {
+        if (col.kind !== "field") return;
+        const e = col.value.expression;
+        if (select.length === 1 && e.kind === "localReference" && e.value.name === from.binding)
+            return { subset };
+        if (
+            e.kind !== "getAt" ||
+            e.value.source.kind !== "localReference" ||
+            e.value.source.value.name !== from.binding ||
+            e.value.path.length !== 1
+        )
+            return;
+        columns.push(e.value.path[0]!);
+    }
+    return { subset, select: columns };
+}
+
+export interface QueryAdapter {
+    readonly supports?: (query: QueryDocument) => QuerySupport;
+    readonly capabilityKey?: (query: QueryDocument) => string;
+    /** Cheap local cardinality hint for one filtered scan. Never cached as
+     * capability support and never used to prove that a result is empty. */
+    readonly estimateRows?: (fragment: QueryDocument) => number | undefined;
+    /** Already known indexes. A unique equality or membership lookup gives
+     * the planner a small cardinality estimate without querying statistics. */
+    readonly indexes?: (objectType: string) => readonly Index[];
+    readonly execute?: DocumentQuery;
+    /** Leaf access for adapters that cannot return general projections. */
+    readonly scan?: Scan;
+    readonly group?: (query: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
+}
+
+type ActionMethods = Pick<
+    OntologyBackendService,
+    | "supportsIdempotency"
+    | "applyAction"
+    | "validateAction"
+    | "resolveActionParameters"
+    | "actionCapabilities"
+>;
+type ActionAdapter =
+    | (ActionMethods & { readonly action?: never })
+    | { readonly action: (name: string) => import("./index.js").ActionBinding | undefined };
+
+function bindActions(ir: OntologyIR, action: NonNullable<ActionAdapter["action"]>): ActionMethods {
+    const bindings = new Map<string, import("./index.js").ActionBinding>();
+    for (const type of ir.actionTypes) {
+        const binding = action(type.name);
+        if (binding) bindings.set(type.name, binding);
+    }
+    const actionCapabilities = Array.from(bindings, ([name, binding]) => ({
+        name,
+        supportsIdempotency: binding.supportsIdempotency,
+        validate: !!binding.validate,
+        resolveParameters: !!binding.resolveParameters,
+    }));
+    const unavailable = (operation: string, name: string) =>
+        Effect.fail(
+            new BackendError({
+                operation,
+                kind: ir.actionTypes.some((a) => a.name === name) ? "NotImplemented" : "InvalidRequest",
+                message: "This action operation is unavailable.",
+                retryable: false,
+                actionOutcome: "not-committed",
+            })
+        );
+    return {
+        actionCapabilities,
+        supportsIdempotency:
+            actionCapabilities.length > 0 && actionCapabilities.every((a) => a.supportsIdempotency),
+        applyAction: ({ name, ...request }) =>
+            bindings.get(name)?.apply(request) ?? unavailable("applyAction", name),
+        validateAction: actionCapabilities.some((a) => a.validate)
+            ? (name, params, settings) =>
+                  bindings.get(name)?.validate?.(params, settings) ?? unavailable("validateAction", name)
+            : undefined,
+        resolveActionParameters: actionCapabilities.some((a) => a.resolveParameters)
+            ? (name, params) =>
+                  bindings.get(name)?.resolveParameters?.(params) ??
+                  unavailable("resolveActionParameters", name)
+            : undefined,
+    };
+}
+
+type Watch = NonNullable<OntologyBackendService["watch"]>;
+/** Translate a physical row watcher into a document watcher. A projection
+ * can be invalidated by a change to any of the watched objects. */
+export const watchObjects =
+    (observe: (subset: ObjectSubset) => ReturnType<Watch>): Watch =>
+    (document) => {
+        const read = objectRead(document);
+        return read && observe(read.subset);
+    };
+
+/** Dependencies of a grouped or correlated projection. Watch each distinct
+ * local source, including relations and EXISTS. A dynamic lookup or another
+ * binding needs its own plan. A partial set must never establish freshness. */
+function dependencies(ir: OntologyIR, document: QueryDocument): string[] | undefined {
+    const types = new Set<string>();
+    const visit = (node: unknown): boolean => {
+        if (Array.isArray(node)) return node.every(visit);
+        if (!Predicate.isObject(node)) return true;
+        if (Predicate.hasProperty(node, "kind")) {
+            if (node.kind === "literal") return true;
+            if (node.kind === "lookup" || node.kind === "related") return false;
+        }
+        if (Predicate.hasProperty(node, "from") && Predicate.hasProperty(node.from, "source")) {
+            const source = node.from.source;
+            if (
+                !Predicate.hasProperty(source, "objectType") ||
+                typeof source.objectType !== "string" ||
+                (Predicate.hasProperty(source, "ontology") && source.ontology !== undefined)
+            )
+                return false;
+            types.add(source.objectType);
+        }
+        return Object.values(node).every(visit);
+    };
+    if (validateQueryDocument(ir, document).length) return;
+    if (visit(resolveQuerySources(ir, document).select) && types.size) return [...types];
+}
+
+// A hint from any dependency wakes the entire document. Losing even one
+// subscription invalidates the combined watch.
+function together(parts: ReturnType<Watch>[]): ReturnType<Watch> {
+    if (!parts.length || !parts.every((part) => part !== undefined)) return;
+    return Effect.all(parts).pipe(
+        Effect.map((streams) =>
+            streams
+                .map((stream) => stream.pipe(Stream.map((event) => (event === "reset" ? event : undefined))))
+                .reduce((left, right) => Stream.merge(left, right, { haltStrategy: "either" }))
+        )
+    );
+}
+
+function* candidates(subset: ObjectSubset) {
+    yield subset;
+    if (subset.page || subset.orderBy?.length) yield { from: subset.from, where: subset.where };
+    if (subset.where) yield { from: subset.from };
+}
+
+const unsupported = (message: string) =>
+    new BackendError({
+        kind: "NotImplemented",
+        operation: "query",
+        retryable: false,
+        message,
+    });
+
+/** Plan before acquiring anything. A provider returns an effect only for
+ * requests it can cover. Once a plan starts, any error ends that watch.
+ * RPC servers run this with the local provider behind one Watch request. */
+export function planQueryWatch(
+    ir: OntologyIR | undefined,
+    document: QueryDocument,
+    watch: Watch | undefined,
+    journal?: OntologyBackendService["changes"]
+): ReturnType<Watch> {
+    // Watch carries no input values. Unbound filters require type-wide invalidations.
+    if (!document.inputs?.length) {
+        const direct = watch?.(document);
+        if (direct) return direct;
+    }
+    const types = ir && dependencies(ir, document);
+    if (!types) return;
+    const covered = (type: string) =>
+        journal?.watch && (!journal.objectTypes || journal.objectTypes.includes(type));
+    const parts = types
+        .filter((type) => !covered(type))
+        .map((type) => watch?.(objectDocument(objectSubset(type))));
+    if (types.some(covered)) parts.push(journal?.watch);
+    return together(parts);
+}
+
+/** Observe committed results without installing entity coverage. Acquire all
+ * wakeups before the first read so writes during that read are buffered.
+ * One wake re-evaluates the entire document, including its correlated roots. */
+export function observeQuery(
+    backend: OntologyBackendService,
+    ir: OntologyIR,
+    document: QueryDocument,
+    settings?: Settings
+): Stream.Stream<Record<string, unknown>, BackendError> {
+    const invalidations = Stream.unwrap(
+        Effect.gen(function* () {
+            const registration = planQueryWatch(ir, document, backend.watch, backend.changes);
+            if (!registration)
+                return yield* Effect.fail(unsupported("Cannot observe all query dependencies."));
+            return Stream.concat(Stream.make(undefined), yield* registration);
+        })
+    );
+    return invalidations.pipe(
+        Stream.mapEffect(() => backend.query(document, settings)),
+        Stream.changesWith((previous, next) => equalValues(previous, next)),
+        Stream.concat(
+            Stream.fail(
+                new BackendError({
+                    kind: "Unavailable",
+                    operation: "query",
+                    retryable: true,
+                    message: "Query watch ended. Reopen the observation to refresh.",
+                })
+            )
+        )
+    );
+}
+
+/** Per-binding estimates, isolated from the capability cache. Remember only
+ * counts from complete first pages, by shape, never literal values or rows.
+ * A different literal can have a very different cost, so a hit only chooses
+ * the first probe. A full probe invalidates a stale small estimate. */
+function planningReader(reader: QueryReader, { estimateRows, indexes }: QueryAdapter): QueryReader {
+    const counts = new Map<string, number>();
+    function indexedRows(where: StorageQuery["where"], index: Index): number | undefined {
+        if (where?.kind === "and") {
+            for (const term of where.value.expressions) {
+                const size = indexedRows(term, index);
+                if (size !== undefined) return size;
+            }
+            return;
+        }
+        return fieldValues(where, index.field.path)?.length;
+    }
+    const fragment = (type: string, scan: StorageQuery) =>
+        objectDocument(objectSubset(type, { where: scan.where }));
+    return {
+        ...reader,
+        estimateRows(type, scan) {
+            const document = fragment(type, scan);
+            const estimate = estimateRows?.(document);
+            if (estimate !== undefined && Number.isFinite(estimate) && estimate >= 0) return estimate;
+            for (const index of indexes?.(type) ?? []) {
+                if (!index.unique || index.multiEntry || index.size) continue;
+                const size = indexedRows(scan.where, index);
+                if (size !== undefined) return size;
+            }
+            return counts.get(structuralQueryKey(document));
+        },
+        loadSubset(type, scan, columns) {
+            const rows = reader.loadSubset(type, scan, columns);
+            // Probes request whole rows. Ordinary projections need no key.
+            if (columns || !scan?.limit || scan.after || scan.offset) return rows;
+            return rows.pipe(
+                Effect.tap((result) =>
+                    Effect.sync(() => {
+                        const key = structuralQueryKey(fragment(type, scan));
+                        if (result.length === scan.limit) {
+                            if ((counts.get(key) ?? Infinity) < result.length) counts.delete(key);
+                            return;
+                        }
+                        if (counts.size >= 256) counts.delete(counts.keys().next().value!);
+                        counts.set(key, result.length);
+                    })
+                )
+            );
+        },
+    };
+}
+
+/** Native fragments are attempted before the common evaluator lowers a
+ * selection into independent roots, correlated reads and residual work. */
+export function makeOntologyBackend(
+    options: Omit<OntologyBackendService, "query" | "watch" | keyof ActionMethods> &
+        ActionAdapter &
+        QueryAdapter & {
+            readonly ir: OntologyIR;
+            readonly context?: Record<string, unknown>;
+            readonly watch?: Watch;
+        }
+): OntologyBackendService {
+    const {
+        ir,
+        context,
+        execute,
+        scan,
+        group,
+        action: _lookup,
+        supports,
+        capabilityKey,
+        estimateRows,
+        indexes,
+        watch,
+        ...provider
+    } = options.action ? { ...options, ...bindActions(options.ir, options.action) } : options;
+    const decisions = new Map<string, QuerySupport>();
+    const support = (document: QueryDocument) => {
+        if (!supports) return undefined;
+        const key = capabilityKey?.(document);
+        if (key === undefined) return supports(document);
+        const hit = decisions.get(key);
+        if (hit) return hit;
+        const result = supports(document);
+        if (decisions.size >= 256) decisions.delete(decisions.keys().next().value!);
+        decisions.set(key, result);
+        return result;
+    };
+    const read: Scan = (subset, select) => {
+        for (const requested of candidates(subset)) {
+            for (const columns of select ? [select, undefined] : [undefined]) {
+                const fragment = objectDocument(requested, columns);
+                const decision = support(fragment);
+                if (decision?.execute === "unsupported") continue;
+                if (decision?.execute === "inexact") {
+                    // A native projection may have dropped the values needed
+                    // for the residual. Only the physical reader can supply candidates.
+                    if (!scan || !requested.where) continue;
+                    if (requested.page && decision.candidatePaging !== "cursor") continue;
+                }
+                const load: Scan =
+                    scan ??
+                    ((part) => {
+                        if (!execute) return Effect.fail(unsupported("No object reader."));
+                        const pk = ir.objectTypes.find(
+                            (o) => o.name === part.from.source.objectType
+                        )?.primaryKey;
+                        return execute(objectDocument(part, columns)).pipe(
+                            Effect.flatMap(({ rows }): ReturnType<Scan> => {
+                                if (!pk || !Array.isArray(rows))
+                                    return Effect.fail(unsupported("Missing query identity."));
+                                const values = rows.map((row) => (columns ? row : row.value));
+                                if (
+                                    values.some(
+                                        (v) => !v || (typeof v[pk] !== "string" && typeof v[pk] !== "number")
+                                    )
+                                )
+                                    return Effect.fail(
+                                        new BackendError({
+                                            operation: "query",
+                                            kind: "InvalidResponse",
+                                            message: "Missing object key.",
+                                            retryable: false,
+                                        })
+                                    );
+                                return Effect.succeed({
+                                    complete: true,
+                                    rows: values.map((value) => ({ key: value[pk], value })),
+                                });
+                            })
+                        );
+                    });
+                const fetch = (part: ObjectSubset) => load(part, columns);
+                if (requested !== subset)
+                    return compileObjectSubset(ir, subset, context).pipe(
+                        Effect.andThen(() => fetch(requested)),
+                        Effect.map((snapshot) => ({
+                            ...snapshot,
+                            fulfilledSubset: snapshot.fulfilledSubset ?? requested,
+                        }))
+                    );
+                // Offset counts *matches*, never candidates. Request the prefix
+                // and let resolveSubsetSnapshot drop its first matching rows.
+                const prefix: ObjectSubset =
+                    decision?.execute === "inexact" && subset.page?.offset
+                        ? {
+                              ...subset,
+                              page: {
+                                  ...(subset.page.after && { after: subset.page.after }),
+                                  ...(subset.page.limit !== undefined && {
+                                      limit: subset.page.limit + subset.page.offset,
+                                  }),
+                              },
+                          }
+                        : subset;
+                return fetch(prefix).pipe(
+                    Effect.flatMap((snapshot) =>
+                        snapshot.scannedThrough
+                            ? fillWindow(ir, context, fetch)(prefix, snapshot)
+                            : Effect.succeed(snapshot)
+                    ),
+                    Effect.map((snapshot) =>
+                        prefix === subset || snapshot.fulfilledSubset
+                            ? snapshot
+                            : { ...snapshot, fulfilledSubset: prefix }
+                    )
+                );
+            }
+        }
+        return Effect.fail(unsupported("No supported object query."));
+    };
+    const reader = planningReader(subsetReader(ir, group, read), { estimateRows, indexes });
+    const planWatch: Watch = (document) => {
+        if (!watch) return;
+        if (support(document)?.watch !== "unsupported") return watch(document);
+        if (document.select.length > 1)
+            return together(document.select.map((item) => planWatch({ ...document, select: [item] })));
+        const leaf = objectRead(document);
+        if (!leaf) {
+            const types = dependencies(ir, document);
+            return types && together(types.map((type) => planWatch(objectDocument(objectSubset(type)))));
+        }
+        for (const part of candidates(leaf.subset)) {
+            const candidate = objectDocument(part);
+            if (support(candidate)?.watch === "exact") return watch(candidate);
+        }
+        return;
+    };
+    const run: DocumentQuery = (document, settings) =>
+        executeQuery(document, {
+            reader: group ? { ...reader, ...referenceKeyHints(run) } : reader,
+            context,
+            inputs: settings?.inputs,
+            aggregation: "pushdown",
+            pushdown:
+                execute &&
+                ((fragment, inputs) =>
+                    (support(fragment)?.execute ?? "exact") === "exact"
+                        ? execute(fragment, { inputs })
+                        : undefined),
+        }).pipe(Effect.map((result) => result.value));
+    return {
+        ...provider,
+        watch: watch && planWatch,
+        query: queryHandler(run, read),
     };
 }

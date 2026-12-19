@@ -353,6 +353,124 @@ type IssueStats = QueryResult<typeof issueStats>;
 Results are a snapshot: run the query again when its data changes. Reads outside
 their scope fail to compile, such as a row read outside an aggregate.
 
+### Filter through a link
+
+Use `exists` when a related row decides whether to include a result. For example,
+these issues belong to projects in the West region. Each issue appears once and
+the limit applies to the matching issues across all projects.
+
+```ts
+import { definePin } from "@party-stack/ontology";
+import { eq, exists, related } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
+
+const issues = query
+    .from({ issue: "Issue" })
+    .where(({ issue }) =>
+        exists(
+            query
+                .from({ project: related(issue, "project") })
+                .where(({ project }) => eq(project.region, "West"))
+        )
+    )
+    .orderBy(({ issue }) => issue.title)
+    .limit(50);
+
+const page = await ontology.query(issues);
+const live = ontology.liveQuery(issues);
+const stop = live.subscribe({
+    onData: (rows) => console.log(rows),
+    onError: (error) => console.error(error),
+});
+// Call stop() to unsubscribe early. Closing the ontology view also stops the subscription.
+
+const download = definePin("westIssues", { query: issues });
+await ontology.pins(download).set();
+```
+
+Use the generated query builder for this predicate. A link name identifies a
+relationship. A property path such as `issue.details.region` reads a field stored
+on the issue. A [collection join](#join-local-collections) still runs locally and
+can return several rows per issue.
+
+Like a database that flips a join, the planner chooses which side of the link to
+read first. It has no table statistics, so it reads a small probe of each side:
+up to 17 matching projects and the first page of issues in order. Without a
+limit, such as for a download, it reads issues only once the projects turn out
+to be many. A side that fits its probe is read first:
+
+- A filter on the project's primary key, such as `eq(project.id, id)`, names the
+  project. The planner reads it and filters issues by `projectId`, as if you had
+  written that equality. Another equality, such as a title that several projects
+  can share, is planned like any other filter.
+- If few projects match, their IDs filter one ordered read of the issues.
+- If few issues match their own conditions, only the projects they reference are
+  checked.
+- If both sides are broad, the first page of issues shows how densely they match.
+  Dense matches keep the issues first, sizing the next page to fill the window.
+  For sparse matches the planner asks the source for the distinct project IDs
+  that issues reference, verifies that no new references fall outside that set,
+  then checks just those projects. If grouping is unavailable, slow or too large,
+  it tries a larger project lookup. If that also fills up, it checks the projects
+  on each ordered page of issues until the window is full or the source runs out.
+
+A matching project must still exist, be visible and pass its filter. Neither
+cached keys nor a partial grouping can establish which issues match. Sparse
+matches can require many pages. If a row moves across pages or key batches
+during a read, only its first match counts toward the offset and limit.
+A provider that cannot push down a filter or order may read more rows.
+
+A one-to-many link, such as a project's issues, works the same way in the other
+direction. A project can have many matching issues, so the planner finds the
+projects that matching issues reference. A filter on the issue's primary key
+names a single issue, and so a single project. When many issues match, the
+planner checks the projects on each ordered page together. Once an issue proves
+a project matches, further reads skip that project's remaining issues.
+
+To choose the side yourself, pass `flip` to `exists`. `flip: true` reads every
+matching project first and `flip: false` reads issues in order first. The result
+is the same either way.
+
+```ts
+exists(
+    query.from({ project: related(issue, "project") }).where(({ project }) => eq(project.ownerId, userId)),
+    { flip: true }
+);
+```
+
+The planner handles an `exists` that the query requires on a declared link. Other
+expressions, such as a negated `exists` or one inside `or`, use ordinary query
+evaluation, and `flip` has no effect there.
+
+For a UI store, use `live.subscribe(listener)` with `live.getSnapshot()`. A snapshot
+has status `loading`, `ready` with `data`, or `error` with `error`. Both subscriber
+styles share the same work on this handle. The first listener starts the query
+and the last unsubscribe releases it. Pass `{ consistency: "committed" }` to
+follow source results without local predictions. Use `ontology.system.liveQuery`
+to follow a query on `Pin`, `Replica` or the safe columns of `PendingAction`.
+
+An observer follows changes on both sides, including a first reference to a
+project. The probes are part of the subscription, so an edit that changes which
+side is selective changes the plan. It waits for the requested rows before
+publishing a result. During continuous edits you may see intermediate results
+while the reads catch up. An error ends the subscription. Call `ontology.liveQuery`
+again to retry.
+
+For a live aggregate, pass the same grouped query to `ontology.liveQuery`.
+When any part of a document groups rows, the entire document runs at the
+source. It refreshes on committed changes and skips identical results.
+This requires source aggregation and a watch covering every dependency.
+If either is unavailable, use `ontology.query` for a one-time read where
+supported, or pass `{ consistency: "local" }` to `liveQuery` to group just the rows
+on this device. Local results include pending edits and may cover only
+part of the source.
+
+A [pin](/docs/offline) keeps the original query and its inputs as its identity,
+so adding `flip` makes a new pin. It also keeps the rows its plan read, including
+the probes, so it can choose the same plan offline. Remove the limit to download
+all matching issues. To download attachments from the projects too, select the
+projects in a nested query.
+
 ### Conditions
 
 `caseWhen` picks a value, like SQL's `CASE WHEN`. `selectCase` includes fields by

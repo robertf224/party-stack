@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -15,7 +16,7 @@ import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
-import { replicaStateSource } from "./infrastructure.js";
+import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
@@ -92,7 +93,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("Unexpected action"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                 Effect.sync(() => {
                     loads.push(subset);
@@ -541,15 +542,16 @@ test("removing a pending named download cancels its acquisition and cannot insta
                     cache: { objects: false },
                     backend: {
                         ...f.backend,
-                        loadSubset: (request) =>
+                        query: queryHandler(f.backend.query, (request) =>
                             Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                                 JSON.stringify(subset.query).includes('"b"')
                                     ? Deferred.succeed(entered, undefined).pipe(
                                           Effect.andThen(Effect.never),
                                           Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
                                       )
-                                    : f.backend.loadSubset(request)
-                            ),
+                                    : f.backend.query(request)
+                            )
+                        ),
                     },
                 });
                 const b = { name: "folders", query: document("b") };
@@ -648,7 +650,7 @@ it.live.prop(
                             ir,
                             loadSubset: (type, scan) =>
                                 Effect.map(
-                                    f.backend.loadSubset(objectSubset(type, scan)),
+                                    f.backend.query(objectSubset(type, scan)),
                                     (snapshot) => snapshot.rows
                                 ),
                         },
@@ -694,7 +696,7 @@ test("coverage age and one-shot mode do not create a hidden polling or outbox li
                     demand: { refresh: { maxCoverageAgeMs: 60_000 } },
                     backend: {
                         ...f.backend,
-                        watchSubset: () => {
+                        watch: () => {
                             watches++;
                             return Effect.succeed(Stream.never);
                         },
@@ -755,14 +757,16 @@ test.each(["committed", "speculative", "snapshot"] as const)(
                         ir,
                         tables,
                         cache: { objects: false },
-                        ...(parent
+                        backend: parent
                             ? {
-                                  source: {
-                                      ...replicaStateSource(parent),
+                                  ...authority,
+                                  sourceId: parent.sourceId,
+                                  speculative: {
+                                      ...sessions(parent),
                                       ...(kind === "snapshot" ? { subscribe: undefined } : {}),
                                   },
                               }
-                            : { backend: authority }),
+                            : authority,
                     });
                     const members = Table.make<{ objectType: string; key: string }>({
                         name: JSON.stringify(["replica", "membership", "pins"]),
@@ -831,7 +835,7 @@ test("caller refresh settings override adapter recommendations while healthy wat
                     ir,
                     cache: { objects: false },
                     demand: { refresh: { maxCoverageAgeMs: 0 } },
-                    backend: { ...f.backend, watchSubset: () => Effect.succeed(Stream.never) },
+                    backend: { ...f.backend, watch: () => Effect.succeed(Stream.never) },
                 });
                 const owner = yield* Scope.make();
                 yield* Scope.provide(watched.demand.acquire(subset, { resultType: "complete" }), owner);
@@ -1241,3 +1245,79 @@ test("downloads that share rows of a reset type regain shared ownership, across 
         )
     );
 });
+
+it.effect("a relationship pin retains its witnesses, rechecks new keys and reopens offline", () =>
+    Effect.gen(function* () {
+        const f = yield* fixture();
+        f.data.Project = Array.from({ length: 512 }, (_, n) => ({ id: "p" + n }));
+        // The first page of issues references no project, so the plan reads projects first.
+        f.data.Issue = [
+            ...Array.from({ length: 20 }, (_, n) => ({
+                id: `a${String(n).padStart(2, "0")}`,
+                project: "absent",
+            })),
+            { id: "one", project: "p49" },
+            { id: "other", project: "absent" },
+        ];
+        let groups = 0;
+        const backend: OntologyBackendService = {
+            ...f.backend,
+            query: queryHandler(
+                () =>
+                    Effect.sync(() => {
+                        groups++;
+                        return { groups: [{ key: "p49" }, { key: "absent" }] };
+                    }),
+                f.backend.query
+            ),
+        };
+        const query: QueryDocument = {
+            select: [
+                q.sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: q.exists({
+                        from: { source: q.related(q.local("i"), "project"), binding: "p" },
+                        select: [],
+                    }),
+                    select: [],
+                }),
+            ],
+        };
+        const options = { ...f, backend, namespace: "relationship-pin", ir, live: false };
+        const scope = yield* Scope.make();
+        const replica = yield* Scope.provide(makeReplica(options), scope);
+        yield* replica.demand.pins.set({ name: "linked", query });
+        const [first] = yield* replica.demand.pins.list;
+        expect(first).toMatchObject({ ready: true, query });
+        expect(groups).toBe(1);
+        expect(
+            f.loads.filter((s) => s.objectType === "Project").every((s) => (s.query?.limit ?? Infinity) < 64)
+        ).toBe(true);
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Project", "p49")).toBeDefined();
+        expect(yield* replica.get("Project", "p500")).toBeUndefined();
+        expect(yield* replica.get("Issue", "one")).toBeDefined();
+        expect(yield* replica.get("Issue", "other")).toBeUndefined();
+        // So is the probe of issues that chose the plan, so that it can be chosen again offline.
+        expect(yield* replica.get("Issue", "a00")).toBeDefined();
+
+        f.data.Issue.push({ id: "two", project: "p500" });
+        yield* replica.revalidate;
+        yield* replica.collectGarbage({ minUnusedAgeMs: 0 });
+        expect(yield* replica.get("Issue", "two")).toBeDefined();
+        expect(yield* replica.get("Project", "p500")).toBeDefined();
+        expect(yield* replica.demand.pins.list).toMatchObject([
+            { ready: true, generation: first!.generation },
+        ]);
+        yield* Scope.close(scope, Exit.void);
+        yield* f.network.set(false);
+        const before = groups;
+        const reopened = yield* makeReplica(options);
+        expect(yield* reopened.demand.pins.list).toMatchObject([
+            { ready: true, generation: first!.generation },
+        ]);
+        expect(yield* reopened.get("Issue", "two")).toBeDefined();
+        expect(yield* reopened.get("Project", "p500")).toBeDefined();
+        expect(groups).toBe(before);
+    })
+);

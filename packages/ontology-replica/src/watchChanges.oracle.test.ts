@@ -1,4 +1,5 @@
 import { it } from "@effect/vitest";
+import { watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -183,7 +184,7 @@ const run = (
                 sourceId: "oracle-source",
                 supportsIdempotency: false,
                 executeFunction: () => Effect.void,
-                loadSubset: (request) =>
+                scan: (request) =>
                     Effect.gen(function* () {
                         if (failReadBack && committedSinceFailure) {
                             failReadBack = false;
@@ -204,7 +205,7 @@ const run = (
                             ),
                         }))
                     ),
-                watchSubset: (request) =>
+                watch: watchObjects((request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();
@@ -214,7 +215,8 @@ const run = (
                             () => Effect.sync(() => watchers.delete(watch))
                         );
                         return Stream.fromQueue(events);
-                    }),
+                    })
+                ),
                 applyAction: (request) =>
                     Effect.gen(function* () {
                         const id = String(request.parameters.id);

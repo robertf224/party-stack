@@ -1,5 +1,6 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import {
     and,
     eq,
@@ -31,8 +32,10 @@ import type { Order, Query } from "@party-stack/ontology-storage";
 // particular order (scrambled here, so nothing may depend on it). Every search request is
 // recorded, so a test can state how many rows a load asked Foundry for.
 
-const mocks = vi.hoisted(() => ({ search: vi.fn() }));
-vi.mock("@osdk/foundry.ontologies", () => ({ OntologyObjectSets: { load: mocks.search } }));
+const mocks = vi.hoisted(() => ({ search: vi.fn(), aggregate: vi.fn() }));
+vi.mock("@osdk/foundry.ontologies", () => ({
+    OntologyObjectSets: { load: mocks.search, aggregate: mocks.aggregate },
+}));
 
 const ir: OntologyIR = {
     types: [],
@@ -117,7 +120,7 @@ const matches = (row: Stored, filter: SearchJsonQueryV2 | undefined): boolean =>
 /** Foundry's order for rows that tie on every requested field: none in particular. */
 const scramble = (id: unknown) =>
     [...String(id)].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) % 9973, 7);
-function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
+function foundry(rows: readonly Stored[], ordering: Ordering = {}, definition = ir) {
     const requests: Request[] = [];
     let data = rows.map((row) => ({ ...row }));
     // A missing value is the lowest value.
@@ -169,7 +172,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
         Effect.scoped(
             makeFoundryBackend({
                 client: { baseUrl: "https://foundry.example/", ontologyRid: "ontology" } as OntologyClient,
-                ir,
+                ir: definition,
                 context: {},
                 watch: false,
                 submitAction: () => {
@@ -192,6 +195,7 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
                     : { ...row },
         }));
     return {
+        backend,
         requests,
         replace: (next: readonly Stored[]) => {
             data = next.map((row) => ({ ...row }));
@@ -201,8 +205,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}) {
         expected: (query: Query) => evaluateQuery(decoded(), query).map((row) => row.key),
         load: async (query: Query) => {
             const request = objectSubset("Task", query);
-            const raw = await Effect.runPromise(backend.loadSubset(request));
-            const resolved = await Effect.runPromise(resolveSubsetSnapshot(ir, request, raw));
+            const raw = await Effect.runPromise(backend.query(request));
+            const resolved = await Effect.runPromise(resolveSubsetSnapshot(definition, request, raw));
             return { raw, keys: resolved.snapshot.rows.map((row) => row.key) };
         },
     };
@@ -265,6 +269,68 @@ test.each([
     // A leading field the query places missing values for where Foundry does not is read as
     // two segments, the second only when the first does not fill the window.
     expect(f.requests.length).toBeLessThanOrEqual(most);
+});
+
+test("a broad parent filter on a sparse link only transfers the probes, the referenced parents and the result window", async () => {
+    const task = ir.objectTypes[0]!;
+    const definition: OntologyIR = {
+        ...ir,
+        objectTypes: [
+            {
+                ...task,
+                properties: [
+                    ...task.properties,
+                    { name: "parentId", displayName: "Parent", type: o.optional({ type: o.string({}) }) },
+                ],
+            },
+        ],
+        linkTypes: [
+            {
+                id: "subtasks",
+                source: { objectType: "Task", name: "children", displayName: "Children" },
+                target: { objectType: "Task", name: "parent", displayName: "Parent" },
+                foreignKey: "parentId",
+                cardinality: "many",
+            },
+        ],
+    };
+    const f = foundry(
+        tasks(2048, (n) => ({ parentId: n === 5 || n === 10 ? "t1001" : n === 15 ? "t1002" : undefined })),
+        {},
+        definition
+    );
+    mocks.aggregate.mockResolvedValueOnce({
+        data: ["t1001", "t1002"].map((parentId) => ({ group: { parentId }, metrics: [] })),
+        accuracy: "ACCURATE",
+    });
+    const result = await Effect.runPromise(
+        f.backend.query({
+            select: [
+                q.sub("tasks", {
+                    from: { source: { objectType: "Task" }, binding: "task" },
+                    where: q.exists({
+                        from: { source: q.related(q.local("task"), "parent"), binding: "parent" },
+                        where: q.eq(q.field("parent", "rank"), q.literal(0)),
+                        select: [],
+                    }),
+                    orderBy: [{ expression: q.field("task", "id"), direction: "desc" }],
+                    page: { limit: 1 },
+                    select: [q.selectField("id", q.field("task", "id"))],
+                }),
+            ],
+        })
+    );
+    expect(result).toEqual({ tasks: [{ id: "t0010" }] });
+    expect(mocks.aggregate).toHaveBeenCalledOnce();
+    // A probe of each side, a check for references outside the grouped keys, the referenced
+    // parents, then the window. The first page of tasks references no parent.
+    expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([
+        [17, 17],
+        [17, 17],
+        [1, 0],
+        [2, 1],
+        [1, 1],
+    ]);
 });
 
 test("a window made only of rows missing the leading field asks for those rows alone", async () => {

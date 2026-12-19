@@ -244,7 +244,7 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                                           client,
                                           uploads.create(bytes, {
                                               id: value.id,
-                                              eager: client.replication.kind === "committed",
+                                              eager: !client.backend.speculative,
                                           })
                                       ).pipe(Effect.map((created) => created.attachment))
                                 : undefined,

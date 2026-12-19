@@ -1,4 +1,6 @@
+import { watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -95,8 +97,8 @@ test("a projected Form watch notices Project access changes and releases all dep
                     backend: {
                         ...owned,
                         changes: undefined,
-                        subscribeSelection: undefined,
-                        watchSubset: (subset) => {
+                        subscribe: undefined,
+                        watch: watchObjects((subset) => {
                             const type = subset.from.source.objectType;
                             requested.push(type);
                             expect(subset).toEqual(objectSubset(type));
@@ -113,12 +115,12 @@ test("a projected Form watch notices Project access changes and releases all dep
                                 if (active === 2) yield* Deferred.succeed(ready, undefined);
                                 return Stream.fromSubscription(subscription);
                             });
-                        },
+                        }),
                     },
                 });
                 const forms = objectSubset("Form");
-                expect((yield* view.backend.loadSubset(forms)).rows.map((row) => row.key)).toEqual(["f"]);
-                const reader = yield* Stream.unwrap(view.backend.watchSubset!(forms)!).pipe(
+                expect((yield* view.backend.query(forms)).rows.map((row) => row.key)).toEqual(["f"]);
+                const reader = yield* Stream.unwrap(view.backend.watch!(objectDocument(forms))!).pipe(
                     Stream.scoped,
                     Stream.runForEach(() => Deferred.succeed(changed, undefined)),
                     Effect.forkScoped
@@ -129,7 +131,7 @@ test("a projected Form watch notices Project access changes and releases all dep
                 // Only the policy ancestor changed; no Form event is sent.
                 yield* PubSub.publish(projectChanges, undefined);
                 yield* Deferred.await(changed).pipe(Effect.timeout("1 second"));
-                expect((yield* view.backend.loadSubset(forms)).rows).toEqual([]);
+                expect((yield* view.backend.query(forms)).rows).toEqual([]);
                 yield* Fiber.interrupt(reader);
                 expect(active).toBe(0);
             })
@@ -150,7 +152,7 @@ test("a global journal hint is sufficient and missing dependency watches use pro
                 const specific = vi.fn(() => Effect.succeed(Stream.never));
                 const all = Effect.succeed(Stream.never);
                 const global = policyWatches(
-                    { ...owned, watchSubset: specific, changes: { ...owned.changes!, watch: all } },
+                    { ...owned, watch: watchObjects(specific), changes: { ...owned.changes!, watch: all } },
                     ir
                 );
                 expect(global.watch(objectSubset("Form"))).toBe(all);
@@ -159,10 +161,11 @@ test("a global journal hint is sufficient and missing dependency watches use pro
                     {
                         ...owned,
                         changes: undefined,
-                        watchSubset: (subset) =>
+                        watch: watchObjects((subset) =>
                             subset.from.source.objectType === "Form"
                                 ? Effect.succeed(Stream.never)
-                                : undefined,
+                                : undefined
+                        ),
                         refresh: (subset) => ({
                             pollIntervalMs: subset.from.source.objectType === "Project" ? 60_000 : false,
                         }),
@@ -224,10 +227,10 @@ test("lookup predicates conservatively watch all local target types", async () =
                     {
                         ...owned,
                         changes: undefined,
-                        watchSubset: (subset) => {
+                        watch: watchObjects((subset) => {
                             watched.push(subset.from.source.objectType);
                             return Effect.succeed(Stream.never);
-                        },
+                        }),
                     },
                     definition
                 ).watch(objectSubset("Form"));
@@ -285,10 +288,10 @@ test("related expression dependencies include both ends of the referenced link",
                     {
                         ...owned,
                         changes: undefined,
-                        watchSubset: (subset) => {
+                        watch: watchObjects((subset) => {
                             watched.push(subset.from.source.objectType);
                             return Effect.succeed(Stream.never);
-                        },
+                        }),
                     },
                     definition
                 ).watch(objectSubset("Form"));
@@ -317,7 +320,7 @@ test("policy watch readiness waits for every dependency and preserves early depe
                     {
                         ...owned,
                         changes: undefined,
-                        watchSubset: (subset) =>
+                        watch: watchObjects((subset) =>
                             Effect.gen(function* () {
                                 const subscription = yield* PubSub.subscribe(changes);
                                 active++;
@@ -331,7 +334,8 @@ test("policy watch readiness waits for every dependency and preserves early depe
                                     yield* Deferred.await(releaseProject);
                                 } else yield* Deferred.succeed(formRegistered, undefined);
                                 return Stream.fromSubscription(subscription);
-                            }),
+                            })
+                        ),
                     },
                     ir
                 ).watch(objectSubset("Form"))!;
@@ -370,7 +374,7 @@ test("cancelling policy acquisition releases dependencies which became ready fir
                     {
                         ...owned,
                         changes: undefined,
-                        watchSubset: (subset) =>
+                        watch: watchObjects((subset) =>
                             Effect.gen(function* () {
                                 active++;
                                 yield* Effect.addFinalizer(() =>
@@ -384,7 +388,8 @@ test("cancelling policy acquisition releases dependencies which became ready fir
                                 }
                                 yield* Deferred.succeed(formRegistered, undefined);
                                 return Stream.never;
-                            }),
+                            })
+                        ),
                     },
                     ir
                 ).watch(objectSubset("Form"))!;
@@ -422,13 +427,13 @@ test("a projected watch validates its initial read only after every policy depen
                     supportsIdempotency: false,
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
-                    loadSubset: (subset) =>
+                    scan: (subset) =>
                         Effect.gen(function* () {
                             expect([...ready].sort()).toEqual(["Form", "Project"]);
                             reads++;
-                            return yield* owned.loadSubset(subset);
+                            return yield* owned.query(subset);
                         }),
-                    watchSubset: (subset) =>
+                    watch: watchObjects((subset) =>
                         Effect.gen(function* () {
                             const type = subset.from.source.objectType;
                             const subscription = yield* PubSub.subscribe(updates);
@@ -438,14 +443,15 @@ test("a projected watch validates its initial read only after every policy depen
                             } else yield* Deferred.succeed(fastRegistered, undefined);
                             ready.add(type);
                             return Stream.fromSubscription(subscription);
-                        }),
+                        })
+                    ),
                 });
                 const projected = yield* projectOntologyBackend({
                     ir,
                     backend,
                     context: { userId: "alice" },
                 });
-                const opening = yield* projected.backend.watchSubset!(objectSubset("Form"))!.pipe(
+                const opening = yield* projected.backend.watch!(objectDocument(objectSubset("Form")))!.pipe(
                     Effect.forkScoped
                 );
                 yield* Deferred.await(fastRegistered);
@@ -491,7 +497,7 @@ test.each(["dependency", "preflight"] as const)(
                         supportsIdempotency: false,
                         applyAction: owned.applyAction,
                         executeFunction: owned.executeFunction,
-                        loadSubset: (subset) =>
+                        scan: (subset) =>
                             Effect.gen(function* () {
                                 preflightReads++;
                                 expect(active).toBe(2);
@@ -502,9 +508,9 @@ test.each(["dependency", "preflight"] as const)(
                                         retryable: false,
                                         message: "Private provider failure",
                                     });
-                                return yield* owned.loadSubset(subset);
+                                return yield* owned.query(subset);
                             }),
-                        watchSubset: (subset) =>
+                        watch: watchObjects((subset) =>
                             Effect.gen(function* () {
                                 const subscription = yield* PubSub.subscribe(updates);
                                 active++;
@@ -526,14 +532,15 @@ test.each(["dependency", "preflight"] as const)(
                                         });
                                 }
                                 return Stream.fromSubscription(subscription);
-                            }),
+                            })
+                        ),
                     });
                     const projected = yield* projectOntologyBackend({
                         ir,
                         backend,
                         context: { userId: "alice" },
                     });
-                    const attempt = projected.backend.watchSubset!(objectSubset("Form"))!;
+                    const attempt = projected.backend.watch!(objectDocument(objectSubset("Form")))!;
                     const result = yield* Effect.result(attempt);
                     expect(result).toMatchObject({
                         _tag: "Failure",

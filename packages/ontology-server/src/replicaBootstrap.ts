@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -5,7 +6,6 @@ import { Effect, Option, Ref, Scope, Stream, SynchronizedRef } from "effect";
 import type { OntologyClient, OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
-import type { ReplicaConnection } from "@party-stack/ontology-replica";
 import type {
     ReplicaRegistration,
     ReplicaRegistrationCommon,
@@ -73,12 +73,15 @@ const lazyMetaBackend = Effect.fnUntraced(function* (upstream: ReplicaUpstream, 
         name: "upstream-metadata",
         sourceId: `${sourceId}#meta`,
         supportsIdempotency: false,
-        loadSubset: (subset) => Effect.flatMap(backend, (meta) => meta.loadSubset(subset)),
-        query: (document, settings) => Effect.flatMap(backend, (meta) => meta.query(document, settings)),
+        query: queryHandler(
+            (document, settings) => Effect.flatMap(backend, (meta) => meta.query(document, settings)),
+            (subset) => Effect.flatMap(backend, (meta) => meta.query(subset))
+        ),
+
         // Without a watch on the upstream, the endpoint closing ends this stream and the
         // replica watches again.
-        watchSubset: (subset) =>
-            Effect.flatMap(backend, (meta) => meta.watchSubset?.(subset) ?? Effect.succeed(Stream.never)),
+        watch: (subset) =>
+            Effect.flatMap(backend, (meta) => meta.watch?.(subset) ?? Effect.succeed(Stream.never)),
         applyAction: () => readOnly("applyAction"),
         executeFunction: () => readOnly("executeFunction"),
     } satisfies OntologyBackendService;
@@ -147,10 +150,7 @@ export const upstreamReplicaRegistration = Effect.fn("OntologyServer.upstreamRep
             });
             // Following the definition status checks the upstream's binding as it changes.
             yield* client.definition.changes.pipe(Stream.runDrain, Effect.forkScoped);
-            return {
-                backend: client.backend,
-                ...(client.replication.kind === "speculative" ? { source: client.replication.source } : {}),
-            } satisfies ReplicaConnection;
+            return client.backend;
         });
     return {
         ...registration,

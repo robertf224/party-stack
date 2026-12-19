@@ -56,8 +56,8 @@ it.effect("opening a replica drops persisted filters in the old predicate format
                 supportsIdempotency: false,
                 applyAction: () => Effect.die("Unexpected action"),
                 executeFunction: () => Effect.void,
-                watchSubset: () => Effect.succeed(Stream.never),
-                loadSubset: (request) =>
+                watch: () => Effect.succeed(Stream.never),
+                scan: (request) =>
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(ir, request);
                         loads.push(subset.query?.where);

@@ -72,7 +72,7 @@ export const makeFoundryPlatformBackend = Effect.fnUntraced(function* (options: 
         refresh: () => ({ pollIntervalMs: false }),
         applyAction: () => unsupported("foundry.platform.applyAction"),
         executeFunction: () => unsupported("foundry.platform.executeFunction"),
-        loadSubset: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
+        scan: Effect.fn("FoundryPlatform.loadSubset")(function* (request: ObjectSubset) {
             yield* compileObjectSubset(foundryPlatformOntology, request);
             const response = yield* Effect.tryPromise({
                 try: (signal) =>

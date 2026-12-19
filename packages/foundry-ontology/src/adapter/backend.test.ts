@@ -1,3 +1,4 @@
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { and, contains, eq, field, inArray, ilike, like, or } from "@party-stack/ontology-storage";
@@ -91,7 +92,7 @@ test("native snapshots stay native with a users integration, and watcher resourc
             rows: [{ key: "one", value: { id: "one" } }],
         });
 
-        expect(backend.watchSubset?.(objectSubset("User"))).toBeUndefined();
+        expect(backend.watch?.(objectDocument(objectSubset("User")))).toBeUndefined();
         expect(backend.refresh?.(objectSubset("User"))?.pollIntervalMs).toBe(60_000);
         expect(backend.refresh?.(objectSubset("Issue"))?.pollIntervalMs).toBeUndefined();
         expect(subscribe).not.toHaveBeenCalled();
@@ -99,7 +100,7 @@ test("native snapshots stay native with a users integration, and watcher resourc
         await Effect.runPromise(
             Scope.provide(
                 Effect.forkScoped(
-                    backend.watchSubset!(objectSubset("Issue"))!.pipe(
+                    backend.watch!(objectDocument(objectSubset("Issue")))!.pipe(
                         Effect.flatMap((watch) =>
                             Stream.runForEach(watch, () =>
                                 Effect.sync(() => {
@@ -303,7 +304,9 @@ test("a denied or QoS-limited watcher fails explicitly so Replica can fall back 
                     decodeObject: (_type, value) => value,
                 });
                 const fiber = yield* Effect.forkScoped(
-                    backend.watchSubset!(objectSubset("Issue"))!.pipe(Effect.flatMap(Stream.runDrain))
+                    backend.watch!(objectDocument(objectSubset("Issue")))!.pipe(
+                        Effect.flatMap(Stream.runDrain)
+                    )
                 );
                 const result = yield* Effect.result(Fiber.join(fiber));
                 expect(result._tag === "Failure" && result.failure).toMatchObject({
@@ -348,7 +351,7 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
                     },
                 };
                 yield* Effect.forkScoped(
-                    backend.watchSubset!(objectSubset(subset.objectType, subset.query))!.pipe(
+                    backend.watch!(objectDocument(objectSubset(subset.objectType, subset.query)))!.pipe(
                         Effect.flatMap(Stream.runDrain)
                     ),
                     { startImmediately: true }
@@ -381,7 +384,7 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
                     objectSet: { type: "base", objectType: "Issue" },
                     where: filter,
                 });
-                const candidates = yield* backend.loadSubset(objectSubset(subset.objectType, subset.query));
+                const candidates = yield* backend.query(objectSubset(subset.objectType, subset.query));
                 expect(candidates.rows).toHaveLength(3);
                 expect(candidates.fulfilledSubset).toEqual(
                     objectSubset("Issue", { where: subset.query.where })
@@ -416,7 +419,7 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
                     },
                 };
                 yield* Effect.forkScoped(
-                    backend.watchSubset!(objectSubset(search.objectType, search.query))!.pipe(
+                    backend.watch!(objectDocument(objectSubset(search.objectType, search.query)))!.pipe(
                         Effect.flatMap(Stream.runDrain)
                     ),
                     { startImmediately: true }
@@ -569,7 +572,7 @@ function loadSubset(
     backend: import("@party-stack/ontology-backend").OntologyBackendService,
     subset: import("@party-stack/ontology-spec/query/ir").ObjectSubset
 ) {
-    return backend.loadSubset(subset).pipe(
+    return backend.query(subset).pipe(
         Effect.flatMap((snapshot) => resolveSubsetSnapshot(ir, subset, snapshot)),
         Effect.map((result) => result.snapshot)
     );
@@ -763,22 +766,24 @@ test("reads ask for hints only when a filter needs them, then send a Selectable 
                     decodeObject: (_type, value) => value,
                 });
                 yield* Effect.forkScoped(
-                    backend.watchSubset!(objectSubset("Task", query))!.pipe(Effect.flatMap(Stream.runDrain)),
+                    backend.watch!(objectDocument(objectSubset("Task", query)))!.pipe(
+                        Effect.flatMap(Stream.runDrain)
+                    ),
                     { startImmediately: true }
                 );
                 // Foundry's subscription service hasn't been checked with struct-field filters.
                 expect(subscribe).toHaveBeenCalledWith({ type: "base", objectType: "Task" });
                 // A read that compares no struct field doesn't wait for hints.
-                yield* backend.loadSubset(objectSubset("Task", { where: eq(field("id"), "a") }));
-                yield* backend.loadSubset(objectSubset("Task"));
+                yield* backend.query(objectSubset("Task", { where: eq(field("id"), "a") }));
+                yield* backend.query(objectSubset("Task"));
                 expect(mocks.selectable).not.toHaveBeenCalled();
-                const first = yield* backend.loadSubset(objectSubset("Task", query));
+                const first = yield* backend.query(objectSubset("Task", query));
                 expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
                     where: { type: "eq", propertyIdentifier: status, value: "open" },
                 });
                 // Foundry answers it exactly, so its rows aren't rechecked.
                 expect(first.pushdown?.predicates).toEqual([{ path: [], execution: "source" }]);
-                yield* backend.loadSubset(objectSubset("Task", query));
+                yield* backend.query(objectSubset("Task", query));
                 expect(mocks.selectable).toHaveBeenCalledTimes(1);
             })
         )
@@ -806,7 +811,7 @@ test("reads ask for hints only when a filter needs them, then send a Selectable 
                         decodeObject: (_type, value) => value,
                     });
                     const subset = objectSubset("Task", query);
-                    const snapshot = yield* backend.loadSubset(subset).pipe(
+                    const snapshot = yield* backend.query(subset).pipe(
                         Effect.flatMap((loaded) => resolveSubsetSnapshot(structIr, subset, loaded)),
                         Effect.map((result) => result.snapshot)
                     );
@@ -814,11 +819,11 @@ test("reads ask for hints only when a filter needs them, then send a Selectable 
                     expect(snapshot.pushdown?.predicates).toEqual([{ path: [], execution: "engine" }]);
                     expect(snapshot.rows.map((row) => row.key)).toEqual(["a"]);
                     now.mockReturnValue(1_000_000 + 59_000);
-                    yield* backend.loadSubset(subset);
+                    yield* backend.query(subset);
                     expect(mocks.fetch.mock.calls.at(-1)?.[3]?.where).toBeUndefined();
                     expect(mocks.selectable).toHaveBeenCalledTimes(1);
                     now.mockReturnValue(1_000_000 + 61_000);
-                    yield* backend.loadSubset(subset);
+                    yield* backend.query(subset);
                     expect(mocks.fetch.mock.calls.at(-1)?.[3]).toMatchObject({
                         where: { type: "eq", propertyIdentifier: status, value: "open" },
                     });

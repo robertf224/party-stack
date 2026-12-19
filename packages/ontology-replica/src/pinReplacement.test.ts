@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
@@ -82,7 +83,7 @@ const fixture = Effect.fnUntraced(function* () {
         supportsIdempotency: false,
         applyAction: () => Effect.die("No actions in this fixture"),
         executeFunction: () => Effect.void,
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.map(compileObjectSubset(ir, request), (subset) => ({
                 complete: true,
                 rows: evaluateQuery(
@@ -229,15 +230,16 @@ it.effect("replacing a query cancels its pending acquisition and cannot install 
                 objectCacheGc: false,
                 backend: {
                     ...f.backend,
-                    loadSubset: (request) =>
+                    query: queryHandler(f.backend.query, (request) =>
                         Effect.flatMap(compileObjectSubset(ir, request), (subset) =>
                             JSON.stringify(subset.query).includes('"b"')
                                 ? Deferred.succeed(entered, undefined).pipe(
                                       Effect.andThen(Effect.never),
                                       Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
                                   )
-                                : f.backend.loadSubset(request)
-                        ),
+                                : f.backend.query(request)
+                        )
+                    ),
                 },
             });
             yield* pin.setPin(document("b"));

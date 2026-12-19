@@ -8,6 +8,8 @@ import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
 import { makeQueryPin } from "./pins.js";
 import {
+    pendingActionCommand,
+    type pendingActionRecord,
     pinMutators,
     pinOntology,
     PinRecordSchema,
@@ -37,6 +39,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     options: Parameters<typeof makeQueryPin>[0] & {
         /** The replica's usage, measured when the system ontology's function is called. */
         readonly usage: Effect.Effect<ReplicaUsage, BackendError>;
+        readonly controls: () => Pick<import("./service.js").ReplicaOutbox, "edit" | "remove" | "retry">;
     }
 ) {
     const { tables } = options;
@@ -112,7 +115,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                     namespace: legacyNamespace,
                     mutators: {},
                 });
-                const { rows } = yield* legacy.loadSubset(objectSubset("Pin"));
+                const { rows } = yield* legacy.query(objectSubset("Pin"));
                 yield* backend.storage.transaction((tx) =>
                     Effect.forEach(
                         rows,
@@ -205,7 +208,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             })
             .pipe(Effect.andThen(options.live ? Effect.void : reconcile()), Effect.asVoid);
     const list = backend
-        .loadSubset(objectSubset("Pin"))
+        .query(objectSubset("Pin"))
         .pipe(
             Effect.flatMap((snapshot) =>
                 Effect.forEach(snapshot.rows, (row) =>
@@ -216,8 +219,30 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     // The system ontology as served. Usage measures the replica's own storage, so it answers
     // outside this backend's read transaction rather than nested in it. Unset values are left
     // out, as the function's return type describes them.
-    const served: typeof backend = {
+    const served: OntologyBackendService = {
         ...backend,
+        // Dispatch directly to the owner, never queue a command behind the action it must unblock.
+        // The owned pin journal deduplicates pin writes only. Control commands have no keyed receipt.
+        supportsIdempotency: false,
+        actionCapabilities: systemOntology.actionTypes.map(({ name }) => ({
+            name,
+            supportsIdempotency: name === "updatePins",
+            validate: name === "updatePins",
+            resolveParameters: false,
+        })),
+        applyAction: (request) =>
+            Effect.gen(function* () {
+                const control = yield* pendingActionCommand(request);
+                if (!control) return yield* backend.applyAction(request);
+                const outbox = options.controls();
+                if (control.command === "edit") yield* outbox.edit(control.id, control.invocation!);
+                else yield* outbox[control.command](control.id);
+                return {
+                    operationId: request.id,
+                    outcome: "committed" as const,
+                    affected: [{ objectType: "PendingAction", keys: [control.id] }],
+                };
+            }),
         executeFunction: (...call) =>
             call[0] === REPLICA_USAGE_QUERY
                 ? Effect.map(options.usage, (usage) => JSON.parse(JSON.stringify(usage)) as unknown)
@@ -239,23 +264,34 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     // The row as last saved or found. Only this function writes it, and the status is recomputed
     // on every change of the replica, so an unchanged record skips storage altogether.
     let saved: ReplicaStatusRecord | undefined;
-    /** Save the replica's status row when it changed. */
-    const writeStatus = (record: ReplicaStatusRecord) =>
+    type Pending = ReturnType<typeof pendingActionRecord>;
+    let savedPending: readonly Pending[] | undefined;
+    const writeStatus = (record: ReplicaStatusRecord, pending: readonly Pending[]) =>
         Effect.suspend(() =>
-            saved && equalValues(saved, record)
+            saved && equalValues(saved, record) && equalValues(savedPending, pending)
                 ? Effect.void
                 : backend.storage
                       .transaction((tx) =>
                           Effect.gen(function* () {
                               const current = yield* tx.get("Replica", REPLICA_STATUS_ID);
-                              if (current && equalValues(current, record)) return;
-                              yield* tx.put("Replica", record as never);
+                              if (!current || !equalValues(current, record))
+                                  yield* tx.put("Replica", record as never);
+                              if (equalValues(savedPending, pending)) return;
+                              // Compare with storage on first observation, including after a restart.
+                              const entries = new Map(pending.map((row) => [row.id, row]));
+                              for (const { key, value } of yield* tx.loadSubset("PendingAction")) {
+                                  const next = entries.get(String(key));
+                                  if (!next) yield* tx.delete("PendingAction", key);
+                                  else if (equalValues(next, value)) entries.delete(next.id);
+                              }
+                              for (const row of entries.values()) yield* tx.put("PendingAction", row);
                           })
                       )
                       .pipe(
                           Effect.tap(() =>
                               Effect.sync(() => {
                                   saved = record;
+                                  savedPending = pending;
                               })
                           )
                       )

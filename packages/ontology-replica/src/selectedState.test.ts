@@ -1,4 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { trackActions } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field } from "@party-stack/ontology-storage";
@@ -134,14 +137,11 @@ test("overlapping delivery selections batch baseline reads and preserve speculat
                 const session = yield* source.openClient();
                 const subscription = yield* source.subscribe!(session, {
                     generation: 1,
-                    selection: {
-                        subsets: [
-                            { objectType: "Item" },
-                            { objectType: "Item", query: { where: eq(field("group"), "first") } },
-                            { objectType: "Item", query: { where: eq(field("id"), "a") } },
-                        ],
-                        actionIds: [],
-                    },
+                    query: objectDocument([
+                        objectSubset("Item"),
+                        objectSubset("Item", { where: eq(field("group"), "first") }),
+                        objectSubset("Item", { where: eq(field("id"), "a") }),
+                    ]),
                 });
                 baselineGets = 0;
                 const frames = yield* subscription.frames.pipe(
@@ -613,14 +613,14 @@ test("empty overlays capture each selected base page once and still publish nono
                 const session = yield* source.openClient();
                 const subscription = yield* source.subscribe!(session, {
                     generation: 1,
-                    selection: {
-                        subsets: [
-                            { objectType: "Item" },
-                            { objectType: "Item", query: { where: eq(field("group"), "first") } },
-                            { objectType: "Item", query: { where: eq(field("id"), "a") } },
-                        ],
-                        actionIds: [deferred.id],
-                    },
+                    query: trackActions(
+                        objectDocument([
+                            objectSubset("Item"),
+                            objectSubset("Item", { where: eq(field("group"), "first") }),
+                            objectSubset("Item", { where: eq(field("id"), "a") }),
+                        ]),
+                        [deferred.id]
+                    ),
                 });
                 observed.work.active = true;
                 const frames = yield* subscription.frames.pipe(
@@ -683,7 +683,7 @@ test.each(["own-put", "own-delete", "inherited-put", "inherited-delete"] as cons
                     const session = yield* source.openClient();
                     const subscription = yield* source.subscribe!(session, {
                         generation: 1,
-                        selection: { subsets: [{ objectType: "Item" }], actionIds: [] },
+                        query: objectDocument(objectSubset("Item")),
                     });
                     observed.work.active = true;
                     const frames = yield* subscription.frames.pipe(

@@ -44,13 +44,16 @@ pipeline and returns canonical ID mappings with the successful receipt. Those
 mappings are not installed ahead of the receipt. Explicit eager staging uses the
 native attachments.stage capability, where available.
 
-`loadSubset` reads snapshots. `watchSubset` acquires invalidation notifications;
-`changes.pull` reads the source-wide journal and `changes.watch` acquires its wake-up feed.
+`query(document, { inputs })` executes a projection. `query(subset)` reads a keyed snapshot
+for replication. `watch(document)` acquires a watch. The adapter planner can choose different
+execution and watch fragments for the same query. `changes.pull` reads the journal for the
+covered types and `changes.watch` acquires its wake-up feed.
 Both watch acquisitions are scoped Effects: they return only after the feed is
 registered and buffering, even if the returned stream stays quiet indefinitely.
 Closing the acquisition Scope releases the subscription.
 
 ```ts
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { Effect } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
@@ -61,10 +64,10 @@ export const readAndWatch = Effect.fn("App.readAndWatch")(function* (
     subset: ObjectSubset
 ) {
     // undefined means this subset needs polling.
-    const acquire = backend.watchSubset?.(subset);
+    const acquire = backend.watch?.(objectDocument(subset));
     if (!acquire) return;
     const changes = yield* acquire;
-    const snapshot = yield* backend.loadSubset(subset);
+    const snapshot = yield* backend.query(subset);
     // Process the snapshot, then consume changes to refresh it.
     return { snapshot, changes };
 });
@@ -74,9 +77,9 @@ Changes between acquisition and snapshot consumption remain observable. Merely
 returning a lazy `Stream.fromPubSub` inside `Effect.succeed` does not establish this
 guarantee: acquire its subscription first. Parent acceptance is a separate replica
 handoff operation; an ordinary action receipt reports authoritative commitment.
-A future
-query-scoped data subscription is deferred; see the
-[subscription design note](../../specs/2026-10-19-effect-tables-replica/subset-subscriptions.md).
+A native `subscribe(document)` maintains a selection of full objects in one ordered
+stream. The replica owns its demand, receipt interests and generation. Applications
+use `ontology.liveQuery(query)` for derived results, including projections and groups.
 
 ## Failures and validation
 

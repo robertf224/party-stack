@@ -1,3 +1,4 @@
+import { queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
@@ -132,12 +133,13 @@ test("LiveOntology persists and restores offline projections, exposes local-only
     const adapter = () =>
         Effect.succeed<OntologyBackendService>({
             ...backend,
-            loadSubset: (subset) =>
+            query: queryHandler(backend.query, (subset) =>
                 Effect.suspend(() => {
                     requests();
                     if (!online) throw new Error("Network load during offline replay");
-                    return backend.loadSubset(subset);
-                }),
+                    return backend.query(subset);
+                })
+            ),
             applyAction: (action) =>
                 Effect.suspend(() => {
                     requests();
@@ -208,9 +210,9 @@ test("LiveOntology persists and restores offline projections, exposes local-only
             await vi.waitFor(async () =>
                 expect(await Effect.runPromise(replicaController(reopened.replica!).pending)).toEqual([])
             );
-            expect(
-                (await Effect.runPromise(backend.loadSubset(objectSubset("Note")))).rows[0]?.value.title
-            ).toBe("Offline");
+            expect((await Effect.runPromise(backend.query(objectSubset("Note")))).rows[0]?.value.title).toBe(
+                "Offline"
+            );
         } finally {
             await reopened.cleanup();
         }

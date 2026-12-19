@@ -116,7 +116,7 @@ test("framework composition retains platform/transport after acquisition, confir
         expect(released).toEqual([]);
         expect(live.context).toEqual({ user: "alice" });
         expect(live.attachments).not.toBe(parent!.operations.attachments);
-        expect(parent!.replication.kind).toBe("committed");
+        expect(parent!.description.speculative).toBeUndefined();
         const rows = await queryOnce((q) => q.from({ counter: live.objects.Counter! }));
         expectTypeOf(rows[0]!.count).toEqualTypeOf<number>();
         expect(rows[0]?.count).toBe(1);
@@ -168,7 +168,6 @@ test("automatic client namespaces separate sources under the declared context ow
     const open = (sourceId: string, id?: string) => {
         const description: OntologyDescription = {
             version: 1,
-            replication: "committed",
             sourceId,
             context,
             supportsIdempotency: false,
@@ -186,14 +185,13 @@ test("automatic client namespaces separate sources under the declared context ow
                 sourceId,
                 ir: definition,
                 context,
-                replication: { kind: "committed" as const },
                 operations: {} as OntologyClient["operations"],
                 backend: makeOntologyBackend({
                     ir: definition,
                     name: sourceId,
                     sourceId,
                     supportsIdempotency: false,
-                    loadSubset: () => Effect.succeed({ complete: true, rows: [] }),
+                    scan: () => Effect.succeed({ complete: true, rows: [] }),
                     executeFunction: () => Effect.void,
                     applyAction: () => Effect.die("No action is applied in this test."),
                 }),

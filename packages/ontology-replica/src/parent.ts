@@ -3,7 +3,11 @@ import { Clock, Effect, Queue, Random, Ref, Stream } from "effect";
 import { deliveryRecovery } from "./recovery.js";
 import { superviseWatch } from "./watch.js";
 import type { ReplicaService } from "./engine.js";
-import type { OntologySource } from "@party-stack/ontology-backend/protocol";
+import type { OntologyBackendService, SpeculativeReplication } from "@party-stack/ontology-backend";
+
+/** The kernel needs only the bound session operations while forwarding a child write. */
+export type BoundParent = Pick<OntologyBackendService, "sourceId" | "supportsIdempotency"> &
+    SpeculativeReplication;
 
 interface ParentAuthentication {
     readonly awaitActive?: Effect.Effect<void>;
@@ -47,14 +51,18 @@ const runParentActions = Effect.fnUntraced(function* (options: {
 /** The parent's storage determines whether acceptance survives process exit.
  * A memory parent's acceptance is not a persistent durability guarantee.
  */
-export const replicaStateSource = (parent: ReplicaService): OntologySource => {
+export const replicaStateSource = (parent: ReplicaService): BoundParent => ({
+    sourceId: parent.sourceId,
+    supportsIdempotency: true,
+    ...speculativeReplication(parent),
+});
+
+export const speculativeReplication = (parent: ReplicaService): SpeculativeReplication => {
     // A retired engine (a followed replica reopening) ends its streams, so children resubscribe
     // to the engine that replaces it.
     const end = <A>(stream: Stream.Stream<A, BackendError>) => Stream.interruptWhen(stream, parent.retired);
     return {
-        sourceId: parent.sourceId,
         outbox: { remove: parent.remove, retry: parent.retry, edit: parent.edit },
-        supportsIdempotency: true,
         openClient: parent.openClient,
         read: parent.readClient,
         subscribe: (session, view, policy, resume) =>
@@ -62,7 +70,6 @@ export const replicaStateSource = (parent: ReplicaService): OntologySource => {
                 ...subscription,
                 frames: end(subscription.frames),
             })),
-        accept: parent.acceptClient,
         acknowledgeDelivery: parent.acknowledgeDelivery,
         updateView: parent.updateClientView,
         demand: (subset) =>
@@ -85,7 +92,7 @@ export const replicaStateSource = (parent: ReplicaService): OntologySource => {
  */
 export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(function* (
     child: ReplicaService,
-    source?: OntologySource,
+    source?: BoundParent,
     options?: {
         /** Upper bound on the wait before reconnecting; each wait is jittered between half of it
          * and all of it. Default one second. */
@@ -283,7 +290,7 @@ export interface ParentConnection {
  */
 export const connectReplicaParent = Effect.fn("Replica.connectParent")(function* (
     child: ReplicaService,
-    source: OntologySource,
+    source: BoundParent,
     options?: {
         readonly retryIntervalMs?: number;
         readonly heartbeatIntervalMs?: number;

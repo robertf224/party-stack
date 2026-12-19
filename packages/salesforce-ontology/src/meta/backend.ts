@@ -50,7 +50,7 @@ export function makeSalesforceMetadataBackend(
         supportsIdempotency: false,
         applyAction: () => unsupported("applyAction"),
         executeFunction: () => unsupported("executeFunction"),
-        loadSubset: Effect.fn("SalesforceMetadata.loadSubset")(function* (request: ObjectSubset) {
+        scan: Effect.fn("SalesforceMetadata.loadSubset")(function* (request: ObjectSubset) {
             const subset = yield* compileObjectSubset(metaOntology, request, undefined);
             const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
             if (!type)

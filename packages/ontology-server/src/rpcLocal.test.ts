@@ -1,4 +1,6 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { trackActions } from "@party-stack/ontology-backend/protocol";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
@@ -110,12 +112,12 @@ test("local selection uses ordinary routes, context and policy checks", async ()
                 const bob = yield* local.ontology("bob");
                 expect(alice.context).toEqual({ userId: "alice" });
                 expect(bob.context).toEqual({ userId: "bob" });
-                expect(
-                    (yield* alice.backend.loadSubset(objectSubset("Item"))).rows.map(({ key }) => key)
-                ).toEqual(["a"]);
-                expect(
-                    (yield* bob.backend.loadSubset(objectSubset("Item"))).rows.map(({ key }) => key)
-                ).toEqual(["b"]);
+                expect((yield* alice.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual(
+                    ["a"]
+                );
+                expect((yield* bob.backend.query(objectSubset("Item"))).rows.map(({ key }) => key)).toEqual([
+                    "b",
+                ]);
                 expect(
                     yield* Effect.result(
                         alice.backend.applyAction({
@@ -161,7 +163,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                     ir,
                     backend: {
                         ...backend,
-                        watchSubset: () =>
+                        watch: () =>
                             Effect.acquireRelease(
                                 Effect.gen(function* () {
                                     watchers++;
@@ -181,7 +183,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 const connection = yield* Scope.provide(local.ontology(), connectionScope);
                 const subscription = yield* Scope.provide(
                     Stream.runDrain(
-                        Stream.unwrap(connection.backend.watchSubset!(objectSubset("Item"))!)
+                        Stream.unwrap(connection.backend.watch!(objectDocument(objectSubset("Item")))!)
                     ).pipe(Effect.forkScoped),
                     connectionScope
                 );
@@ -192,7 +194,7 @@ test("connection cleanup cancels subscriptions without closing the borrowed serv
                 expect(Exit.isFailure(yield* Fiber.await(subscription))).toBe(true);
                 const replacement = yield* makeOntologyLocalClient(server);
                 const reopened = yield* replacement.ontology();
-                expect((yield* reopened.backend.loadSubset(objectSubset("Item"))).rows).toHaveLength(2);
+                expect((yield* reopened.backend.query(objectSubset("Item"))).rows).toHaveLength(2);
             })
         )
     );
@@ -222,15 +224,14 @@ test("the local replica protocol accepts speculative actions and streams state",
                 });
                 const local = yield* makeOntologyLocalClient(server);
                 const connection = yield* local.ontology();
-                if (connection.replication.kind !== "speculative")
-                    throw new Error("Expected speculative protocol.");
-                const source = connection.replication.source;
+                if (!connection.backend.speculative) throw new Error("Expected speculative protocol.");
+                const source = connection.backend.speculative;
                 const session = yield* source.openClient();
                 const view = {
                     generation: 1,
-                    selection: { subsets: [{ objectType: "Item" }], actionIds: ["edit-one"] },
+                    query: trackActions(objectDocument(objectSubset("Item")), ["edit-one"]),
                 };
-                yield* source.accept!({
+                yield* source.submit({
                     session,
                     sequence: 1,
                     invocation: {
@@ -368,7 +369,7 @@ test("managed replica routes resolve action parameters from the replica without 
                 });
                 const local = yield* makeOntologyLocalClient(server);
                 const client = yield* local.ontology("items");
-                expect(client.description.actionParameterResolution).toBe(true);
+                expect(client.description.resolveActionParameters).toBe(true);
                 expect(
                     yield* client.backend.resolveActionParameters!("edit", { title: "Kept" })
                 ).toMatchObject({

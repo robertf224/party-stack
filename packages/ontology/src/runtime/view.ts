@@ -7,6 +7,7 @@ import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
 import { Effect, Scope, Fiber, Stream } from "effect";
 import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
+import { makeLiveQuery } from "../live/liveQuery.js";
 import { makeOntologyPins } from "../live/pins.js";
 import { ontologyCollections, ontologyCollectionDependency } from "../tanstack/descriptors.js";
 import {
@@ -344,6 +345,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         outbox,
         pins: system.pins,
         system: system.system,
+        liveQuery: makeLiveQuery(Effect.succeed(replica), owner, captured),
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,

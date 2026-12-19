@@ -58,7 +58,7 @@ const open = async () => {
         executeFunction: () => Effect.void,
         applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
         // Answers a window with only that window, as an adapter that pushes order and limit down.
-        loadSubset: (request) =>
+        scan: (request) =>
             Effect.gen(function* () {
                 const subset = yield* compileObjectSubset(ir, request);
                 const found = evaluateQuery(
@@ -69,7 +69,7 @@ const open = async () => {
                 return { complete: true, rows: found };
             }),
         // Reports every change to a watched subset's rows, whatever its window.
-        watchSubset: () =>
+        watch: () =>
             Effect.gen(function* () {
                 const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();
                 yield* Effect.acquireRelease(

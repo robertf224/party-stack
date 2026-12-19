@@ -59,7 +59,7 @@ test("staged outbox bytes survive upload, lost receipts and reopen until reconci
                     executeFunction: () => Effect.succeed(undefined),
                     sourceId: "test",
                     supportsIdempotency: true,
-                    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                    scan: () => Effect.succeed({ rows: [], complete: true }),
                     applyAction: (invocation) =>
                         Effect.gen(function* () {
                             // Materialization succeeds before the action response is lost.
@@ -149,7 +149,7 @@ test("editing and removing pending actions atomically replace and release attach
                         executeFunction: () => Effect.succeed(undefined),
                         sourceId: "offline",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                        scan: () => Effect.succeed({ rows: [], complete: true }),
                         applyAction: () => Effect.die("No dispatch expected"),
                     }),
                 });
@@ -210,7 +210,7 @@ test("a mapping race preserves the receipt and recovers without another remote i
                     name: "mapping",
                     sourceId: "mapping",
                     supportsIdempotency: false,
-                    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                    scan: () => Effect.succeed({ rows: [], complete: true }),
                     executeFunction: () => Effect.void,
                     applyAction: (invocation) =>
                         Effect.sync(() => {
@@ -310,7 +310,7 @@ test("replica snapshots and optimistic rows retain attachment identities and rel
                         name: "rows",
                         sourceId: "rows",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows, complete: true }),
+                        scan: () => Effect.succeed({ rows, complete: true }),
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("offline"),
                     }),
@@ -385,7 +385,7 @@ test("a speculative child owns byte retention and saves a terminal receipt befor
                     sourceId: "provider",
                     supportsIdempotency: true,
                     executeFunction: () => Effect.succeed(undefined),
-                    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                    scan: () => Effect.succeed({ rows: [], complete: true }),
                     applyAction: (request) =>
                         Effect.sync(() => {
                             applications++;
@@ -506,7 +506,7 @@ test("staged-copy validation and parent acceptance are atomic, while duplicate s
                     sourceId: "required",
                     supportsIdempotency: true,
                     executeFunction: () => Effect.succeed(undefined),
-                    loadSubset: () => Effect.succeed({ rows: [], complete: true }),
+                    scan: () => Effect.succeed({ rows: [], complete: true }),
                     applyAction: (invocation) =>
                         Effect.sync(() => {
                             applications++;
@@ -553,7 +553,8 @@ test("staged-copy validation and parent acceptance are atomic, while duplicate s
                 expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(0);
                 yield* parent.syncOnce;
                 expect(yield* blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
-                const duplicate = yield* parent.submitClient(request);
+                yield* parent.submitClient(request);
+                const duplicate = yield* parent.readClient(request.session);
                 expect(duplicate.state.completed[0]?.receipt?.outcome).toBe("committed");
                 expect(applications).toBe(1);
             })
@@ -600,7 +601,7 @@ test("plain replica reads and observations attach source locators without changi
                         name: "source",
                         sourceId: "source",
                         supportsIdempotency: false,
-                        loadSubset: () => Effect.succeed({ rows: [{ key: "item", value }], complete: true }),
+                        scan: () => Effect.succeed({ rows: [{ key: "item", value }], complete: true }),
                         applyAction: () => Effect.die("No writes expected"),
                         executeFunction: () => Effect.void,
                     }),

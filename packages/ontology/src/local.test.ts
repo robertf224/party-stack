@@ -114,7 +114,7 @@ test("closing a local client leaves a borrowed server usable", async () => {
                 Effect.scoped(
                     Effect.gen(function* () {
                         const selected = yield* second.ontology();
-                        return (yield* selected.backend.loadSubset(objectSubset("Item"))).rows;
+                        return (yield* selected.backend.query(objectSubset("Item"))).rows;
                     })
                 )
             );

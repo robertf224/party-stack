@@ -72,9 +72,7 @@ describe("createFoundryUsersIntegration", () => {
             Effect.scoped(
                 Effect.gen(function* () {
                     const backend = yield* adapter;
-                    return yield* backend.loadSubset(
-                        objectSubset("User", { where: eq(field("id"), "user-1") })
-                    );
+                    return yield* backend.query(objectSubset("User", { where: eq(field("id"), "user-1") }));
                 })
             )
         );

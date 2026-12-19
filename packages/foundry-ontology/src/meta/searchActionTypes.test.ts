@@ -120,7 +120,7 @@ function load(query: Query) {
     const backend = makeFoundryMetadataBackend({ client });
     return Effect.runPromise(
         Effect.gen(function* () {
-            const raw = yield* backend.loadSubset(requested);
+            const raw = yield* backend.query(requested);
             const resolved = yield* resolveSubsetSnapshot(metaOntology, requested, raw);
             return { ...resolved, raw, backend };
         })
@@ -238,7 +238,7 @@ describe("windowed Foundry action type search", () => {
         const run = () =>
             Effect.runPromise(
                 backend
-                    .loadSubset(requested)
+                    .query(requested)
                     .pipe(Effect.flatMap((raw) => resolveSubsetSnapshot(metaOntology, requested, raw)))
             );
 

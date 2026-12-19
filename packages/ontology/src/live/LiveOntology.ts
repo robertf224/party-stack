@@ -125,6 +125,27 @@ export interface LiveOntologyQueryOptions {
 export type LiveOntologyTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveOntologyQueryOptions, "inputs">]
     : [options: Omit<LiveOntologyQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
+export type LiveQueryOptions = import("@party-stack/ontology-replica").ReplicaLiveQueryOptions;
+export type LiveQuerySnapshot<Result> =
+    | { readonly status: "loading" }
+    | { readonly status: "ready"; readonly data: Result }
+    | { readonly status: "error"; readonly error: BackendError };
+export type LiveQueryListener<Result> =
+    | (() => void)
+    | {
+          readonly onData: (result: Result) => void;
+          readonly onError: (error: BackendError) => void;
+      };
+export interface LiveQuery<Result> {
+    /** Stable identity until the result changes. Safe to pass to useSyncExternalStore. */
+    readonly getSnapshot: () => LiveQuerySnapshot<Result>;
+    /** The first subscriber starts demand and the last unsubscribe releases it. */
+    readonly subscribe: (listener: LiveQueryListener<Result>) => () => void;
+}
+type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
+    ? [options?: Omit<LiveQueryOptions, "inputs">]
+    : [options: Omit<LiveQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
+
 export type LiveOntologyDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
 export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefinition> {
@@ -160,6 +181,19 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
             ...options: LiveOntologyTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
+    };
+    /**
+     * Keep a typed query, a record of queries or a query document current on this replica.
+     * The first result waits for the rows the query needs. Subsequent changes include local
+     * optimistic edits. Grouped documents default to committed source results.
+     * Use local consistency to group just the rows already on this device.
+     */
+    readonly liveQuery: {
+        <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
+            query: Q,
+            ...options: LiveTypedOptions<Q>
+        ): LiveQuery<QueryResult<Q>>;
+        (document: QueryDocument, options?: LiveQueryOptions): LiveQuery<Record<string, unknown>>;
     };
     attachments: LiveOntologyAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
