@@ -158,15 +158,29 @@ export const makeTracedRpcClientNoSerialization = <Rpcs extends Rpc.Any, E>(
 export const makeOntologyRpcClient = makeTracedRpcClient(OntologyRpcs);
 
 export type { OntologyDescription } from "@party-stack/ontology-backend/description";
-export interface OntologyClientOptions {
+/**
+ * A retained description names its definition by hash only, so it opens with the definition it
+ * was accepted with: pass both or neither. Without them the client describes the server and reads
+ * the definition from its `meta` resource.
+ */
+export type OntologyClientOptions = OntologyClientBaseOptions &
+    (
+        | {
+              readonly description?: undefined;
+              /** The definition to use instead of reading one from the server. */
+              readonly ir?: import("@party-stack/ontology-spec").OntologyIR;
+          }
+        | {
+              /** Previously accepted, public source binding; never inferred from cached rows. */
+              readonly description: OntologyDescription;
+              /** The definition `description` was accepted with. */
+              readonly ir: import("@party-stack/ontology-spec").OntologyIR;
+          }
+    );
+interface OntologyClientBaseOptions {
     /** @internal The networks the transport reaches the server on, for the client's backends
      * (`OntologyBackendService.networks`). A transport on the same device is on none. */
     readonly networks?: readonly string[];
-    /** Previously accepted, public source binding; never inferred from cached rows. */
-    readonly description?: OntologyDescription;
-    /** The definition `description` was accepted with. Required with `description`; otherwise
-     * the client reads the definition from the server's `meta` resource. */
-    readonly ir?: import("@party-stack/ontology-spec").OntologyIR;
     /** Open one of the endpoint's system resources (the definition as meta ontology rows, or
      * downloads) instead of the ontology itself. */
     readonly resource?: OntologyResource;
