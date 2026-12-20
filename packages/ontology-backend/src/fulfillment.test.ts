@@ -83,6 +83,22 @@ test("bounded/filtered declarations cannot falsely certify a different request",
     }
 });
 
+test("order coverage survives serialization while distinct null, path, direction and cursor semantics stay separate", () => {
+    const source = { objectType: "Task", query: { limit: 5, orderBy: [{ field: field("title") }] } };
+    const order = (item: NonNullable<Query["orderBy"]>[number]) =>
+        coversSubset({ objectType: "Task", query: { limit: 2, orderBy: [item] } }, source);
+    expect(order({ field: field("title"), nulls: undefined, direction: undefined })).toBe(true);
+    expect(order({ field: field("title"), direction: "asc" })).toBe(true);
+    expect(order({ field: field("title"), direction: "desc" })).toBe(false);
+    expect(order({ field: field("title"), nulls: "last" })).toBe(false);
+    expect(order({ field: field("title", "en") })).toBe(false);
+    const after = (v: null | undefined) => ({
+        ...source,
+        query: { ...source.query, after: { values: [v], key: "one" } },
+    });
+    expect(coversSubset(after(null), after(undefined))).toBe(false);
+});
+
 test("field IN coverage contains a narrower key equality/conjunction", () => {
     expect(
         coversSubset(

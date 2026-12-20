@@ -368,10 +368,11 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,
             settings?: LiveOntologyQueryOptions
         ) => {
-            const typed = isTypedQuery(query) ? compileQuery(query) : undefined;
+            const typed = isTypedQuery(query) ? compileQuery(query, { ir: replica.ir }) : undefined;
             const result = await run(
                 replica.query(typed ? typed.document : (query as QueryDocument), {
-                    consistency: settings?.consistency,
+                    readFrom: settings?.readFrom,
+                    waitFor: settings?.waitFor,
                     inputs: settings?.inputs,
                 }),
                 settings?.signal

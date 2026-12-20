@@ -376,7 +376,7 @@ const issues = query
     .orderBy(({ issue }) => issue.title)
     .limit(50);
 
-const page = await ontology.query(issues, { consistency: "replica" });
+const page = await ontology.query(issues, { readFrom: "replica" });
 const live = ontology.liveQuery(issues);
 const stop = live.subscribe({
     onData: (rows) => console.log(rows),
@@ -388,7 +388,7 @@ const download = definePin("westIssues", { query: issues });
 await ontology.pins(download).set();
 ```
 
-Choose where a one-time query reads its data with `consistency`.
+Choose where a one-time query reads its data with `readFrom`.
 
 - `"committed"` (default) runs directly against the backend without populating the replica.
 - `"replica"` takes the first result of the same plan as `liveQuery`. It can reuse cached
@@ -397,6 +397,13 @@ Choose where a one-time query reads its data with `consistency`.
   to keep the data available offline.
 - `"local"` evaluates only the rows currently on this device, including pending edits.
   The result can be incomplete. An empty result does not prove the source has no matches.
+
+For a growing list, increase the limit on the same query. For a separate page, use
+`issues.after(lastRow)`. The SDK resolves the primary key from the ontology and
+uses it to break ties, even if the sort fields omit it. Only the order values
+and key go into the query. Use `.afterCursor({ values: [last.title], key: last.id })`
+for a projection or a computed ordering, with one evaluated value per
+`orderBy`. When manually compiling `.after(row)`, use `compileQuery(page, { ir })`.
 
 For grouped queries use `"committed"` or `"local"`. Pull-through rejects groups to avoid
 downloading every matching row. This applies to the whole document, including nested groups.
@@ -458,9 +465,46 @@ evaluation, and `flip` has no effect there.
 For a UI store, use `live.subscribe(listener)` with `live.getSnapshot()`. A snapshot
 has status `loading`, `ready` with `data`, or `error` with `error`. Both subscriber
 styles share the same work on this handle. The first listener starts the query
-and the last unsubscribe releases it. Pass `{ consistency: "committed" }` to
+and the last unsubscribe releases it. Pass `{ readFrom: "committed" }` to
 follow source results without local predictions. Use `ontology.system.liveQuery`
 to follow a query on `Pin`, `Replica` or the safe columns of `PendingAction`.
+
+### When to show a query
+
+`readFrom` chooses the data source. `waitFor` chooses the minimum evidence
+for the **first** result of a replica read. Subsequent changes stay visible
+even when an edit temporarily makes the current result less certain.
+
+```ts
+const matches = query
+    .from({ issue: "Issue" })
+    .orderBy(({ issue }) => issue.title)
+    .limit(20);
+const choices = ontology.liveQuery(matches, { readFrom: "replica", waitFor: "prefix" });
+const unsubscribe = choices.subscribe(() => {
+    const snapshot = choices.getSnapshot();
+    if (snapshot.status !== "ready") return;
+    const known =
+        snapshot.completeness === "prefix" ? snapshot.data.slice(0, snapshot.prefixLength) : snapshot.data;
+    renderChoices(known, snapshot.completeness);
+});
+```
+
+- `local` allows any available rows, including an unconfirmed empty result.
+  With `readFrom: "replica"`, demand continues loading in the background.
+  With `readFrom: "local"`, the query never requests anything upstream.
+- `prefix` waits for at least one proven leading row or a complete answer.
+  Only the first `prefixLength` rows of a prefix are proven. Later cached
+  matches can have unseen rows in front of them. A prefix of one input
+  cannot prove a prefix of a join, so complex results wait for all inputs.
+- `complete` means the requested window is covered, including an empty page
+  or a short final page. There can still be results beyond a full page.
+
+Omit `waitFor` to keep the replica's normal cached-read behavior. Completeness
+describes the local view relative to its upstream evidence. It does not promise
+freshness or an uninterrupted history. A listener passed directly to
+`subscribe` sees progress even when the data is identical. `onData` is only
+called when the materialized result changes.
 
 An observer follows changes on both sides, including a first reference to a
 project. The probes are part of the subscription, so an edit that changes which
@@ -474,7 +518,7 @@ When any part of a document groups rows, the entire document runs at the
 source. It refreshes on committed changes and skips identical results.
 This requires source aggregation and a watch covering every dependency.
 If either is unavailable, use `ontology.query` for a one-time read where
-supported, or pass `{ consistency: "local" }` to `liveQuery` to group just the rows
+supported, or pass `{ readFrom: "local" }` to `liveQuery` to group just the rows
 on this device. Local results include pending edits and may cover only
 part of the source.
 

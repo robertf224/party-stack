@@ -437,7 +437,7 @@ test("a finite query pulls through a cold worker in one selected read without a 
                 });
                 expect(yield* owner.get("Counter", "one")).toBeUndefined();
                 const result = yield* tab.query(objectDocument(objectSubset("Counter")), {
-                    consistency: "replica",
+                    readFrom: "replica",
                 });
                 expect(result).toEqual({ rows: [{ value: { id: "one", count: 1 } }] });
                 expect(read).toHaveBeenCalledTimes(1);

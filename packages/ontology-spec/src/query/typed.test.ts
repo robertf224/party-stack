@@ -110,6 +110,59 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("after(row) resolves the real primary key and nested sort fields without embedding unrelated properties", () => {
+        type Directory = {
+            objectTypes: {
+                Team: {
+                    code: number;
+                    site?: { address: string };
+                    note: string;
+                    key: string;
+                    values: number[];
+                };
+            };
+            actionTypes: {};
+            functions: {};
+        };
+        const schema = { ...ir, objectTypes: [{ ...objectType("Team", []), primaryKey: "code" }] };
+        const teams = queryBuilder<Directory>().from({ team: "Team" });
+        const row = { code: 42, site: { address: "Broad" }, note: "omitted", key: "other", values: [8] };
+        const page = teams
+            .orderBy(({ team }) => team.site.address, "desc")
+            .after(row)
+            .limit(4);
+        const { document } = compileQuery(page, { ir: schema });
+        expect(document.select[0]).toMatchObject({
+            value: { query: { page: { after: { key: 42, values: ["Broad"] }, limit: 4 } } },
+        });
+        expect(JSON.stringify(document)).not.toContain("omitted");
+        expect(() => compileQuery(page)).toThrow(/ir/);
+        expect(() =>
+            compileQuery(teams.orderBy(({ team }) => concat(team.key, "!")).after(row), { ir: schema })
+        ).toThrow(/computed/);
+        expect(() => compileQuery(teams.after({ ...row, code: NaN }), { ir: schema })).toThrow(/primary key/);
+        expect(compileQuery(teams.after(row), { ir: schema }).document.select[0]).toMatchObject({
+            value: { query: { page: { after: { key: 42, values: [] } } } },
+        });
+        // @ts-expect-error projected rows must provide an explicit cursor
+        teams.after({ code: 42 });
+    });
+    it("resolves after(row) in a correlated query against the linked type", () => {
+        const byProject = from({ task: "Task" }).select(({ task }) => ({
+            project: from({ project: related(task, "project") })
+                .orderBy(({ project }) => project.title)
+                .after({ id: "p1", title: "Pine" }),
+        }));
+        const { document } = compileQuery(byProject, { ir });
+        valid(document);
+        expect(document.select[0]).toMatchObject({
+            value: {
+                query: {
+                    select: [{ value: { query: { page: { after: { key: "p1", values: ["Pine"] } } } } }],
+                },
+            },
+        });
+    });
     it("continues a source order without leaking the cursor into the original query", () => {
         const tasks = from({ task: "Task" })
             .orderBy(({ task }) => task.status, "desc", "last")
@@ -117,17 +170,17 @@ describe("typed queries", () => {
             .orderBy(({ task }) => task.estimate)
             .limit(5);
         const values: [string, number] = ["Open", 2];
-        const next = tasks.after({ values, key: "t42" }).select(({ task }) => ({ id: task.id }));
+        const next = tasks.afterCursor({ values, key: "t42" }).select(({ task }) => ({ id: task.id }));
         values[0] = "New";
         expect(next.ir.page).toEqual({ limit: 5, after: { values: ["Open", 2], key: "t42" } });
         expect(tasks.select(() => ({})).ir.page).toEqual({ limit: 5 });
         valid(compileQuery(next).document);
-        valid(compileQuery(from({ task: "Task" }).after({ values: [], key: "key" })).document);
+        valid(compileQuery(from({ task: "Task" }).afterCursor({ values: [], key: "key" })).document);
         // @ts-expect-error Each explicit order contributes one cursor value
-        tasks.after({ values: ["Open"], key: "t42" });
+        tasks.afterCursor({ values: ["Open"], key: "t42" });
         // @ts-expect-error Tuple order and types follow orderBy
-        tasks.after({ values: [2, "Open"], key: "t42" });
-        const continued = tasks.after({ values: ["Open", undefined], key: "t1" });
+        tasks.afterCursor({ values: [2, "Open"], key: "t42" });
+        const continued = tasks.afterCursor({ values: ["Open", undefined], key: "t1" });
         expect(() => compileQuery(continued.offset(0))).toThrow(/offset/);
         expect(() => compileQuery(continued.orderBy(({ task }) => task.id))).toThrow(/orderBy/);
         expect(

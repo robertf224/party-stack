@@ -5,14 +5,16 @@ import {
     executeQuery,
     referenceKeyHints,
 } from "@party-stack/ontology-backend/query";
-import { objectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
+import { type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
+import { afterCursor } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
 import { flatQuery } from "./flatQuery.js";
-import { replicaController } from "./internal.js";
 import { materializeQuery, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
+import { complete, local, progress, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
+import { queryRows } from "./queryRows.js";
 import type { ReplicaService } from "./service.js";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -26,6 +28,7 @@ interface Dependency {
     answer?: Exit.Exit<Rows, BackendError>;
     /** The replica's visible revision the answer reflects. */
     revision: number;
+    covered?: boolean;
 }
 const subsets = Table.make<CompiledSubset>({ name: "observed-subset" });
 
@@ -51,7 +54,10 @@ export interface LiveQueryOptions {
     /** Committed reads the source directly. Replica acquires coverage for visible rows,
      * including pending edits. Local evaluates over resident rows only, even if incomplete.
      * Finite reads default to committed. Live reads default to replica except for groups. */
-    readonly consistency?: "committed" | "replica" | "local";
+    readonly readFrom?: "committed" | "replica" | "local";
+    /** Minimum proof for the first result. Once shown, a view keeps receiving
+     * changes even when edits or invalidation temporarily weaken that proof. */
+    readonly waitFor?: QueryProgress["completeness"];
 }
 
 /** Pull-through is a finite use of the same plan, coverage and predictions as a live view.
@@ -62,7 +68,7 @@ export function queryOnce(
     document: QueryDocument,
     options: LiveQueryOptions = {}
 ) {
-    if (!options.consistency || options.consistency === "committed")
+    if (!options.readFrom || options.readFrom === "committed")
         return backend.query(document, { inputs: options.inputs });
     return materializeQuery(liveQuery(replica, backend, document, options)).pipe(
         Stream.runHead,
@@ -76,14 +82,23 @@ export function liveQuery(
     document: QueryDocument,
     options: LiveQueryOptions = {}
 ): Stream.Stream<LiveQueryBatch, BackendError> {
-    if (options.consistency === "committed" || (!options.consistency && hasGroup(document.select)))
+    if (options.readFrom === "local" && options.waitFor && options.waitFor !== "local")
+        return Stream.fail(
+            new BackendError({
+                operation: "query",
+                kind: "InvalidRequest",
+                retryable: false,
+                message: "A local-only read cannot wait for upstream coverage. Use readFrom: 'replica'.",
+            })
+        );
+    if (options.readFrom === "committed" || (!options.readFrom && hasGroup(document.select)))
         return Stream.suspend(() => {
             const diff = resultChanges();
             return observeQuery(backend, replica.ir, document, { inputs: options.inputs }).pipe(
                 Stream.map((value) => diff(value))
             );
         });
-    if (options.consistency === "replica" && hasGroup(document.select))
+    if (options.readFrom === "replica" && hasGroup(document.select))
         return Stream.fail(
             new BackendError({
                 operation: "query",
@@ -112,12 +127,12 @@ const observe = Effect.fnUntraced(function* (
     options: LiveQueryOptions,
     publish: (result: LiveQueryBatch) => Effect.Effect<boolean>
 ) {
-    const localOnly = options.consistency === "local";
+    const localOnly = options.readFrom === "local";
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const hints = localOnly ? undefined : referenceKeyHints(replica.query);
     const primaryKeys = new Map(replica.ir.objectTypes.map((type) => [type.name, type.primaryKey]));
-    const engine = replicaController(replica);
+    let published: QueryProgress | undefined;
     const dependencies = new Map<string, Dependency>();
     const waiters = new Set<() => void>();
     const changed = () => {
@@ -143,53 +158,40 @@ const observe = Effect.fnUntraced(function* (
         if (held) return held;
         const dependency: Dependency = { scope: Scope.forkUnsafe(owner), revision: -1 };
         dependencies.set(key, dependency);
-        const subset = objectSubset(objectType, query);
         let rows: Rows | undefined;
-        // Observed only once its demand is ready, so rows still loading are never read as absent.
-        replica.demand
-            .acquire(subset, {
-                localOnly,
-                ...(probe === undefined
-                    ? {}
-                    : { readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: probe } }),
+        Stream.runForEach(queryRows(replica, { objectType, query }, options, probe), (batch) =>
+            Effect.sync(() => {
+                let next = batch.rows;
+                if (!batch.reset && rows && !batch.removed.length && !batch.rows.length) next = rows;
+                else if (!batch.reset && rows) {
+                    const merged = new Map(rows.map((row) => [row.key, row]));
+                    for (const key of batch.removed) merged.delete(key);
+                    for (const row of batch.rows) merged.set(row.key, row);
+                    next = evaluateQuery([...merged.values()], { orderBy: query?.orderBy });
+                }
+                const covered =
+                    progress(batch.evidence, query?.limit, (cursor) => {
+                        const i = next.findIndex((row) => afterCursor(row, { ...query, after: cursor }));
+                        return i < 0 ? next.length : i;
+                    }).completeness === "complete";
+                if (!rows || dependency.covered !== covered || (next !== rows && !equalValues(rows, next)))
+                    dependency.answer = Exit.succeed((rows = next));
+                dependency.covered = covered;
+                dependency.revision = batch.revision;
+                changed();
             })
-            .pipe(
-                Effect.andThen(
-                    Stream.runForEach(engine.observeRows(objectType, query), (batch) =>
-                        Effect.sync(() => {
-                            let next = batch.rows;
-                            if (!batch.reset && rows && !batch.removed.length && !batch.rows.length) {
-                                // An unrelated commit advances the revision without changing this result.
-                                dependency.revision = batch.revision;
-                                changed();
-                                return;
-                            }
-                            if (!batch.reset && rows) {
-                                const merged = new Map(rows.map((row) => [row.key, row]));
-                                for (const key of batch.removed) merged.delete(key);
-                                for (const row of batch.rows) merged.set(row.key, row);
-                                next = evaluateQuery([...merged.values()], { orderBy: query?.orderBy });
-                            }
-                            if (!rows || !equalValues(rows, next))
-                                dependency.answer = Exit.succeed((rows = next));
-                            dependency.revision = batch.revision;
-                            changed();
-                        })
-                    )
-                ),
-                Scope.provide(dependency.scope),
-                // Its rows end without a failure only when the replica closes, which ends this query too.
-                Effect.onExit((exit) =>
-                    Effect.sync(() => {
-                        dependency.answer = Exit.isFailure(exit)
-                            ? Exit.failCause(exit.cause)
-                            : Exit.interrupt();
-                        changed();
-                    })
-                ),
-                Effect.runForkWith(context),
-                Fiber.runIn(dependency.scope)
-            );
+        ).pipe(
+            Scope.provide(dependency.scope),
+            // Its rows end without a failure only when the replica closes, which ends this query too.
+            Effect.onExit((exit) =>
+                Effect.sync(() => {
+                    dependency.answer = Exit.isFailure(exit) ? Exit.failCause(exit.cause) : Exit.interrupt();
+                    changed();
+                })
+            ),
+            Effect.runForkWith(context),
+            Fiber.runIn(dependency.scope)
+        );
         return dependency;
     };
     const release = (unused: (dependency: Dependency) => boolean) =>
@@ -216,6 +218,7 @@ const observe = Effect.fnUntraced(function* (
     };
     for (;;) {
         let overdue = false;
+        let mixed = false;
         let grace = patienceMs;
         const patience = yield* Effect.sleep(patienceMs).pipe(
             Effect.andThen(
@@ -283,13 +286,26 @@ const observe = Effect.fnUntraced(function* (
                 continue;
             }
             const { value } = yield* result;
-            const revision = settled() && !stale() ? used.keys().next().value?.revision : undefined;
-            const update = diff(value, identities, revision);
-            if (update.reset || Object.keys(update.roots).length) yield* publish(update);
+            mixed = !settled();
+            const revision = !mixed && !stale() ? used.keys().next().value?.revision : undefined;
+            // A prefix on one input doesn't imply a prefix after a join,
+            // aggregate, custom order or correlated predicate.
+            const evidence =
+                !localOnly && settled() && !stale() && [...used.keys()].every((d) => d.covered)
+                    ? complete
+                    : local;
+            if (published || !options.waitFor || satisfies(evidence, options.waitFor)) {
+                const update = diff(value, identities, revision, evidence);
+                if (update.reset || Object.keys(update.roots).length || !sameProgress(published, evidence))
+                    yield* publish(update);
+                published = evidence;
+            }
             break;
         }
         yield* Fiber.interrupt(patience);
         yield* release((dependency) => !used.has(dependency));
-        yield* until(stale);
+        // An overdue mixed view may become coherent without any input
+        // value changing. Re-evaluate the proof when the revisions meet.
+        yield* until(() => stale() || (mixed && settled()));
     }
 });

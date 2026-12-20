@@ -277,13 +277,13 @@ test("a finite replica query loads missing linked rows, shares predictions and r
     const f = await open([task("a", "p"), project("p", "West")]);
     const inputs = { region: "West" };
     try {
-        expect(await f.live.query(tasks, { consistency: "local" })).toEqual([]);
+        expect(await f.live.query(tasks, { readFrom: "local" })).toEqual([]);
         expect([f.loads.length, f.source.queries]).toEqual([0, 0]);
-        expect(await f.live.query(inRegion, { consistency: "replica", inputs })).toEqual([{ id: "a" }]);
+        expect(await f.live.query(inRegion, { readFrom: "replica", inputs })).toEqual([{ id: "a" }]);
         await expect.poll(() => f.watches.size).toBe(0);
         const loaded = f.loads.length;
         expect(loaded).toBeGreaterThan(0);
-        expect(await f.live.query(inRegion, { consistency: "local", inputs })).toEqual([{ id: "a" }]);
+        expect(await f.live.query(inRegion, { readFrom: "local", inputs })).toEqual([{ id: "a" }]);
         expect(f.loads).toHaveLength(loaded);
 
         const seen = record();
@@ -294,7 +294,7 @@ test("a finite replica query loads missing linked rows, shares predictions and r
         f.source.apply = Effect.never;
         f.save(task("a", "p", "edited"));
         await expect.poll(() => seen.results.length).toBe(2);
-        expect(await f.live.query(tasks, { consistency: "replica" })).toEqual(seen.results.at(-1));
+        expect(await f.live.query(tasks, { readFrom: "replica" })).toEqual(seen.results.at(-1));
         expect(f.loads).toHaveLength(reads);
         expect(f.watches.size).toBe(held);
         expect(await f.live.query(tasks)).toMatchObject([{ id: "a", title: "a" }]);
@@ -326,8 +326,8 @@ test("native computed windows keep their budget across query, pull-through and l
         );
     const f = await start(8);
     try {
-        for (const consistency of ["committed", "replica"] as const) {
-            await expect(f.live.query(document, { consistency })).rejects.toMatchObject({
+        for (const readFrom of ["committed", "replica"] as const) {
+            await expect(f.live.query(document, { readFrom })).rejects.toMatchObject({
                 kind: "NotImplemented",
                 retryable: false,
             });
@@ -362,7 +362,7 @@ test("aborting a finite replica query releases dependencies still loading", asyn
     try {
         f.source.load = ({ objectType }) => (objectType === "Project" ? Effect.never : Effect.void);
         const abort = new AbortController();
-        const reading = f.live.query(tasks, { consistency: "replica", signal: abort.signal });
+        const reading = f.live.query(tasks, { readFrom: "replica", signal: abort.signal });
         await expect.poll(() => f.loads.length).toBe(2);
         abort.abort();
         await expect(reading).rejects.toBeDefined();
@@ -617,7 +617,7 @@ test("pending actions are live system rows while committed results exclude predi
             })
             .subscribe(pending);
         const committed = record();
-        f.live.liveQuery(tasks, { consistency: "committed" }).subscribe(committed);
+        f.live.liveQuery(tasks, { readFrom: "committed" }).subscribe(committed);
         await expect.poll(() => committed.results.length).toBe(1);
         await expect.poll(() => pending.results.at(-1)).toEqual({ actions: [] });
         f.source.apply = Effect.never;
@@ -629,6 +629,159 @@ test("pending actions are live system rows while committed results exclude predi
         expect(committed.results).toHaveLength(1);
         expect([pending.errors, committed.errors]).toEqual([[], []]);
     } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a confirmed empty answer advances completeness without invalidating the array", async () => {
+    const f = await open([]);
+    const release = Deferred.makeUnsafe<void>();
+    try {
+        f.source.load = () => Deferred.await(release);
+        const matches = query
+            .from({ task: "Task" })
+            .orderBy(({ task }) => task.title)
+            .limit(20);
+        const handle = f.live.liveQuery(matches, { readFrom: "replica", waitFor: "local" });
+        const seen = record();
+        const stop = handle.subscribe(seen);
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toEqual({ status: "ready", data: [], completeness: "local" });
+        const before = handle.getSnapshot();
+        const wait = f.live.liveQuery(matches, { readFrom: "replica", waitFor: "complete" });
+        const stopWaiting = wait.subscribe(() => {});
+        await expect.poll(() => f.loads.length).toBe(1);
+        expect(wait.getSnapshot()).toEqual({ status: "loading" });
+        Effect.runSync(Deferred.succeed(release, undefined));
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toEqual({ status: "ready", data: [], completeness: "complete" });
+        await expect
+            .poll(() => wait.getSnapshot())
+            .toEqual({ status: "ready", data: [], completeness: "complete" });
+        const after = handle.getSnapshot();
+        expect(before.status === "ready" && before.data).toBe(after.status === "ready" && after.data);
+        expect(seen.results).toEqual([[]]);
+        expect(f.loads.length).toBe(1);
+        stop();
+        stopWaiting();
+    } finally {
+        Effect.runSync(Deferred.succeed(release, undefined));
+        await f.live.cleanup();
+    }
+});
+
+test("a growing query can show a verified prefix alongside unrelated resident matches before its suffix loads", async () => {
+    const f = await open(Array.from({ length: 45 }, (_, i) => task(String(i).padStart(2, "0"))));
+    const release = Deferred.makeUnsafe<void>();
+    try {
+        const byTitle = query.from({ task: "Task" }).orderBy(({ task }) => task.title);
+        await f.live.query(
+            byTitle.where(({ task }) => eq(task.id, "36")),
+            { readFrom: "replica" }
+        );
+        const original = f.live.liveQuery(byTitle.limit(5));
+        const stopInitial = original.subscribe(() => {});
+        await expect
+            .poll(() => original.getSnapshot())
+            .toMatchObject({ status: "ready", completeness: "complete" });
+        const stored = await f.live.query(byTitle.limit(20), { readFrom: "local" });
+        expect(stored.at(-1)?.id).toBe("36");
+        expect(stored.length).toBeLessThan(20);
+        f.source.load = () => Deferred.await(release);
+        const handle = f.live.liveQuery(byTitle.limit(20), { waitFor: "prefix" });
+        const stop = handle.subscribe(() => {});
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({ status: "ready", completeness: "prefix", prefixLength: stored.length - 1 });
+        const before = handle.getSnapshot();
+        expect(before.status === "ready" && before.data).toEqual(stored);
+        const current = f.live.liveQuery(byTitle.limit(20), { waitFor: "complete" });
+        const stopCurrent = current.subscribe(() => {});
+        await expect.poll(() => f.scans.at(-1)?.query?.after?.key).toBe(stored.at(-2)?.id);
+        expect(current.getSnapshot()).toEqual({ status: "loading" });
+        Effect.runSync(Deferred.succeed(release, undefined));
+        for (const page of [current, handle]) {
+            await expect
+                .poll(() => page.getSnapshot())
+                .toMatchObject({ status: "ready", completeness: "complete" });
+            const resolved = page.getSnapshot();
+            expect(resolved.status === "ready" && resolved.data.map((r) => r.id)).toEqual(
+                Array.from({ length: 20 }, (_, i) => String(i).padStart(2, "0"))
+            );
+        }
+        stop();
+        stopCurrent();
+        stopInitial();
+    } finally {
+        Effect.runSync(Deferred.succeed(release, undefined));
+        await f.live.cleanup();
+    }
+});
+
+test("a local sort edit can weaken a complete visible window even with a resident row beyond the boundary", async () => {
+    const f = await open(Array.from({ length: 28 }, (_, i) => task(String(i).padStart(2, "0"))));
+    try {
+        const ordered = query.from({ task: "Task" }).orderBy(({ task }) => task.title);
+        await f.live.query(
+            ordered.where(({ task }) => eq(task.id, "26")),
+            { readFrom: "replica" }
+        );
+        const handle = f.live.liveQuery(ordered.limit(5), { waitFor: "complete" });
+        const stop = handle.subscribe(() => {});
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({ status: "ready", completeness: "complete" });
+        f.source.apply = Effect.never;
+        f.save(...Array.from({ length: 5 }, (_, i) => task(String(i).padStart(2, "0"), undefined, "zzz")));
+        await expect
+            .poll(() => handle.getSnapshot())
+            .toMatchObject({ status: "ready", completeness: "prefix", prefixLength: 4 });
+        const next = handle.getSnapshot();
+        expect(next.status === "ready" && next.data.map((r) => r.id)).toEqual(["05", "06", "07", "08", "26"]);
+        stop();
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a contiguous prefix may be an empty verified result, but a local-only query cannot wait on the source", async () => {
+    const f = await open([]);
+    try {
+        const page = query
+            .from({ task: "Task" })
+            .orderBy(({ task }) => task.title)
+            .limit(5);
+        await expect(f.live.query(page, { readFrom: "local", waitFor: "complete" })).rejects.toMatchObject({
+            kind: "InvalidRequest",
+        });
+        expect(f.loads).toEqual([]);
+        expect(await f.live.query(page, { readFrom: "replica", waitFor: "prefix" })).toEqual([]);
+        expect(f.loads).toHaveLength(1);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a delayed correlated dependency can confirm an unchanged result", async () => {
+    const f = await open([task("a", "p"), project("p", "West")]);
+    const release = Deferred.makeUnsafe<void>();
+    try {
+        f.source.load = ({ objectType }) =>
+            objectType === "Project" ? Deferred.await(release) : Effect.void;
+        const matches = f.live.liveQuery(inRegion, { inputs: { region: "South" }, waitFor: "local" });
+        const stop = matches.subscribe(() => {});
+        await expect
+            .poll(() => matches.getSnapshot())
+            .toEqual({ status: "ready", data: [], completeness: "local" });
+        Effect.runSync(Deferred.succeed(release, undefined));
+        await expect
+            .poll(() => matches.getSnapshot())
+            .toEqual({ status: "ready", data: [], completeness: "complete" });
+        stop();
+    } finally {
+        Effect.runSync(Deferred.succeed(release, undefined));
         await f.live.cleanup();
     }
 });
@@ -647,12 +800,10 @@ test("an exclusive typed cursor keeps ties on the next page in committed, pull-t
     try {
         const [first, last] = await f.live.query(page);
         expect([first?.id, last?.id]).toEqual(["a", "b"]);
-        const next = page
-            .after({ values: [last!.title], key: last!.id })
-            .select(({ task }) => ({ id: task.id }));
+        const next = page.after(last!).select(({ task }) => ({ id: task.id }));
         const expected = [{ id: "c" }, { id: "d" }];
         expect(await f.live.query(next)).toEqual(expected);
-        expect(await f.live.query(next, { consistency: "replica" })).toEqual(expected);
+        expect(await f.live.query(next, { readFrom: "replica" })).toEqual(expected);
         const seen = record();
         const stop = f.live.liveQuery(next).subscribe(seen);
         await expect.poll(() => seen.results.at(-1)).toEqual(expected);
@@ -694,10 +845,10 @@ test("groups refresh at the source without downloading rows or publishing unchan
         .groupBy(({ task }) => ({ projectId: task.projectId }))
         .select(({ projectId }) => ({ projectId, count: count() }));
     try {
-        await expect(f.live.query(byProject, { consistency: "replica" })).rejects.toMatchObject({
+        await expect(f.live.query(byProject, { readFrom: "replica" })).rejects.toMatchObject({
             kind: "NotImplemented",
         });
-        expect(await f.live.query(byProject, { consistency: "local" })).toEqual([]);
+        expect(await f.live.query(byProject, { readFrom: "local" })).toEqual([]);
         expect(f.loads).toEqual([]);
         const grouped = record();
         const stop = f.live.liveQuery(byProject).subscribe(grouped);
@@ -757,7 +908,7 @@ test("localOnly reads the rows on this device, and groups them, without upstream
         .select(({ projectId }) => ({ projectId, count: count() }));
     try {
         const seen = record<{ projectId: string | undefined; count: number }[]>();
-        f.live.liveQuery(byProject, { consistency: "local" }).subscribe(seen);
+        f.live.liveQuery(byProject, { readFrom: "local" }).subscribe(seen);
         await expect.poll(() => seen.results).toEqual([[]]);
         expect([f.loads, f.watches.size, f.source.queries]).toEqual([[], 0, 0]);
         f.live.liveQuery(query.from({ task: "Task" })).subscribe(record());
@@ -800,7 +951,7 @@ test("a lagging page cannot publish the same task twice while the next page catc
             .limit(2)
             .select(({ task }) => ({ id: task.id }));
         const seen = record<{ id: string }[]>();
-        const stop = f.live.liveQuery(linked, { consistency: "local" }).subscribe(seen);
+        const stop = f.live.liveQuery(linked, { readFrom: "local" }).subscribe(seen);
         await expect.poll(() => seen.results).toEqual([[{ id: "a" }, { id: "b" }]]);
         expect(seen.errors).toEqual([]);
         stop();
@@ -918,7 +1069,7 @@ test("asks the source for reference keys once per subscription, and not at all o
         await expect.poll(() => local.results.at(-1)).toEqual([{ id: "b" }]);
         expect(
             await offline.live.query(inRegion, {
-                consistency: "replica",
+                readFrom: "replica",
                 inputs: { region: "West" },
             })
         ).toEqual([{ id: "b" }]);

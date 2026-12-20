@@ -37,6 +37,7 @@ export function orderedIndex<A>(query: Query) {
             return true;
         },
         slice: (from: number, to: number) => BTree.slice(tree, from, to),
+        through: (cursor: Cursor) => BTree.rank(tree, (item) => compare(item, cursor), true),
         preceding(cursor: Cursor): Key | null {
             const rank = BTree.rank(tree, (item) => compare(item, cursor));
             return rank === 0 ? null : BTree.slice(tree, rank - 1, rank)[0]!.key;

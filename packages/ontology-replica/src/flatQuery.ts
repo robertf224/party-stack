@@ -4,12 +4,13 @@ import {
     requestedRows,
     type ReadLimits,
 } from "@party-stack/ontology-backend";
-import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
+import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { field } from "@party-stack/ontology-storage";
 import { orderedChanges, readField } from "@party-stack/ontology-storage/query";
 import { Effect, Stream } from "effect";
-import { replicaController } from "./internal.js";
+import { progress, satisfies } from "./queryProgress.js";
+import { queryRows } from "./queryRows.js";
 import type { LiveQueryOptions } from "./liveQuery.js";
 import type { LiveQueryBatch } from "./queryChanges.js";
 import type { ReplicaService } from "./service.js";
@@ -70,7 +71,7 @@ export const flatQuery = Effect.fnUntraced(function* (
         )
     );
     if (!compiled) return;
-    const local = settings.consistency === "local";
+    const local = settings.readFrom === "local";
     const pk = replica.ir.objectTypes.find((t) => t.name === type)!.primaryKey;
     const cap =
         !local &&
@@ -80,52 +81,58 @@ export const flatQuery = Effect.fnUntraced(function* (
             ? limits.maxUnboundedRows
             : undefined;
     const query = cap === undefined ? compiled.query : { ...compiled.query, limit: cap + 1 };
-    // A passive local query observes the resident view, including eviction.
-    // A replica query holds only the actual requested subset, never the type.
-    if (!local)
-        yield* replica.demand.acquire(
-            objectSubset(type, query),
-            cap === undefined
-                ? undefined
-                : {
-                      readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: cap + 1 },
-                  }
-        );
     const state = orderedChanges(query ?? {}, (row: Row<Value>) => {
         const projected: Value = Object.create(null);
         for (const { name, get } of fields) projected[name] = get(row.value);
         return projected;
     });
     let initial = true;
-    return replicaController(replica)
-        .observeRows(type, query)
-        .pipe(
-            Stream.mapEffect((batch) =>
-                Effect.gen(function* (): Effect.fn.Return<LiveQueryBatch, BackendError> {
-                    const reset = initial;
-                    initial = false;
-                    const delta = reset
-                        ? state.start(batch.rows)
-                        : batch.reset
-                          ? state.replace(batch.rows)
-                          : state.update(batch.rows, batch.removed);
-                    if (cap !== undefined) {
-                        if (state.size > cap)
-                            return yield* readLimitExceeded({
-                                operation: "query",
-                                subject: "This read of " + type,
-                                budget: cap,
-                                limits: limits!,
-                                reason: "Narrow the filter or request an explicit window.",
-                            });
-                    }
-                    const changed = reset || delta.rows.length > 0 || delta.removed.length > 0;
-                    return {
-                        reset,
-                        revision: batch.revision,
-                        roots: changed ? { [item.value.name]: { kind: "rows", ...delta } } : {},
-                    };
-                })
-            )
-        );
+    let started = false;
+    return queryRows(
+        replica,
+        { objectType: type, query },
+        settings,
+        cap === undefined ? undefined : cap + 1
+    ).pipe(
+        Stream.mapEffect((batch) =>
+            Effect.gen(function* (): Effect.fn.Return<LiveQueryBatch | undefined, BackendError> {
+                const first = initial;
+                initial = false;
+                const delta = first
+                    ? state.start(batch.rows)
+                    : batch.reset
+                      ? state.replace(batch.rows)
+                      : state.update(batch.rows, batch.removed);
+                if (cap !== undefined) {
+                    if (state.size > cap)
+                        return yield* readLimitExceeded({
+                            operation: "query",
+                            subject: "This read of " + type,
+                            budget: cap,
+                            limits: limits!,
+                            reason: "Narrow the filter or request an explicit window.",
+                        });
+                }
+                const evidence = progress(batch.evidence, compiled.query?.limit, state.through);
+                if (!started && settings.waitFor && !satisfies(evidence, settings.waitFor)) return;
+                const reset = !started;
+                started = true;
+                const changed = reset || delta.rows.length > 0 || delta.removed.length > 0;
+                return {
+                    ...evidence,
+                    reset,
+                    revision: batch.revision,
+                    roots: changed
+                        ? {
+                              [item.value.name]: {
+                                  kind: "rows",
+                                  ...(!first && reset ? state.snapshot() : delta),
+                              },
+                          }
+                        : {},
+                };
+            })
+        ),
+        Stream.filter((batch): batch is LiveQueryBatch => batch !== undefined)
+    );
 });

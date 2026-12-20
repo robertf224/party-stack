@@ -46,7 +46,8 @@ const typesByTable = (views: ReadonlyMap<string, Overlay<Value>>) => {
 /** Capture before/after composed rows inside the write transaction. A large
  * transaction produces a reset hint instead of an unbounded in-memory event.
  */
-export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay<Value>>) {
+export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay<Value>>, coverage?: string) {
+    let proofChanged = false;
     const before = new Map<string, { objectType: string; key: Key; encoded: string | undefined }>();
     const tableTypes = typesByTable(views);
     let reset = false;
@@ -62,11 +63,13 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
         } else before.set(id, { objectType, key, encoded });
     };
     const touch = Effect.fnUntraced(function* (table: Table<unknown>, key: Key) {
+        if (table.name === coverage) proofChanged = true;
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType || before.has(JSON.stringify([objectType, key]))) return;
         remember(objectType, key, yield* getVisible(tx, views.get(objectType)!, key));
     });
     const touchMany = Effect.fnUntraced(function* (table: Table<unknown>, candidates: readonly Key[]) {
+        if (table.name === coverage) proofChanged = true;
         const objectType = tableTypes.get(table.name);
         if (reset || !objectType) return;
         const keys = candidates.filter((key) => !before.has(JSON.stringify([objectType, key])));
@@ -102,6 +105,7 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.delete(table, key))),
         clear: (table) =>
             Effect.gen(function* () {
+                if (table.name === coverage) proofChanged = true;
                 if (tableTypes.has(table.name) && !reset) {
                     // Only sparse overlays normally use clear. Bound this read as well.
                     const rows = yield* tx.query(table, { limit: 4097 });
@@ -140,7 +144,7 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
                     changes.push({ objectType: entry.objectType, key: entry.key, value });
                 }
             }
-            return { reset, changes: reset ? [] : changes };
+            return { reset, changes: reset ? [] : changes, ...(proofChanged ? { proofChanged: true } : {}) };
         }).pipe(Effect.withSpan("Replica.visible.finish")),
     };
 }

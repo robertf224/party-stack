@@ -124,10 +124,11 @@ export interface LiveOntologyQueryOptions extends LiveQueryOptions {
 export type LiveOntologyTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveOntologyQueryOptions, "inputs">]
     : [options: Omit<LiveOntologyQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
+export type QueryProgress = import("@party-stack/ontology-replica").QueryProgress;
 export type LiveQueryOptions = import("@party-stack/ontology-replica").ReplicaLiveQueryOptions;
 export type LiveQuerySnapshot<Result> =
     | { readonly status: "loading" }
-    | { readonly status: "ready"; readonly data: Result }
+    | ({ readonly status: "ready"; readonly data: Result } & QueryProgress)
     | { readonly status: "error"; readonly error: BackendError };
 export type LiveQueryListener<Result> =
     | (() => void)
@@ -167,8 +168,8 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     functions: LiveOntologyFunctions<Ontology["functions"]>;
     /**
      * Run once. By default, read committed results directly without caching. Use
-     * consistency "replica" for visible rows with pull-through, or "local" to inspect
-     * only resident rows. Grouped reads require committed or local consistency.
+     * readFrom "replica" for visible rows with pull-through, or "local" to inspect
+     * only resident rows. For groups, choose committed or local reads.
      *
      * Pass a typed query from the generated `query`, or a record of them to run together, and it
      * resolves to their result type, requiring the inputs they read. A Query IR document resolves
@@ -185,7 +186,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
      * Keep a typed query, a record of queries or a query document current on this replica.
      * The first result waits for the rows the query needs. Subsequent changes include local
      * optimistic edits. Grouped documents default to committed source results.
-     * Use local consistency to group just the rows already on this device.
+     * Use readFrom "local" to group just the rows already on this device.
      */
     readonly liveQuery: {
         <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(

@@ -11,8 +11,10 @@ export {
     type LiveQueryBatch,
     type LiveQueryChange,
     queryMaterializer,
+    querySnapshots,
     materializeQuery,
 } from "./queryChanges.js";
+export { type QueryProgress, satisfies as satisfiesQuery } from "./queryProgress.js";
 export type { LiveQueryOptions as ReplicaLiveQueryOptions } from "./liveQuery.js";
 export { makeReplica } from "./make.js";
 export type { ReplicaOptions, ReplicaBackendFactory } from "./make.js";

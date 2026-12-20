@@ -1,5 +1,5 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { materializeQuery, type ReplicaService } from "@party-stack/ontology-replica";
+import { querySnapshots, type ReplicaService } from "@party-stack/ontology-replica";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Cause, Effect, Fiber, Stream } from "effect";
 import type {
@@ -36,18 +36,19 @@ export function makeLiveQuery(
             };
             const fiber = Effect.yieldNow.pipe(
                 Effect.andThen(
-                    Effect.suspend(() => {
+                    Effect.flatMap(acquire, (replica) => {
                         const { document, unwrap } = isTypedQuery(query)
-                            ? compileQuery(query)
+                            ? compileQuery(query, { ir: replica.ir })
                             : { document: query as QueryDocument, unwrap: (result: unknown) => result };
-                        return Effect.flatMap(acquire, (replica) =>
-                            Stream.runForEach(
-                                materializeQuery(replica.liveQuery(document, options)),
-                                (result) =>
-                                    Effect.sync(() =>
-                                        publish({ status: "ready", data: unwrap(result) as Result })
-                                    )
-                            )
+                        let current: { input: Record<string, unknown>; output: Result } | undefined;
+                        return Stream.runForEach(
+                            querySnapshots(replica.liveQuery(document, options)),
+                            ({ data, ...progress }) =>
+                                Effect.sync(() => {
+                                    if (current?.input !== data)
+                                        current = { input: data, output: unwrap(data) as Result };
+                                    publish({ status: "ready", ...progress, data: current.output });
+                                })
                         );
                     })
                 ),
@@ -69,10 +70,15 @@ export function makeLiveQuery(
             getSnapshot: () => snapshot,
             subscribe(listener: LiveQueryListener<Result>) {
                 if (view.state._tag === "Closed") return () => {};
+                let previous: LiveQuerySnapshot<Result> | undefined;
                 const notify = () => {
+                    const last = previous;
+                    previous = snapshot;
                     if (typeof listener === "function") listener();
-                    else if (snapshot.status === "ready") listener.onData(snapshot.data);
-                    else if (snapshot.status === "error") listener.onError(snapshot.error);
+                    else if (snapshot.status === "ready") {
+                        if (last?.status !== "ready" || last.data !== snapshot.data)
+                            listener.onData(snapshot.data);
+                    } else if (snapshot.status === "error") listener.onError(snapshot.error);
                 };
                 listeners.add(notify);
                 if (!running) start();

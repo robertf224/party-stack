@@ -1,5 +1,6 @@
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { Stream } from "effect";
+import { complete, sameProgress, type QueryProgress } from "./queryProgress.js";
 import type { Key } from "@party-stack/ontology-storage";
 import type { OrderedChanges, OrderedRow } from "@party-stack/ontology-storage/query";
 
@@ -14,11 +15,11 @@ export type LiveQueryChange =
  * A null predecessor is the head. Unmentioned roots/rows keep their values.
  * A value root replaces an indivisible result (including opaque remote output).
  * Empty updates advance a local revision without changing any results. */
-export interface LiveQueryBatch {
+export type LiveQueryBatch = QueryProgress & {
     readonly revision?: number;
     readonly reset: boolean;
     readonly roots: Readonly<Record<string, LiveQueryChange>>;
-}
+};
 
 /** Snapshot-backed paths can recover identity from the evaluator without
  * requiring a primary key in the user's projection. Never guess identity from
@@ -29,7 +30,8 @@ export function resultChanges() {
     return (
         value: Value,
         identities?: WeakMap<object, readonly Key[]>,
-        revision?: number
+        revision?: number,
+        progress: QueryProgress = complete
     ): LiveQueryBatch => {
         const roots: Record<string, LiveQueryChange> = Object.create(null);
         const reset =
@@ -68,7 +70,7 @@ export function resultChanges() {
             rows.set(name, current);
         }
         previous = value;
-        return { reset, roots, ...(revision === undefined ? {} : { revision }) };
+        return { ...progress, reset, roots, ...(revision === undefined ? {} : { revision }) };
     };
 }
 
@@ -119,7 +121,7 @@ export function queryMaterializer() {
     const roots = new Map<string, { read: () => unknown; apply?: (update: OrderedChanges<Value>) => void }>();
     let snapshot: Value | undefined;
     return {
-        apply(batch: LiveQueryBatch) {
+        apply(batch: Pick<LiveQueryBatch, "reset" | "roots" | "revision">) {
             if (batch.reset) {
                 roots.clear();
                 snapshot = undefined;
@@ -141,14 +143,25 @@ export function queryMaterializer() {
     };
 }
 
-export const materializeQuery = <E, R>(changes: Stream.Stream<LiveQueryBatch, E, R>) =>
+/** Observe data and its proof independently. A confirmation can change
+ * progress without changing the identity of the materialized data. */
+export const querySnapshots = <E, R>(changes: Stream.Stream<LiveQueryBatch, E, R>) =>
     Stream.suspend(() => {
         const state = queryMaterializer();
         return changes.pipe(
             Stream.map((batch) => {
                 state.apply(batch);
-                return state.read();
+                const data = state.read();
+                return batch.completeness === "prefix"
+                    ? { data, completeness: batch.completeness, prefixLength: batch.prefixLength }
+                    : { data, completeness: batch.completeness };
             }),
-            Stream.changesWith((a, b) => a === b)
+            Stream.changesWith((a, b) => a.data === b.data && sameProgress(a, b))
         );
     });
+
+export const materializeQuery = <E, R>(changes: Stream.Stream<LiveQueryBatch, E, R>) =>
+    querySnapshots(changes).pipe(
+        Stream.map((result) => result.data),
+        Stream.changesWith((a, b) => a === b)
+    );

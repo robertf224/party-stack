@@ -86,7 +86,7 @@ rows.
 ## One-time reads, pins and other reads
 
 `ontology.query` and `ontology.liveQuery` share the replica's read limits. A query with
-`consistency: "local"` and a `cachedObjects` collection read resident rows only.
+`readFrom: "local"` and a `cachedObjects` collection read resident rows only.
 A source applies its own limits to each read that reaches it, including downloads and policy
 queries. A pin of more than `maxUnboundedRows` unnamed rows needs a larger budget.
 A budget counts rows returned across a read boundary. It does not count rows the database

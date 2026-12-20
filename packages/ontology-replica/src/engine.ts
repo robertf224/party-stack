@@ -72,6 +72,7 @@ import {
     getVisible,
     getBaseline,
     loadVisible,
+    loadBaseline,
     putVisible,
     deleteVisible,
 } from "@party-stack/ontology-storage/overlay";
@@ -128,8 +129,10 @@ import {
 import { superviseWatch } from "./watch.js";
 import type { BoundParent } from "./parent.js";
 export type { DemandPolicy } from "./demandCache.js";
+import { compareCursors } from "@party-stack/ontology-storage/query";
 import { affectsCoverage, markQuery, retentionQuery } from "./retention.js";
 import { trackVisible, observeRows, type VisibleCommit, type ReplicaRowsBatch } from "./visible.js";
+import type { Evidence } from "./queryProgress.js";
 import type {
     ActionRequest,
     ActionReceipt,
@@ -304,8 +307,10 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly reportWatchFailure: (error?: BackendError) => Effect.Effect<void>;
     readonly observeRows: (
         objectType: string,
-        query?: Query
+        query?: Query,
+        options?: { readonly evidence?: boolean }
     ) => Stream.Stream<ReplicaRowsBatch, BackendError>;
+    readonly evidence: (subset: CompiledSubset, revision: number) => Effect.Effect<Evidence, BackendError>;
     /** Acquires the subscription before reading an initial snapshot. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<void>, BackendError, Scope.Scope>;
     readonly pending: Effect.Effect<readonly PendingAction[], BackendError>;
@@ -735,6 +740,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const importedPending = Table.make<PendingAction>({ name: name("parent-pending") });
     const importedCompleted = Table.make<PendingAction>({ name: name("parent-completed") });
     const views = new Map<string, Overlay<ObjectValue>>();
+    const coverage = Table.make<Coverage>({ name: name("coverage") });
     const visibleEvents = yield* PubSub.sliding<VisibleCommit>(16);
     yield* Effect.addFinalizer(() => PubSub.shutdown(visibleEvents));
     const cachePressure = yield* Queue.sliding<void>(1);
@@ -778,7 +784,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     message: "Replica scope is closed.",
                                 }),
                             });
-                        const tracked = trackVisible(tx, views);
+                        const tracked = trackVisible(tx, views, coverage.name);
                         const hooks: Array<() => void> = [];
                         transactions.set(tracked.tx, { hooks, remember: tracked.remember });
                         const result = yield* body(tracked.tx);
@@ -801,7 +807,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         });
                         return {
                             result,
-                            commit: changed ? { ...delta, previous, revision: visibleRevision } : undefined,
+                            commit:
+                                changed || delta.proofChanged
+                                    ? { ...delta, previous, revision: visibleRevision }
+                                    : undefined,
                             hooks,
                         };
                     })
@@ -817,7 +826,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         commit
                             ? PubSub.publish(visibleEvents, commit).pipe(
                                   Effect.andThen(
-                                      options.objectCacheGc && options.objectCacheGc.maxBytes !== undefined
+                                      commit.previous !== commit.revision &&
+                                          options.objectCacheGc &&
+                                          options.objectCacheGc.maxBytes !== undefined
                                           ? Queue.offer(cachePressure, undefined)
                                           : Effect.void
                                   ),
@@ -974,7 +985,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // changed key), instead of reading every type's index catalog. A storage migration that
     // drops indexes must clear it.
     const typeIndexes = Table.make<{ readonly primaryKey: string }>({ name: name("type-indexes") });
-    const coverage = Table.make<Coverage>({ name: name("coverage") });
     // Each past window can retain a page of row keys. Exclude invalidated proofs
     // in storage before decoding them. The flag is absent on new confirmations.
     // Cached/offline reads and collection still need the full history.
@@ -6122,6 +6132,54 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // A view sent before its subscription reached this replica (over RPC the stream
     // opens a round trip later). The subscription starts from it when it opens.
     const earlyClientViews = new Map<string, PlannedView>();
+    // A result can be released against older evidence, but never against a
+    // different visible revision. A newly confirmed empty page advances proof
+    // even if it did not change a single row.
+    const queryEvidence = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        subset: CompiledSubset,
+        revision: number
+    ): Effect.fn.Return<Evidence, OntologyStorageError | BackendError> {
+        if ((yield* visibleRevision(tx)) !== revision) return "local";
+        if (subset.query?.limit === 0) return "complete";
+        const { objectType, query } = subset;
+        const first = { objectType, query: { ...query, limit: 1 } };
+        const journal = journalFor(objectType);
+        const cursor = journal ? (yield* position(tx)).cursor : undefined;
+        let best: Cursor | undefined;
+        const consider = Effect.fnUntraced(function* (record: Coverage) {
+            if (!record.complete || record.invalidated || record.barrierCursor !== undefined) return false;
+            const supplied = record.subset;
+            if (!hasWindow(supplied.query)) return coversSubset(subset, supplied);
+            if (!coversSubset(first, supplied)) return false;
+            if (journal && record.snapshotCursor !== cursor) return false;
+            let end = record.windowEnd;
+            if (!end) {
+                const window = supplied.query!;
+                if (window.limit === undefined) return true;
+                // Parent deliveries and journal reads track membership without
+                // a stored sort boundary. Never derive it from local predictions.
+                if (record.rowKeys && !journal) return true;
+                const v = views.get(objectType);
+                if (!v) return false;
+                const [row] = yield* loadBaseline(tx, v, {
+                    ...window,
+                    limit: 1,
+                    offset: (window.offset ?? 0) + window.limit - 1,
+                });
+                if (!row) return true;
+                end = cursorOf(row, window);
+            }
+            if (!best || compareCursors(best, end, query ?? {}) < 0) best = end;
+            return false;
+        });
+        const exact = yield* tx.get(coverage, subsetKey(subset));
+        if (exact && (yield* consider(exact))) return "complete";
+        if (!best)
+            for (const { value } of yield* tx.query(coverage, { where: usableCoverageFor(objectType) }))
+                if (yield* consider(value)) return "complete";
+        return best ?? "local";
+    });
     const visibleRevision = (tx: ReadTransaction) =>
         tx.get(stateHead, "head").pipe(Effect.map((head) => head?.visibleRevision ?? 0));
     const service: ReplicaService = {
@@ -6144,7 +6202,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         localTransaction: (body) =>
             access(tables.transaction((tx) => body(tx, reader(tx, false)))).pipe(Effect.tap(() => notify)),
         visibleChanges: access(PubSub.subscribe(visibleEvents)).pipe(
-            Effect.map((subscription) => Stream.fromSubscription(subscription).pipe(Stream.as(undefined)))
+            Effect.map((subscription) =>
+                Stream.fromSubscription(subscription).pipe(
+                    Stream.filter((event) => event.previous !== event.revision),
+                    Stream.as(undefined)
+                )
+            )
         ),
         visibleRevision,
         readVisibleRevision: access(tables.read(visibleRevision)),
@@ -6171,11 +6234,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         : undefined;
                 yield* localNotify;
             }),
-        observeRows: (objectType, query) =>
+        evidence: (subset, revision) => access(tables.read((tx) => queryEvidence(tx, subset, revision))),
+        observeRows: (objectType, query, settings) =>
             observeRows({
                 objectType,
                 query,
-                changes: access(PubSub.subscribe(visibleEvents)).pipe(Effect.map(Stream.fromSubscription)),
+                changes: access(PubSub.subscribe(visibleEvents)).pipe(
+                    Effect.map((subscription) => {
+                        const events = Stream.fromSubscription(subscription);
+                        return settings?.evidence
+                            ? events
+                            : events.pipe(Stream.filter((commit) => commit.previous !== commit.revision));
+                    })
+                ),
                 read: (body) => access(tables.read(body)),
                 snapshot: (tx, scan) =>
                     Effect.gen(function* () {

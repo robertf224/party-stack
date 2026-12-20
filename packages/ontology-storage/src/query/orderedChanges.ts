@@ -65,6 +65,16 @@ export function orderedChanges<A, B>(query: Query, project: (row: Row<A>) => B) 
         start,
         update,
         replace,
+        through: state.through,
+        snapshot: (): OrderedChanges<B> => {
+            let after: Key | null = null;
+            const rows = state.slice(0, state.size).map(({ key }) => {
+                const row: OrderedRow<B> = { key, value: state.get(key)!.value, after };
+                after = key;
+                return row;
+            });
+            return { rows, removed: [] };
+        },
         get size() {
             return state.size;
         },
