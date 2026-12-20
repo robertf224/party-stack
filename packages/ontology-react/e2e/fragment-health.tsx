@@ -1,3 +1,6 @@
+import { defineFragment, type FragmentRef } from "@party-stack/db-fragments";
+import { useFragment } from "@party-stack/db-fragments/react";
+import { ontologyCollections } from "@party-stack/ontology/tanstack";
 import {
     BasicIndex,
     DbClient,
@@ -8,7 +11,6 @@ import {
 import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
 import { Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { defineFragment, ontologyCollections, useFragment, type FragmentRef } from "../src/index.js";
 
 type Item = { id: string; title: string };
 const { objects } = ontologyCollections<{

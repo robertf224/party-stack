@@ -152,6 +152,37 @@ export interface LiveQuery<Result> {
     /** The first subscriber starts demand and the last unsubscribe releases it. */
     readonly subscribe: (listener: LiveQueryListener<Result>) => () => void;
 }
+/** A selected value within a live row. Its parent owns the demand.
+ * Subscribing to a field or reading its snapshot never opens a new query. */
+export interface FragmentRef<T> {
+    readonly getSnapshot: () => { readonly data: T };
+    readonly subscribe: (listener: () => void) => () => void;
+}
+export interface ListFragmentRef<T> extends FragmentRef<T[]> {
+    readonly initialLimit?: number;
+    /** Same predicate, order and projection, bound to this parent only. */
+    readonly withLimit: (limit: number) => LiveQuery<T[]>;
+}
+
+export type FragmentField<Q> = QueryResult<Q> extends readonly (infer R)[] ? keyof R & string : never;
+export type FragmentOptions<Q, K extends FragmentField<Q>> = Omit<
+    NonNullable<LiveTypedOptions<Q>[0]>,
+    "readFrom"
+> & {
+    readonly readFrom?: "replica" | "local";
+    readonly fragments: readonly K[];
+};
+export type FragmentRows<Q, K extends FragmentField<Q>> =
+    QueryResult<Q> extends readonly (infer R)[]
+        ? {
+              [P in keyof R]: P extends K
+                  ? R[P] extends (infer T)[]
+                      ? ListFragmentRef<T>
+                      : FragmentRef<R[P]>
+                  : R[P];
+          }[]
+        : never;
+
 export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveQueryOptions, "inputs">]
     : [options: Omit<LiveQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
@@ -199,6 +230,10 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
      * Use readFrom "local" to group just the rows already on this device.
      */
     readonly liveQuery: {
+        <const Q extends AnyTypedQuery, const K extends FragmentField<Q>>(
+            query: Q,
+            options: FragmentOptions<Q, K>
+        ): LiveQuery<FragmentRows<Q, K>>;
         <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
             query: Q,
             ...options: LiveTypedOptions<Q>

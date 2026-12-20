@@ -78,7 +78,9 @@ export function NoteList({
     const { reportError, requestEditorFocus, cancelEditorFocus, focusFolders } = useWorkspace();
     const navigate = useNavigate();
     const { limit, pending, grow } = useWindowSize(search, 50);
-    const { data: page } = useLiveSuspenseQuery(noteListQuery(notebookId, search, limit + 1));
+    const { data: page } = useLiveSuspenseQuery(noteListQuery(notebookId, search, limit + 1), {
+        fragments: ["preview"],
+    });
     const hasMore = page.length > limit;
     const data = useMemo(() => (hasMore ? page.slice(0, limit) : page), [hasMore, page, limit]);
     // Track only the selection's position, not a second copy of query rows.

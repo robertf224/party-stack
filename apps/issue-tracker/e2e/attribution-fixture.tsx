@@ -4,7 +4,7 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
-import { useLiveQuery } from "@party-stack/ontology-react";
+import { useLiveQuery, useFragment, type FragmentRef } from "@party-stack/ontology-react";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { eq, queryBuilder, type FragmentData } from "@party-stack/ontology/query";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
@@ -142,7 +142,8 @@ async function recordTraceFixtures() {
 const query = queryBuilder<Definition>();
 const notes = query.from({ note: "Note" });
 const card = query.fragment("Note", (row) => ({ label: row.id }));
-function Preview({ note: data }: { note: FragmentData<typeof card> }) {
+function Preview({ note }: { note: FragmentRef<FragmentData<typeof card>> }) {
+    const { data } = useFragment(note);
     return <span data-testid={"preview-" + data.label}>{data.label}</span>;
 }
 const pooledNotes = notes.select(({ note }) => ({ id: note.id, preview: card(note) }));
@@ -175,7 +176,7 @@ function NoteList({ id, instance }: { id: string; instance: string }) {
     );
 }
 function PooledList({ id, instance, preview }: { id: string; instance: string; preview: boolean }) {
-    const result = useLiveQuery(ontology.liveQuery(pooledNotes));
+    const result = useLiveQuery(ontology.liveQuery(pooledNotes, { fragments: ["preview"] }));
     if (result.status === "error") throw result.error;
     const data = result.status === "ready" ? result.data.filter((note) => note.id === id) : [];
     return (

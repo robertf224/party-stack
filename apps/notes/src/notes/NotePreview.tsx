@@ -1,3 +1,4 @@
+import { useFragment, type FragmentRef } from "@party-stack/ontology-react";
 import { KeyRound, LockKeyhole } from "lucide-react";
 import { memo, useDeferredValue } from "react";
 import { query } from "../ontology/generated/query";
@@ -21,14 +22,15 @@ export const NotePreview = memo(function NotePreview({
     onSelect,
     tabIndex,
 }: {
-    note: FragmentData<typeof notePreviewFragment>;
+    note: FragmentRef<FragmentData<typeof notePreviewFragment>>;
     dates: ReturnType<typeof createNoteDates>;
     selected: boolean;
     onSelect: (id: string) => void;
     tabIndex: number;
 }) {
     // Let React capture the outgoing row before a live include removes it.
-    const value = useDeferredValue(note);
+    const { data } = useFragment(note);
+    const value = useDeferredValue(data);
     const body = value.body
         .replace(/!\[[^\]]*\]\(attachment:[^)]+\)/g, "Attachment")
         .replace(/[#*>`[\]_]/g, "")

@@ -1,20 +1,19 @@
-import { BasicIndex, collectionOptions, DbClient, eq, Query } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { StrictMode, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
-// Use the built helper alongside ontology-react's built db-fragments exports.
-// Mixing src and lib would create separate instances of the list metadata registry.
-import { prepareQuery, prepareListQuery } from "../../db-fragments/lib/prepare.js";
 import {
     defineFragment,
-    defineListFragment,
-    OntologyProvider,
-    useFragment,
-    useListFragment,
     type FragmentRef,
+    defineListFragment,
     type ListFragmentRef,
-} from "../src/index.js";
-import type { LiveOntology } from "@party-stack/ontology";
+} from "@party-stack/db-fragments";
+import { useFragment, useListFragment } from "@party-stack/db-fragments/react";
+import { BasicIndex, collectionOptions, DbClient, eq, Query } from "@tanstack/db";
+import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
+import { StrictMode, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+// Use the built helper alongside the package's public db-fragments exports.
+// Mixing src and lib would create separate instances of the list metadata registry.
+import { prepareQuery, prepareListQuery } from "../../db-fragments/lib/prepare.js";
+
+type View = { dbClient: DbClient; cleanup(): Promise<void> };
 import type { CollectionConfig, InitialQueryBuilder, LoadSubsetOptions } from "@tanstack/db";
 
 type Preference = { id: string; width: number };
@@ -192,10 +191,10 @@ function prepareQueries() {
 type Prepared = ReturnType<typeof prepareQueries>;
 function openOwner() {
     let disposed = false;
-    let acquired: LiveOntology | undefined;
+    let acquired: View | undefined;
     let prepared: Prepared | undefined;
     let closing: Promise<void> | undefined;
-    const dispose = (view: LiveOntology) =>
+    const dispose = (view: View) =>
         (closing ??= view.cleanup().then(() => {
             stats.closed++;
         }));
@@ -208,7 +207,7 @@ function openOwner() {
                 await prepared?.cleanup();
                 await dbClient.cleanup();
             },
-        } as LiveOntology;
+        } as View;
         if (disposed) {
             await dispose(acquired);
             throw new Error("Acquisition abandoned");
@@ -270,7 +269,7 @@ function Preview({ note }: { note: FragmentRef<typeof preview> }) {
     const { data } = useFragment(note);
     return <span data-testid="preview">{data?.title}</span>;
 }
-type ListRow = import("../src/index.js").FragmentData<typeof list>;
+type ListRow = import("@party-stack/db-fragments").FragmentData<typeof list>;
 function Rows({
     data,
     fetchNextPage,
@@ -388,14 +387,14 @@ function Preferences({ prepared, children }: { prepared: Prepared; children: Rea
         </div>
     );
 }
-function App({ view, prepared }: { view: LiveOntology; prepared: Prepared }) {
+function App({ view, prepared }: { view: View; prepared: Prepared }) {
     const [version, render] = useState(0);
     useLayoutEffect(() => {
         stats.renders++;
     });
     return (
         <Suspense fallback={<ProviderPending />}>
-            <OntologyProvider ontology={view}>
+            <DbProvider client={view.dbClient}>
                 <button onClick={() => render(version + 1)}>Rerender {version}</button>
                 <Suspense fallback={<Pending />}>
                     <Preferences prepared={prepared}>
@@ -404,7 +403,7 @@ function App({ view, prepared }: { view: LiveOntology; prepared: Prepared }) {
                         </Notebook>
                     </Preferences>
                 </Suspense>
-            </OntologyProvider>
+            </DbProvider>
         </Suspense>
     );
 }

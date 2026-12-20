@@ -1,12 +1,29 @@
 import { createLiveOntology, o, type OntologyIR } from "@party-stack/ontology";
 import { makeOntologyBackend, watchObjects, BackendError } from "@party-stack/ontology-backend";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
-import { Effect, Stream } from "effect";
-import { Component, StrictMode, Suspense, useDeferredValue, useState, type ReactNode } from "react";
+import { Effect, Stream, Queue } from "effect";
+import {
+    Component,
+    StrictMode,
+    Suspense,
+    useDeferredValue,
+    useState,
+    useLayoutEffect,
+    type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
-import { OntologyProvider, useLiveQuery, useLiveSuspenseQuery } from "../src/index.js";
+import {
+    OntologyProvider,
+    useLiveQuery,
+    useLiveSuspenseQuery,
+    useFragment,
+    useListFragment,
+    type FragmentRef,
+    type ListFragmentRef,
+} from "../src/index.js";
+import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
 
-type Item = { id: string; group: string };
+type Item = { id: string; group: string; label: string };
 const ir: OntologyIR = {
     types: [],
     functions: [],
@@ -18,7 +35,11 @@ const ir: OntologyIR = {
             displayName: "Item",
             pluralDisplayName: "Items",
             primaryKey: "id",
-            properties: ["id", "group"].map((name) => ({ name, displayName: name, type: o.string({}) })),
+            properties: ["id", "group", "label"].map((name) => ({
+                name,
+                displayName: name,
+                type: o.string({}),
+            })),
         },
     ],
 };
@@ -30,6 +51,7 @@ const search = (group: string) =>
         .select(({ item }) => ({ id: item.id }));
 const loads: { group: string; aborted: boolean; resolve: (count: number) => void }[] = [];
 let watches = 0;
+const edits = new Set<Queue.Queue<SubsetWatchEvent, BackendError>>();
 const backend = makeOntologyBackend({
     ir,
     name: "native-react",
@@ -68,25 +90,37 @@ const backend = makeOntologyBackend({
                     load.aborted = true;
                 });
             });
+            const start = request.page?.after ? 9 : 0;
+            const id = (i: number) =>
+                group.length === 1 ? group + i : group + String(i + start).padStart(2, "0");
             return {
                 complete: true,
                 rows: Array.from({ length: count }, (_, i) => ({
-                    key: group + i,
-                    value: { id: group + i, group },
+                    key: id(i),
+                    value: { id: id(i), group, label: id(i) },
                 })),
             };
         }),
-    watch: watchObjects(() =>
-        Effect.acquireRelease(
-            Effect.sync(() => {
-                watches++;
-                return Stream.never;
-            }),
-            () =>
+    watch: watchObjects((request) =>
+        Effect.gen(function* () {
+            const events = yield* Queue.unbounded<SubsetWatchEvent, BackendError>();
+            const edit =
+                request.where?.kind === "eq" &&
+                request.where.value.right.kind === "literal" &&
+                request.where.value.right.value.value === "a";
+            yield* Effect.acquireRelease(
                 Effect.sync(() => {
-                    watches--;
-                })
-        )
+                    if (edit) edits.add(events);
+                    watches++;
+                }),
+                () =>
+                    Effect.sync(() => {
+                        watches--;
+                        edits.delete(events);
+                    })
+            );
+            return Stream.fromQueue(events);
+        })
     ),
 });
 const data = await createLiveOntology({ ir, backend, demand: { idleRetentionMs: 0 } });
@@ -117,6 +151,50 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
         return this.state.failed ? <output data-testid="denied">Failed</output> : this.props.children;
     }
 }
+const label = query.fragment("Item", (item) => ({ label: item.label }));
+const list = query
+    .from({ item: "Item" })
+    .where(({ item }) => eq(item.group, "a"))
+    .select(({ item }) => ({
+        id: item.id,
+        card: label(item),
+        children: query
+            .from({ child: "Item" })
+            .where(({ child }) => eq(child.group, item.id))
+            .orderBy(({ child }) => child.id)
+            .limit(5)
+            .select(({ child }) => ({ id: child.id })),
+    }));
+const renders: Record<string, number> = {};
+function useCount(name: string) {
+    useLayoutEffect(() => {
+        renders[name] = (renders[name] ?? 0) + 1;
+    });
+}
+function Card({ id, card }: { id: string; card: FragmentRef<{ label: string }> }) {
+    const { data } = useFragment(card);
+    useCount(id);
+    return <span data-testid={id}>{data.label}</span>;
+}
+function Children({ id, items }: { id: string; items: ListFragmentRef<{ id: string }> }) {
+    const children = useListFragment(items, { pageSize: 20 });
+    useCount("items-" + id);
+    return (
+        <button data-testid={"more-" + id} onClick={children.fetchNextPage}>
+            {children.data.length + ":" + children.isFetchingNextPage}
+        </button>
+    );
+}
+function FragmentList() {
+    const { data } = useLiveSuspenseQuery(list, { fragments: ["card", "children"] });
+    useCount("list");
+    return data.map((row) => (
+        <div key={row.id}>
+            <Card id={row.id} card={row.card} />
+            <Children id={row.id} items={row.children} />
+        </div>
+    ));
+}
 function App() {
     const [text, set] = useState(initial);
     const [display, toggle] = useState(true);
@@ -132,8 +210,14 @@ function App() {
     ) : (
         <Boundary>
             <Suspense fallback={<output data-testid="pending">Pending</output>}>
-                <Results group={group} />
-                <Results group={group} />
+                {params.has("fragments") ? (
+                    <FragmentList />
+                ) : (
+                    <>
+                        <Results group={group} />
+                        <Results group={group} />
+                    </>
+                )}
             </Suspense>
         </Boundary>
     );
@@ -147,6 +231,13 @@ root.render(
     </StrictMode>
 );
 Reflect.set(window, "fixture", {
+    renders,
+    rename: () => {
+        for (const watch of edits)
+            Queue.offerUnsafe(watch, {
+                changes: [{ kind: "put", key: "a0", value: { id: "a0", group: "a", label: "edited" } }],
+            });
+    },
     state: () => ({ loads: loads.map(({ group, aborted }) => ({ group, aborted })), watches }),
     resolve: (group: string, n: number) =>
         [...loads]

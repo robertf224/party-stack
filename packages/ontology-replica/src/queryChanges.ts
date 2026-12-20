@@ -91,8 +91,19 @@ function list() {
     };
     return {
         apply(update: OrderedChanges<Value>) {
-            for (const key of update.removed) remove(key);
+            let changed = false;
+            for (const key of update.removed) {
+                if (!entries.has(key)) continue;
+                changed = true;
+                remove(key);
+            }
             for (const { key, after, value } of update.rows) {
+                // A fragment can change while the row passed to its parent
+                // stays identical. Test the CURRENT position: a preceding
+                // placement in this batch might already have moved it.
+                const previous = entries.get(key);
+                if (previous && previous.value === value && previous.previous === after) continue;
+                changed = true;
                 remove(key);
                 const next = after === null ? first : entries.get(after)!.next;
                 if (after === null) first = key;
@@ -100,7 +111,8 @@ function list() {
                 if (next !== null) entries.get(next)!.previous = key;
                 entries.set(key, { previous: after, next, value });
             }
-            cached = undefined;
+            if (changed) cached = undefined;
+            return changed;
         },
         read() {
             if (cached) return cached;
@@ -118,8 +130,12 @@ function list() {
 /** One materialization per consumer, not per replica. Applying an empty
  * progress batch preserves the identity of the previous snapshot. */
 export function queryMaterializer() {
-    const roots = new Map<string, { read: () => unknown; apply?: (update: OrderedChanges<Value>) => void }>();
+    const roots = new Map<
+        string,
+        { read: () => unknown; apply?: (update: OrderedChanges<Value>) => boolean }
+    >();
     let snapshot: Value | undefined;
+    let last: (QueryProgress & { readonly data: Value }) | undefined;
     return {
         apply(batch: Pick<LiveQueryBatch, "reset" | "roots" | "revision">) {
             if (batch.reset) {
@@ -131,11 +147,24 @@ export function queryMaterializer() {
                 else {
                     const previous = roots.get(name);
                     const target = previous?.apply ? previous : list();
-                    target.apply!(root);
+                    if (!target.apply!(root) && previous === target) continue;
                     roots.set(name, target);
                 }
                 snapshot = undefined;
             }
+        },
+        /** Advance a renderable snapshot. Return the same object on an empty
+         * update unless the proof of progress changed. */
+        update(batch: LiveQueryBatch): QueryProgress & { readonly data: Value } {
+            this.apply(batch);
+            const data = this.read();
+            if (last && last.data === data && sameProgress(last, batch)) return last;
+            const result: QueryProgress & { readonly data: Value } =
+                batch.completeness === "prefix"
+                    ? { data, completeness: batch.completeness, prefixLength: batch.prefixLength }
+                    : { data, completeness: batch.completeness };
+            last = result;
+            return result;
         },
         read(): Value {
             return (snapshot ??= Object.fromEntries([...roots].map(([name, root]) => [name, root.read()])));
@@ -149,14 +178,8 @@ export const querySnapshots = <E, R>(changes: Stream.Stream<LiveQueryBatch, E, R
     Stream.suspend(() => {
         const state = queryMaterializer();
         return changes.pipe(
-            Stream.map((batch) => {
-                state.apply(batch);
-                const data = state.read();
-                return batch.completeness === "prefix"
-                    ? { data, completeness: batch.completeness, prefixLength: batch.prefixLength }
-                    : { data, completeness: batch.completeness };
-            }),
-            Stream.changesWith((a, b) => a.data === b.data && sameProgress(a, b))
+            Stream.map((batch) => state.update(batch)),
+            Stream.changesWith((a, b) => a === b)
         );
     });
 

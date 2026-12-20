@@ -1,4 +1,11 @@
 import {
+    defineFragment,
+    type FragmentRef,
+    defineListFragment,
+    type ListFragmentRef,
+} from "@party-stack/db-fragments";
+import { useFragment, useListFragment } from "@party-stack/db-fragments/react";
+import {
     BasicIndex,
     createCollection,
     localOnlyCollectionOptions,
@@ -10,14 +17,6 @@ import {
 import { DbProvider, useLiveSuspenseQuery, useLiveInfiniteQuery } from "@tanstack/react-db";
 import { Suspense, startTransition, useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import {
-    defineFragment,
-    defineListFragment,
-    useListFragment,
-    useFragment,
-    type FragmentRef,
-    type ListFragmentRef,
-} from "../src/index.js";
 import type { NonSingleResult } from "@tanstack/db";
 
 const rows = Array.from({ length: 5 }, (_, i) => ({

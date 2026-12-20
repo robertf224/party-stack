@@ -2060,9 +2060,6 @@ importers:
 
   packages/ontology-react:
     dependencies:
-      '@party-stack/db-fragments':
-        specifier: workspace:*
-        version: link:../db-fragments
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology
@@ -2079,6 +2076,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/db-fragments':
+        specifier: workspace:*
+        version: link:../db-fragments
       '@rolldown/plugin-babel':
         specifier: ^0.2.4
         version: 0.2.4(@babel/core@7.29.7)(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7))(@babel/runtime@7.29.7)(@voidzero-dev/vite-plus-core@8.4.0)(rolldown@1.2.16)

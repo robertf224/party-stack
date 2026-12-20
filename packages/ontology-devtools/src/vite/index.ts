@@ -13,18 +13,27 @@ function componentName(path: ComponentPath): string | undefined {
     return parent.isVariableDeclarator() && t.isIdentifier(parent.node.id) ? parent.node.id.name : undefined;
 }
 
-/** FragmentData is a type, so the compiled component needs no wrapper, marker
- * prop, or fragment hook in production. Resolve only local, explicit annotations.
+/** Use explicit annotations for inline data and subscribed references.
+ * Instrumentation never reads a reference or subscribes to it.
  * Destructuring may rename a property or supply a default. Always use the
  * resulting binding, never re-evaluate the original expression. */
 function fragmentProps(program: t.Program) {
     const names = new Set<string>();
     const aliases = new Map<string, t.TSType>();
     for (const item of program.body) {
-        if (t.isImportDeclaration(item) && builders.has(item.source.value))
-            for (const spec of item.specifiers)
-                if (t.isImportSpecifier(spec) && t.isIdentifier(spec.imported, { name: "FragmentData" }))
+        if (t.isImportDeclaration(item)) {
+            const source = item.source.value;
+            for (const spec of item.specifiers) {
+                if (!t.isImportSpecifier(spec) || !t.isIdentifier(spec.imported)) continue;
+                const name = spec.imported.name;
+                if (
+                    (name === "FragmentData" && (builders.has(source) || source === hooks)) ||
+                    ((name === "FragmentRef" || name === "ListFragmentRef") &&
+                        (source === hooks || source === "@party-stack/ontology"))
+                )
                     names.add(spec.local.name);
+            }
+        }
         const node = t.isExportNamedDeclaration(item) ? item.declaration : item;
         if (t.isTSTypeAliasDeclaration(node)) aliases.set(node.id.name, node.typeAnnotation);
         if (t.isTSInterfaceDeclaration(node)) aliases.set(node.id.name, t.tsTypeLiteral(node.body.body));
@@ -72,7 +81,11 @@ function fragmentProps(program: t.Program) {
 }
 
 export async function transformDemandAttribution(code: string, filename: string) {
-    if (code.includes(marker) || !(code.includes(hooks) || code.includes("FragmentData"))) return null;
+    if (
+        code.includes(marker) ||
+        !(code.includes(hooks) || code.includes("FragmentData") || code.includes("FragmentRef"))
+    )
+        return null;
     let modified = false;
     const instrumentation = (): PluginObj => {
         const owners = new Map<

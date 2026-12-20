@@ -1,18 +1,23 @@
-import { DbClient } from "@tanstack/db";
-import { useDbClient } from "@tanstack/react-db";
 import { Effect } from "effect";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vite-plus/test";
 import { AuthenticationProvider } from "./authentication.js";
-import { OntologyProvider, OntologyEnvironmentProvider, useOntology } from "./index.js";
+import { OntologyProvider, OntologyEnvironmentProvider, useOntology, useLiveQuery } from "./index.js";
 import type { LiveOntology } from "@party-stack/ontology";
 
-test("a borrowed ontology supplies the same client to query hooks without owning its lifetime", () => {
-    const client = new DbClient();
-    const ontology = { dbClient: client } as LiveOntology;
+test("a borrowed ontology supplies a snapshot during SSR without acquiring demand", () => {
+    const snapshot = { status: "ready", data: { tasks: [] }, completeness: "complete" } as const;
+    const ontology = {
+        liveQuery: () => ({
+            getSnapshot: () => snapshot,
+            subscribe: () => {
+                throw Error("SSR subscribed");
+            },
+        }),
+    } as unknown as LiveOntology;
     function Child() {
         expect(useOntology()).toBe(ontology);
-        expect(useDbClient()).toBe(client);
+        expect(useLiveQuery({ select: [] })).toBe(snapshot);
         return <span>Connected</span>;
     }
     expect(

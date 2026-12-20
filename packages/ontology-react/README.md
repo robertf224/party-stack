@@ -1,7 +1,7 @@
 # React ontologies
 
-Let the provider open and close a view, or supply an existing one. Query components can use module-level collection
-descriptors; they do not need to pass a client or call an ontology hook.
+Let the provider open and close a view or supply an existing one. Components can
+pass typed queries directly to the hooks.
 
 ```tsx
 import { OntologyProvider } from "@party-stack/ontology-react";
@@ -124,10 +124,8 @@ persistent replicas independently. For HTTP, use
 `httpClient("/api/ontology/rpc")` instead. The environment opens the client once
 and closes it on unmount; selected views borrow its transport.
 
-Use `useOntology<AppOntology>()` for actions, attachments and offline pins. The
-provider supplies TanStack DB's `DbProvider`; collection descriptors need no
-client argument. Authentication uses ordinary actions on the `connect` ontology;
-there is no installation-specific React context or account subscription protocol.
+Use `useOntology<AppOntology>()` for actions, attachments and offline pins.
+Authentication uses ordinary actions on the `connect` ontology.
 
 ## Authentication
 
@@ -172,16 +170,80 @@ replica outbox. Sign-in starts from the event handler, not provider construction
 
 ## Component fragments and files
 
-Fragment definitions and hooks are re-exported from `@party-stack/db-fragments`.
-Import root query hooks directly from `@tanstack/react-db` and configure retention
-through its native query options. A fragment's `.include` uses a native `include`;
-`useFragment(ref)` returns `{ data }`, where `data` is the selected row or `undefined` if it no longer exists. Plural
-fragments use `defineListFragment` and `useListFragment`. The parent query owns
-membership and lifetime. See the Notes app for nested editor/folder/attachment
-fragments, or [the fragment package](../db-fragments/README.md) for a small example.
-Arguments are inferred from defaults such as `(row, { includeBody = false })`.
-Use a parameter annotation such as `(row, args: Args)` for required arguments or
-constrained types, and bind them with `fragment.include(row, args)`.
+Declare a reusable projection with the generated query builder. By default the
+parent receives the selected values. To let a child subscribe to its own
+field, list the field in `fragments` on a local or pull-through entity query.
+
+```tsx
+import {
+    useLiveSuspenseQuery,
+    useFragment,
+    useListFragment,
+    type FragmentRef,
+    type ListFragmentRef,
+} from "@party-stack/ontology-react";
+import { related, type FragmentData } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
+
+const card = query.fragment("Project", (project) => ({ title: project.title }));
+const projects = query.from({ project: "Project" }).select(({ project }) => ({
+    id: project.id,
+    preview: card(project),
+    tasks: query
+        .from({ task: related(project, "tasks") })
+        .orderBy(({ task }) => task.title)
+        .limit(5)
+        .select(({ task }) => ({ id: task.id, title: task.title })),
+}));
+
+function Projects() {
+    const { data } = useLiveSuspenseQuery(projects, { fragments: ["preview", "tasks"] });
+    return data.map((row) => (
+        <section key={row.id}>
+            <Preview value={row.preview} />
+            <Tasks items={row.tasks} />
+        </section>
+    ));
+}
+
+function Preview({ value }: { value: FragmentRef<FragmentData<typeof card>> }) {
+    const { data } = useFragment(value);
+    return <h2>{data.title}</h2>;
+}
+
+function Tasks({ items }: { items: ListFragmentRef<{ id: string; title: string }> }) {
+    const page = useListFragment(items, { pageSize: 20 });
+    return (
+        <>
+            {page.data.map((task) => (
+                <p key={task.id}>{task.title}</p>
+            ))}
+            {page.hasNextPage && (
+                <button disabled={page.isFetchingNextPage} onClick={page.fetchNextPage}>
+                    More
+                </button>
+            )}
+        </>
+    );
+}
+```
+
+A title edit updates its preview. The parent wakes on a change to the order,
+membership, unmasked data or coverage. Keep the parent mounted while reading
+its references. Removing a row ends updates to its old references.
+
+The first five tasks come from the parent. Clicking More opens the same
+selection at limit 25 for that project alone. React keeps the existing page
+visible during the transition. The page size defaults to the original limit.
+A full window enables another request, which can return the same rows at the
+end of the list. Growth requires a direct equality with the parent's primary
+key, as produced by a to-many relationship. The replica can reuse a verified
+prefix and fetch just its missing suffix.
+
+For existing TanStack DB applications, import the optional adapter from
+`@party-stack/ontology/tanstack` and the legacy fragment helpers from
+`@party-stack/db-fragments` and `@party-stack/db-fragments/react`. Provide
+TanStack's `DbProvider` explicitly in that application.
 
 ```tsx
 import { useAttachmentMetadata, useAttachmentUrl } from "@party-stack/ontology-react";
@@ -207,10 +269,9 @@ URLs. Pending reads remain owned by the provider even without a committed reader
 Closing the provider aborts pending reads and revokes all its cached URLs. This
 request lifetime is separate from the replica's stored attachment bytes.
 
-Pins use ordinary TanStack DB queries: bind a named descriptor with
-`ontology.pins(downloadFolder)`, query its typed `.collection`, and call `.set(inputs)`
-or `.remove(inputs)` directly. Joins on `pin.inputs.folderId` can add download
-status to a folder list. No dedicated React pin hook is needed.
+Read named offline pins with
+`useLiveSuspenseQuery(ontology.pins(downloadFolder).entries)`. Call
+`.set(inputs)` or `.remove(inputs)` on the same pin handle to change them.
 
 Attachment hooks return the URL or selected metadata directly. Loading suspends and
 failures reach the error boundary; disabled or absent attachments return `undefined`.

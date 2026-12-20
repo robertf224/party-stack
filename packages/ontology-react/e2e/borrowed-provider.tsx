@@ -1,8 +1,6 @@
-import { collectionOptions, DbClient, eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
 import { StrictMode, Suspense, use, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { OntologyProvider, useAttachmentUrl, useOntology } from "../src/index.js";
+import { OntologyProvider, useAttachmentUrl, useOntology, useLiveSuspenseQuery } from "../src/index.js";
 import { OwnedValue } from "../src/resource.js";
 import type { LiveOntology } from "@party-stack/ontology";
 
@@ -28,33 +26,11 @@ URL.revokeObjectURL = (url) => {
     state.revoked.push(url);
     revokeUrl(url);
 };
-const dbClient = new DbClient();
-const items = collectionOptions({
-    id: "borrowed-provider-ready",
-    getKey: (row: { id: string; title: string }) => row.id,
-    sync: {
-        sync: ({ begin, write, commit, markReady }) => {
-            begin();
-            write({ type: "insert", value: { id: "one", title: "Preloaded" } });
-            void commit();
-            markReady();
-        },
-    },
-});
-const query = {
-    query: (q: import("@tanstack/db").InitialQueryBuilder) =>
-        q
-            .from({ item: items })
-            .where(({ item }) => eq(item.id, "one"))
-            .select(({ item }) => ({ title: item.title }))
-            .findOne(),
-};
-await dbClient.preloadLiveQuery(query);
-
+const ready = { status: "ready", data: { title: "Preloaded" }, completeness: "complete" } as const;
+const query = { getSnapshot: () => ready, subscribe: () => () => {} };
 const views = ["first", "second"].map(
     (owner) =>
         ({
-            dbClient,
             context: { owner },
             attachments: {
                 blob: (_value: unknown, options: { signal: AbortSignal }) =>

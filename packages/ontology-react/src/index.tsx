@@ -1,13 +1,12 @@
 "use client";
 import { OntologyContext } from "./context.js";
 export { useOntology } from "./context.js";
-export { useLiveQuery, useLiveSuspenseQuery } from "./liveQuery.js";
+export { useLiveQuery, useLiveSuspenseQuery, useFragment, useListFragment } from "./liveQuery.js";
 import { QueryResourcesContext, type QueryResources } from "./queryResources.js";
 export { useReplicaStatus } from "./replicaStatus.js";
 
 import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { DbProvider } from "@tanstack/react-db";
 import { Effect } from "effect";
 import { createContext, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AttachmentResourcesContext, makeViewResources } from "./attachmentResources.js";
@@ -26,19 +25,11 @@ import type {
 import type { Scope } from "effect";
 import type { ReactNode } from "react";
 
-export { defineFragment, defineListFragment } from "@party-stack/db-fragments";
-export { useFragment, useListFragment } from "@party-stack/db-fragments/react";
-export type {
-    FragmentData,
-    FragmentRef,
-    FragmentCollection,
-    ListFragmentRef,
-    ListFragmentData,
-} from "@party-stack/db-fragments";
+export type { FragmentRef, ListFragmentRef } from "@party-stack/ontology";
+export type { FragmentData } from "@party-stack/ontology/query";
 
 export { useAttachmentUrl, useAttachmentMetadata } from "./attachments.js";
 
-export { ontologyCollections } from "@party-stack/ontology/tanstack";
 export type { OntologyViewOptions } from "./options.js";
 
 export type OntologyEnvironmentProviderProps = OntologyViewOptions & {
@@ -253,9 +244,7 @@ function ViewProvider<Definition extends OntologyDefinition>({
     return (
         <OntologyContext value={ontology as unknown as LiveOntology}>
             <AttachmentResourcesContext value={attachments}>
-                <QueryResourcesContext value={queries}>
-                    <DbProvider client={ontology.dbClient}>{children}</DbProvider>
-                </QueryResourcesContext>
+                <QueryResourcesContext value={queries}>{children}</QueryResourcesContext>
             </AttachmentResourcesContext>
         </OntologyContext>
     );

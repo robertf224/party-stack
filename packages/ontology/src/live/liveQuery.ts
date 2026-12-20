@@ -1,13 +1,14 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import {
     QueryDemandObserver,
-    querySnapshots,
+    queryMaterializer,
     type LiveQueryBatch,
     type ReplicaService,
 } from "@party-stack/ontology-replica";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Fiber, Stream } from "effect";
+import { fragmentPlan } from "./fragments.js";
 import type {
     LiveOntology,
     LiveQuery,
@@ -39,31 +40,47 @@ export function makeLiveQuery(
     diagnostics?: WeakMap<object, LiveQueryPlan>
 ): LiveOntology["liveQuery"] {
     const active = new Map<string, LiveQuery<unknown>>();
-    return function create<Result>(
+    const create = function <Result>(
         query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
-        options: LiveQueryOptions = {}
+        settings: LiveQueryOptions & { fragments?: readonly string[] } = {}
     ): LiveQuery<Result> {
         const typed = isTypedQuery(query) ? compileQuery(query, { ir: ir() }) : undefined;
         const document = typed?.document ?? (query as QueryDocument);
         const unwrap = typed?.unwrap ?? ((result: unknown) => result);
-        const key = identity.encode([
-            typed ? (typed.single ? "single" : "record") : "document",
-            document,
-            {
-                inputs: options.inputs,
-                readFrom: options.readFrom,
-                waitFor: options.waitFor,
-                checkpoint: options.checkpoint ?? false,
-            },
-        ]);
-        return makeQueryHandle<Result>(
-            view,
-            context,
-            () => Stream.unwrap(Effect.map(acquire, (replica) => replica.liveQuery(document, options))),
-            (result) => unwrap(result) as Result,
-            { key, active, diagnostics, document, single: typed?.single === true }
-        );
+        const { fragments, ...options } = settings;
+        const open = (
+            doc: QueryDocument,
+            single: boolean,
+            select: (result: Record<string, unknown>) => unknown,
+            fields?: readonly string[]
+        ): LiveQuery<unknown> => {
+            const key = identity.encode([
+                single ? "single" : typed ? "record" : "document",
+                doc,
+                {
+                    inputs: options.inputs,
+                    readFrom: options.readFrom,
+                    waitFor: options.waitFor,
+                    checkpoint: options.checkpoint ?? false,
+                    fragments: fields,
+                },
+            ]);
+            const held = active.get(key);
+            if (held) return held;
+            const plan = fields?.length
+                ? fragmentPlan(ir(), doc, fields, select, (branch, extract) => open(branch, true, extract))
+                : undefined;
+            return makeQueryHandle(
+                view,
+                context,
+                () => Stream.unwrap(Effect.map(acquire, (replica) => replica.liveQuery(doc, options))),
+                plan?.unwrap ?? select,
+                { key, active, diagnostics, document: doc, single, fragments: plan }
+            );
+        };
+        return open(document, typed?.single === true, unwrap, fragments) as LiveQuery<Result>;
     };
+    return create as LiveOntology["liveQuery"];
 }
 
 /** A scoped projection over a batch stream. Keep private sources, such as the
@@ -75,6 +92,7 @@ export function makeQueryHandle<Result>(
     unwrap: (result: Record<string, unknown>) => Result,
     group?: {
         readonly diagnostics?: WeakMap<object, LiveQueryPlan>;
+        readonly fragments?: ReturnType<typeof fragmentPlan>;
         readonly single: boolean;
         readonly document: QueryDocument;
         readonly key: string;
@@ -111,11 +129,20 @@ export function makeQueryHandle<Result>(
         const fiber = Effect.yieldNow.pipe(
             Effect.andThen(
                 Effect.suspend(() => {
-                    let current: { input: Record<string, unknown>; output: Result } | undefined;
-                    return Stream.runForEach(querySnapshots(changes()), ({ data, ...progress }) =>
+                    const fragments = group?.fragments?.open();
+                    const state = queryMaterializer();
+                    let current: { input: ReturnType<typeof state.update>; output: Result } | undefined;
+                    return Stream.runForEach(changes(), (batch) =>
                         Effect.sync(() => {
-                            if (current?.input !== data) current = { input: data, output: unwrap(data) };
-                            publish({ status: "ready", ...progress, data: current.output });
+                            if (running !== fiber || view.state._tag === "Closed") return;
+                            const input = state.update(fragments ? fragments.apply(batch) : batch);
+                            if (current?.input !== input) {
+                                const { data, ...progress } = input;
+                                const output = current?.input.data === data ? current.output : unwrap(data);
+                                current = { input, output };
+                                publish({ status: "ready", ...progress, data: output });
+                            }
+                            fragments?.notify();
                         })
                     );
                 })

@@ -1,7 +1,7 @@
 import { BackendError, makeOntologyBackend, queryHandler, watchObjects } from "@party-stack/ontology-backend";
 import { compileObjectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
-import { count, eq, exists, queryBuilder, related } from "@party-stack/ontology-spec/query";
+import { count, eq, ne, exists, queryBuilder, related } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
@@ -1344,3 +1344,98 @@ test.each([false, true])(
         }
     }
 );
+
+test("a masked edit wakes just its field without moving the list, even without a projected key", async () => {
+    const f = await open([task("a", "p"), task("b", "q")]);
+    const preview = query.fragment("Task", (row) => ({ title: row.title }));
+    const cards = query
+        .from({ task: "Task" })
+        .select(({ task }) => ({ preview: preview(task), lane: task.projectId }));
+    const handle = f.live.liveQuery(cards, { fragments: ["preview"] });
+    const listener = vi.fn();
+    const stop = handle.subscribe(listener);
+    try {
+        await expect.poll(() => handle.getSnapshot().status).toBe("ready");
+        const initial = handle.getSnapshot();
+        if (initial.status !== "ready") throw Error("Expected rows");
+        const [a, b] = initial.data;
+        const first = a!.preview;
+        const old = first.getSnapshot();
+        expectTypeOf(old.data.title).toEqualTypeOf<string>();
+        expectTypeOf(a!.lane).toEqualTypeOf<string | undefined>();
+        const renderA = vi.fn(),
+            renderB = vi.fn();
+        const detach = [first.subscribe(renderA), b!.preview.subscribe(renderB)];
+        const calls = listener.mock.calls.length;
+        const reads = f.loads.length;
+        f.change(task("a", "p", "edited"));
+        await expect.poll(() => first.getSnapshot().data.title).toBe("edited");
+        expect(old.data.title).not.toBe("edited");
+        expect(handle.getSnapshot()).toBe(initial);
+        expect(listener).toHaveBeenCalledTimes(calls);
+        expect(renderA).toHaveBeenCalledTimes(1);
+        expect(renderB).not.toHaveBeenCalled();
+        expect(f.loads).toHaveLength(reads);
+        f.change(task("a", "q", "edited"));
+        await expect.poll(() => handle.getSnapshot()).not.toBe(initial);
+        const next = handle.getSnapshot();
+        if (next.status !== "ready") throw Error("Expected rows");
+        expect(next.data[0]!.lane).toBe("q");
+        expect(next.data[0]!.preview).toBe(first);
+        expect(next.data[1]).toBe(b);
+        expect(renderA).toHaveBeenCalledTimes(1);
+        detach.forEach((release) => release());
+        // @ts-expect-error only fields in this projection can be masked
+        if (false) f.live.liveQuery(cards, { fragments: ["missing"] });
+    } finally {
+        stop();
+        await f.live.cleanup();
+    }
+});
+
+test("a list fragment widens the included query with its filter and only loads the missing suffix for that parent", async () => {
+    const names = (id: string) => Array.from({ length: 40 }, (_, i) => id + String(i).padStart(2, "0"));
+    const f = await open(
+        ["a", "b"].flatMap((id): Edit[] => [project(id, id), ...names(id).map((k) => task(k, id))])
+    );
+    const projects = query.from({ project: "Project" }).select(({ project }) => ({
+        tasks: query
+            .from({ task: related(project, "tasks") })
+            .where(({ task }) => ne(task.title, "a39"))
+            .orderBy(({ task }) => task.title)
+            .limit(5)
+            .select(({ task }) => ({ label: task.title })),
+    }));
+    const handle = f.live.liveQuery(projects, { fragments: ["tasks"] });
+    const stop = handle.subscribe(() => {});
+    try {
+        await expect.poll(() => handle.getSnapshot().status).toBe("ready");
+        const ready = handle.getSnapshot();
+        if (ready.status !== "ready") throw Error("Expected ready");
+        const [a, b] = ready.data;
+        const initial = b!.tasks.getSnapshot();
+        expect(initial.data.map((r) => r.label)).toEqual(names("b").slice(0, 5));
+        expect(a!.tasks.initialLimit).toBe(5);
+        f.scans.length = 0;
+        const child = a!.tasks.withLimit(25);
+        const childStop = child.subscribe(() => {});
+        try {
+            await expect.poll(() => child.getSnapshot().status).toBe("ready");
+            const result = child.getSnapshot();
+            if (result.status !== "ready") throw Error("Expected ready");
+            expect(result.data.map((r) => r.label)).toEqual(names("a").slice(0, 25));
+            expect(b!.tasks.getSnapshot()).toBe(initial);
+            expect(f.scans).toHaveLength(1);
+            expect(f.scans[0]).toMatchObject({
+                objectType: "Task",
+                query: { limit: 20, after: { key: "a08" } },
+            });
+            expect(JSON.stringify(f.scans[0]?.query?.where)).not.toContain('"b"');
+        } finally {
+            childStop();
+        }
+    } finally {
+        stop();
+        await f.live.cleanup();
+    }
+});

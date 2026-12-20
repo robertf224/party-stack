@@ -1,17 +1,16 @@
-import { BasicIndex, collectionOptions, DbClient, eq, Query } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
-import { StrictMode, Suspense, useLayoutEffect, useState, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
 import {
     defineFragment,
-    defineListFragment,
-    OntologyProvider,
-    useFragment,
-    useListFragment,
     type FragmentRef,
+    defineListFragment,
     type ListFragmentRef,
-} from "../src/index.js";
-import type { LiveOntology } from "@party-stack/ontology";
+} from "@party-stack/db-fragments";
+import { useFragment, useListFragment } from "@party-stack/db-fragments/react";
+import { BasicIndex, collectionOptions, DbClient, eq, Query } from "@tanstack/db";
+import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
+import { StrictMode, Suspense, useLayoutEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+
+type View = { dbClient: DbClient; cleanup(): Promise<void> };
 import type { CollectionConfig, InitialQueryBuilder, LoadSubsetOptions } from "@tanstack/db";
 
 type Preference = { id: string; width: number };
@@ -156,9 +155,9 @@ const bootQueries = nested
  */
 function openOwner() {
     let disposed = false;
-    let acquired: LiveOntology | undefined;
+    let acquired: View | undefined;
     let closing: Promise<void> | undefined;
-    const dispose = (view: LiveOntology) =>
+    const dispose = (view: View) =>
         (closing ??= view.cleanup().then(() => {
             stats.closed++;
         }));
@@ -166,9 +165,7 @@ function openOwner() {
         await acquisition.promise;
         stats.acquired++;
         const dbClient = new DbClient();
-        // The borrowed provider only requires the genuine native DbClient in
-        // this fixture; acquisition/storage behavior is tested independently.
-        acquired = { dbClient, cleanup: () => dbClient.cleanup() } as LiveOntology;
+        acquired = { dbClient, cleanup: () => dbClient.cleanup() } as View;
         if (disposed) {
             await dispose(acquired);
             throw new Error("Acquisition abandoned");
@@ -257,14 +254,14 @@ function Preferences({ children }: { children: ReactNode }) {
         </div>
     );
 }
-function App({ view }: { view: LiveOntology }) {
+function App({ view }: { view: View }) {
     const [version, render] = useState(0);
     useLayoutEffect(() => {
         stats.renders++;
     });
     return (
         <Suspense fallback={<ProviderPending />}>
-            <OntologyProvider ontology={view}>
+            <DbProvider client={view.dbClient}>
                 <button onClick={() => render(version + 1)}>Rerender {version}</button>
                 <Suspense fallback={<Pending />}>
                     <Preferences>
@@ -273,7 +270,7 @@ function App({ view }: { view: LiveOntology }) {
                         </Notebook>
                     </Preferences>
                 </Suspense>
-            </OntologyProvider>
+            </DbProvider>
         </Suspense>
     );
 }

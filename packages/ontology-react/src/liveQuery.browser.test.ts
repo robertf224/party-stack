@@ -6,6 +6,8 @@ import { createServer } from "vite";
 import { expect, test } from "vite-plus/test";
 
 interface Fixture {
+    renders: Record<string, number>;
+    rename(): void;
     state(): { loads: { group: string; aborted: boolean }[]; watches: number };
     resolve(group: string, n: number): void;
     type(group: string): void;
@@ -83,6 +85,31 @@ test("native hooks share committed and suspending demand, supersede stale loads 
             await expect.poll(async () => (await state(p)).watches).toBe(1);
             await p.evaluate(() => (Reflect.get(window, "fixture") as Fixture).show(false));
             await expect.poll(async () => (await state(p)).watches).toBe(0);
+        });
+        await open("fragments", async (p) => {
+            await resolve(p, "a", 2);
+            await expect.poll(async () => (await groups(p)).sort()).toEqual(["a", "a0", "a1"]);
+            await resolve(p, "a0", 9);
+            await resolve(p, "a1", 9);
+            const children = (id: string) => p.getByTestId("more-" + id);
+            await expect.poll(() => children("a0").textContent()).toBe("5:false");
+            await expect.poll(() => children("a1").textContent()).toBe("5:false");
+            const count = () => p.evaluate(() => (Reflect.get(window, "fixture") as Fixture).renders);
+            const before = await count();
+            await p.evaluate(() => (Reflect.get(window, "fixture") as Fixture).rename());
+            await expect.poll(() => p.getByTestId("a0").textContent()).toBe("edited");
+            const after = await count();
+            expect(after).toEqual({ ...before, a0: before.a0! + 1 });
+            expect(await groups(p)).toHaveLength(3);
+            await children("a0").click();
+            await expect.poll(() => children("a0").textContent()).toBe("5:true");
+            await expect.poll(() => groups(p)).toHaveLength(4);
+            expect((await groups(p)).at(-1)).toBe("a0");
+            await resolve(p, "a0", 20);
+            await expect.poll(() => children("a0").textContent()).toBe("25:false");
+            expect(await children("a1").textContent()).toBe("5:false");
+            expect((await count())["items-a1"]).toBe(before["items-a1"]);
+            expect(await groups(p)).toHaveLength(4);
         });
         await open("passive", async (p) => {
             const results = () => p.getByTestId("passive").allTextContents();

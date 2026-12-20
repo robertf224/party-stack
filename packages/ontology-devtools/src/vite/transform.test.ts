@@ -57,6 +57,18 @@ test("tracks committed fragments through aliases, defaults, optional props and m
     expect(await transformDemandAttribution(result!.code, "Preview.tsx")).toBeNull();
 });
 
+test("tracks subscribed fragment props without invoking the reference", async () => {
+    const source = `import { type FragmentRef as CardRef, useFragment, type ListFragmentRef } from '@party-stack/ontology-react';
+    function Card({title, tasks: list}:{title: CardRef<{title:string}>; tasks: ListFragmentRef<Task>}) {
+        const {data}=useFragment(title);
+        return <p>{data.title}</p>
+    }`;
+    const result = await transformDemandAttribution(source, "Card.tsx");
+    expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, title)");
+    expect(result?.code).toContain("usePartyStackDemandFragment(_demandOwner, list)");
+    expect(result?.code).not.toContain("getSnapshot");
+});
+
 test("leaves unrelated types, third party hooks and unused fragments untouched", async () => {
     for (const code of [
         "import type {FragmentData} from 'elsewhere'; function Card({row}:{row:FragmentData<X>}) {return <p/>}",

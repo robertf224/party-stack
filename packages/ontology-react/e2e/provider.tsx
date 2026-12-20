@@ -1,5 +1,4 @@
 import { queryHandler } from "@party-stack/ontology-backend";
-import { useDbClient } from "@tanstack/react-db";
 import { Effect, Layer } from "effect";
 import { Component, StrictMode, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -81,8 +80,6 @@ const clients: OntologyServerClient = {
 
 function Consumer() {
     const ontology = useOntology();
-    const client = useDbClient();
-    if (client !== ontology.dbClient) throw new Error("Provider supplied a different query client.");
     return (
         <>
             <span data-testid="account">{String(ontology.context.user)}</span>
