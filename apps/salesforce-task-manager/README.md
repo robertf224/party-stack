@@ -61,3 +61,14 @@ loading, first query including index creation, warm queries, writes and delivery
 after commit. Repeating the workload after a direct subset read detects accidental
 dependencies on that path to prepare indexes. These are local backend timings.
 They exclude React rendering, transport and provider latency.
+
+## Replay board interactions offline
+
+The [browser scenario](src/app/board.browser.test.ts) runs the real board in
+Chromium with a local backend, using the benchmark's [task generator](scripts/taskSeed.ts).
+Install Chromium with `vp exec playwright install chromium` from this app,
+then run `vp run @party-stack/salesforce-task-manager#test` from the repository root.
+The test checks how the newest 50 tasks are distributed across status columns,
+edits a task while the window changes and verifies that the draft survives. Failures
+include the seed, count and viewport width. See the [scenario report](../../specs/2026-12-20-ontology-simulation/README.md)
+for the regression it found and the limits of browser replay.

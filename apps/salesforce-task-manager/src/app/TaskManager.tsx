@@ -439,7 +439,15 @@ function TaskEditorDialog({
         return () => element?.close();
     }, []);
     return (
-        <dialog className="task-dialog" ref={dialog} onCancel={onClose} onClose={onClose}>
+        <dialog
+            className="task-dialog"
+            ref={dialog}
+            onClose={(event) => {
+                // Strict Mode reopens the same element before the cleanup's
+                // queued close event arrives. Keep the new editing session.
+                if (!event.currentTarget.open) onClose();
+            }}
+        >
             <div className="dialog-head">
                 <div>
                     <span className="eyebrow">Salesforce task</span>

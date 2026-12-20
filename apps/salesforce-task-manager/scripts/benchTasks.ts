@@ -12,13 +12,13 @@ import { nodeRuntime } from "@party-stack/node-runtime";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
 import { compileQuery } from "@party-stack/ontology/query";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { recentTasks } from "../src/app/queries.js";
 import ontology from "../src/ontology/ontology.js";
+import { taskSeed, startMs } from "./taskSeed.js";
 
 const [count = 10_000, seed = 42, samples = 5] = process.argv.slice(2, 5).map(Number);
 const storage = process.argv[5] ?? "memory";
@@ -26,31 +26,8 @@ ok(storage === "memory" || storage === "sqlite");
 ok(Number.isSafeInteger(count) && count >= 100);
 ok(Number.isSafeInteger(samples) && samples > 0);
 const limit = 50;
-const startMs = Date.UTC(2025, 0, 1);
-const users = Math.max(10, Math.floor(count / 100));
-const description: SeedDescription = {
-    version: 1,
-    seed,
-    objects: {
-        User: {
-            count: users,
-            properties: {
-                Name: { kind: "name" },
-                Email: { kind: "text", template: "user-{index}@example.invalid" },
-            },
-        },
-        Task: {
-            count,
-            properties: {
-                Subject: { kind: "text", template: "Follow up on ticket {key}" },
-                CreatedDate: { kind: "timestamp", startMs, stepMs: 1000 },
-                LastModifiedDate: { kind: "timestamp", startMs, stepMs: 1000 },
-                OwnerId: { kind: "reference", target: "User", hot: { count: 3, probability: 0.8 } },
-            },
-        },
-    },
-};
-const data = seedOntology(ontology, description);
+const data = taskSeed(count, seed);
+const users = data.count("User");
 const selection = objectSubset("Task", {
     orderBy: [{ field: { _tag: "Field", path: ["CreatedDate"] }, direction: "desc" }],
     limit,
