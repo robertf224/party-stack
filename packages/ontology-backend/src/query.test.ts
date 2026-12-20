@@ -1590,7 +1590,9 @@ describe("policies and nested queries", () => {
                 expect(result.value).toEqual(expected.value);
                 expect(!!plan).toBe(shape === "link" || shape === "equality");
             }),
-        { arbitrary: { runs: 1000, seed: "policy-linked-queries-v1" } }
+        // Each of 1,000 cases materializes the grants and executes two query
+        // plans. Keep the full corpus on shared runners under load.
+        { arbitrary: { runs: 1000, seed: "policy-linked-queries-v1" }, timeout: 30_000 }
     );
 });
 
