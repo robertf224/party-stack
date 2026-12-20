@@ -206,6 +206,50 @@ failures preserve a `BlobStorageError` reason (`NotFound`, `Busy`, `Conflict`,
 `InvalidValue`, `Bytes`) or pass existing storage failures through unchanged;
 they are not serialization failures.
 
+## Planning a module upgrade
+
+A schema revision identifies one definition. A module pairs it with the adjacent
+transitions it accepts, desired access paths and optional immutable code bindings.
+Keep a property or parameter's `id` stable across a rename. The default ID is its
+name. If no stable ID survived, supply a mapping such as `content: inputPath("body")`.
+
+```ts
+import { defineModule, o } from "@party-stack/ontology-spec";
+import { planUpgrade } from "@party-stack/ontology-storage/module";
+
+const previous = { revision: "1", ontology: v1 };
+const notes = defineModule({
+    revision: "2",
+    ontology: v2,
+    transitions: [
+        {
+            id: "content-and-pins",
+            from: previous,
+            rows: { Note: { pinned: o.Expression.literal({ value: false }) } },
+        },
+    ],
+    indexes: [{ name: "pinned", kind: "ordered", objectType: "Note", properties: ["pinned", "id"] }],
+});
+const plan = planUpgrade(notes, previous);
+const edit = plan.action("edit", { note: "a", body: "revised" });
+```
+
+`planUpgrade` does no I/O. Each transition targets the next source in the list,
+ending at the module's contract. The full installed definition must agree with
+the retained revision, including provider IDs. The plan reports added, rewritten
+and retired objects separately from action compatibility. A blocked action can
+remain in the queue for review. The compiler only infers simple declarative
+assignments with stable effects. Explicit `actions` mappings are a semantic
+assertion by the author and still have to preserve inputs and validate outputs.
+Use `false` to retire an action and `dropObjects` or `dropProperties` for intentional
+data loss. Rekeying requires a separate plan for references and collisions.
+
+In this example `pinned` defaults to false for stored v1 rows. An edit mapping
+changes the name of its body input without adding a pin argument. A compatibility
+read is available only when the plan can recover the old fields from disjoint
+direct paths. Conversions such as `o.Expression.toInteger` do not preserve string
+order, so the planner cannot translate the old cursor through that conversion.
+
 ## Attachments and retention
 
 `makeOntologyStorage(model, tables, { blobs })` updates object attachment roots

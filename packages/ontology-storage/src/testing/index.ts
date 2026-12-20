@@ -787,3 +787,4 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
 export { runIndexRemovalContract } from "./indexes.js";
 export { runOntologyContract } from "./ontology.js";
 export { runBlobContract } from "./blobs.js";
+export * as notesUpgradeFixture from "./notes.js";

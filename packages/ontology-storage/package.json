@@ -28,6 +28,10 @@
             "types": "./lib/driver/index.d.ts",
             "default": "./lib/driver/index.js"
         },
+        "./module": {
+            "types": "./lib/module/index.d.ts",
+            "default": "./lib/module/index.js"
+        },
         "./overlay": {
             "types": "./lib/overlay/index.d.ts",
             "default": "./lib/overlay/index.js"

@@ -1,9 +1,10 @@
 import { cloneDefinition } from "./ir/clone.js";
 import { o } from "./ir/generated/builders.js";
 import { booleanValue, evaluateOperator } from "./query/operators.js";
+import { analyzeQueryDocument } from "./query/validate.js";
 import { getAtPath } from "./utils/paths.js";
 import { certain } from "./utils/uncertain.js";
-import type { Expression } from "./ir/index.js";
+import type { Expression, FieldDef, OntologyIR } from "./ir/index.js";
 
 export type RecordExpression = Extract<Expression, { kind: "struct" }>;
 type Values = Record<string, unknown>;
@@ -29,10 +30,30 @@ export function directInputPath(expression: Expression): string[] | undefined {
     return expression.kind === "inputReference" ? [expression.value.name, ...path] : undefined;
 }
 
+/** Use the ordinary query checker for names, paths, operands and expression budgets. */
+export function analyzeRecord(
+    ontology: OntologyIR,
+    inputs: readonly FieldDef[],
+    expression: RecordExpression
+) {
+    const analysis = analyzeQueryDocument(
+        ontology,
+        { select: [{ kind: "field", value: { name: "record", expression } }] },
+        { inputs }
+    );
+    return {
+        issues: analysis.issues,
+        types: new Map(
+            expression.value.fields.map((field) => [field.name, analysis.expressionTypes.get(field.value)])
+        ),
+    };
+}
+
 /** The deterministic, row-local part of the expression language. Compile once per
  * plan, rejecting even unreachable volatile branches before opening a transaction.
  * Scalar operations and short-circuiting have the same semantics as in queries. */
-export function compileRecord(expression: RecordExpression): (input: Values) => Values {
+export function compileRecord(expression: RecordExpression) {
+    const inputs = new Set<string>();
     let remaining = 10_000;
     function compile(e: Expression, depth: number): Compute {
         if (--remaining < 0 || depth > 64) throw new Error("Record expression exceeds its budget.");
@@ -44,6 +65,7 @@ export function compileRecord(expression: RecordExpression): (input: Values) => 
             }
             case "inputReference": {
                 const { name } = e.value;
+                inputs.add(name);
                 return (input) => (Object.hasOwn(input, name) ? input[name] : undefined);
             }
             case "getAt": {
@@ -122,5 +144,7 @@ export function compileRecord(expression: RecordExpression): (input: Values) => 
         }
     }
     if (expression.kind !== "struct") throw new TypeError("Expected a record projection.");
-    return compile(expression, 0) as (input: Values) => Values;
+    return Object.assign(compile(expression, 0) as (input: Values) => Values, {
+        inputs: inputs as ReadonlySet<string>,
+    });
 }
