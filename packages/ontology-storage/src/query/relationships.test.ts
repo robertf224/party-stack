@@ -1,8 +1,12 @@
-import { Effect } from "effect";
+import { it } from "@effect/vitest";
+import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
+import { Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 import { field } from "../model.js";
 import { applyQuery } from "./evaluate.js";
-import { readRelationships, type Target } from "./relationships.js";
+import { executeQuery } from "./execute.js";
+import { readRelationships, relationships, type Target } from "./relationships.js";
 import type { Query, Row } from "../model.js";
 import type { QueryReader } from "./execute.js";
 
@@ -95,3 +99,113 @@ test.each([undefined, false, true])(
         expect(f.reads.length).toBeLessThanOrEqual(8);
     }
 );
+
+const typed: OntologyIR = {
+    types: [{ name: "Id", type: o.integer({}) }],
+    linkTypes: [],
+    actionTypes: [],
+    functions: [],
+    objectTypes: ["Task", "Project"].map((name) => ({
+        name,
+        displayName: name,
+        pluralDisplayName: name + "s",
+        primaryKey: "id",
+        properties: [
+            { name: "id", displayName: "ID", type: o.ref({ name: "Id" }) },
+            { name: "rank", displayName: "Rank", type: o.integer({}) },
+            ...(name === "Task"
+                ? [{ name: "projectId", displayName: "Project", type: o.optional({ type: o.integer({}) }) }]
+                : []),
+        ],
+    })),
+};
+
+const scalarQuery = (
+    reverse: boolean,
+    offset: number,
+    limit: number,
+    swapped: boolean,
+    flip?: boolean
+): QueryDocument => {
+    const from = (name: string) => ({ source: { objectType: name }, binding: name });
+    const root = reverse ? "Project" : "Task";
+    const other = reverse ? "Task" : "Project";
+    const a = q.field("Task", "projectId");
+    const b = q.field("Project", "id");
+    return {
+        select: [
+            q.sub("result", {
+                from: from(root),
+                where: q.exists(
+                    {
+                        from: from(other),
+                        where: q.and(
+                            swapped ? q.eq(b, a) : q.eq(a, b),
+                            q.gt(q.field(other, "rank"), q.literal(0))
+                        ),
+                        select: [],
+                    },
+                    { flip }
+                ),
+                orderBy: [{ expression: q.field(root, "rank"), direction: "desc" }],
+                page: { offset, limit },
+                select: [q.selectField("id", q.field(root, "id"))],
+            }),
+        ],
+    };
+};
+
+it.effect.prop(
+    "explicit key equality agrees with nested EXISTS in either direction without a link definition",
+    [
+        Schema.Array(
+            Schema.UndefinedOr(Schema.Int.check(Schema.isBetween({ minimum: -2, maximum: 12 })))
+        ).check(Schema.isMinLength(2), Schema.isMaxLength(35)),
+        Schema.Boolean,
+        Schema.Boolean,
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 5 })),
+        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 12 })),
+    ],
+    ([related, reverse, swapped, offset, limit]) =>
+        Effect.gen(function* () {
+            const data = {
+                Project: Array.from({ length: 10 }, (_, id) => ({ key: id, value: { id, rank: id % 3 } })),
+                Task: related.map((projectId, id) => ({
+                    key: id,
+                    value: { id, rank: id % 4, ...(projectId === undefined ? {} : { projectId }) },
+                })),
+            };
+            const reader: QueryReader<Error> = {
+                ir: typed,
+                loadSubset: (type, scan = {}) =>
+                    Effect.succeed(
+                        applyQuery<Record<string, unknown>>(type === "Task" ? data.Task : data.Project, scan)
+                    ),
+            };
+            const run = (doc: QueryDocument, reference = false) =>
+                executeQuery(doc, {
+                    reader,
+                    ...(reference ? { strategy: "reference" as const } : {}),
+                    error: (failure) => new Error(failure.message),
+                });
+            const expected = yield* run(scalarQuery(reverse, offset, limit, swapped), true);
+            for (const flip of [true, false, undefined]) {
+                const doc = scalarQuery(reverse, offset, limit, swapped, flip);
+                expect((yield* run(doc)).value).toEqual(expected.value);
+            }
+        })
+);
+
+test("a scalar semijoin needs a compatible primary key on at least one side", () => {
+    for (const reverse of [false, true]) {
+        const root = scalarQuery(reverse, 0, 15, false).select[0]!;
+        if (root.kind !== "sub") throw new Error("Expected subquery");
+        expect(relationships(typed, root.value.query)?.links).toHaveLength(1);
+        const different = structuredClone(typed);
+        different.objectTypes[0]!.properties[2]!.type = o.string({});
+        expect(relationships(different, root.value.query)).toBeUndefined();
+        const nonKey = structuredClone(typed);
+        nonKey.objectTypes[1]!.primaryKey = "rank";
+        expect(relationships(nonKey, root.value.query)).toBeUndefined();
+    }
+});

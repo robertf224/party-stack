@@ -1,10 +1,10 @@
-import { eq, field, inArray, lte } from "@party-stack/ontology-storage";
+import { and, eq, evaluateQuery, field, inArray, lte } from "@party-stack/ontology-storage";
 import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
-import { Clock, Effect, Stream } from "effect";
+import { Clock, Effect, Schema, Stream } from "effect";
 import { BackendError, classifyBackendFailure } from "../errors.js";
 import { policyView } from "../policy.js";
-import { grantImpact } from "./planner.js";
+import { grantImpact, grantKeyLimit } from "./planner.js";
 import type { DeliveryPolicy } from "../delivery.js";
 import type { ObjectChange, OntologyBackendService } from "../index.js";
 import type { QueryReader } from "../query.js";
@@ -13,7 +13,16 @@ import type { Key, OntologyStorageError } from "@party-stack/ontology-storage";
 import type { TablesService, Transaction } from "@party-stack/ontology-storage/tables";
 
 type Feed = NonNullable<OntologyBackendService["changes"]>;
-type Witness = { objectType: string; key: Key; hash: string };
+// Witnesses only hold JSON scalars. Packing them once skips one tagged
+// value tree per read, write and digest. Accept old arrays until expiry.
+const Witness = Schema.Struct({
+    objectType: Schema.String,
+    key: Schema.Union([Schema.String, Schema.Finite]),
+    hash: Schema.String,
+});
+type Witness = typeof Witness.Type;
+const unpack = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Witness)));
+const legacy = Schema.decodeUnknownSync(Schema.Array(Witness));
 type Checkpoint = { identity: string; binding: string; revision: number; expiresAt: number };
 const encoder = new TextEncoder();
 const codec = Table.make<unknown>({ name: "projected-value" });
@@ -21,6 +30,65 @@ const changeError = (kind: BackendError["kind"], message: string) =>
     new BackendError({ operation: "changes", kind, message, retryable: false });
 const expired = () => changeError("HistoryExpired", "Acquire a fresh authorized view.");
 const identity = (type: string, key: Key) => JSON.stringify([type, key]);
+
+/** A single PK-correlated grant can change for two reasons. Direct edits
+ * come from the journal, including deleted or moved rows. A parent edit
+ * affects its current children, whose foreign key may be private. Read
+ * those from the same snapshot and always reapply the original policy. */
+const affected = Effect.fnUntraced(function* (
+    reader: QueryReader,
+    context: Record<string, unknown>,
+    type: string,
+    impact: ReturnType<typeof grantImpact>,
+    dirty: Map<string, Set<Key>>,
+    previous: number,
+    maxRecords: number
+) {
+    if (!impact.perKey) return;
+    const direct = dirty.get(type);
+    if (!impact.types.some((name) => name !== type && dirty.has(name))) return direct && { keys: direct };
+    const link = impact.via;
+    if (!link) return;
+    const parents = dirty.get(link.parent);
+    if (!parents || parents.size > grantKeyLimit || (direct?.size ?? 0) > grantKeyLimit) return;
+    // Avoid expanding a large private relation when the visible set is
+    // small. One extra row tells us to abandon the probe and read it whole.
+    const limit = Math.min(maxRecords, direct ? grantKeyLimit : Math.max(grantKeyLimit, previous));
+    const candidates = yield* reader.loadSubset(type, {
+        where: inArray(field(link.field), [...parents]),
+        limit: limit + 1,
+    });
+    if (candidates.length > limit) return;
+    const keys = new Set(direct);
+    for (const row of candidates) keys.add(row.key);
+    if (direct || !keys.size) return keys.size <= limit ? { keys } : undefined;
+
+    // Only parents changed. This relation is complete for these keys and
+    // each child witnesses exactly one parent. Reuse the input rows in
+    // policy evaluation so a large transfer still takes two indexed reads.
+    const restriction = inArray(field(link.primaryKey), [...parents]);
+    const narrowed = yield* policyView(
+        {
+            ir: reader.ir,
+            loadSubset(name, scan = {}, select, budget) {
+                if (name === type)
+                    return Effect.try({
+                        try: () => evaluateQuery(candidates, scan),
+                        catch: (cause) => classifyBackendFailure("changes", cause),
+                    });
+                if (name !== link.parent) return reader.loadSubset(name, scan, select, budget);
+                return reader.loadSubset(
+                    name,
+                    { ...scan, where: scan.where ? and(scan.where, restriction) : restriction },
+                    select,
+                    budget
+                );
+            },
+        },
+        context
+    );
+    return { keys, rows: yield* narrowed.tx.loadSubset(type) };
+});
 
 /** The private journal identifies dirty inputs, never what to disclose.
  * A checkpoint contains only the keys and digests a reader has already
@@ -39,13 +107,33 @@ export function projectionCheckpoints(options: {
 }) {
     const { tables, namespace } = options;
     const checkpoints = Table.make<Checkpoint>({ name: JSON.stringify(["backend", namespace, "views"]) });
-    const manifests = Table.make<Witness[]>({ name: JSON.stringify(["backend", namespace, "membership"]) });
+    const manifests = Table.make<Witness[] | string>({
+        name: JSON.stringify(["backend", namespace, "membership"]),
+    });
     const {
         retentionMs = 60_000,
         maxRecords = 10_000,
         maxBytes = 16 * 1024 * 1024,
         maxSubscriptions = 32,
     } = options.delivery ?? {};
+    const readManifest = Effect.fnUntraced(function* (
+        tx: Transaction,
+        cursor: string,
+        checkpoint: Checkpoint
+    ) {
+        const stored = yield* tx.get(manifests, cursor);
+        // A valid but incomplete list can silently miss a revocation. Never
+        // advance a cursor whose membership does not match its header.
+        if (
+            stored === undefined ||
+            digestBytesSync(encoder.encode(manifests.encode(stored))) !== checkpoint.identity
+        )
+            return yield* expired();
+        return yield* Effect.try({
+            try: () => (typeof stored === "string" ? unpack(stored) : legacy(stored)),
+            catch: expired,
+        });
+    });
     const ensureIndexes = Effect.gen(function* () {
         yield* tables.ensureIndex(checkpoints, { name: "expiry", field: field("expiresAt") });
         yield* tables.ensureIndex(checkpoints, { name: "binding", field: field("binding") });
@@ -109,8 +197,7 @@ export function projectionCheckpoints(options: {
                                 yield* tx.put(checkpoints, cursor, { ...old, expiresAt });
                             return { cursor, commits: [], hasMore: false };
                         }
-                        const prior = cursor === undefined ? [] : yield* tx.get(manifests, cursor);
-                        if (!prior) return yield* expired();
+                        const prior = old && cursor !== undefined ? yield* readManifest(tx, cursor, old) : [];
                         const dirty = old ? yield* options.dirty(old.revision, revision) : undefined;
                         const view = yield* policyView(reader, context);
                         const membership = new Map<string, Witness>();
@@ -131,19 +218,28 @@ export function projectionCheckpoints(options: {
                         for (const root of visible.objectTypes) {
                             const impact = dirty && resolve(root.name);
                             if (dirty && impact && !impact.types.some((type) => dirty.has(type))) continue;
-                            const keys =
-                                dirty &&
-                                impact?.perKey &&
-                                !impact.types.some((type) => type !== root.name && dirty.has(type))
-                                    ? dirty.get(root.name)
+                            const priorKeys = previous.get(root.name);
+                            const delta =
+                                dirty && impact
+                                    ? yield* affected(
+                                          reader,
+                                          context,
+                                          root.name,
+                                          impact,
+                                          dirty,
+                                          priorKeys?.size ?? 0,
+                                          maxRecords
+                                      )
                                     : undefined;
-                            const missing = keys
-                                ? new Set(keys)
-                                : (previous.get(root.name) ?? new Set<Key>());
-                            const rows = yield* view.tx.loadSubset(
-                                root.name,
-                                keys ? { where: inArray(field(root.primaryKey), [...keys]) } : {}
-                            );
+                            const keys = delta?.keys;
+                            if (keys?.size === 0) continue;
+                            const missing = keys ? new Set(keys) : (priorKeys ?? new Set<Key>());
+                            const rows =
+                                delta?.rows ??
+                                (yield* view.tx.loadSubset(
+                                    root.name,
+                                    keys ? { where: inArray(field(root.primaryKey), [...keys]) } : {}
+                                ));
                             for (const { key, value } of rows) {
                                 missing.delete(key);
                                 const id = identity(root.name, key);
@@ -177,9 +273,10 @@ export function projectionCheckpoints(options: {
                         }
                         if (membership.size > maxRecords) return yield* overflow();
                         const witnesses = [...membership.keys()].sort().map((id) => membership.get(id)!);
-                        const packed = encoder.encode(manifests.encode(witnesses));
-                        if (packed.byteLength > maxBytes) return yield* overflow();
-                        const signature = digestBytesSync(packed);
+                        const packed = JSON.stringify(witnesses);
+                        const encoded = encoder.encode(manifests.encode(packed));
+                        if (encoded.byteLength > maxBytes) return yield* overflow();
+                        const signature = digestBytesSync(encoded);
                         const token =
                             latest && latest.value.expiresAt > now && latest.value.identity === signature
                                 ? String(latest.key)
@@ -191,7 +288,7 @@ export function projectionCheckpoints(options: {
                                 limit: maxSubscriptions,
                             });
                             if (oldest.length === maxSubscriptions) yield* remove(tx, oldest[0]!.key);
-                            yield* tx.put(manifests, token, witnesses);
+                            yield* tx.put(manifests, token, packed);
                         }
                         yield* tx.put(checkpoints, token, {
                             identity: signature,

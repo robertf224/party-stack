@@ -73,3 +73,5 @@ Local live queries maintain equality-correlated `exists` and `not(exists(...))` 
 Open large definitions with lazy secondary indexes and keep replica progress separate from the stored definition. A replica upgrades the previous position on open and preserves cached rows and pending edits. Once upgraded, use the new replica version for that cache. Older readers will reject the new position.
 
 Owned backends reuse validated model signatures using optional Tables change tokens and use primary-key lookups for small key filters. Upgrade all writers to the same version before migrating shared definitions. Use Tables for writes to tracked data. Custom drivers without tracking continue to read and validate the complete stamp.
+
+Authorized feeds narrow simple parent grants to the affected children. Verify the saved membership when consuming a cursor after a change. Query planning can batch a scalar equality join against a compatible primary key even without a link declaration.

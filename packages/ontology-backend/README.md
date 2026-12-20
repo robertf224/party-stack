@@ -218,8 +218,33 @@ and replays optimistic work. Expired parent sessions establish a new identity wh
 preserving queued work; an unresolved accepted result becomes blocked with an unknown outcome rather than
 being submitted again silently.
 
+## Authorized changes
+
+An owned backend can serve a projected feed. It compares the caller's
+previous membership with their current grants in a single read of the
+committed state. The checkpoint stores row identities and digests. The
+caller only receives authorized puts, deletes and an opaque cursor.
+A cursor is bound to the principal, definition, policy and source. A
+missing, inconsistent or expired checkpoint requires a fresh snapshot.
+
+For example, an admin who loses a project must also lose issues granted
+through that project, even if nobody edited the issues. For a single
+unwindowed equality between the project key and an issue property, the
+planner can probe the index for affected issues and reapply the policy
+to those inputs. The private journal contributes moved and deleted keys.
+Overlapping grants, broad probes, windows and gaps in history may require
+evaluating the full affected selection. A projected feed can coalesce
+multiple edits into one change of visible state.
+
 ## Seeded workloads
 
 Use [`@party-stack/ontology-seed`](../ontology-seed/README.md) to generate linked,
 schema-checked rows for demos and reproducible benchmarks. Generation does not
 require a backend. For storage tests, pass the resulting rows to your fixture.
+
+From the repository root, `node packages/ontology/bench/authorizedChanges.ts 100000 5 42 sqlite`
+generates 1,000 projects and 100,000 tasks. It measures pulls after grants,
+revocations and edits that leave visible state unchanged. It checks every
+pull against an independent owner map, including which fields may be
+disclosed. `count` is the size of the source. Only the authorized set
+counts toward the feed's default 10,000-record membership limit.

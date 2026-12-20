@@ -1,4 +1,5 @@
 import { and as conjunction, resolveQuerySource } from "@party-stack/ontology-spec/query/ir";
+import { resolveType, unwrapType } from "@party-stack/ontology-spec/utils";
 import { Effect } from "effect";
 import { and, eq, field, inArray, ne, not } from "../model.js";
 import { batchCorrelation, conjuncts } from "./batch.js";
@@ -6,7 +7,7 @@ import { afterCursor, compareRows, cursorOf } from "./evaluate.js";
 import { candidateKeys } from "./filter.js";
 import type { Filter, Key, Query as Scan, Row } from "../model.js";
 import type { QueryReader, QueryExecutionOptions } from "./execute.js";
-import type { Expression, OntologyIR, Query, QueryFrom } from "@party-stack/ontology-spec";
+import type { Expression, ObjectTypeDef, OntologyIR, Query, QueryFrom } from "@party-stack/ontology-spec";
 
 interface Relationship {
     readonly from: QueryFrom;
@@ -18,7 +19,19 @@ interface Relationship {
     readonly flip?: boolean;
 }
 
-/** A positive conjunct with a single correlation along a declared link is a semijoin. A forward
+/** The equality itself proves a semijoin if one operand is a required
+ * primary key and the other has the same scalar representation. Related
+ * object queries still need link metadata to resolve their correlation. */
+function scalarJoin(ir: OntologyIR, primary: ObjectTypeDef, foreign: ObjectTypeDef, field: string) {
+    const pk = primary.properties.find((p) => p.name === primary.primaryKey);
+    const fk = foreign.properties.find((p) => p.name === field);
+    if (!pk || !fk) return false;
+    const kind = resolveType(ir, pk.type).kind;
+    if (kind !== "string" && kind !== "integer") return false;
+    return resolveType(ir, unwrapType(resolveType(ir, fk.type)).type).kind === kind;
+}
+
+/** A positive conjunct with a single key correlation is a semijoin. A forward
  * link compares the related primary key with the root's foreign key, so each root row has at most
  * one related row. An inverse link compares a related foreign key with the root's primary key, so
  * a root row can have many. Anything else keeps ordinary evaluation. */
@@ -67,7 +80,6 @@ export function relationships(ir: OntologyIR, query: Query) {
             return;
         const relatedKey = correlation.path[0]!;
         const rootKey = parent.path[0]!;
-        // Also recognize the equivalent explicit equality, but only on a declared link.
         const declared = (from: string, to: string, foreignKey: string) =>
             ir.linkTypes.some(
                 (link) =>
@@ -75,8 +87,12 @@ export function relationships(ir: OntologyIR, query: Query) {
                     link.target.objectType === to &&
                     link.foreignKey === foreignKey
             );
-        const forward = relatedKey === target.primaryKey && declared(objectType, target.name, rootKey);
-        const inverse = rootKey === root.primaryKey && declared(target.name, objectType, relatedKey);
+        const forward =
+            relatedKey === target.primaryKey &&
+            (declared(objectType, target.name, rootKey) || scalarJoin(ir, target, root, rootKey));
+        const inverse =
+            rootKey === root.primaryKey &&
+            (declared(target.name, objectType, relatedKey) || scalarJoin(ir, root, target, relatedKey));
         if (!forward && !inverse) return;
         links.push({
             from,

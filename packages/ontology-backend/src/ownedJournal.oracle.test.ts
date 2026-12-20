@@ -1,7 +1,9 @@
 import { it } from "@effect/vitest";
 import { o } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import { digestBytesSync } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
@@ -154,6 +156,57 @@ it.effect("an authorized position is opaque, scoped to a principal and expires",
         expect((yield* feed.pull({})).cursor).not.toEqual(cursor);
     })
 );
+it.effect("reopening a projected cursor verifies its membership before applying a revocation", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const namespace = "reopen-projection";
+        const manifests = Table.make<unknown>({ name: JSON.stringify(["backend", namespace, "membership"]) });
+        const headers = Table.make<{ identity: string }>({
+            name: JSON.stringify(["backend", namespace, "views"]),
+        });
+        const identity = (value: unknown) =>
+            digestBytesSync(new TextEncoder().encode(manifests.encode(value)));
+        const open = Effect.gen(function* () {
+            const owner = yield* ownedFixture({ namespace, ir: policy, tables, mutators: {} });
+            const { changes } = yield* owner.storage.projectReplication!({
+                ir: policy,
+                visible: ir,
+                context: { user: "reader" },
+            });
+            const put = (value: number) =>
+                owner.storage.transaction((tx) => tx.put("Item", { id: "one", value }));
+            return { changes, put };
+        });
+        const cursor = yield* Effect.scoped(
+            Effect.gen(function* () {
+                const { changes, put } = yield* open;
+                yield* put(1);
+                const first = yield* changes.pull({});
+                expect(first.commits[0]?.changes).toHaveLength(1);
+                return first.cursor;
+            })
+        );
+        const { changes, put } = yield* open;
+        yield* put(0);
+        const revocation = [{ objectType: "Item", key: "one", kind: "delete" }];
+        expect((yield* changes.pull({ cursor })).commits[0]?.changes).toEqual(revocation);
+        // A missing key in an otherwise well-formed manifest could leave a
+        // revoked row on the client. An unusable cursor must force a fresh read.
+        yield* tables.put(manifests, cursor, "[]");
+        expect(yield* Effect.result(changes.pull({ cursor }))).toMatchObject({
+            _tag: "Failure",
+            failure: { kind: "HistoryExpired" },
+        });
+        expect((yield* changes.pull({})).commits).toEqual([]);
+        // Existing checkpoints used the general value codec for each row.
+        const legacy = [{ objectType: "Item", key: "one", hash: identity({ id: "one" }) }];
+        const head = (yield* tables.get(headers, cursor))!;
+        yield* tables.put(manifests, cursor, legacy);
+        yield* tables.put(headers, cursor, { ...head, identity: identity(legacy) });
+        expect((yield* changes.pull({ cursor })).commits[0]?.changes).toEqual(revocation);
+    })
+);
+
 it.effect.prop(
     "a windowed grant tracks the visible keys after arbitrary edits and skipped pulls",
     [

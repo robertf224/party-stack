@@ -4,6 +4,7 @@ import {
     contains,
     context,
     eq,
+    exists,
     field,
     literal,
     selectCase,
@@ -19,14 +20,17 @@ import {
     lt,
     not,
 } from "@party-stack/ontology-storage";
-import { Effect, Schema } from "effect";
+import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Effect, Schema, Stream } from "effect";
 import { describe, expect } from "vitest";
 import { policyProperties } from "./policy.js";
+import { projectionCheckpoints } from "./policy/changes.js";
 import { policyIndexes } from "./policy/indexes.js";
+import { grantImpact, grantKeyLimit } from "./policy/planner.js";
 import { evaluatePolicyView } from "./policy/view.js";
 import type { QueryReader } from "./query.js";
 import type { OntologyIR, Query as QueryIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
-import type { Query as Scan } from "@party-stack/ontology-storage";
+import type { Key, Query as Scan } from "@party-stack/ontology-storage";
 
 const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
 const definition = (): OntologyIR => ({
@@ -84,6 +88,33 @@ function reader(ir: OntologyIR, data: Record<string, Record<string, unknown>[]>)
     };
     return { source, calls };
 }
+
+function projectGrants() {
+    const ir = definition();
+    ir.policy = {
+        objects: {
+            select: [
+                sub("projects", {
+                    from: { source: { objectType: "Project" }, binding: "p" },
+                    where: contains(field("p", "admins"), context("user")),
+                    select: [
+                        selectField("id", field("p", "id")),
+                        sub("issues", {
+                            from: { source: { objectType: "Issue" }, binding: "i" },
+                            where: eq(field("i", "projectId"), field("p", "id")),
+                            select: [
+                                selectField("id", field("i", "id")),
+                                selectField("title", field("i", "title")),
+                            ],
+                        }),
+                    ],
+                }),
+            ],
+        },
+    };
+    return ir;
+}
+
 const strategies = ["rewrite", "eager"] as const;
 
 describe("authorization planning", () => {
@@ -302,28 +333,7 @@ describe("authorization planning", () => {
     );
 
     it("tests a keyed child against its one project without reading the other grants", async () => {
-        const ir = definition();
-        ir.policy = {
-            objects: {
-                select: [
-                    sub("projects", {
-                        from: { source: { objectType: "Project" }, binding: "p" },
-                        where: contains(field("p", "admins"), context("user")),
-                        select: [
-                            selectField("id", field("p", "id")),
-                            sub("issues", {
-                                from: { source: { objectType: "Issue" }, binding: "i" },
-                                where: eq(field("i", "projectId"), field("p", "id")),
-                                select: [
-                                    selectField("id", field("i", "id")),
-                                    selectField("title", field("i", "title")),
-                                ],
-                            }),
-                        ],
-                    }),
-                ],
-            },
-        };
+        const ir = projectGrants();
         const data = {
             Project: Array.from({ length: 1000 }, (_, i) => ({
                 id: "p" + i,
@@ -351,6 +361,159 @@ describe("authorization planning", () => {
             );
         }
     });
+    it.effect("a parent grant reads only affected keys and rechecks moved, deleted and hidden children", () =>
+        Effect.gen(function* () {
+            const ir = projectGrants();
+            const project = (id: string) => ({ id, admins: ["alice"] });
+            const issue = (id: string, projectId: string) => ({
+                id,
+                title: id,
+                projectId,
+                secret: "private",
+            });
+            const data = {
+                Project: [
+                    project("one"),
+                    project("two"),
+                    ...Array.from({ length: 100 }, (_, i) => project(String(i))),
+                ],
+                Issue: [
+                    issue("stay", "one"),
+                    issue("gone", "one"),
+                    issue("move", "one"),
+                    issue("sibling", "one"),
+                    issue("outside", "two"),
+                    ...Array.from({ length: 100 }, (_, i) => issue("other" + i, String(i))),
+                ],
+            };
+            const { source, calls } = reader(ir, data);
+            let version = 0;
+            const dirty = new Map<string, Set<Key>>();
+            const views = projectionCheckpoints({
+                namespace: "test",
+                tables: yield* Memory.make(),
+                current: Effect.sync(() => version),
+                dirty: () => Effect.succeed(dirty),
+                wakes: Effect.succeed(Stream.empty),
+            });
+            yield* views.ensureIndexes;
+            const bind = () => views.bind("alice", source, ir, { user: "alice" });
+            const first = yield* bind().pull({});
+            expect(first.commits[0]?.changes).toHaveLength(207);
+            const edit = Effect.fnUntraced(function* (cursor: string) {
+                calls.length = 0;
+                version++;
+                const page = yield* bind().pull({ cursor });
+                expect(calls.length).toBeLessThan(7);
+                expect(calls.reduce((n, call) => n + call.returned, 0)).toBeLessThan(16);
+                return page;
+            });
+            // The FK is not a readable property. A moved row has to be checked
+            // independently even when it no longer matches the changed parent.
+            dirty.set("Project", new Set(["one"]));
+            dirty.set("Issue", new Set(["move", "gone", "outside"]));
+            data.Project[0]!.admins = [];
+            data.Issue[2] = { ...issue("move", "two"), title: "new" };
+            data.Issue.splice(1, 1);
+            data.Issue[3] = issue("outside", "one");
+            const second = yield* edit(first.cursor);
+            const changes = second.commits.flatMap((c) => c.changes);
+            expect(
+                changes
+                    .filter((c) => c.kind === "delete")
+                    .map((c) => c.key)
+                    .sort()
+            ).toEqual(["gone", "one", "outside", "sibling", "stay"]);
+            expect(changes.filter((c) => c.kind === "put")).toEqual([
+                { kind: "put", objectType: "Issue", key: "move", value: { id: "move", title: "new" } },
+            ]);
+            dirty.delete("Issue");
+            data.Project[0]!.admins = ["bob"];
+            expect((yield* edit(second.cursor)).commits).toEqual([]);
+            data.Project[0]!.admins = ["alice"];
+            const grant = yield* edit(second.cursor);
+            expect(grant.commits.flatMap((c) => c.changes.map((r) => r.key)).sort()).toEqual([
+                "one",
+                "outside",
+                "sibling",
+                "stay",
+            ]);
+        })
+    );
+
+    it.effect("a bounded probe revokes and restores all children, including matches beyond the probe", () =>
+        Effect.gen(function* () {
+            const ir = projectGrants();
+            const parent = { id: "one", admins: ["alice"] };
+            const data = {
+                Project: [parent],
+                Issue: Array.from({ length: grantKeyLimit + 5 }, (_, i) => ({
+                    id: String(i),
+                    projectId: "one",
+                    title: "ok",
+                })),
+            };
+            const { source, calls } = reader(ir, data);
+            let revision = 0;
+            const view = projectionCheckpoints({
+                namespace: "large",
+                tables: yield* Memory.make(),
+                current: Effect.sync(() => revision),
+                dirty: () => Effect.succeed(new Map<string, Set<Key>>([["Project", new Set(["one"])]])),
+                wakes: Effect.succeed(Stream.empty),
+            });
+            yield* view.ensureIndexes;
+            const feed = view.bind("alice", source, ir, { user: "alice" });
+            const all = yield* feed.pull({});
+            expect(all.commits[0]?.changes).toHaveLength(data.Issue.length + 1);
+            parent.admins = [];
+            revision++;
+            calls.length = 0;
+            const none = yield* feed.pull({ cursor: all.cursor });
+            expect(none.commits[0]?.changes).toHaveLength(data.Issue.length + 1);
+            expect(none.commits[0]?.changes.every((c) => c.kind === "delete")).toBe(true);
+            expect(calls.filter((c) => c.objectType === "Issue")).toHaveLength(1);
+            // The previous view now has no children. The probe uses the
+            // smaller bound and must discard its partial result entirely.
+            revision++;
+            parent.admins = ["alice"];
+            calls.length = 0;
+            const restored = yield* feed.pull({ cursor: none.cursor });
+            expect(calls.some((c) => c.returned === grantKeyLimit + 1)).toBe(true);
+            expect(restored.commits[0]?.changes).toEqual(all.commits[0]?.changes);
+        })
+    );
+
+    it("does not narrow a grant with a competing path, second parent read or window", () => {
+        const ir = projectGrants();
+        const select = ir.policy!.objects.select;
+        const root = select[0]!;
+        if (root.kind !== "sub") throw new Error("Expected a project grant");
+        const parent = root.value.query;
+        expect(grantImpact(ir, "Issue").via).toEqual({
+            parent: "Project",
+            primaryKey: "id",
+            field: "projectId",
+        });
+        parent.page = { limit: 1 };
+        expect(grantImpact(ir, "Issue").via).toBeUndefined();
+        delete parent.page;
+        select.push(
+            sub("other", {
+                from: { source: { objectType: "Issue" }, binding: "i" },
+                select: [selectField("id", field("i", "id"))],
+            })
+        );
+        expect(grantImpact(ir, "Issue").via).toBeUndefined();
+        select.pop();
+        parent.where = exists({
+            from: { source: { objectType: "Project" }, binding: "witness" },
+            where: contains(field("witness", "admins"), context("user")),
+            select: [],
+        });
+        expect(grantImpact(ir, "Issue").via).toBeUndefined();
+    });
+
     it("rewrites a keyed request into policy scans instead of acquiring all authorized rows", async () => {
         const ir = definition();
         ir.policy = {

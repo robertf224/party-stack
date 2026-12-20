@@ -39,6 +39,54 @@ function restriction(filter: Filter): { expression?: Filter; exact: boolean } {
     return { expression: filter, exact: true };
 }
 
+// Keep the same bound as small row-key lookups. Larger probes use the
+// original set-oriented policy plan, including all grants and windows.
+export const grantKeyLimit = 256;
+
+/** An unwindowed, directly correlated collection with only child fields.
+ * Both the point-read rewrite and feed invalidation need this proof. */
+function childGrant(root: QuerySelection, item: QuerySelection, objectType: string) {
+    if (
+        root.kind !== "sub" ||
+        root.value.cardinality !== "many" ||
+        item.kind !== "sub" ||
+        item.value.cardinality !== "many"
+    )
+        return;
+    const parent = root.value.query;
+    const child = item.value.query;
+    if (
+        !parent.from.source.objectType ||
+        parent.from.source.objectType === objectType ||
+        parent.from.source.ontology ||
+        parent.from.source.related ||
+        parent.groupBy ||
+        parent.page ||
+        child.from.source.objectType !== objectType ||
+        child.from.source.ontology ||
+        child.from.source.related ||
+        child.groupBy ||
+        child.page ||
+        child.from.binding === parent.from.binding ||
+        child.where?.kind !== "eq" ||
+        !child.select.every(
+            (col) =>
+                col.kind === "field" && selectedProperty(col.value.expression)?.binding === child.from.binding
+        )
+    )
+        return;
+    const a = selectedProperty(child.where.value.left);
+    const b = selectedProperty(child.where.value.right);
+    const [outer, inner] = a?.binding === parent.from.binding ? [a, b] : [b, a];
+    if (outer?.binding !== parent.from.binding || inner?.binding !== child.from.binding) return;
+    return {
+        parent: parent.from.source.objectType,
+        parentField: outer.property,
+        childField: inner.property,
+        condition: child.where,
+    };
+}
+
 /** Start a point read at its requested key. A child reached through an
  * unwindowed collection has a grant exactly when some qualifying parent
  * witnesses it. Keep every original predicate. Windows, singletons and
@@ -47,39 +95,15 @@ function pointGrants(items: readonly QuerySelection[], objectType: string): Quer
     return items.flatMap((root): QuerySelection[] => {
         if (root.kind !== "sub" || root.value.cardinality !== "many") return [root];
         const parent = root.value.query;
-        if (
-            parent.from.source.objectType === objectType ||
-            parent.from.source.ontology ||
-            parent.groupBy ||
-            parent.page ||
-            parent.from.source.related
-        )
-            return [root];
         const lifted: QuerySelection[] = [];
         const remaining = parent.select.filter((item) => {
-            if (item.kind !== "sub" || item.value.cardinality !== "many") return true;
+            if (item.kind !== "sub") return true;
+            const link = childGrant(root, item, objectType);
+            if (!link) return true;
             const child = item.value.query;
-            if (
-                child.from.source.objectType !== objectType ||
-                child.from.source.ontology ||
-                child.from.source.related ||
-                child.groupBy ||
-                child.page ||
-                child.from.binding === parent.from.binding ||
-                child.where?.kind !== "eq" ||
-                !child.select.every(
-                    (col) =>
-                        col.kind === "field" &&
-                        selectedProperty(col.value.expression)?.binding === child.from.binding
-                )
-            )
-                return true;
-            const { left, right } = child.where.value;
-            const bindings = new Set([selectedProperty(left)?.binding, selectedProperty(right)?.binding]);
-            if (!bindings.has(parent.from.binding) || !bindings.has(child.from.binding)) return true;
             const where = exists({
                 from: parent.from,
-                where: parent.where ? and(parent.where, child.where) : child.where,
+                where: parent.where ? and(parent.where, link.condition) : link.condition,
                 select: [],
             });
             lifted.push({
@@ -142,6 +166,13 @@ export function authorizationPlans(
             if (query.from.source.ontology) return [];
             const result: QuerySelection[][] = [];
             if (query.from.source.objectType === objectType) {
+                // A direct child granting only its own fields cannot change
+                // the parent's membership or mask. The child has a separate
+                // grant path. Preserve any branch that selects ancestor fields.
+                const local = query.select.filter((column) => {
+                    const target = column.kind === "sub" && column.value.query.from.source.objectType;
+                    return !target || !childGrant(item, column, target);
+                });
                 const restricted =
                     scan.where && !query.page && item.value.cardinality !== "one"
                         ? restriction(scan.where).expression
@@ -153,6 +184,7 @@ export function authorizationPlans(
                             ...item.value,
                             query: {
                                 ...query,
+                                select: local.length ? local : query.select,
                                 where: restricted
                                     ? query.where
                                         ? o.Expression.and({
@@ -177,7 +209,8 @@ export function authorizationPlans(
                 ]);
             return result;
         });
-    const point = primaryKey && fieldValues(scan.where, [primaryKey])?.length === 1;
+    const keys = primaryKey ? fieldValues(scan.where, [primaryKey]) : undefined;
+    const point = keys && keys.length > 0 && keys.length <= grantKeyLimit;
     const plans = paths(point ? pointGrants(document.select, objectType) : document.select).map((select) => ({
         ...document,
         select,
@@ -250,7 +283,7 @@ export function policyDependencies(ir: OntologyIR, objectType: string): readonly
  * selection can transfer a grant, so re-evaluate the whole type. */
 export function grantImpact(ir: OntologyIR, objectType: string) {
     let perKey = true;
-    let occurrences = 0;
+    const occurrences = new Map<string, number>();
     const known = new Set(ir.objectTypes.map((type) => type.name));
     const dependencies = new Set<string>([objectType]);
     function visit(value: unknown): void {
@@ -264,12 +297,13 @@ export function grantImpact(ir: OntologyIR, objectType: string) {
             ("groupBy" in value && value.groupBy)
         )
             perKey = false;
-        if ("objectType" in value && value.objectType === objectType) occurrences++;
         // A lookup's target is determined by expression typing. Conservatively
         // include every local type until dependency analysis tracks those types.
         if ("kind" in value && value.kind === "lookup") for (const type of known) dependencies.add(type);
-        if ("objectType" in value && Predicate.isString(value.objectType) && known.has(value.objectType))
+        if ("objectType" in value && Predicate.isString(value.objectType) && known.has(value.objectType)) {
+            occurrences.set(value.objectType, (occurrences.get(value.objectType) ?? 0) + 1);
             dependencies.add(value.objectType);
+        }
         if ("link" in value && Predicate.isString(value.link))
             for (const link of ir.linkTypes)
                 if (link.source.name === value.link || link.target.name === value.link) {
@@ -282,13 +316,27 @@ export function grantImpact(ir: OntologyIR, objectType: string) {
         }
     }
 
-    if (ir.policy) {
-        const resolved = resolveQuerySources(ir, ir.policy.objects);
-        for (const plan of authorizationPlans(resolved, objectType, {})) {
-            occurrences = 0;
-            visit(plan);
-            if (occurrences !== 1) perKey = false;
-        }
+    const plans = ir.policy
+        ? authorizationPlans(resolveQuerySources(ir, ir.policy.objects), objectType, {})
+        : [];
+    for (const plan of plans) {
+        occurrences.clear();
+        visit(plan);
+        if (occurrences.get(objectType) !== 1) perKey = false;
     }
-    return { types: [...dependencies], perKey };
+    // A change to a parent key can affect only its current children and
+    // directly edited rows when this is the sole grant and sole parent read.
+    // A second parent reference (e.g. EXISTS), even to the same type, can
+    // transfer access to an unrelated row. Its scope must remain unrestricted.
+    const root = plans.length === 1 && plans[0]!.select.length === 1 ? plans[0]!.select[0] : undefined;
+    const item =
+        root?.kind === "sub" && root.value.query.select.length === 1 ? root.value.query.select[0] : undefined;
+    const link = perKey && dependencies.size === 2 && root && item && childGrant(root, item, objectType);
+    const via =
+        link &&
+        occurrences.get(link.parent) === 1 &&
+        ir.objectTypes.find((t) => t.name === link.parent)?.primaryKey === link.parentField
+            ? { parent: link.parent, primaryKey: link.parentField, field: link.childField }
+            : undefined;
+    return { types: [...dependencies], perKey, via };
 }
