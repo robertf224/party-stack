@@ -4,6 +4,7 @@
 "@party-stack/ontology-server": minor
 "@party-stack/ontology": minor
 "@party-stack/ontology-storage": minor
+"@party-stack/sql-ontology-storage": patch
 "@party-stack/ontology-spec": minor
 "@party-stack/connect": minor
 "@party-stack/duckdb-ontology": minor
@@ -26,3 +27,5 @@ A policy-bound owned backend can serve committed selections and `changes.mode: "
 Use `seedOntology(ir, description)` from `@party-stack/ontology-backend/testing` to generate validated synthetic rows for a replayable workload. Full queries and selected subscriptions now prepare lazy indexes on owned backends. Query inputs reuse the compiled schema registry through `compileEffectSchemas(ir).struct(fields)`.
 
 Growing an ordered demand can reuse its fresh prefix and read just the missing suffix. A short last page or changed boundary is verified before claiming coverage. Single-grant policy reads preserve safe cursors. Long lists of scalar keys use a membership set within a single evaluation.
+
+SQLite now batches initial index population, including case-insensitive entries, within the configured statement parameter budget.

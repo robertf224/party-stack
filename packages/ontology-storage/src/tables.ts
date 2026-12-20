@@ -41,6 +41,7 @@ import type {
     Driver,
     DriverQueryResult,
     DriverTransaction,
+    IndexUpdate,
     Entry,
     StoredIndex,
     StoredRow,
@@ -649,20 +650,24 @@ function transaction(
         yield* raw.put({ table: table.name, key: code, data });
         return true;
     });
-    /** A row as a driver with native indexes stores it: its data and each index's values. */
-    const nativeRow = <A>(table: Table<A>, plan: PreparedWrite<A>, entries: readonly Entry[]): StoredRow => ({
-        table: table.name,
-        key: plan.code,
-        data: plan.data,
-        indexValues: Object.fromEntries([
+    const nativeValues = (
+        indexes: readonly StoredIndex[],
+        entries: readonly Entry[]
+    ): IndexUpdate["indexValues"] =>
+        Object.fromEntries([
             ...entries.filter((entry) => !entry.multiEntry).map((entry) => [entry.index, entry.value]),
-            ...plan.indexes
+            ...indexes
                 .filter((index) => index.multiEntry)
                 .map((index) => [
                     index.name,
                     entries.filter((entry) => entry.index === index.name).map((entry) => entry.value),
                 ]),
-        ]),
+        ]);
+    const nativeRow = <A>(table: Table<A>, plan: PreparedWrite<A>, entries: readonly Entry[]): StoredRow => ({
+        table: table.name,
+        key: plan.code,
+        data: plan.data,
+        indexValues: nativeValues(plan.indexes, entries),
     });
     const writeRow = Effect.fnUntraced(function* <A>(
         table: Table<A>,
@@ -1042,22 +1047,27 @@ function transaction(
             }
             const definition: StoredIndex = { ...index, table: table.name, version: table.version };
             const build = Effect.gen(function* () {
-                yield* Stream.runForEach(raw.scanRows(table.name), (row) =>
+                const backfill = raw.nativeIndexes && raw.backfill;
+                const spec = { ...definition, unique: index.unique && !raw.nativeIndexes };
+                yield* Stream.runForEachArray(raw.scanRows(table.name), (page) =>
                     Effect.gen(function* () {
-                        const value = yield* codec("decode", () => table.decode(row.data));
-                        const entries = yield* makeEntries(
-                            { ...definition, unique: index.unique && !raw.nativeIndexes },
-                            row.key,
-                            value
-                        );
-                        for (const entry of entries) {
-                            yield* raw.putEntry(entry);
+                        const updates: IndexUpdate[] = [];
+                        for (const row of page) {
+                            const value = yield* codec("decode", () => table.decode(row.data));
+                            const entries = yield* makeEntries(spec, row.key, value);
                             if (
                                 fieldIndex(index) &&
                                 (raw.nativeIndexes || typeof readField(value, index.field) === "string")
                             )
-                                yield* raw.putEntry(foldedEntry(entry, value, index));
+                                entries.push(foldedEntry(entries[0]!, value, index));
+                            if (backfill)
+                                updates.push({
+                                    key: row.key,
+                                    indexValues: nativeValues([definition], entries),
+                                });
+                            else for (const entry of entries) yield* raw.putEntry(entry);
                         }
+                        if (backfill && updates.length) yield* backfill(table.name, updates);
                     })
                 );
                 yield* raw.putIndex(definition);

@@ -12,6 +12,9 @@ export interface StoredRow {
     readonly data: string;
     readonly indexValues?: Readonly<Record<string, string | readonly string[]>>;
 }
+/** Merge just the unpublished index's values into each row, preserving its data
+ * and every other projection. Entries for array indexes can be empty. */
+export type IndexUpdate = Required<Pick<StoredRow, "key" | "indexValues">>;
 export interface StoredIndex extends Index {
     readonly table: string;
     readonly version: number;
@@ -129,6 +132,12 @@ export interface DriverTransaction {
         keys: readonly string[]
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly indexes: (table: string) => Effect.Effect<readonly unknown[], OntologyStorageError>;
+    /** Native indexes only. Merge a bounded page before publication. Failed builds
+     * must still be removable via deleteEntries, including folded companions. */
+    readonly backfill?: (
+        table: string,
+        updates: readonly IndexUpdate[]
+    ) => Effect.Effect<void, OntologyStorageError>;
     /** Publish only after backfill. Native drivers validate uniqueness before DDL so
      * expected conflicts can be caught without aborting the native transaction. */
     readonly putIndex: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;

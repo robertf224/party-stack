@@ -41,8 +41,11 @@ arbitrary-precision bigint, and nanosecond Temporal comparisons retain their
 portable semantics instead of being cast to SQL numbers or timestamps.
 
 `ensureIndex` validates/backfills the projection and creates native expression
-indexes atomically. Writes replace the complete projection; SQL maintains its
-indexes. Unique indexes exclude the row-key tie breaker and preserve the Tables
+indexes atomically. SQLite sends each page of missing projections as bounded
+pairs of keys and JSON patches. A patch includes the folded value where
+applicable. Each pair addresses the existing row by its primary key, preserving
+the data and previously built projections. Normal writes replace the complete
+projection and SQL maintains the indexes. Unique indexes exclude the row-key tie breaker and preserve the Tables
 contract that null/undefined are ordinary comparable values. There is no SQL
 user-space entries table or JavaScript mini planner.
 

@@ -7,6 +7,7 @@ import {
     indexError,
     caseInsensitiveIndex,
     type DriverTransaction,
+    type IndexUpdate,
     type Entry,
     type Range,
     type StoredRow,
@@ -274,7 +275,7 @@ export const make = Effect.fnUntraced(function* (
                         return sql.and(parts);
                     };
                     // A row's index values, as the `projection` column stores them.
-                    const projection = (row: StoredRow) =>
+                    const projection = (row: Pick<StoredRow, "indexValues">) =>
                         JSON.stringify(
                             Object.fromEntries(
                                 Object.entries(row.indexValues ?? {}).map(([name, value]) => [
@@ -521,6 +522,23 @@ export const make = Effect.fnUntraced(function* (
                         // its native indexes enforce uniqueness themselves.
                         ...(dialect === "sqlite"
                             ? {
+                                  // Bind a bounded set of (encoded key, projection patch) pairs.
+                                  // VALUES drives point lookups by (table_name, row_key). Joining
+                                  // directly to json_each can instead rescan the table for each page.
+                                  backfill: (table: string, batch: readonly IndexUpdate[]) =>
+                                      write(
+                                          Effect.gen(function* () {
+                                              const size = Math.floor((BATCH_PARAMETERS - 1) / 2);
+                                              for (let offset = 0; offset < batch.length; offset += size) {
+                                                  const pairs = batch
+                                                      .slice(offset, offset + size)
+                                                      .map((row) => sql`(${row.key},${projection(row)})`);
+                                                  yield* run(
+                                                      sql`UPDATE ${sql(rows)} AS dest SET projection=json_patch(dest.projection,patch.column2) FROM (VALUES ${sql.csv(pairs)}) AS patch WHERE dest.table_name=${table} AND dest.row_key=patch.column1`
+                                                  );
+                                              }
+                                          })
+                                      ),
                                   putMany: (batch: readonly StoredRow[]) =>
                                       write(
                                           Effect.gen(function* () {
