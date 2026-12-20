@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
+import { o, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Tables } from "@party-stack/ontology-storage/tables";
 import * as SQLite from "@party-stack/sql-ontology-storage/sqlite";
@@ -92,33 +92,21 @@ const models: Record<string, AuthModelView> = {
     user: {
         objectType: "Person",
         defaults: { department: "Engineering" },
-        lens: {
-            operations: [
-                o.LensOp.move({ from: ["personId"], to: ["id"] }),
-                o.LensOp.move({ from: ["displayName"], to: ["name"] }),
-                o.LensOp.move({ from: ["avatar"], to: ["image"] }),
-                o.LensOp.move({ from: ["contact", "email"], to: ["email"] }),
-                o.LensOp.select({
-                    properties: [
-                        "id",
-                        "name",
-                        "email",
-                        "emailVerified",
-                        "image",
-                        "createdAt",
-                        "updatedAt",
-                        "labels",
-                        "profile",
-                    ],
-                }),
-            ],
-        },
+        lens: projectFields(
+            { id: "personId", name: "displayName", email: ["contact", "email"] },
+            "emailVerified",
+            { image: "avatar" },
+            "createdAt",
+            "updatedAt",
+            "labels",
+            "profile"
+        ),
     },
-    session: { objectType: "LoginSession", lens: { operations: [] } },
-    account: { objectType: "LoginAccount", lens: { operations: [] } },
-    verification: { objectType: "LoginVerification", lens: { operations: [] } },
-    counter: { objectType: "Counter", lens: { operations: [] } },
-    membership: { objectType: "Membership", lens: { operations: [] } },
+    session: { objectType: "LoginSession" },
+    account: { objectType: "LoginAccount" },
+    verification: { objectType: "LoginVerification" },
+    counter: { objectType: "Counter" },
+    membership: { objectType: "Membership" },
 };
 
 const closers: Array<() => Promise<void>> = [];

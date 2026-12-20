@@ -1,18 +1,19 @@
 import { Users } from "@osdk/foundry.admin";
+import { projectFields, type Lens } from "@party-stack/ontology-spec";
 import { readableByteSource } from "@party-stack/ontology-storage/blobs";
-import { decodeFoundryUserProfilePictureAttachment } from "./foundryUser.js";
+import { decodeFoundryUserProfilePictureAttachment, foundryUserObjectType } from "./foundryUser.js";
 import { loadUserSubset } from "./loadUserSubset.js";
 import type { FoundryUsersIntegration } from "../adapter/makeFoundryOntologyBackend.js";
-import type { Lens } from "@party-stack/ontology-spec";
 
 export function createFoundryUsersIntegration(options: {
     objectType: string;
-    lens: Lens;
+    lens?: Lens;
 }): FoundryUsersIntegration {
+    const lens = options.lens ?? projectFields(...foundryUserObjectType.properties.map((p) => p.name));
     return {
         objectType: options.objectType,
         loadSubset: (client, query, signal, settings) =>
-            loadUserSubset(client, options.objectType, options.lens, query, signal, settings?.maxRows),
+            loadUserSubset(client, options.objectType, lens, query, signal, settings?.maxRows),
         async getAttachmentContent(client, attachment) {
             const userId = decodeFoundryUserProfilePictureAttachment(attachment.id);
             if (!userId) return;

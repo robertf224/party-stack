@@ -100,6 +100,14 @@ export function evaluateOperator(kind: string, args: readonly Uncertain<unknown>
     const values = args.map((v) => (v.certain ? v.value : undefined)),
         a = values[0],
         b = values[1];
+    if (kind === "toInteger") {
+        if (typeof a !== "string" || !/^-?[0-9]+$/u.test(a))
+            throw new TypeError("Expected decimal integer text.");
+        const result = Number(a);
+        if (result < -2147483648 || result > 2147483647)
+            throw new RangeError("Integer conversion exceeds the signed 32-bit range.");
+        return certain(result || 0);
+    }
     if (kind === "not") return certain(!booleanValue(a));
     // A missing list or string has no elements, as in TanStack DB.
     if (kind === "length") {

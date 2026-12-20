@@ -2,7 +2,7 @@ import { validatePolicy } from "../query/policy.js";
 import { analyzeQueryDocument, type ActionInputs } from "../query/validate.js";
 import { nestedEncryptedIssues } from "./encrypted.js";
 import { ImageMediaTypeOptions } from "./generated/constants.js";
-import { linkTypeId } from "./ids.js";
+import { actionParameterId, linkTypeId } from "./ids.js";
 import type { ValidationIssue } from "../utils/validation.js";
 import type { Result } from "../utils/values.js";
 import type {
@@ -532,12 +532,21 @@ function validateAction(
         valueTypes,
         expanded: new Map(),
     };
+    const parameterIds = new Map<string, string>();
     const seenParameters = new Set<string>();
 
     for (let index = 0; index < action.parameters.length; index++) {
         const parameter = action.parameters[index]!;
         const parameterPath = [...path, "parameters", index];
 
+        const id = actionParameterId(parameter);
+        if (!id || (parameterIds.has(id) && parameterIds.get(id) !== parameter.name)) {
+            errors.push({
+                message: `Invalid or duplicate action parameter id: "${id}".`,
+                path: [...parameterPath, "id"],
+            });
+        }
+        parameterIds.set(id, parameter.name);
         if (seenParameters.has(parameter.name)) {
             errors.push({
                 message: `Duplicate action parameter name: "${parameter.name}".`,

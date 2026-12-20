@@ -1,17 +1,17 @@
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
+import { projectFields, type Lens } from "@party-stack/ontology-spec";
 import { and, eq, field, ilike, inArray, or } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { beforeEach, expect, test, vi } from "vite-plus/test";
-import { createFoundryUserObjectType } from "./foundryUser.js";
+import { createFoundryUserObjectType, foundryUserObjectType } from "./foundryUser.js";
 import { loadUserSubset as fetchUserSubset } from "./loadUserSubset.js";
 import type { Client } from "@party-stack/foundry-client";
-import type { Lens } from "@party-stack/ontology-spec";
 import type { Query } from "@party-stack/ontology-storage";
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), search: vi.fn(), getBatch: vi.fn() }));
 vi.mock("@osdk/foundry.admin", () => ({ Users: mocks }));
 const client = { fetch: vi.fn() } as unknown as Client;
-const identity: Lens = { operations: [] };
+const identity: Lens = projectFields(...foundryUserObjectType.properties.map((p) => p.name));
 const signal = () => new AbortController().signal;
 const user = (id: string, givenName = id) => ({ id, username: id, givenName });
 beforeEach(() => vi.resetAllMocks());
@@ -137,7 +137,9 @@ test("an AND can narrow by ID while retaining all remaining conditions", async (
 });
 
 test("ID lookup follows a renamed ID lens and preserves the projected key", async () => {
-    const lens: Lens = { operations: [{ kind: "move", value: { from: ["id"], to: ["userId"] } }] };
+    const lens = projectFields(
+        ...foundryUserObjectType.properties.map((p) => (p.name === "id" ? { userId: "id" } : p.name))
+    );
     mocks.getBatch.mockResolvedValue({ data: { a: user("a") } });
     const result = await loadUserSubset(client, lens, { where: eq(field("userId"), "a") }, signal());
     expect(result.rows).toMatchObject([{ key: "a", value: { userId: "a" } }]);

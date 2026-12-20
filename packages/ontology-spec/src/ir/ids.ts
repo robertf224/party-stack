@@ -1,5 +1,6 @@
 import type {
     ActionTypeDef,
+    ActionParameterDef,
     LinkTypeDef,
     NamedTypeDef,
     ObjectTypeDef,
@@ -16,6 +17,8 @@ import type {
  */
 export const objectTypeId = (type: Pick<ObjectTypeDef, "id" | "name">) => type.id ?? type.name;
 export const propertyId = (property: Pick<PropertyDef, "id" | "name">) => property.id ?? property.name;
+export const actionParameterId = (parameter: Pick<ActionParameterDef, "id" | "name">) =>
+    parameter.id ?? parameter.name;
 export const actionTypeId = (type: Pick<ActionTypeDef, "id" | "name">) => type.id ?? type.name;
 export const functionId = (type: Pick<FunctionDef, "id" | "name">) => type.id ?? type.name;
 export const valueTypeId = (type: Pick<NamedTypeDef, "id" | "name">) => type.id ?? type.name;
@@ -44,7 +47,10 @@ const mapIds = (
         ),
     })),
     linkTypes: ir.linkTypes.map((link) => set(link, linkTypeId({ ...link, id: undefined }))),
-    actionTypes: ir.actionTypes.map((type) => set(type, actionTypeId({ ...type, id: undefined }))),
+    actionTypes: ir.actionTypes.map((type) => ({
+        ...set(type, type.name),
+        parameters: type.parameters.map((parameter) => set(parameter, parameter.name)),
+    })),
     functions: ir.functions.map((type) => set(type, functionId({ ...type, id: undefined }))),
 });
 

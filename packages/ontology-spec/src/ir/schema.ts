@@ -791,6 +791,13 @@ export default {
             type: o.struct({
                 fields: [
                     {
+                        name: "id",
+                        displayName: "ID",
+                        type: o.optional({ type: o.string({}) }),
+                        description:
+                            "A stable identifier within the action type. Defaults to the parameter name.",
+                    },
+                    {
                         name: "name",
                         displayName: "Name",
                         type: o.string({}),
@@ -1305,60 +1312,6 @@ export default {
                         name: "deprecated",
                         displayName: "Deprecated?",
                         type: o.optional({ type: o.ref({ name: "Deprecation" }) }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "MoveLensOp",
-            description: "Moves a property from one path to another.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "from",
-                        displayName: "From",
-                        type: o.list({ elementType: o.string({}) }),
-                    },
-                    {
-                        name: "to",
-                        displayName: "To",
-                        type: o.list({ elementType: o.string({}) }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "SelectLensOp",
-            description: "Retains only the selected top-level properties.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "properties",
-                        displayName: "Properties",
-                        type: o.list({ elementType: o.string({}) }),
-                    },
-                ],
-            }),
-        },
-        {
-            name: "LensOp",
-            description: "One schema and value transformation operation.",
-            type: o.union({
-                variants: [
-                    { name: "move", type: o.ref({ name: "MoveLensOp" }) },
-                    { name: "select", type: o.ref({ name: "SelectLensOp" }) },
-                ],
-            }),
-        },
-        {
-            name: "Lens",
-            description: "An ordered sequence of source-to-target transformation operations.",
-            type: o.struct({
-                fields: [
-                    {
-                        name: "operations",
-                        displayName: "Operations",
-                        type: o.list({ elementType: o.ref({ name: "LensOp" }) }),
                     },
                 ],
             }),

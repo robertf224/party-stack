@@ -2,12 +2,13 @@ import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
 import { o } from "./ir/index.js";
 import {
+    projectFields,
     applyLensToObject,
     applyLensToObjectType,
     applyLensPatchToObject,
     mapTargetPathToSourceWithLens,
 } from "./lenses.js";
-import type { Lens, ObjectTypeDef } from "./ir/index.js";
+import type { ObjectTypeDef } from "./ir/index.js";
 
 const source: ObjectTypeDef = {
     name: "FoundryUser",
@@ -28,17 +29,7 @@ const source: ObjectTypeDef = {
     ],
 };
 
-const lens: Lens = {
-    operations: [
-        o.LensOp.move({
-            from: ["profilePicture"],
-            to: ["avatar"],
-        }),
-        o.LensOp.select({
-            properties: ["id", "givenName", "familyName", "email", "avatar"],
-        }),
-    ],
-};
+const lens = projectFields("id", "givenName", "familyName", "email", { avatar: "profilePicture" });
 
 describe("ontology lenses", () => {
     it("derives an object type through move and select", () => {
@@ -89,13 +80,7 @@ describe("ontology lenses", () => {
                 profilePicture: undefined,
                 admin: false,
             },
-            {
-                operations: [
-                    o.LensOp.select({
-                        properties: ["id", "updatedAt"],
-                    }),
-                ],
-            }
+            projectFields("id", "updatedAt")
         );
         expect(projected.updatedAt).toBe(updatedAt);
     });

@@ -237,6 +237,10 @@ export const Expression = {
         kind: "length" as const,
         value,
     }),
+    toInteger: <const Value extends Extract<t.Expression, { kind: "toInteger" }>["value"]>(value: Value) => ({
+        kind: "toInteger" as const,
+        value,
+    }),
     case: <const Value extends Extract<t.Expression, { kind: "case" }>["value"]>(value: Value) => ({
         kind: "case" as const,
         value,
@@ -285,17 +289,6 @@ export const ActionLogicStep = {
     ) => ({ kind: "deleteObject" as const, value }),
 };
 
-export const LensOp = {
-    move: <const Value extends Extract<t.LensOp, { kind: "move" }>["value"]>(value: Value) => ({
-        kind: "move" as const,
-        value,
-    }),
-    select: <const Value extends Extract<t.LensOp, { kind: "select" }>["value"]>(value: Value) => ({
-        kind: "select" as const,
-        value,
-    }),
-};
-
 export const o = {
     string,
     boolean,
@@ -321,5 +314,4 @@ export const o = {
     AttachmentContentConstraint,
     Expression,
     ActionLogicStep,
-    LensOp,
 };

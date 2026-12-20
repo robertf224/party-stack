@@ -294,10 +294,12 @@ export function QueryExpression({
                     </div>
                 </div>
             );
+        case "toInteger":
         case "length":
             return (
                 <span>
-                    <span className="ps-query-keyword">length</span>({child(expression.value.expression)})
+                    <span className="ps-query-keyword">{expression.kind}</span>(
+                    {child(expression.value.expression)})
                 </span>
             );
         case "exists":

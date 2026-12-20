@@ -41,6 +41,7 @@ export const queryExpressionVariants = [
     ...["and", "or", "concat", "coalesce"].map((name) => ({ name, type: ref("VariadicExpression") })),
     { name: "not", type: ref("NotExpression") },
     { name: "length", type: ref("LengthExpression") },
+    { name: "toInteger", type: ref("ToIntegerExpression") },
     { name: "case", type: ref("CaseExpression") },
     { name: "exists", type: ref("ExistsExpression") },
     { name: "count", type: ref("CountExpression") },
@@ -79,6 +80,11 @@ export const queryTypes: NamedTypeDef[] = [
     struct(
         "LengthExpression",
         "The number of elements in a list or UTF-16 code units in a string; a missing value has length 0.",
+        [field("expression", ref("Expression"))]
+    ),
+    struct(
+        "ToIntegerExpression",
+        "Converts decimal text to a signed 32-bit integer, rejecting invalid input.",
         [field("expression", ref("Expression"))]
     ),
     struct("CaseBranch", "A condition and its scalar result; branches are tested in order.", [

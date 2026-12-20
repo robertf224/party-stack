@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { o } from "./generated/builders.js";
 import { linkTypeId, withDefinitionIds, withoutDefaultIds } from "./ids.js";
+import { validate } from "./validate.js";
 import type { OntologyIR } from "./generated/types.js";
 
 const definition: OntologyIR = {
@@ -26,7 +27,17 @@ const definition: OntologyIR = {
             cardinality: "many",
         },
     ],
-    actionTypes: [],
+    actionTypes: [
+        {
+            name: "edit",
+            displayName: "Edit",
+            parameters: [
+                { name: "title", displayName: "Title", type: o.string({}) },
+                { id: "stable-owner", name: "owner", displayName: "Owner", type: o.string({}) },
+            ],
+            logic: [],
+        },
+    ],
     functions: [],
 };
 
@@ -38,9 +49,20 @@ describe("definition ids", () => {
             "id",
             "ownerId",
         ]);
+        expect(identified.actionTypes[0]?.parameters.map((p) => p.id)).toEqual(["title", "stable-owner"]);
         expect(identified.types[0]?.id).toBe("Status");
         expect(identified.linkTypes[0]?.id).toBe("Task.owner");
         expect(linkTypeId(definition.linkTypes[0]!)).toBe("Task.owner");
+    });
+
+    it("rejects a parameter id colliding with another parameter's default identity", () => {
+        const ir = withDefinitionIds(definition);
+        ir.actionTypes[0]!.parameters[1]!.id = "title";
+        const result = validate(ir);
+        expect(
+            result.kind === "err" &&
+                result.value.some((issue) => issue.message.includes("duplicate action parameter id"))
+        ).toBe(true);
     });
 
     it("round-trip: dropping defaults restores the definition and keeps provider ids", () => {

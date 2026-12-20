@@ -63,8 +63,8 @@ export const authOntology: OntologyIR = {
 };
 
 export const authModels: Record<string, AuthModelView> = {
-    user: { objectType: "AuthUser", lens: { operations: [] } },
-    session: { objectType: "AuthSession", lens: { operations: [] } },
-    account: { objectType: "AuthAccount", lens: { operations: [] } },
-    verification: { objectType: "AuthVerification", lens: { operations: [] } },
+    user: { objectType: "AuthUser" },
+    session: { objectType: "AuthSession" },
+    account: { objectType: "AuthAccount" },
+    verification: { objectType: "AuthVerification" },
 };

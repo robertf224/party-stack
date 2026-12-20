@@ -284,6 +284,9 @@ export function analyzeQueryDocument(
             case "not":
                 expect(child(e.value.expression, "expression"), "boolean", path);
                 return boolean;
+            case "toInteger":
+                expect(child(e.value.expression, "expression"), "string", path);
+                return o.integer({});
             case "length": {
                 const value = resolve(child(e.value.expression, "expression"));
                 if (!["list", "string", "unknown"].includes(value.kind))

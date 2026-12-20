@@ -245,16 +245,18 @@ export const authOntology: OntologyIR = {
 };
 
 export const authModels: Record<string, AuthModelView> = {
-    user: { objectType: "AuthUser", lens: { operations: [] } },
-    session: { objectType: "AuthSession", lens: { operations: [] } },
-    account: { objectType: "AuthAccount", lens: { operations: [] } },
-    verification: { objectType: "AuthVerification", lens: { operations: [] } },
+    user: { objectType: "AuthUser" },
+    session: { objectType: "AuthSession" },
+    account: { objectType: "AuthAccount" },
+    verification: { objectType: "AuthVerification" },
 };
 ```
 
 `authModels` maps Better Auth's logical models to your object types. If an existing
 app calls its user type `Person` or uses different property names, map them with
-lens operations such as `o.LensOp.move({ from: ["displayName"], to: ["name"] })`.
+`projectFields` from `@party-stack/ontology-spec`. For example,
+`projectFields("id", { name: "displayName" }, "email", "emailVerified", "image", "createdAt", "updatedAt")`
+selects the user fields and exposes `displayName` as `name`.
 The adapter preserves source properties outside that view.
 
 ### Open the database and auth service

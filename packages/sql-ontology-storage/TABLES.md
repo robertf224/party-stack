@@ -121,7 +121,10 @@ its connection URL into the tests, and stops the container during teardown.
 Ports and credentials are managed by the fixture. The PostgreSQL tests run by
 default; startup failures fail the suite rather than silently skipping it.
 Select `--project unit` to run only SQLite/PGlite tests without Docker, or
-`--project postgres` to run only the real PostgreSQL tests.
+`--project postgres` to run only the real PostgreSQL tests. To run against
+a local PostgreSQL 18 cluster without Docker, set `PARTY_STACK_TEST_POSTGRES_URL`
+to a dedicated disposable test database. The fixture creates tables and indexes
+there. Never point it at application data.
 
 For the controlled before/after benchmark, build this package and run
 `node benchmarks/postgres.mjs faa2bdbb` from its directory. It uses the same managed

@@ -1,4 +1,4 @@
-import { applyLensToObject, o } from "@party-stack/ontology";
+import { compileLens, projectFields } from "@party-stack/ontology";
 import {
     makeOntologyBackend,
     BackendError,
@@ -15,12 +15,7 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
     const project = Object.fromEntries(
         ir.objectTypes.map((object) => [
             object.name,
-            (row: Record<string, unknown>) =>
-                applyLensToObject(row, {
-                    operations: [
-                        o.LensOp.select({ properties: object.properties.map((property) => property.name) }),
-                    ],
-                }),
+            compileLens(projectFields(...object.properties.map((p) => p.name))).read,
         ])
     );
     const rejected = () =>

@@ -3,14 +3,6 @@ import { makeFoundryBackend } from "../backend.js";
 import { createFoundryUsersIntegration } from "./createFoundryUsersIntegration.js";
 import { foundryUserObjectType } from "./foundryUser.js";
 
-const foundryUserIdentityLens = {
-    operations: [
-        o.LensOp.select({
-            properties: foundryUserObjectType.properties.map((property) => property.name),
-        }),
-    ],
-};
-
 export const foundryAdminOntology = defineOntology({
     types: [],
     objectTypes: [foundryUserObjectType],
@@ -39,6 +31,6 @@ export function makeFoundryAdminBackend(
     return makeFoundryBackend({
         ...options,
         ir: foundryAdminOntology,
-        users: createFoundryUsersIntegration({ objectType: "FoundryUser", lens: foundryUserIdentityLens }),
+        users: createFoundryUsersIntegration({ objectType: "FoundryUser" }),
     });
 }

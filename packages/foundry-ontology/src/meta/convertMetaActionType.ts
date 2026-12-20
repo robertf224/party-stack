@@ -826,6 +826,17 @@ export function convertFoundryMetaActionType(
     actionType: ActionTypeFullMetadata,
     omsMetadata?: ActionTypeOmsMetadata
 ): MetaActionType {
+    // The public API keys parameters by their current name. Enrich them only
+    // from metadata describing this same action and parameter. A missing ID is
+    // safer than translating a queued call through an unrelated parameter.
+    const metadata = omsMetadata?.actionType.metadata;
+    if (
+        metadata &&
+        ((metadata.rid && metadata.rid !== actionType.actionType.rid) ||
+            (metadata.apiName && metadata.apiName !== actionType.actionType.apiName))
+    )
+        throw new Error("Conflicting action identity in supplemental metadata.");
+    const parameterIds = new Set<string>();
     const syntheticParameters = createSyntheticParameters(actionType);
     const mutationTargetParameterNames = collectMutationTargetParameterNames(actionType.fullLogicRules);
     const fullLogicRules = actionType.fullLogicRules
@@ -837,7 +848,15 @@ export function convertFoundryMetaActionType(
                 convertActionParameterType(parameter.dataType, parameter.required, parameter.validation),
                 mutationTargetParameterNames.has(name)
             );
+            const identity =
+                metadata?.rid && Object.hasOwn(metadata.parameters ?? {}, name)
+                    ? metadata.parameters[name]
+                    : undefined;
+            if (identity && (identity.id !== name || !identity.rid || parameterIds.has(identity.rid)))
+                throw new Error("Conflicting parameter identity in supplemental metadata.");
+            if (identity) parameterIds.add(identity.rid);
             return {
+                ...(identity && { id: identity.rid }),
                 name,
                 displayName: parameter.displayName ?? name,
                 type: applyStringSuggestionsFallback(

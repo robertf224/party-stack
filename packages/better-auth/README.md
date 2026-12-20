@@ -39,7 +39,7 @@ can use `personId`, `displayName`, and `emailAddress` while Better Auth sees `id
 ```ts
 import { makeBetterAuthStorage } from "@party-stack/better-auth/storage";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { o } from "@party-stack/ontology-spec";
+import { projectFields } from "@party-stack/ontology-spec";
 import { betterAuth } from "better-auth";
 import { Effect } from "effect";
 
@@ -54,13 +54,13 @@ const openAuth = Effect.fn("App.openAuth")(function* () {
         models: {
             user: {
                 objectType: "Person",
-                lens: {
-                    operations: [
-                        o.LensOp.move({ from: ["personId"], to: ["id"] }),
-                        o.LensOp.move({ from: ["displayName"], to: ["name"] }),
-                        o.LensOp.move({ from: ["emailAddress"], to: ["email"] }),
-                    ],
-                },
+                lens: projectFields(
+                    { id: "personId", name: "displayName", email: "emailAddress" },
+                    "emailVerified",
+                    "image",
+                    "createdAt",
+                    "updatedAt"
+                ),
             },
             session: { objectType: "Session", lens: sessionLens },
             account: { objectType: "LoginMethod", lens: accountLens },

@@ -391,7 +391,7 @@ test("a sort rejected between pages charges rows discarded before the fallback",
 
 test("a limit of 0 reads nothing, whatever the filter and sort", async () => {
     const f = foundry(tasks(50), {
-        users: createFoundryUsersIntegration({ objectType: "User", lens: { operations: [] } }),
+        users: createFoundryUsersIntegration({ objectType: "User" }),
     });
     for (const query of [
         {},
@@ -788,7 +788,7 @@ test("a struct field Foundry cannot compare exactly is read as a superset within
     expect(hintedRead.read()).toBe(5);
 });
 
-const users = () => createFoundryUsersIntegration({ objectType: "User", lens: { operations: [] } });
+const users = () => createFoundryUsersIntegration({ objectType: "User" });
 const directory = (count: number) =>
     Array.from({ length: count }, (_, index) => ({ id: `u${index}`, username: `u${index}` }));
 test("users are listed, searched and looked up within the budget, and the read fails past it", async () => {

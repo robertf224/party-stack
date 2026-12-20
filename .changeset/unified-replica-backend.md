@@ -5,7 +5,7 @@
 "@party-stack/ontology": minor
 "@party-stack/ontology-tanstack-db": minor
 "@party-stack/ontology-seed": minor
-"@party-stack/better-auth": patch
+"@party-stack/better-auth": minor
 "@party-stack/ontology-react": minor
 "@party-stack/ontology-devtools": minor
 "@party-stack/ontology-storage": minor
@@ -17,6 +17,8 @@
 "@party-stack/foundry-ontology": minor
 "@party-stack/salesforce-ontology": minor
 ---
+
+Use `projectFields("id", { name: "displayName" })` in place of `LensOp` move and select lists. A lens is a struct expression with disjoint input paths. Omit the lens for an identity view in Better Auth and Foundry user integrations. Action parameters accept stable `id` values. The new `toInteger` expression converts strict decimal text to a signed 32-bit integer.
 
 Rename the SDK view from `LiveOntology` to `OntologyReplica`. Use `createOntologyReplica` for promises or `makeOntologyReplica` in an Effect scope. Regenerate typed factories. Rename `createOntologyClient` to `createOntologyServerClient` for a shared transport. Its `ontology(name)` now returns an `OntologyEndpoint` (formerly `OntologyClient`).
 

@@ -1,8 +1,8 @@
 import {
-    applyLensToObject,
+    projectFields,
+    cloneDefinition,
+    compileLens,
     applyLensToObjectType,
-    applyLensPatchToObject,
-    mapTargetPathToSourceWithLens,
     type Lens,
     type ObjectTypeDef,
     type OntologyIR,
@@ -24,7 +24,7 @@ import type { getAuthTables } from "better-auth/db";
 /** The source is application-owned; the lens presents Better Auth's logical fields. */
 export interface AuthModelView {
     readonly objectType: string;
-    readonly lens: Lens;
+    readonly lens?: Lens;
     /** Source-side values for application fields that Better Auth cannot supply on creation. */
     readonly defaults?: Readonly<Record<string, unknown>>;
 }
@@ -88,14 +88,16 @@ export function compileAuthViews(
         const config = {
             ...authored,
             lens: structuredClone(authored.lens),
-            defaults: applyLensToObject(authored.defaults ?? {}, { operations: [] }),
+            defaults: cloneDefinition(authored.defaults ?? {}),
         };
         const source = ir.objectTypes.find((object) => object.name === config.objectType);
         if (!source) throw new TypeError(`Unknown ontology object type for "${logicalName}".`);
         if (used.has(source.name))
             throw new TypeError("Each auth model needs a distinct source object type.");
         used.add(source.name);
-        const projected = applyLensToObjectType(source, config.lens, { name: table.modelName });
+        const projection = config.lens ?? projectFields(...source.properties.map((p) => p.name));
+        const lens = compileLens(projection);
+        const projected = applyLensToObjectType(source, projection, { name: table.modelName });
         if (projected.primaryKey !== "id")
             throw new TypeError(`Auth lens for "${logicalName}" must expose id as its primary key.`);
         const aliases = new Map<string, string>([
@@ -116,7 +118,7 @@ export function compileAuthViews(
         const path = (input: readonly string[]) => {
             const name = [...aliases].find(([, physical]) => physical === input[0])?.[0];
             if (!name) throw new TypeError("Unknown auth view field.");
-            return mapTargetPathToSourceWithLens([name, ...input.slice(1)], config.lens);
+            return lens.path([name, ...input.slice(1)]);
         };
         const definition = {
             ...projected,
@@ -131,13 +133,13 @@ export function compileAuthViews(
             config,
             path,
             read: (row) => {
-                const projected = applyLensToObject(row, config.lens);
+                const projected = lens.read(row);
                 return Object.fromEntries(
                     [...aliases].map(([name, physical]) => [physical, projected[name]])
                 ) as AuthRow;
             },
             write: (source, patch) =>
-                applyLensPatchToObject(
+                lens.patch(
                     source,
                     Object.fromEntries(
                         Object.entries(patch).map(([physical, value]) => {
@@ -145,8 +147,7 @@ export function compileAuthViews(
                             if (!name) throw new TypeError("Unknown auth view field.");
                             return [name, value];
                         })
-                    ),
-                    config.lens
+                    )
                 ),
         });
     }

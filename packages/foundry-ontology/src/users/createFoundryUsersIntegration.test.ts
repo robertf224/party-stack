@@ -1,4 +1,4 @@
-import { o, type Lens } from "@party-stack/ontology";
+import { projectFields } from "@party-stack/ontology";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field } from "@party-stack/ontology-storage";
 import { byteSource } from "@party-stack/ontology-storage/blobs";
@@ -26,22 +26,11 @@ vi.mock("@osdk/foundry.admin", () => ({
     },
 }));
 
-const identityLens = {
-    operations: [
-        o.LensOp.select({
-            properties: ["id"],
-        }),
-    ],
-} satisfies Lens;
+const identityLens = projectFields("id");
 
 describe("createFoundryUsersIntegration", () => {
     it("loads the signed-in user by ID through the native backend instead of an unfiltered collection", async () => {
-        const lens = {
-            operations: [
-                o.LensOp.move({ from: ["profilePicture"], to: ["avatar"] }),
-                o.LensOp.select({ properties: ["id", "givenName", "familyName", "email", "avatar"] }),
-            ],
-        } satisfies Lens;
+        const lens = projectFields("id", "givenName", "familyName", "email", { avatar: "profilePicture" });
         const user = {
             id: "user-1",
             username: "robert",

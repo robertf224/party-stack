@@ -291,7 +291,7 @@ export const actionExpressions = (options: {
                 );
             default: {
                 const nodes =
-                    e.kind === "not" || e.kind === "length"
+                    "expression" in e.value
                         ? [e.value.expression]
                         : "expressions" in e.value
                           ? e.value.expressions

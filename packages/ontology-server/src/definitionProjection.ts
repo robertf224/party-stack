@@ -317,6 +317,7 @@ function projectExpression(opts: {
                 : undefined;
         }
         case "not":
+        case "toInteger":
         case "length": {
             const expression = projectExpression({ ...opts, expression: opts.expression.value.expression });
             return expression ? { kind: opts.expression.kind, value: { expression } } : undefined;

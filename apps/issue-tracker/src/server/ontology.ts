@@ -1,4 +1,4 @@
-import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology";
+import { o, projectFields, type OntologyIR, type TypeDef } from "@party-stack/ontology";
 import {
     context,
     eq,
@@ -117,38 +117,49 @@ export const serverOntology: OntologyIR = {
 export const authModels: Record<string, AuthModelView> = {
     user: {
         objectType: "User",
-        lens: {
-            operations: [
-                o.LensOp.move({ from: ["displayName"], to: ["name"] }),
-                o.LensOp.move({ from: ["avatarUrl"], to: ["image"] }),
-                o.LensOp.select({
-                    properties: [
-                        "id",
-                        "name",
-                        "email",
-                        "emailVerified",
-                        "image",
-                        "givenName",
-                        "familyName",
-                        "createdAt",
-                        "updatedAt",
-                    ],
-                }),
-            ],
-        },
+        lens: projectFields(
+            "id",
+            { name: "displayName" },
+            "email",
+            "emailVerified",
+            { image: "avatarUrl" },
+            "givenName",
+            "familyName",
+            "createdAt",
+            "updatedAt"
+        ),
     },
     session: {
         objectType: "Session",
-        lens: { operations: [o.LensOp.move({ from: ["person"], to: ["userId"] })] },
+        lens: projectFields(
+            "id",
+            { userId: "person" },
+            "token",
+            "expiresAt",
+            "createdAt",
+            "updatedAt",
+            "ipAddress",
+            "userAgent"
+        ),
     },
     account: {
         objectType: "LoginMethod",
-        lens: {
-            operations: [
-                o.LensOp.move({ from: ["person"], to: ["userId"] }),
-                o.LensOp.move({ from: ["passwordHash"], to: ["password"] }),
-            ],
-        },
+        lens: projectFields(
+            "id",
+            { userId: "person" },
+            "issuer",
+            "accountId",
+            "providerId",
+            "accessToken",
+            "refreshToken",
+            "idToken",
+            "accessTokenExpiresAt",
+            "refreshTokenExpiresAt",
+            "scope",
+            { password: "passwordHash" },
+            "createdAt",
+            "updatedAt"
+        ),
     },
-    verification: { objectType: "Verification", lens: { operations: [] } },
+    verification: { objectType: "Verification" },
 };

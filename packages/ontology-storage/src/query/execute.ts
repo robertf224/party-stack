@@ -425,7 +425,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             }
             default: {
                 const nodes =
-                    e.kind === "not" || e.kind === "length"
+                    "expression" in e.value
                         ? [e.value.expression]
                         : "expressions" in e.value
                           ? e.value.expressions
@@ -968,6 +968,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                     e.value.branches.forEach((b) => (visit(b.condition), visit(b.result)));
                     return visit(e.value.else);
                 case "not":
+                case "toInteger":
                 case "length":
                 case "timeBucket":
                     return visit(e.value.expression);

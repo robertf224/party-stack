@@ -23,6 +23,11 @@ export type LengthExpression = {
     expression: Expression;
 };
 
+/** Converts decimal text to a signed 32-bit integer, rejecting invalid input. */
+export type ToIntegerExpression = {
+    expression: Expression;
+};
+
 /** A condition and its scalar result; branches are tested in order. */
 export type CaseBranch = {
     condition: Expression;
@@ -558,6 +563,8 @@ export type LinkCardinality = "one" | "many";
 
 /** A parameter of an Action type. */
 export type ActionParameterDef = {
+    /** A stable identifier within the action type. Defaults to the parameter name. */
+    id?: string;
     /** The parameter's name. */
     name: string;
     /** Human-readable name. */
@@ -666,6 +673,7 @@ export type Expression = v.Union<{
     coalesce: VariadicExpression;
     not: NotExpression;
     length: LengthExpression;
+    toInteger: ToIntegerExpression;
     case: CaseExpression;
     exists: ExistsExpression;
     count: CountExpression;
@@ -717,28 +725,6 @@ export type FunctionParameterDef = {
     /** Optional description. */
     description?: string;
     deprecated?: Deprecation;
-};
-
-/** Moves a property from one path to another. */
-export type MoveLensOp = {
-    from: Array<string>;
-    to: Array<string>;
-};
-
-/** Retains only the selected top-level properties. */
-export type SelectLensOp = {
-    properties: Array<string>;
-};
-
-/** One schema and value transformation operation. */
-export type LensOp = v.Union<{
-    move: MoveLensOp;
-    select: SelectLensOp;
-}>;
-
-/** An ordered sequence of source-to-target transformation operations. */
-export type Lens = {
-    operations: Array<LensOp>;
 };
 
 /** Singleton descriptive and execution-contract metadata for one ontology view. */
