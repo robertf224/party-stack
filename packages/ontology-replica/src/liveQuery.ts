@@ -58,6 +58,9 @@ export interface LiveQueryOptions {
     /** Minimum proof for the first result. Once shown, a view keeps receiving
      * changes even when edits or invalidation temporarily weaken that proof. */
     readonly waitFor?: QueryProgress["completeness"];
+    /** Persist bounded replica input membership for fast reopen. Rebuild on
+     * history gaps. This neither pins rows nor guarantees an event history. */
+    readonly checkpoint?: boolean;
 }
 
 /** Pull-through is a finite use of the same plan, coverage and predictions as a live view.

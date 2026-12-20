@@ -506,6 +506,16 @@ freshness or an uninterrupted history. A listener passed directly to
 `subscribe` sees progress even when the data is identical. `onData` is only
 called when the materialized result changes.
 
+For a frequently reopened query with a selective filter, opt into
+`ontology.liveQuery(matches, { checkpoint: true })`. The replica remembers
+the matching keys of eligible local inputs and records which keys change in
+the same transaction as each visible revision. On reopen it checks for a
+continuous history, reads current values and repairs the affected membership.
+A bounded cache miss, a history gap or an unsupported shape uses a fresh read.
+The cache stores neither projected rows nor an event stream. It adds writes
+while a checkpoint can be reused. It does not extend coverage, keep upstream
+demand alive or change what counts as ready.
+
 An observer follows changes on both sides, including a first reference to a
 project. The probes are part of the subscription, so an edit that changes which
 side is selective changes the plan. It waits for the requested rows before

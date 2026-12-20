@@ -167,7 +167,8 @@ export function observeRows(options: {
     ) => Effect.Effect<{ revision: number; rows: readonly Row<Value>[] }, BackendError>;
     snapshot: (
         tx: ReadTransaction,
-        scan: Query
+        scan: Query,
+        initial: boolean
     ) => Effect.Effect<
         { revision: number; rows: readonly Row<Value>[] },
         import("@party-stack/ontology-storage").OntologyStorageError
@@ -189,7 +190,7 @@ export function observeRows(options: {
                 scan = window?.scan ?? query
             ) =>
                 options
-                    .read((tx) => options.snapshot(tx, scan))
+                    .read((tx) => options.snapshot(tx, scan, reason === "initial"))
                     .pipe(
                         Effect.tap((result) => Effect.annotateCurrentSpan({ rows: result.rows.length })),
                         Effect.withSpan("Replica.observe.read", {

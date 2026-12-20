@@ -1,6 +1,6 @@
 import { afterCursor, compileFilter, cursorOf } from "./evaluate.js";
 import { orderedIndex } from "./orderedIndex.js";
-import type { Key, Query, Row } from "../model.js";
+import type { Cursor, Key, Query, Row } from "../model.js";
 
 /** Retain a sorted prefix, including rows masked by an offset. Rows past a
  * full prefix are unknown. A write can move a row across either boundary.
@@ -31,8 +31,9 @@ export function windowChanges<A>(query: Query) {
         hidden = skipped();
         return offset ? rows.slice(offset) : rows;
     };
-    const update = (changes: readonly { key: Key; value?: A }[]) => {
-        const end = limit && index.size === limit ? index.slice(limit - 1, limit)[0] : undefined;
+    const update = (changes: readonly { key: Key; value?: A }[], verifiedThrough?: Cursor) => {
+        const end =
+            verifiedThrough ?? (limit && index.size === limit ? index.slice(limit - 1, limit)[0] : undefined);
         const candidates = new Map<Key, boolean>();
         const touch = (key: Key) => {
             if (!candidates.has(key)) candidates.set(key, !hidden.has(key) && index.get(key) !== undefined);

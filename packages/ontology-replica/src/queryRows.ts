@@ -20,7 +20,7 @@ export function queryRows(
     const { objectType, query } = scan;
     if (options.readFrom === "local")
         return engine
-            .observeRows(objectType, query)
+            .observeRows(objectType, query, { checkpoint: options.checkpoint })
             .pipe(Stream.map((batch) => ({ ...batch, evidence: "local" as const })));
     return Stream.unwrap(
         Effect.gen(function* () {
@@ -33,14 +33,16 @@ export function queryRows(
                     readLimits,
                     resultType: options.waitFor === "complete" ? "complete" : undefined,
                 });
-            const rows = engine.observeRows(objectType, query, { evidence: true }).pipe(
-                Stream.mapEffect((batch) =>
-                    Effect.map(engine.evidence(scan, batch.revision), (evidence) => ({
-                        ...batch,
-                        evidence,
-                    }))
-                )
-            );
+            const rows = engine
+                .observeRows(objectType, query, { evidence: true, checkpoint: options.checkpoint })
+                .pipe(
+                    Stream.mapEffect((batch) =>
+                        Effect.map(engine.evidence(scan, batch.revision), (evidence) => ({
+                            ...batch,
+                            evidence,
+                        }))
+                    )
+                );
             if (!early) return rows;
             const load = Stream.fromEffect(engine.syncSubset(scan, { resultType: "cached" })).pipe(
                 Stream.drain

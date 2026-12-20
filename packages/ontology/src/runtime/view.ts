@@ -373,6 +373,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                 replica.query(typed ? typed.document : (query as QueryDocument), {
                     readFrom: settings?.readFrom,
                     waitFor: settings?.waitFor,
+                    checkpoint: settings?.checkpoint,
                     inputs: settings?.inputs,
                 }),
                 settings?.signal

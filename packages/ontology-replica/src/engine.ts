@@ -130,6 +130,7 @@ import { superviseWatch } from "./watch.js";
 import type { BoundParent } from "./parent.js";
 export type { DemandPolicy } from "./demandCache.js";
 import { compareCursors } from "@party-stack/ontology-storage/query";
+import { queryCache, queryBinding, type ReplicaHead } from "./queryCache.js";
 import { affectsCoverage, markQuery, retentionQuery } from "./retention.js";
 import { trackVisible, observeRows, type VisibleCommit, type ReplicaRowsBatch } from "./visible.js";
 import type { Evidence } from "./queryProgress.js";
@@ -308,7 +309,7 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly observeRows: (
         objectType: string,
         query?: Query,
-        options?: { readonly evidence?: boolean }
+        options?: { readonly evidence?: boolean; readonly checkpoint?: boolean }
     ) => Stream.Stream<ReplicaRowsBatch, BackendError>;
     readonly evidence: (subset: CompiledSubset, revision: number) => Effect.Effect<Evidence, BackendError>;
     /** Acquires the subscription before reading an initial snapshot. */
@@ -725,9 +726,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const name = (part: string) => JSON.stringify(["replica", options.namespace, part]);
     const { committed: committedDeliveries, speculative: speculativeDeliveries } =
         options.deliveries ?? (yield* makeReplicaDeliveries(options));
-    const stateHead = Table.make<{ sourceId: string; revision: number; visibleRevision?: number }>({
+    const stateHead = Table.make<ReplicaHead>({
         name: name("state-head"),
     });
+    const queryViews = queryCache(options.tables, name, stateHead);
     const imported = Table.make<
         Omit<ReplicaStateSnapshot, "objects" | "pending" | "completed"> & {
             /** Digest fences reused revisions even when local cache rows have been evicted. */
@@ -800,7 +802,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         const previous = head?.visibleRevision ?? 0;
                         const changed = delta.reset || delta.changes.length > 0;
                         const visibleRevision = previous + (changed ? 1 : 0);
+                        const trackThrough =
+                            head?.trackThrough === undefined
+                                ? undefined
+                                : yield* queryViews.record(tx, head, visibleRevision, delta);
                         yield* tx.put(stateHead, "head", {
+                            ...(trackThrough === undefined ? {} : { trackThrough }),
                             sourceId: head?.sourceId ?? crypto.randomUUID(),
                             revision: (head?.revision ?? 0) + 1,
                             visibleRevision,
@@ -6182,6 +6189,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     });
     const visibleRevision = (tx: ReadTransaction) =>
         tx.get(stateHead, "head").pipe(Effect.map((head) => head?.visibleRevision ?? 0));
+    let queryOwner: string | undefined;
     const service: ReplicaService = {
         proxyInvalidation: { writeGeneration: 0, invalidatedGeneration: 0, dirtyTypes: [] },
         reportWatchFailure: (error) =>
@@ -6236,32 +6244,51 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }),
         evidence: (subset, revision) => access(tables.read((tx) => queryEvidence(tx, subset, revision))),
         observeRows: (objectType, query, settings) =>
-            observeRows({
-                objectType,
-                query,
-                changes: access(PubSub.subscribe(visibleEvents)).pipe(
-                    Effect.map((subscription) => {
-                        const events = Stream.fromSubscription(subscription);
-                        return settings?.evidence
-                            ? events
-                            : events.pipe(Stream.filter((commit) => commit.previous !== commit.revision));
-                    })
-                ),
-                read: (body) => access(tables.read(body)),
-                snapshot: (tx, scan) =>
-                    Effect.gen(function* () {
-                        const v = views.get(objectType);
-                        if (!v)
-                            return yield* new OntologyStorageError({
-                                operation: "replica.observe",
-                                reason: new ConfigurationError({ message: "Unknown object type." }),
-                            });
-                        return {
-                            revision: (yield* tx.get(stateHead, "head"))?.visibleRevision ?? 0,
-                            rows: yield* loadVisible(tx, v, scan),
-                        };
-                    }),
-            }).pipe(Stream.map((batch) => ({ ...batch, rows: publicRows(objectType, batch.rows) }))),
+            Stream.suspend(() => {
+                const cache =
+                    settings?.checkpoint && !query?.offset
+                        ? queryViews.open(
+                              (queryOwner ??= queryBinding([
+                                  ownSourceId,
+                                  sourceId,
+                                  signature,
+                                  options.context,
+                              ])),
+                              objectType,
+                              query,
+                              ownSourceId
+                          )
+                        : undefined;
+                return observeRows({
+                    objectType,
+                    query,
+                    changes: access(PubSub.subscribe(visibleEvents)).pipe(
+                        Effect.map((subscription) => {
+                            const events = Stream.fromSubscription(subscription);
+                            return settings?.evidence
+                                ? events
+                                : events.pipe(Stream.filter((commit) => commit.previous !== commit.revision));
+                        })
+                    ),
+                    read: (body) => access(tables.read(body)),
+                    snapshot: (tx, scan, initial) =>
+                        Effect.gen(function* () {
+                            const v = views.get(objectType);
+                            if (!v)
+                                return yield* new OntologyStorageError({
+                                    operation: "replica.observe",
+                                    reason: new ConfigurationError({ message: "Unknown object type." }),
+                                });
+                            const revision = yield* visibleRevision(tx);
+                            const restored =
+                                cache && initial ? yield* cache.restore(tx, v, revision) : undefined;
+                            return { revision, rows: restored ?? (yield* loadVisible(tx, v, scan)) };
+                        }),
+                }).pipe(
+                    Stream.tap((batch) => (cache ? access(cache.advance(batch)) : Effect.void)),
+                    Stream.map((batch) => ({ ...batch, rows: publicRows(objectType, batch.rows) }))
+                );
+            }),
         subscribe: (document, policy, resume) =>
             traceDelivery(
                 Effect.gen(function* () {

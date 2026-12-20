@@ -1,14 +1,17 @@
 import { it } from "@effect/vitest";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
-import { evaluateQuery, field } from "@party-stack/ontology-storage";
+import { evaluateQuery, field, lt } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect } from "vitest";
 import { readVisibleRevision } from "./infrastructure.js";
 import { kernel, replicaController, observeReplicaRows } from "./internal.js";
+import { materializeQuery } from "./queryChanges.js";
 import { makeReplica } from "./service.js";
 import { observeRows } from "./visible.js";
 import type { VisibleCommit } from "./visible.js";
@@ -275,6 +278,106 @@ const ir: OntologyIR = {
         },
     ],
 };
+
+it.effect(
+    "a durable projection reopens on a fresh replica, repairs from edited keys and rebuilds on a torn history",
+    () =>
+        Effect.scoped(
+            Effect.gen(function* () {
+                const storage = yield* Memory.make();
+                const namespace = "recover-query";
+                const name = (suffix: string) => JSON.stringify(["replica", namespace, suffix]);
+                const base = Table.make<Value>({ name: name("base:Item") });
+                const history = Table.make<unknown>({ name: name("query-input-v1") });
+                const scans: Query[] = [];
+                const lookups: number[] = [];
+                const tables: typeof storage = {
+                    ...storage,
+                    read: (body) =>
+                        storage.read((tx) =>
+                            body({
+                                ...tx,
+                                query: new Proxy(tx.query, {
+                                    apply(query, _self, args) {
+                                        if (args[0].name === base.name) scans.push(args[1]);
+                                        return Reflect.apply(query, tx, args);
+                                    },
+                                }),
+                                getMany: (table, keys) => {
+                                    if (table.name === base.name) lookups.push(keys.length);
+                                    return tx.getMany(table, keys);
+                                },
+                            })
+                        ),
+                };
+                const backend = yield* ownedFixture({
+                    ir,
+                    namespace: "recover-source",
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const create = () => makeReplica({ ir, namespace, tables, live: false, backend });
+                const doc = objectDocument(
+                    objectSubset("Item", {
+                        where: lt(field("value"), 4),
+                        orderBy: [{ field: field("value") }],
+                    }),
+                    ["value"]
+                );
+                const read = (replica: Effect.Success<ReturnType<typeof create>>) =>
+                    Effect.scoped(
+                        materializeQuery(
+                            replica.liveQuery(doc, { readFrom: "local", checkpoint: true })
+                        ).pipe(Stream.take(1), Stream.runCollect)
+                    );
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const replica = yield* create();
+                        const owner = replicaController(replica);
+                        yield* owner.localTransaction((tx) =>
+                            tx.putMany(
+                                base,
+                                Array.from({ length: 1000 }, (_, i) => row(String(i), i))
+                            )
+                        );
+                        expect(yield* read(replica)).toEqual([
+                            { rows: [{ value: 0 }, { value: 1 }, { value: 2 }, { value: 3 }] },
+                        ]);
+                        // No consumer when these commits land. A failed transaction
+                        // cannot leak a changed key or an advanced revision.
+                        const before = yield* owner.readVisibleRevision;
+                        yield* owner
+                            .localTransaction((tx) =>
+                                tx
+                                    .put(base, "5", row("5", -100).value)
+                                    .pipe(Effect.andThen(Effect.die("rollback")))
+                            )
+                            .pipe(Effect.exit);
+                        expect(yield* owner.readVisibleRevision).toBe(before);
+                        yield* owner.localTransaction((tx) => tx.put(base, "999", row("999", -2).value));
+                        yield* owner.localTransaction((tx) => tx.delete(base, "0"));
+                        expect(yield* tables.query(history)).toHaveLength(2);
+                    })
+                );
+                const next = yield* create();
+                scans.length = lookups.length = 0;
+                expect(yield* read(next)).toEqual([
+                    { rows: [{ value: -2 }, { value: 1 }, { value: 2 }, { value: 3 }] },
+                ]);
+                expect(scans).toEqual([]);
+                expect(lookups).toEqual([5]);
+                // Simulate a missing input page. A view with even one unknown
+                // transaction cannot be resumed, even if the last input is present.
+                const [lost] = yield* tables.query(history);
+                yield* tables.delete(history, lost!.key);
+                scans.length = 0;
+                expect(yield* read(next)).toEqual([
+                    { rows: [{ value: -2 }, { value: 1 }, { value: 2 }, { value: 3 }] },
+                ]);
+                expect(scans).toHaveLength(1);
+            })
+        )
+);
 
 it.effect(
     "the infrastructure fence reads its replica's storage, tracks visible writes only, and closes with its owner",
