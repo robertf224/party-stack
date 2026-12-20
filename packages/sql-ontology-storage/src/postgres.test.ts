@@ -2,6 +2,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import { transactionError } from "@party-stack/ontology-storage/driver";
 import {
     installModule,
@@ -299,6 +300,85 @@ const ir: OntologyIR = {
         },
     ],
 };
+
+test("a native document, a split root and ordinary object reads share the PostgreSQL snapshot during writes", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const sql = yield* SqlClient.SqlClient;
+            const tables = yield* make({ prefix: id });
+            const namespace = "doc";
+            const module = {
+                revision: "1",
+                ontology: { ...ir, objectTypes: [ir.objectTypes[0]!] },
+                indexes: [
+                    {
+                        name: "counts",
+                        kind: "ordered" as const,
+                        objectType: "Counter",
+                        properties: ["count"],
+                    },
+                ],
+            };
+            const install = yield* installModule({ tables, namespace, module });
+            const layout = compileColumns(id, columnLayouts(install)[0]!, "pg");
+            const column = layout.numeric(field("count"))!;
+            const root = (name: string) =>
+                q.sub(name, {
+                    from: { binding: "c", source: { objectType: "Counter" } },
+                    select: [q.selectField("value", q.field("c", "count"))],
+                });
+            const native = root("native");
+            const mixed = { select: [native, root("portable")] };
+            const started = yield* Deferred.make<void>();
+            const written = yield* Deferred.make<void>();
+            let calls = 0;
+            const owner = yield* ownedFixture({
+                namespace,
+                tables,
+                module,
+                store: {
+                    execute(document, { tx }) {
+                        if (document.select.length !== 1 || document.select[0] !== native) return;
+                        // A deliberately narrow native implementation. Use the real
+                        // SQL client as well as the object reader on either side of
+                        // a concurrent commit. Only their common snapshot is valid.
+                        const select = sql<{
+                            value: number;
+                        }>`SELECT ${sql(column)} AS value FROM ${sql(layout.name)} ORDER BY row_key`.pipe(
+                            Effect.orDie
+                        );
+                        return Effect.gen(function* () {
+                            calls++;
+                            const before = yield* select;
+                            yield* Deferred.succeed(started, undefined);
+                            yield* Deferred.await(written);
+                            expect(yield* select).toEqual(before);
+                            expect((yield* tx.get("Counter", "a"))?.count).toBe(before[0]?.value);
+                            return { native: before };
+                        });
+                    },
+                },
+            });
+            const put = (count: number) =>
+                owner.storage.transaction((tx) => tx.put("Counter", { id: "a", count }));
+            yield* put(1);
+            const query = owner.query(mixed);
+            const read = yield* Effect.forkChild(query);
+            yield* Deferred.await(started).pipe(
+                Effect.andThen(put(2)),
+                Effect.timeout("5 seconds"),
+                Effect.ensuring(Deferred.succeed(written, undefined))
+            );
+            const old = [{ value: 1 }],
+                current = [{ value: 2 }];
+            expect(yield* Fiber.join(read)).toEqual({ native: old, portable: old });
+            expect(yield* query).toEqual({ native: current, portable: current });
+            expect(yield* owner.query({ select: [native] })).toEqual({ native: current });
+            expect(calls).toBe(3);
+        })
+    );
+}, 15000);
 
 const logical = Effect.fnUntraced(function* (id: string, relation?: string) {
     const sql = yield* SqlClient.SqlClient;
