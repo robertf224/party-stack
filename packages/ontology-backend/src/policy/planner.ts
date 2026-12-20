@@ -1,5 +1,7 @@
-import { o } from "@party-stack/ontology-spec";
+import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { resolveQuerySources } from "@party-stack/ontology-spec/query/ir";
 import { filterOperand, isComparison, rebindFilter } from "@party-stack/ontology-storage";
+import { Predicate } from "effect";
 import type { Expression, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
 import type { Filter, Query as Scan } from "@party-stack/ontology-storage";
 
@@ -167,4 +169,37 @@ export function authorizationPlans(
             ],
         },
     ];
+}
+
+/** Only grants reaching this type can affect its rows. Keep all of each
+ * granting path's filters, conditions and nested reads. Choices made here
+ * narrow invalidations, never the permissions themselves. */
+export function policyDependencies(ir: OntologyIR, objectType: string): readonly string[] {
+    const known = new Set(ir.objectTypes.map((type) => type.name));
+    const dependencies = new Set<string>([objectType]);
+    function visit(value: unknown): void {
+        if (!Predicate.isObject(value)) return;
+        if ("kind" in value && value.kind === "literal") return;
+        // A lookup's target is determined by expression typing. Conservatively
+        // include every local type until dependency analysis tracks those types.
+        if ("kind" in value && value.kind === "lookup") for (const type of known) dependencies.add(type);
+        if ("objectType" in value && Predicate.isString(value.objectType) && known.has(value.objectType))
+            dependencies.add(value.objectType);
+        if ("link" in value && Predicate.isString(value.link))
+            for (const link of ir.linkTypes)
+                if (link.source.name === value.link || link.target.name === value.link) {
+                    dependencies.add(link.source.objectType);
+                    dependencies.add(link.target.objectType);
+                }
+        for (const child of Object.values(value)) {
+            if (Array.isArray(child)) child.forEach(visit);
+            else visit(child);
+        }
+    }
+
+    if (ir.policy) {
+        const resolved = resolveQuerySources(ir, ir.policy.objects);
+        for (const plan of authorizationPlans(resolved, objectType, {})) visit(plan);
+    }
+    return [...dependencies];
 }

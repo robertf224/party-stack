@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { queryHandler, makeQueryCheck } from "@party-stack/ontology-backend";
 import { makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
 import { trackActions } from "@party-stack/ontology-backend/protocol";
@@ -1565,6 +1565,88 @@ test.each(["absent", "read-only", "read-write"] as const)(
         );
     }
 );
+
+test("HTTP Watch runs version checks on the server and observes a write during the first read", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* setup();
+                yield* owned.applyAction({ id: "one", name: "increment", parameters: {} });
+                const calls: string[] = [];
+                let token = "private-initial";
+                const check = yield* makeQueryCheck({
+                    intervalMs: 100,
+                    version: Effect.sync(() => {
+                        calls.push("check");
+                        return token;
+                    }),
+                });
+                const handler = yield* makeOntologyHttpHandler({
+                    enableRealtime: true,
+                    ir,
+                    backend: {
+                        ...owned,
+                        changes: undefined,
+                        subscribe: undefined,
+                        watch: undefined,
+                        check: () => check,
+                        query: queryHandler(
+                            (document, options) =>
+                                owned.query(document, options).pipe(
+                                    Effect.tap(() =>
+                                        Effect.gen(function* () {
+                                            calls.push("query");
+                                            if (token === "private-initial") {
+                                                yield* owned.applyAction({
+                                                    id: "two",
+                                                    name: "increment",
+                                                    parameters: {},
+                                                });
+                                                token = "private-next";
+                                            }
+                                        })
+                                    )
+                                ),
+                            owned.query
+                        ),
+                    },
+                    authorize: () => Effect.void,
+                });
+                yield* Effect.gen(function* () {
+                    const remote = yield* makeOntologyHttpClient({ url: "https://ontology.test/rpc" }).pipe(
+                        Effect.flatMap((server) => server.ontology())
+                    );
+                    expect(remote.description.watch).toBe(true);
+                    expect(remote.backend.check).toBeUndefined();
+                    expect(remote.backend.changes).toBeUndefined();
+                    expect(JSON.stringify(remote.description)).not.toContain("private-");
+                    const doc = {
+                        select: [
+                            q.sub("totals", {
+                                from: { source: { objectType: "Counter" }, binding: "c" },
+                                groupBy: { binding: "group", keys: [] },
+                                select: [q.selectField("sum", q.sum(q.field("c", "count")))],
+                            }),
+                        ],
+                    };
+                    const result = yield* observeQuery(remote.backend, ir, doc).pipe(
+                        Stream.take(2),
+                        Stream.runCollect,
+                        Effect.timeout("4 seconds")
+                    );
+                    expect(result).toEqual([{ totals: [{ sum: 1 }] }, { totals: [{ sum: 2 }] }]);
+                    expect(calls[0]).toBe("check");
+                    expect(calls.filter((v) => v === "query")).toHaveLength(2);
+                }).pipe(
+                    Effect.provide(FetchHttpClient.layer),
+                    Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
+                        handler(new Request(input, init))
+                    )
+                );
+            })
+        )
+    );
+});
 
 test("committed RPC subset watching preserves provider hints and releases its scope", async () => {
     await Effect.runPromise(

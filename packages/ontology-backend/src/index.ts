@@ -298,7 +298,7 @@ export const supportsActionRetry = (
         ? backend.supportsIdempotency
         : backend.actionCapabilities.some((action) => action.name === name && action.supportsIdempotency);
 
-export { makeVersionPoll } from "./poll.js";
+export { makeQueryCheck, type QueryCheck } from "./poll.js";
 export interface OntologyBackendService {
     readonly actionCapabilities?: readonly ActionCapability[];
     /** A child uses this for synchronization and outbox handoff when available.
@@ -350,14 +350,17 @@ export interface OntologyBackendService {
     readonly watch?: (
         document: import("@party-stack/ontology-spec").QueryDocument
     ) => Effect.Effect<Stream.Stream<SubsetWatchEvent, BackendError>, BackendError, Scope.Scope> | undefined;
+    /** Describe a cheap version observation covering the entire document or
+     * decline it. Queries in one authorized dataset can return the same check.
+     * A changed or unknown version asks the planner to repeat its read. */
+    readonly check?: (
+        document: import("@party-stack/ontology-spec").QueryDocument
+    ) => import("./poll.js").QueryCheck | undefined;
     /** Recommended demand refresh defaults. Caller configuration wins; healthy
      * watches/journals keep coverage current independently of snapshot age. */
     readonly refresh?: (subset: ObjectSubset) =>
         | {
               readonly pollIntervalMs?: number | false;
-              /** Optional shared invalidation ticks for the recommended interval.
-               * Explicit polling overrides bypass this optimization. */
-              readonly poll?: (maxAgeMs: number) => Stream.Stream<void>;
               readonly maxCoverageAgeMs?: number;
           }
         | undefined;

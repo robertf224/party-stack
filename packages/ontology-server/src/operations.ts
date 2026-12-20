@@ -1,4 +1,3 @@
-import { objectRead } from "@party-stack/ontology-backend";
 import {
     BackendError,
     classifyBackendFailure,
@@ -370,30 +369,10 @@ export const ontologyOperationHandlers = <R>(
                     yield* authorize({ operation: "Watch", document }, context.headers);
                     yield* options.ready ?? Effect.void;
                     if (!options.backend) return yield* missing("Watch");
-                    const backend = options.backend;
                     const registration = planQueryWatch(
                         options.ir ?? options.replica?.ir,
                         document,
-                        (fragment) => {
-                            const native = backend.watch?.(fragment);
-                            if (native) return native;
-                            const subset = objectRead(fragment)?.subset;
-                            const refresh = subset && backend.refresh?.(subset);
-                            const interval = refresh?.pollIntervalMs;
-                            if (interval === undefined || interval === false) return;
-                            if (!Number.isFinite(interval) || interval < 100)
-                                return Effect.fail(
-                                    new BackendError({
-                                        operation: "Watch",
-                                        kind: "InvalidConfiguration",
-                                        retryable: false,
-                                        message: "Invalid subset poll interval.",
-                                    })
-                                );
-                            return Effect.succeed(
-                                refresh?.poll?.(refresh.maxCoverageAgeMs ?? 60_000) ?? Stream.tick(interval)
-                            );
-                        }
+                        options.backend
                     );
                     if (!registration) return yield* missing("Watch");
                     const changes = yield* registration;

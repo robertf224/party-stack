@@ -480,10 +480,11 @@ const backend = makeOntologyBackend({
 - `changes.objectTypes` limits the current single journal to specific types. Omission preserves
   the whole-binding contract. A covered snapshot must have a coordinated position. Uncovered
   types keep their watches and age checks. Changing a stored feed scope requires a fresh namespace.
-- Acquire `const poll = yield* makeVersionPoll({ intervalMs, observe })` once per authorized
-  dataset and return it from `refresh(subset)` for affected queries. Active demands share the
-  observation. First, changed, unknown and expired observations cause regular reloads.
-  The token grants no coverage and advances no replay position.
+- Acquire `const check = yield* makeQueryCheck({ intervalMs, version })` once per authorized
+  dataset. Return it from `check(document)` for queries the token covers. The planner samples
+  before reading and shares observations across active queries. A changed, unknown or expired
+  version requests a full read. Denials end the observation. The token grants no coverage and
+  advances no replay position. RPC clients receive invalidations through Watch.
 
 ### Choosing a relationship plan
 

@@ -81,6 +81,31 @@ A native `subscribe(document)` maintains a selection of full objects in one orde
 stream. The replica owns its demand, receipt interests and generation. Applications
 use `ontology.liveQuery(query)` for derived results, including projections and groups.
 
+## Cheap change checks
+
+If the provider exposes a dataset version or ETag, return a check for each document the token
+covers. Create one per authorized dataset when opening the adapter.
+
+```ts
+const tasks =
+    yield *
+    makeQueryCheck({
+        intervalMs: 10_000,
+        version: readTaskDatasetETag, // Effect<string | undefined, BackendError>
+    });
+return makeOntologyBackend({
+    ...provider,
+    check: (document) => (objectRead(document)?.subset.from.source.objectType === "Task" ? tasks : undefined),
+    refresh: () => ({ maxCoverageAgeMs: 60_000 }),
+});
+```
+
+The initial sample precedes the read. Active readers share samples and hold independent baselines.
+A different or missing token, timeout or transient failure triggers a reread. An authorization
+failure stops the observation. Unchanged tokens suppress ordinary polls until the age limit.
+Explicit polling settings and forced refreshes take precedence. A check gives no replay cursor or
+proof of coverage. The server exposes this as a Watch stream, keeping the token on the server.
+
 ## Failures and validation
 
 `BackendError` is a Schema.TaggedError with a `kind` discriminator. Operation failures

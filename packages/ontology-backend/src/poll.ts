@@ -1,52 +1,65 @@
-import { Clock, Effect, Stream } from "effect";
+import { Clock, Effect, Option, Stream } from "effect";
 import { BackendError } from "./errors.js";
 
-/** Acquire once per authorized dataset. Return this policy from refresh for
- * each affected query. A token can suppress a poll, never grant coverage or
- * advance a replay cursor. Every demand owns its own volatile baseline. */
-export const makeVersionPoll = Effect.fnUntraced(function* (options: {
-    intervalMs: number;
-    observe: Effect.Effect<string | undefined, BackendError>;
-}) {
-    const { intervalMs, observe } = options;
-    if (!Number.isFinite(intervalMs) || intervalMs < 100)
-        return yield* new BackendError({
-            operation: "refresh",
-            kind: "InvalidConfiguration",
-            retryable: false,
-            message: "A version poll requires an interval of at least 100ms.",
-        });
-    const ticks = yield* Stream.share(
-        Stream.fromEffectRepeat(
-            Effect.sleep(intervalMs).pipe(
-                Effect.andThen(observe.pipe(Effect.catch(() => Effect.succeed(undefined))))
-            )
-        ),
-        { capacity: 1 }
-    );
-    return {
-        pollIntervalMs: intervalMs,
-        poll: (maxAgeMs: number) =>
-            Stream.suspend(() => {
-                let previous: string | undefined;
-                let refreshed: number | undefined;
-                return ticks.pipe(
-                    Stream.mapEffect((token) =>
-                        Effect.map(Clock.currentTimeMillis, (now) => {
-                            const due =
-                                token === undefined ||
-                                token !== previous ||
-                                refreshed === undefined ||
-                                now < refreshed ||
-                                now - refreshed >= maxAgeMs;
-                            previous = token;
-                            if (due) refreshed = now;
-                            return due;
-                        })
-                    ),
-                    Stream.filter(Boolean),
-                    Stream.as(undefined)
-                );
-            }),
-    };
+/** One authorized source of invalidation hints. Reuse the same check for
+ * documents covered by one dataset version. A token is opaque, scoped to
+ * this binding and never a replay position. Undefined means "read again". */
+export interface QueryCheck {
+    readonly intervalMs: number;
+    readonly version: Effect.Effect<string | undefined, BackendError>;
+}
+
+/** Construct once when opening a binding. Coalesce concurrent observations
+ * and reuse a successful sample for one interval. There is no background
+ * worker or persisted token. Sharing a check never shares a reader's baseline. */
+export const makeQueryCheck = Effect.fnUntraced(function* (options: QueryCheck) {
+    const { intervalMs } = options;
+    if (!Number.isFinite(intervalMs) || intervalMs < 100) return yield* invalidInterval();
+    const [sample, discard] = yield* Effect.cachedInvalidateWithTTL(options.version, intervalMs);
+    return { intervalMs, version: sample.pipe(Effect.onError(() => discard)) } satisfies QueryCheck;
 });
+
+const invalidInterval = () =>
+    new BackendError({
+        operation: "check",
+        kind: "InvalidConfiguration",
+        retryable: false,
+        message: "A query poll requires an interval of at least 100ms.",
+    });
+
+export function acquirePoll(intervalMs: number, maxAgeMs: number, check?: QueryCheck) {
+    return Effect.gen(function* () {
+        if (!Number.isFinite(intervalMs) || intervalMs < 100) return yield* invalidInterval();
+        if (!check) return Stream.fromEffectRepeat(Effect.sleep(intervalMs));
+
+        // Sample before the read. An observation taken after it could swallow
+        // a write between the two. On restart the new reader has no baseline.
+        const sample = check.version.pipe(
+            Effect.timeoutOption(intervalMs),
+            Effect.map(Option.getOrUndefined),
+            Effect.catch((error) =>
+                error.kind === "Unauthenticated" || error.kind === "Forbidden"
+                    ? Effect.fail(error)
+                    : Effect.succeed(undefined)
+            )
+        );
+        let refreshed = yield* Clock.currentTimeMillis;
+        let previous = yield* sample;
+        return Stream.fromEffectRepeat(
+            Effect.gen(function* () {
+                const remaining = refreshed + maxAgeMs - (yield* Clock.currentTimeMillis);
+                yield* Effect.sleep(maxAgeMs > 0 ? Math.max(0, Math.min(intervalMs, remaining)) : intervalMs);
+                const now = yield* Clock.currentTimeMillis;
+                const token = yield* sample;
+                const due =
+                    token === undefined ||
+                    token !== previous ||
+                    now < refreshed ||
+                    now - refreshed >= maxAgeMs;
+                previous = token;
+                if (due) refreshed = now;
+                return due;
+            })
+        ).pipe(Stream.filter(Boolean), Stream.as(undefined));
+    });
+}

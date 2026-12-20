@@ -13,7 +13,7 @@ import {
     ClientViewCodec,
     QueryDocumentCodec,
 } from "@party-stack/ontology-backend/protocol";
-import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectDocument, planQueryWatch } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { systemOntology } from "@party-stack/ontology-replica";
 import { replicaStateSource, pendingActionCommand } from "@party-stack/ontology-replica/infrastructure";
@@ -341,11 +341,13 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
               get backend() {
                   const backend = options.backend;
                   if (!backend) return undefined;
-                  const watch = backend.changes?.watch;
                   return {
                       ...backend,
                       changes: undefined,
-                      watch: backend.watch ?? (watch ? () => watch : undefined),
+                      watch: backend.changes?.watch
+                          ? (document: Parameters<NonNullable<OntologyBackendService["watch"]>>[0]) =>
+                                planQueryWatch(options.ir ?? options.replica?.ir, document, backend)
+                          : backend.watch,
                   };
               },
           }
@@ -474,6 +476,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                 clientSync &&
                                 Boolean(
                                     operationOptions.backend?.watch ||
+                                    operationOptions.backend?.check ||
                                     options.ir?.objectTypes.some(
                                         (type) =>
                                             typeof operationOptions.backend?.refresh?.(

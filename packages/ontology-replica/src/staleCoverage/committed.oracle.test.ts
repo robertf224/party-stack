@@ -1,9 +1,9 @@
 import { it } from "@effect/vitest";
 import { queryHandler } from "@party-stack/ontology-backend";
-import { makeVersionPoll } from "@party-stack/ontology-backend";
+import { makeQueryCheck, BackendError } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Fiber, Schema, Stream } from "effect";
+import { Effect, Exit, Schema, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { makeReplica } from "../testing.js";
@@ -213,40 +213,90 @@ it.effect("a scoped journal maintains its own type while another type still need
         expect((yield* replica.get("Item", "key"))?.version).toBe(1);
     })
 );
-it.effect("dataset checks share observations, skip unchanged polls and retain a hard refresh bound", () =>
+it.effect("two replica queries share one check, including the baseline before either read", () =>
     Effect.gen(function* () {
+        const definition = {
+            ...ir,
+            objectTypes: [...ir.objectTypes, { ...ir.objectTypes[0]!, name: "Other" }],
+        };
         let calls = 0;
         let token: string | undefined = "first";
-        const { poll } = yield* makeVersionPoll({
+        let denied = false;
+        const check = yield* makeQueryCheck({
             intervalMs: 100,
-            observe: Effect.sync(() => {
+            version: Effect.suspend(() => {
                 calls++;
-                return token;
+                if (denied)
+                    return Effect.fail(
+                        new BackendError({
+                            operation: "check",
+                            kind: "Forbidden",
+                            retryable: false,
+                            message: "Access revoked",
+                        })
+                    );
+                return Effect.succeed(token);
             }),
         });
-        const count = [0, 0];
-        const fibers = yield* Effect.forEach(["Item", "Other"], (_, i) =>
-            Effect.forkChild(
-                Stream.runForEach(poll(200), () =>
-                    Effect.sync(() => {
-                        count[i] = count[i]! + 1;
-                    })
-                )
-            )
-        );
-        yield* TestClock.adjust(210);
-        expect(calls).toBe(2);
-        expect(count).toEqual([1, 1]);
-        yield* TestClock.adjust(100);
-        expect(count).toEqual([2, 2]);
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const loads: string[] = [];
+        const replica = yield* makeReplica({
+            namespace: "checked",
+            ir: definition,
+            tables: yield* Memory.make(),
+            startSync: false,
+            execute: () => Effect.void,
+            backend: {
+                sourceId: "dataset",
+                name: "checked",
+                supportsIdempotency: false,
+                executeFunction: () => Effect.die("unexpected"),
+                applyAction: () => Effect.die("unexpected"),
+                query: queryHandler(
+                    () => Effect.die("unexpected"),
+                    (request) =>
+                        Effect.sync(() => {
+                            expect(calls).toBeGreaterThan(0);
+                            loads.push(request.from.source.objectType);
+                            return { complete: true, rows: [] };
+                        })
+                ),
+                check: () => check,
+                refresh: () => ({ maxCoverageAgeMs: 300 }),
+            },
+        }).pipe(Scope.provide(scope));
+        for (const objectType of ["Item", "Other"])
+            yield* replica.demand({ objectType }).pipe(Scope.provide(scope));
+        yield* replica.syncOnce;
+        expect([...loads].sort()).toEqual(["Item", "Other"]);
+        expect(calls).toBe(1);
+        const tick = Effect.fnUntraced(function* (ms: number) {
+            yield* TestClock.adjust(ms);
+            yield* replica.syncOnce;
+        });
+        yield* tick(200);
+        expect(calls).toBe(3);
+        expect(loads).toHaveLength(2);
+        yield* tick(100);
+        expect(loads).toHaveLength(4);
         token = "second";
-        yield* TestClock.adjust(100);
-        expect(count).toEqual([3, 3]);
+        yield* tick(100);
+        expect(loads).toHaveLength(6);
         token = undefined;
-        yield* TestClock.adjust(100);
-        expect(count).toEqual([4, 4]);
-        yield* Effect.forEach(fibers, (fiber) => Fiber.interrupt(fiber));
+        yield* tick(100);
+        expect(loads).toHaveLength(8);
+        yield* replica.markDemandedStale;
+        yield* replica.syncOnce;
+        expect(loads).toHaveLength(10);
+        denied = true;
+        expect(yield* Effect.result(tick(100))).toMatchObject({
+            _tag: "Failure",
+            failure: { kind: "Forbidden" },
+        });
+        expect(loads).toHaveLength(10);
+        yield* Scope.close(scope, Exit.void);
+        const stopped = calls;
         yield* TestClock.adjust(400);
-        expect(calls).toBe(5);
+        expect(calls).toBe(stopped);
     })
 );

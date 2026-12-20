@@ -18,6 +18,7 @@ import {
 } from "@party-stack/ontology-storage/query";
 import { Effect, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
+import { acquirePoll } from "./poll.js";
 import { referenceKeyHints } from "./referenceKeys.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
@@ -387,27 +388,56 @@ const unsupported = (message: string) =>
         message,
     });
 
-/** Plan before acquiring anything. A provider returns an effect only for
- * requests it can cover. Once a plan starts, any error ends that watch.
- * RPC servers run this with the local provider behind one Watch request. */
+type Maintenance = Pick<OntologyBackendService, "watch" | "changes" | "check" | "refresh">;
+
+/** A poll is always a hint. It keeps an age bound and cannot stand in for a
+ * maintained watch or journal when deciding whether to reuse cached objects. */
+export function planQueryPoll(
+    backend: Pick<Maintenance, "check" | "refresh">,
+    document: QueryDocument,
+    settings?: { readonly pollIntervalMs?: number | false; readonly maxCoverageAgeMs?: number }
+) {
+    const subset = objectRead(document)?.subset;
+    const refresh = subset && backend.refresh?.(subset);
+    const override = settings?.pollIntervalMs;
+    const check = override === undefined && !document.inputs?.length ? backend.check?.(document) : undefined;
+    const intervalMs = override ?? check?.intervalMs ?? refresh?.pollIntervalMs;
+    if (intervalMs === undefined || intervalMs === false) return;
+    const age = settings?.maxCoverageAgeMs ?? refresh?.maxCoverageAgeMs ?? 60_000;
+    return { intervalMs, checked: !!check, acquire: acquirePoll(intervalMs, age, check) };
+}
+
+/** Acquire before the first read. Use native registration where available,
+ * then derive invalidations from the journal, version checks or timed reads.
+ * A partial watch cannot establish freshness for the whole query. */
 export function planQueryWatch(
     ir: OntologyIR | undefined,
     document: QueryDocument,
-    watch: Watch | undefined,
-    journal?: OntologyBackendService["changes"]
+    backend: Maintenance
 ): ReturnType<Watch> {
-    // Watch carries no input values. Unbound filters require type-wide invalidations.
-    if (!document.inputs?.length) {
-        const direct = watch?.(document);
+    // A direct watch cannot inspect unbound inputs. The dependency plan below
+    // instead watches all rows of each underlying type.
+    const bound = !document.inputs?.length;
+    if (bound) {
+        const direct = backend.watch?.(document);
         if (direct) return direct;
     }
-    const types = ir && dependencies(ir, document);
-    if (!types) return;
+    const journal = backend.changes;
     const covered = (type: string) =>
         journal?.watch && (!journal.objectTypes || journal.objectTypes.includes(type));
+    const types = ir && dependencies(ir, document);
+    if (types?.every(covered)) return journal?.watch;
+    if (bound) {
+        const poll = planQueryPoll(backend, document);
+        if (poll) return poll.acquire;
+    }
+    if (!types) return;
     const parts = types
         .filter((type) => !covered(type))
-        .map((type) => watch?.(objectDocument(objectSubset(type))));
+        .map((type) => {
+            const leaf = objectDocument(objectSubset(type));
+            return backend.watch?.(leaf) ?? planQueryPoll(backend, leaf)?.acquire;
+        });
     if (types.some(covered)) parts.push(journal?.watch);
     return together(parts);
 }
@@ -423,7 +453,7 @@ export function observeQuery(
 ): Stream.Stream<Record<string, unknown>, BackendError> {
     const invalidations = Stream.unwrap(
         Effect.gen(function* () {
-            const registration = planQueryWatch(ir, document, backend.watch, backend.changes);
+            const registration = planQueryWatch(ir, document, backend);
             if (!registration)
                 return yield* Effect.fail(unsupported("Cannot observe all query dependencies."));
             return Stream.concat(Stream.make(undefined), yield* registration);

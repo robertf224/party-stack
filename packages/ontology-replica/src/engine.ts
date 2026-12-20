@@ -1,5 +1,5 @@
 import { isUnknownActionOutcome } from "@party-stack/ontology-backend";
-import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectDocument, planQueryPoll } from "@party-stack/ontology-backend/query";
 import { compileSubscription } from "@party-stack/ontology-backend/subset";
 import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
 import {
@@ -5426,32 +5426,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         // A one-shot parent read holds the entire selection through capture.
         if (options.live === false || parentSession) return;
-        const backendWatch = journalFor(copy.objectType)
-            ? undefined
-            : adapter.watch?.(objectDocument(objectSubset(copy.objectType, copy.query)));
-        const refresh = adapter.refresh?.(objectSubset(copy.objectType, copy.query));
-        const override = options.demand?.refresh?.pollIntervalMs;
-        const configuredInterval = override ?? refresh?.pollIntervalMs ?? false;
+        const document = objectDocument(objectSubset(copy.objectType, copy.query));
+        const journal = journalFor(copy.objectType);
+        const backendWatch = journal ? undefined : adapter.watch?.(document);
+        const polling = journal ? undefined : planQueryPoll(adapter, document, options.demand?.refresh);
         const demand = demands.get(key)!;
         demand.watched = Boolean(backendWatch);
-        demand.pollDisabled = !backendWatch && configuredInterval === false;
-        const pollIntervalMs =
-            backendWatch || journalFor(copy.objectType) || configuredInterval === false
-                ? undefined
-                : configuredInterval;
+        demand.pollDisabled = !backendWatch && !polling;
+        const pollIntervalMs = backendWatch ? undefined : polling?.intervalMs;
         if (pollIntervalMs !== undefined && (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 100))
             return yield* fault("InvalidConfiguration", "Subset poll interval must be at least 100 ms.");
-        const polling =
-            pollIntervalMs === undefined
-                ? undefined
-                : override === undefined && refresh?.poll
-                  ? refresh.poll(
-                        options.demand?.refresh?.maxCoverageAgeMs ??
-                            refresh.maxCoverageAgeMs ??
-                            maxCoverageAge
-                    )
-                  : Stream.fromEffectRepeat(Effect.sleep(pollIntervalMs));
-        if (!backendWatch && demand.watchReady) {
+        const needsBaseline = backendWatch || polling?.checked;
+        if (!needsBaseline && demand.watchReady) {
             yield* Deferred.succeed(demand.watchReady, undefined);
             yield* wakeState;
         }
@@ -5540,19 +5526,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     Effect.gen(function* () {
                         const initial = firstWatch;
                         firstWatch = false;
-                        if (backendWatch && !initial) demand.watchReady = yield* Deferred.make<void>();
+                        if (needsBaseline && !initial) demand.watchReady = yield* Deferred.make<void>();
                         const acquisition =
-                            backendWatch &&
-                            (initial
-                                ? backendWatch
-                                : adapter.watch?.(objectDocument(objectSubset(copy.objectType, copy.query))));
+                            backendWatch && (initial ? backendWatch : adapter.watch?.(document));
                         if (backendWatch && !acquisition)
                             return yield* fault(
                                 "InvalidConfiguration",
                                 "Subset watch is no longer available."
                             );
-                        const stream = acquisition ? yield* acquisition : polling!;
-                        if (backendWatch) {
+                        const stream = acquisition ? yield* acquisition : yield* polling!.acquire;
+                        if (needsBaseline) {
                             // Acquisition closes the missed-event gap. Fence an old
                             // finite read before repairing this watch's own proof.
                             if (!initial || demand.installed !== 0) demand.revision++;
@@ -5625,8 +5608,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         // its snapshot valid: mark the demand unmaintained so coverage
                         // falls back to age-based revalidation instead of reloading now.
                         // Successful re-acquisitions still repair the gap (see acquire).
-                        const missed = error !== undefined && (attempt?.delivered ?? true);
+                        const denied = error?.kind === "Forbidden" || error?.kind === "Unauthenticated";
+                        const missed = error !== undefined && (denied || (attempt?.delivered ?? true));
                         if (missed || (!error && demand.watchFailure)) demand.revision++;
+                        if (denied) demand.loadFailure = { revision: demand.revision, error };
                         demand.watchFailure = error;
                         return missed;
                     }).pipe(
@@ -5646,9 +5631,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     ),
                 // A provider that rejects this watch outright is not retried. Fall back
                 // to the route's poll policy when configured; otherwise coverage ages out.
-                onTerminal: () =>
-                    backendWatch && typeof configuredInterval === "number"
+                onTerminal: (error) =>
+                    backendWatch && polling && error.kind !== "Forbidden" && error.kind !== "Unauthenticated"
                         ? Effect.gen(function* () {
+                              const configuredInterval = polling.intervalMs;
                               demand.pollIntervalMs = configuredInterval;
                               yield* diagnostics.changed;
                               for (;;) {

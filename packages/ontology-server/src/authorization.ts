@@ -488,7 +488,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                 })
             ),
         watch:
-            backend.watch || backend.changes?.watch
+            backend.watch || backend.changes?.watch || backend.check
                 ? watchObjects((subset) => {
                       const watched = watches.watch(subset);
                       if (!watched) return undefined;

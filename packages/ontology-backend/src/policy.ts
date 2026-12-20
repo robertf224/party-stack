@@ -45,6 +45,7 @@ export const CurrentQueryAuthorization = Context.Reference<
     | undefined
 >("@party-stack/ontology-backend/CurrentQueryAuthorization", { defaultValue: () => undefined });
 export { policyProperties } from "./policy/view.js";
+export { policyDependencies } from "./policy/planner.js";
 export { policyIndexes } from "./policy/indexes.js";
 export { actionReferenceIssues } from "./references.js";
 export type { PolicyViewOptions } from "./policy/view.js";

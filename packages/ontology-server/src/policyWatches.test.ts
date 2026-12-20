@@ -139,6 +139,63 @@ test("a projected Form watch notices Project access changes and releases all dep
     );
 });
 
+test("projected watches follow only granting paths and never emit their private rows", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const policy = {
+                    ...ir,
+                    policy: {
+                        objects: {
+                            select: [
+                                ...ir.policy!.objects.select,
+                                q.sub("extra", {
+                                    from: { source: { objectType: "Unused" }, binding: "extra" },
+                                    select: [q.selectField("id", q.field("extra", "id"))],
+                                }),
+                            ],
+                        },
+                    },
+                };
+                const owned = yield* ownedFixture({
+                    namespace: "narrow-policy",
+                    ir: policy,
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const watched: string[] = [];
+                const projected = yield* projectOntologyBackend({
+                    ir: policy,
+                    context: { userId: "alice" },
+                    backend: {
+                        ...owned,
+                        changes: undefined,
+                        watch: watchObjects((subset) => {
+                            const name = subset.from.source.objectType;
+                            watched.push(name);
+                            return Effect.succeed(
+                                name === "Project"
+                                    ? Stream.make({
+                                          changes: [
+                                              {
+                                                  kind: "put" as const,
+                                                  key: "other",
+                                                  value: { owner: "private" },
+                                              },
+                                          ],
+                                      })
+                                    : Stream.never
+                            );
+                        }),
+                    },
+                });
+                const updates = yield* projected.backend.watch!(objectDocument(objectSubset("Form")))!;
+                expect(watched.sort()).toEqual(["Form", "Project"]);
+                expect(yield* Stream.runHead(updates)).toMatchObject({ _tag: "Some", value: undefined });
+            })
+        )
+    );
+});
 test("a global journal hint is sufficient and missing dependency watches use provider polling", async () => {
     await Effect.runPromise(
         Effect.scoped(
