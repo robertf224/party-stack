@@ -1,12 +1,12 @@
 import { BackendError, makeOntologyBackend, queryHandler, watchObjects } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { compileObjectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { count, eq, exists, queryBuilder, related } from "@party-stack/ontology-spec/query";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryBlobBytesStore, Runtime } from "@party-stack/runtime";
 import { asRuntimeLayer, makeTestRuntime, memoryRuntimeFixture } from "@party-stack/runtime/testing";
-import { Effect, Queue, Stream } from "effect";
+import { Deferred, Effect, Queue, Stream } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplicaOntologyView } from "../runtime/view.js";
@@ -82,6 +82,7 @@ const open = async (initial: readonly Edit[], runtime?: CreateLiveOntologyOpts["
     const rows: Record<string, Map<string, Task | Project>> = { Task: new Map(), Project: new Map() };
     for (const { objectType, value } of initial) rows[objectType]!.set(value.id, value);
     const loads: Load[] = [];
+    const scans: CompiledSubset[] = [];
     const watches = new Set<{
         objectType: string;
         matches: (value: Task | Project | undefined) => boolean;
@@ -133,6 +134,7 @@ const open = async (initial: readonly Edit[], runtime?: CreateLiveOntologyOpts["
                 const subset = yield* compileObjectSubset(ir, request);
                 const load = { objectType: subset.objectType, limit: subset.query?.limit };
                 loads.push(load);
+                scans.push(subset);
                 yield* source.load(load).pipe(
                     Effect.onInterrupt(() =>
                         Effect.sync(() => {
@@ -198,6 +200,7 @@ const open = async (initial: readonly Edit[], runtime?: CreateLiveOntologyOpts["
     return {
         live,
         loads,
+        scans,
         watches,
         source,
         /** Change the source, and report it to the watches whose filter the row passes or passed. */
@@ -900,3 +903,78 @@ test("a live query shares demand, publishes stable snapshots, and releases the l
         await f.live.cleanup();
     }
 });
+
+test.each([false, true])(
+    "expanding one project reuses its preview and leaves siblings alone (edit=%s)",
+    async (edit) => {
+        const names = (id: string) => Array.from({ length: 40 }, (_, i) => id + String(i).padStart(2, "0"));
+        const children = names("a");
+        const f = await open(
+            ["a", "b"].flatMap((id): Edit[] => [project(id, id), ...names(id).map((key) => task(key, id))])
+        );
+        const previews = query
+            .from({ project: "Project" })
+            .orderBy(({ project }) => project.id)
+            .select(({ project }) => ({
+                id: project.id,
+                tasks: query
+                    .from({ task: related(project, "tasks") })
+                    .orderBy(({ task }) => task.title)
+                    .limit(5)
+                    .select(({ task }) => ({ id: task.id })),
+            }));
+        const expanded = query
+            .from({ task: "Task" })
+            .where(({ task }) => eq(task.projectId, "a"))
+            .orderBy(({ task }) => task.title)
+            .limit(25)
+            .select(({ task }) => ({ id: task.id }));
+        const parent = record<{ id: string; tasks: { id: string }[] }[]>();
+        const child = record<{ id: string }[]>();
+        const release = Deferred.makeUnsafe<void>();
+        const stop = f.live.liveQuery(previews).subscribe(parent);
+        try {
+            const page = () => parent.results.at(-1)?.map((p) => p.tasks.map((t) => t.id));
+            const sibling = names("b").slice(0, 5);
+            await expect.poll(page).toEqual([children.slice(0, 5), sibling]);
+            const held = f.watches.size;
+            f.scans.length = 0;
+            f.source.load = () => Deferred.await(release);
+            const collapse = f.live.liveQuery(expanded).subscribe(child);
+            try {
+                await expect.poll(() => f.scans.length).toBe(1);
+                expect(f.scans[0]).toMatchObject({
+                    objectType: "Task",
+                    query: { limit: 20, after: { key: "a08" } },
+                });
+                if (edit) {
+                    f.change(task("a07", "a", "0"));
+                    children.unshift(...children.splice(7, 1));
+                    await expect.poll(page).toEqual([children.slice(0, 5), sibling]);
+                }
+                expect(child.results).toEqual([]);
+                Effect.runSync(Deferred.succeed(release, undefined));
+                await expect
+                    .poll(() => child.results.at(-1)?.map((t) => t.id))
+                    .toEqual(children.slice(0, 25));
+                expect(page()).toEqual([children.slice(0, 5), sibling]);
+                for (const scan of f.scans) {
+                    expect(scan.objectType).toBe("Task");
+                    expect(JSON.stringify(scan.query?.where)).toContain('"a"');
+                    expect(JSON.stringify(scan.query?.where)).not.toContain('"b"');
+                }
+                if (!edit) expect(f.scans).toHaveLength(1);
+                expect([...parent.errors, ...child.errors]).toEqual([]);
+            } finally {
+                Effect.runSync(Deferred.succeed(release, undefined));
+                collapse();
+            }
+            await expect.poll(() => f.watches.size).toBe(held);
+            expect(page()).toEqual([children.slice(0, 5), sibling]);
+        } finally {
+            Effect.runSync(Deferred.succeed(release, undefined));
+            stop();
+            await f.live.cleanup();
+        }
+    }
+);
