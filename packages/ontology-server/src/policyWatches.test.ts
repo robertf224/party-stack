@@ -1,4 +1,4 @@
-import { watchObjects } from "@party-stack/ontology-backend";
+import { queryChanges, watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
@@ -8,6 +8,7 @@ import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
+import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { projectOntologyBackend } from "./authorization.js";
 import { policyWatches } from "./policyWatches.js";
 
@@ -69,6 +70,306 @@ const ir: OntologyIR = {
     },
 };
 
+test.each([false, true])(
+    "projected selections follow grants on untouched rows (snapshot only %s)",
+    async (snapshotOnly) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const owned = yield* ownedFixture({
+                        namespace: "policy-rows",
+                        ir,
+                        tables: yield* Memory.make(),
+                        mutators: {},
+                    });
+                    const change = (owner: string) =>
+                        owned.storage.transaction((tx) => tx.put("Project", { id: "p", owner }));
+                    yield* change("bob");
+                    yield* owned.storage.transaction((tx) => tx.put("Form", { id: "f", projectId: "p" }));
+                    const { backend } = yield* projectOntologyBackend({
+                        ir,
+                        context: { userId: "alice" },
+                        backend: owned,
+                    });
+                    const query = objectDocument(objectSubset("Form"));
+                    const delivery = yield* backend.subscribe!(query, { snapshotOnly });
+                    const pull = yield* Stream.toPull(delivery.frames);
+                    const next = Effect.fnUntraced(function* () {
+                        const [frame] = yield* pull;
+                        expect(frame.end).toBe(true);
+                        expect(frame.metadata?.cursor).toBeUndefined();
+                        expect(frame.metadata?.retention).toBe("selection");
+                        yield* delivery.acknowledge({ streamId: frame.streamId, sequence: frame.sequence });
+                        return frame;
+                    });
+                    expect((yield* next()).changes).toEqual([]);
+                    const visible = {
+                        kind: "put",
+                        record: { kind: "base", objectType: "Form", key: "f", value: { id: "f" } },
+                    };
+                    yield* change("alice");
+                    expect((yield* next()).changes).toEqual([visible]);
+                    yield* change("bob");
+                    const revoked = yield* next();
+                    expect(revoked.kind).toBe(snapshotOnly ? "snapshot" : "patch");
+                    expect(revoked.changes).toEqual(
+                        snapshotOnly
+                            ? []
+                            : [{ kind: "remove", ref: { kind: "base", objectType: "Form", key: "f" } }]
+                    );
+                    yield* change("alice");
+                    expect((yield* next()).changes).toEqual([visible]);
+                })
+            ).pipe(Effect.timeout("3 seconds"))
+        );
+    }
+);
+test("a projected delivery fences other principals, policy changes and unacknowledged grants", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    namespace: "policy-resume",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const change = (owner: string) =>
+                    owned.storage.transaction((tx) => tx.put("Project", { id: "p", owner }));
+                yield* change("alice");
+                yield* owned.storage.transaction((tx) => tx.put("Form", { id: "f", projectId: "p" }));
+                const bind = (userId: string, definition = ir) =>
+                    projectOntologyBackend({ ir: definition, context: { userId }, backend: owned });
+                const { backend } = yield* bind("alice");
+                const bob = yield* bind("bob");
+                const query = objectDocument(objectSubset("Form"));
+                const open = yield* Scope.fork(yield* Effect.scope);
+                const delivery = yield* Scope.provide(backend.subscribe!(query), open);
+                const pull = yield* Scope.provide(Stream.toPull(delivery.frames), open);
+                const [frame] = yield* pull;
+                expect(frame.changes[0]?.kind).toBe("put");
+                const position = { streamId: frame.streamId, sequence: frame.sequence };
+                expect(yield* Effect.result(bob.backend.acknowledgeDelivery!(position))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "HistoryExpired" },
+                });
+                expect(yield* Effect.result(bob.backend.subscribe!(query, {}, position))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "HistoryExpired" },
+                });
+                const tightened = structuredClone(ir);
+                const root = tightened.policy!.objects.select[0]!;
+                if (root.kind !== "sub") return yield* Effect.die("missing root");
+                root.value.query.where = q.eq(q.field("p", "owner"), q.literal("nobody"));
+                const rebound = yield* bind("alice", tightened);
+                expect(yield* Effect.result(rebound.backend.acknowledgeDelivery!(position))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "HistoryExpired" },
+                });
+                yield* Scope.close(open, Exit.void);
+                yield* change("bob");
+                // The prior stream can have a partial frame in flight. Its payload
+                // must never be replayed after the row is no longer authorized.
+                expect(
+                    yield* Effect.result(backend.subscribe!(query, {}, { ...position, sequence: 0 }))
+                ).toMatchObject({ _tag: "Failure", failure: { kind: "HistoryExpired" } });
+                const fresh = yield* backend.subscribe!(query);
+                const read = yield* Stream.toPull(fresh.frames);
+                const [replacement] = yield* read;
+                expect(replacement.changes).toEqual([]);
+                expect(replacement.streamId).not.toEqual(position.streamId);
+            })
+        ).pipe(Effect.timeout("3 seconds"))
+    );
+});
+test("projected changes resume after restart and journal compaction without leaking intermediate grants", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const tables = yield* Memory.make();
+                const open = ownedFixture({
+                    namespace: "policy-changes",
+                    ir,
+                    tables,
+                    mutators: {},
+                    history: { maxCommits: 1 },
+                });
+                const owned = yield* open;
+                const project = (owner: string) =>
+                    owned.storage.transaction((tx) => tx.put("Project", { id: "p", owner }));
+                const form = (id: string) =>
+                    owned.storage.transaction((tx) => tx.put("Form", { id, projectId: "p" }));
+                yield* project("alice");
+                yield* form("f");
+                const bind = (userId: string, backend = owned, definition = ir) =>
+                    projectOntologyBackend({ ir: definition, context: { userId }, backend }).pipe(
+                        Effect.map((view) => view.backend.changes!)
+                    );
+                const alice = yield* bind("alice");
+                const first = yield* alice.pull({});
+                expect(first.commits).toEqual([
+                    {
+                        cursor: first.cursor,
+                        changes: [
+                            { kind: "put", objectType: "Project", key: "p", value: { id: "p" } },
+                            { kind: "put", objectType: "Form", key: "f", value: { id: "f" } },
+                        ],
+                    },
+                ]);
+                expect(first.cursor).not.toContain(owned.sourceId);
+                const requireHistory = yield* Effect.result(
+                    queryChanges(alice, { select: [] }, { requireHistory: true }).pipe(Stream.runCollect)
+                );
+                expect(requireHistory).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "NotImplemented" },
+                });
+                const bob = yield* bind("bob");
+                const cursor = first.cursor;
+                expect(yield* Effect.result(bob.pull({ cursor }))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "HistoryExpired" },
+                });
+                const tightened = structuredClone(ir);
+                const root = tightened.policy!.objects.select[0]!;
+                if (root.kind !== "sub") return yield* Effect.die("missing root");
+                root.value.query.where = q.eq(q.field("p", "owner"), q.literal("nobody"));
+                const restricted = yield* bind("alice", owned, tightened);
+                expect(yield* Effect.result(restricted.pull({ cursor }))).toMatchObject({
+                    _tag: "Failure",
+                    failure: { kind: "HistoryExpired" },
+                });
+
+                yield* form("missed");
+                yield* project("bob");
+                yield* form("hidden");
+                const restarted = yield* bind("alice", yield* open);
+                const revoked = yield* restarted.pull({ cursor, limit: 1 });
+                expect(revoked).toEqual({
+                    cursor: revoked.cursor,
+                    hasMore: false,
+                    commits: [
+                        {
+                            cursor: revoked.cursor,
+                            changes: [
+                                { kind: "delete", objectType: "Project", key: "p" },
+                                { kind: "delete", objectType: "Form", key: "f" },
+                            ],
+                        },
+                    ],
+                });
+                expect(yield* restarted.pull({ cursor })).toEqual(revoked);
+                yield* form("hidden-again");
+                expect(yield* restarted.pull({ cursor: revoked.cursor })).toEqual({
+                    cursor: revoked.cursor,
+                    hasMore: false,
+                    commits: [],
+                });
+                yield* project("alice");
+                const grants = yield* restarted.pull({ cursor: revoked.cursor });
+                expect(grants.commits[0]!.changes.map((c) => c.key)).toEqual([
+                    "p",
+                    "f",
+                    "hidden",
+                    "hidden-again",
+                    "missed",
+                ]);
+                expect(yield* restarted.pull({ cursor: grants.cursor })).toEqual({
+                    cursor: grants.cursor,
+                    hasMore: false,
+                    commits: [],
+                });
+            })
+        )
+    );
+});
+
+test("an intervening authorized read cannot be lost when the watch coalesces two grants", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    namespace: "coalesced",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const project = (owner: string) =>
+                    owned.storage.transaction((tx) => tx.put("Project", { id: "p", owner }));
+                const { backend } = yield* projectOntologyBackend({
+                    backend: owned,
+                    ir,
+                    context: { userId: "alice" },
+                });
+                const feed = backend.changes!;
+                const hints = yield* feed.watch!;
+                yield* project("alice");
+                const middle = yield* feed.pull({});
+                yield* project("bob");
+                yield* hints.pipe(Stream.runHead);
+                const now = yield* feed.pull({ cursor: middle.cursor });
+                expect(now.commits[0]?.changes).toEqual([
+                    { kind: "delete", objectType: "Project", key: "p" },
+                ]);
+            })
+        ).pipe(Effect.timeout("3 seconds"))
+    );
+});
+
+test("replicas evict revoked rows, including rows outside a replacement selection", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    namespace: "policy-cache",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                yield* owned.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        for (const id of ["a", "b"]) {
+                            yield* tx.put("Project", { id, owner: "alice" });
+                            yield* tx.put("Form", { id, projectId: id });
+                        }
+                    })
+                );
+                const projected = yield* projectOntologyBackend({
+                    backend: owned,
+                    ir,
+                    context: { userId: "alice" },
+                });
+                const replica = yield* makeReplica({
+                    namespace: "restricted",
+                    ir: projected.ir,
+                    context: projected.context,
+                    backend: projected.backend,
+                    tables: yield* Memory.make(),
+                    demand: { idleRetentionMs: 0 },
+                });
+                const first = yield* Scope.fork(yield* Effect.scope);
+                yield* Scope.provide(replica.demand.acquire(objectSubset("Form")), first);
+                expect(yield* replica.get("Form", "a")).toEqual({ id: "a" });
+                yield* owned.storage.transaction((tx) => tx.put("Project", { id: "a", owner: "bob" }));
+                const wait = (id: string, visible: boolean) =>
+                    Effect.gen(function* () {
+                        while (Boolean(yield* replica.get("Form", id)) !== visible) yield* Effect.sleep(2);
+                    });
+                yield* wait("a", false);
+                expect(yield* replica.get("Form", "b")).toEqual({ id: "b" });
+                yield* owned.storage.transaction((tx) => tx.put("Project", { id: "a", owner: "alice" }));
+                yield* wait("a", true);
+                yield* replica.demand.acquire({
+                    from: { source: { objectType: "Form" }, binding: "f" },
+                    where: q.eq(q.field("f", "id"), q.literal("b")),
+                });
+                yield* Scope.close(first, Exit.void);
+                yield* wait("a", false);
+                expect(yield* replica.get("Form", "b")).toEqual({ id: "b" });
+            })
+        ).pipe(Effect.timeout("5 seconds"))
+    );
+});
 test("a projected Form watch notices Project access changes and releases all dependency watches", async () => {
     await Effect.runPromise(
         Effect.scoped(

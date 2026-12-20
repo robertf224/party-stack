@@ -468,6 +468,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             changes:
                                 clientSync && operationOptions.backend?.changes
                                     ? {
+                                          mode: operationOptions.backend.changes.mode,
                                           objectTypes: operationOptions.backend.changes.objectTypes,
                                           watch: !!operationOptions.backend.changes.watch,
                                       }

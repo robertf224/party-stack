@@ -604,12 +604,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             "InvalidConfiguration",
             "A live replica requires a parent subscription. Supply subscribe (full snapshots are supported) or use live: false."
         );
-    const scopeTypes = adapter.changes?.objectTypes;
+    // An authorized projection coalesces commits. Its cursor cannot be
+    // compared to a snapshot barrier or settle an outbox receipt.
+    const commitFeed = adapter.changes?.mode === "projection" ? undefined : adapter.changes;
+    const scopeTypes = commitFeed?.objectTypes;
     const changeScope =
         !parentSession && scopeTypes ? JSON.stringify([...new Set(scopeTypes)].sort()) : undefined;
     const journalFor = (type: string) =>
-        !parentSession && !!adapter.changes && (!scopeTypes || scopeTypes.includes(type));
-    const fullJournal = !!adapter.changes && !scopeTypes;
+        !parentSession && !!commitFeed && (!scopeTypes || scopeTypes.includes(type));
+    const fullJournal = !!commitFeed && !scopeTypes;
     if (
         !parentSession &&
         scopeTypes &&
@@ -1057,7 +1060,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             : ("parent" as const)
         : deliveryActive
           ? ("selected-delivery" as const)
-          : adapter.changes
+          : commitFeed
             ? ("journal" as const)
             : ("loads" as const);
     // What a delivery-fed replica last sent upstream and last installed, for status.
@@ -1088,8 +1091,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // Loads of age-maintained backends fetch outside `gate`; only their short install
     // transactions take it. Journal, delivery and protocol replicas keep loads under
     // the gate, where cursor barriers and parent state already order them.
-    const detachedLoads =
-        options.scheduling !== "serial" && !parentSession && !deliveryActive && !adapter.changes;
+    const detachedLoads = options.scheduling !== "serial" && !parentSession && !deliveryActive && !commitFeed;
     // Plans passes one at a time; never held while a load runs.
     const passGate = yield* Semaphore.make(1);
     const replicaScope = yield* Effect.scope;
@@ -2614,13 +2616,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 !!receipt.affected?.length &&
                 receipt.affected.every((change) => journalFor(change.objectType))));
     const pullJournal = Effect.fn("Replica.pullChanges")(function* () {
-        const backend = adapter;
-        if (!backend.changes) return;
+        if (!commitFeed) return;
         for (;;) {
             const before = yield* boundary(tables.read(position));
             const page = yield* diagnostics.load(
                 { operation: "pullChanges", reason: "journal" },
-                backend.changes.pull({ cursor: before.cursor }),
+                commitFeed.pull({ cursor: before.cursor }),
                 (page) => ({
                     commits: page.commits.length,
                     rows: page.commits.reduce((sum, commit) => sum + commit.changes.length, 0),
@@ -2775,7 +2776,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* notify;
     });
     const pull = Effect.fnUntraced(function* () {
-        if (!adapter.changes || deliveryActive) return;
+        if (!commitFeed || deliveryActive) return;
         if (syncRetry && syncRetry.at > (yield* Clock.currentTimeMillis)) return yield* syncRetry.error;
         yield* pullJournal().pipe(
             Effect.catch((error) =>
@@ -4983,6 +4984,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         [...new Set(batch.metadata.coverage.map((entry) => subsetKey(entry.subset)))].sort()
                     );
                     const changedView = current.deliverySelection !== deliverySelection;
+                    const selectionOnly = batch.metadata.retention === "selection";
                     // A new query set replaces completeness claims even when its
                     // row delta continues the same installed delivery stream.
                     if (changedView && batch.kind !== "snapshot") yield* tx.clear(coverage);
@@ -5030,54 +5032,59 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     };
                     const base = baseChanges(tx, {
                         updateRoots,
-                        evict: changedView
-                            ? Effect.fnUntraced(function* (objectType, v, keys) {
-                                  // Membership always leaves. Evict cached rows only within
-                                  // the new selection, including inherited and predicted values.
-                                  const bases = new Map(
-                                      (yield* tx.getMany(v.base, keys)).map((row) => [row.key, row.value])
-                                  );
-                                  const inherited = v.inherited
-                                      ? new Map(
-                                            (yield* tx.getMany(v.inherited, keys)).map((row) => [
-                                                row.key,
-                                                row.value,
-                                            ])
-                                        )
-                                      : undefined;
-                                  const overrides = new Map(
-                                      (yield* tx.getMany(v.overrides, keys)).map((row) => [
-                                          row.key,
-                                          row.value,
-                                      ])
-                                  );
-                                  const tracking = transactions.get(tx);
-                                  return keys.filter((key) => {
-                                      const base = bases.get(key);
-                                      const parent = inherited?.get(key);
-                                      const local = overrides.get(key);
-                                      if (
-                                          !(base && matches(objectType, key, base)) &&
-                                          !(
-                                              parent &&
-                                              !parent.deleted &&
-                                              matches(objectType, key, parent.value)
-                                          ) &&
-                                          !(local && !local.deleted && matches(objectType, key, local.value))
-                                      )
-                                          return false;
-                                      // Visibility uses the top layer even when a lower one matched.
-                                      // Remember it before deleting so subscribers see exactly one delta.
-                                      const top = local ?? parent;
-                                      tracking?.remember(
-                                          objectType,
-                                          key,
-                                          top ? (top.deleted ? undefined : top.value) : base
+                        evict:
+                            changedView && !selectionOnly
+                                ? Effect.fnUntraced(function* (objectType, v, keys) {
+                                      // Membership always leaves. Evict cached rows only within
+                                      // the new selection, including inherited and predicted values.
+                                      const bases = new Map(
+                                          (yield* tx.getMany(v.base, keys)).map((row) => [row.key, row.value])
                                       );
-                                      return true;
-                                  });
-                              })
-                            : undefined,
+                                      const inherited = v.inherited
+                                          ? new Map(
+                                                (yield* tx.getMany(v.inherited, keys)).map((row) => [
+                                                    row.key,
+                                                    row.value,
+                                                ])
+                                            )
+                                          : undefined;
+                                      const overrides = new Map(
+                                          (yield* tx.getMany(v.overrides, keys)).map((row) => [
+                                              row.key,
+                                              row.value,
+                                          ])
+                                      );
+                                      const tracking = transactions.get(tx);
+                                      return keys.filter((key) => {
+                                          const base = bases.get(key);
+                                          const parent = inherited?.get(key);
+                                          const local = overrides.get(key);
+                                          if (
+                                              !(base && matches(objectType, key, base)) &&
+                                              !(
+                                                  parent &&
+                                                  !parent.deleted &&
+                                                  matches(objectType, key, parent.value)
+                                              ) &&
+                                              !(
+                                                  local &&
+                                                  !local.deleted &&
+                                                  matches(objectType, key, local.value)
+                                              )
+                                          )
+                                              return false;
+                                          // Visibility uses the top layer even when a lower one matched.
+                                          // Remember it before deleting so subscribers see exactly one delta.
+                                          const top = local ?? parent;
+                                          tracking?.remember(
+                                              objectType,
+                                              key,
+                                              top ? (top.deleted ? undefined : top.value) : base
+                                          );
+                                          return true;
+                                      });
+                                  })
+                                : undefined,
                     });
                     yield* batch
                         .forEach((change) =>
@@ -5161,8 +5168,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             // Reading it once avoids a separately guarded lookup
                             // for every cached row during view repair.
                             const installed = new Set((yield* tx.query(deliveryRows)).map((row) => row.key));
-                            // A replacement only repairs its selected region. Other cached
-                            // rows retain ordinary demand/pin/outbox/age-based GC semantics.
+                            // An authorized selection is the full grant for this cache. Unrestricted
+                            // deliveries can keep unrelated rows under the ordinary GC policy.
                             for (const [objectType, v] of views) {
                                 for (const [kind, table] of [
                                     ["base", v.base],
@@ -5174,7 +5181,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     // the whole cache. A snapshot also retains every row's
                                     // attachments, and the sparse override table stays a scan.
                                     const candidates =
-                                        batch.kind === "snapshot" || kind === "override"
+                                        selectionOnly || batch.kind === "snapshot" || kind === "override"
                                             ? undefined
                                             : yield* repairCandidates(
                                                   tx,
@@ -5199,6 +5206,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                                         !installed.has(deliveryKey({ kind, objectType, key }))
                                                     ) {
                                                         const refreshed =
+                                                            selectionOnly ||
                                                             installed.has(
                                                                 deliveryKey({
                                                                     kind:
@@ -7566,10 +7574,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 })
             )
         );
-        if (!deliveryActive && adapter.changes?.watch)
+        if (!deliveryActive && commitFeed?.watch)
             yield* Effect.forkScoped(
                 superviseWatch({
-                    acquire: () => adapter.changes!.watch!,
+                    acquire: () => commitFeed.watch!,
                     canRun: canSync,
                     authentication,
                     onValue: () => wakeState,

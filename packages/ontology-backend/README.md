@@ -48,6 +48,15 @@ native attachments.stage capability, where available.
 for replication. `watch(document)` acquires a watch. The adapter planner can choose different
 execution and watch fragments for the same query. `changes.pull` reads the journal for the
 covered types and `changes.watch` acquires its wake-up feed.
+
+An owned binding with a row policy can instead advertise `changes.mode === "projection"`.
+Start without a cursor for the current authorized rows. Apply the whole response and
+store its opaque cursor together. Pull again with that cursor for coalesced puts and
+deletes. A hidden field edit does not advance the cursor. A lost grant can delete
+a row even if the row itself never changed. On `HistoryExpired`, **replace** the view
+from an empty baseline. For large views, use a narrower selected subscription.
+A consumer counting transitions can require a journal with
+`queryChanges(feed, document, { requireHistory: true })`.
 Both watch acquisitions are scoped Effects: they return only after the feed is
 registered and buffering, even if the returned stream stays quiet indefinitely.
 Closing the acquisition Scope releases the subscription.

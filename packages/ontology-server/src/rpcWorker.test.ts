@@ -315,8 +315,25 @@ test("private worker commands preserve a declared IR policy", async () => {
                 expect(client.description.speculative).toBeUndefined();
                 expect(client.backend.speculative).toBeUndefined();
                 expect(client.backend.sourceId).toBe(backend.sourceId);
-                expect(client.backend.changes).toBeUndefined();
-                expect(client.backend.subscribe).toBeUndefined();
+                expect(client.backend.changes?.mode).toBe("projection");
+                const page = yield* client.backend.changes!.pull({});
+                expect(page.commits).toEqual([
+                    {
+                        cursor: page.cursor,
+                        changes: [{ kind: "put", objectType: "Counter", key: "one", value: { id: "one" } }],
+                    },
+                ]);
+                const delivery = yield* client.backend.subscribe!(objectDocument(objectSubset("Counter")));
+                const first = yield* delivery.frames.pipe(
+                    Stream.takeUntil((frame) => frame.end),
+                    Stream.runCollect
+                );
+                expect(first.flatMap((frame) => frame.changes)).toEqual([
+                    {
+                        kind: "put",
+                        record: { kind: "base", objectType: "Counter", key: "one", value: { id: "one" } },
+                    },
+                ]);
                 expect(client.ir!.objectTypes[0]!.properties.map((p) => p.name)).toEqual(["id"]);
                 expect((yield* client.backend.query(objectSubset("Counter"))).rows).toEqual([
                     { key: "one", value: { id: "one" } },

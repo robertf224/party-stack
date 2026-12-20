@@ -136,7 +136,7 @@ export const bindOntologyServer = Effect.fn("OntologyServer.bind")(function* <R>
         ...prepared,
         ...view,
         errors: "projected" as const,
-        // Raw journals and speculative state are not policy-projected yet.
+        // Only the bound selection may deliver rows. Never inherit raw sessions.
         backend: { ...view.backend, speculative: undefined, maintenance: prepared.backend.maintenance },
         authorize: withInternalCommands(view.authorize, allowInternal),
     };

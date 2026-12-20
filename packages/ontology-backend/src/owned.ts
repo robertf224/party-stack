@@ -1,6 +1,9 @@
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { contextPartition, setAtPath } from "@party-stack/ontology-spec/utils";
-import { ontologyDefinitionContractSignature } from "@party-stack/ontology-storage";
+import {
+    ontologyDefinitionContractSignature,
+    ontologyDefinitionContractHash,
+} from "@party-stack/ontology-storage";
 import {
     makeOntologyStorage,
     OntologyStorageError,
@@ -24,7 +27,13 @@ import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effe
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
-import { CurrentActionAuthorization, CurrentQueryAuthorization, CurrentExecutionContext } from "./policy.js";
+import {
+    CurrentActionAuthorization,
+    CurrentQueryAuthorization,
+    CurrentExecutionContext,
+    policyView,
+} from "./policy.js";
+import { projectionCheckpoints } from "./policy/changes.js";
 import { queryHandler } from "./query.js";
 import { executeQuery } from "./query.js";
 import { actionReferenceIssues } from "./references.js";
@@ -86,12 +95,24 @@ export interface OwnedTransaction extends OwnedReadTransaction {
     ): Effect.Effect<void, BackendError>;
     delete(objectType: string, key: Key): Effect.Effect<void, BackendError>;
 }
+/** Authorized selection over an owned store. Validate caller queries against
+ * the public definition, then evaluate grants against the private one. */
+interface Projection {
+    readonly ir: OntologyIR;
+    readonly context: Record<string, unknown>;
+    readonly visible: OntologyIR;
+    readonly visibleContext?: Record<string, unknown>;
+}
+type SelectedDelivery = Required<Pick<OntologyBackendService, "subscribe" | "acknowledgeDelivery">>;
 /** Trusted persistence access, never exposed by the public backend/RPC contract. */
 export interface OwnedStorageTransaction extends OwnedTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
     readonly ir: OntologyIR;
+    readonly projectReplication?: (
+        projection: Projection
+    ) => Effect.Effect<SelectedDelivery & Required<Pick<OntologyBackendService, "changes">>, BackendError>;
     readonly read: <A, E, R>(
         body: (tx: OwnedReadTransaction) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | BackendError, R>;
@@ -298,9 +319,38 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     let initialRevision = 0;
     const wakes = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(wakes));
+    const changesWatch = PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription));
+    const projections = projectionCheckpoints({
+        tables,
+        namespace: options.namespace,
+        delivery: options.delivery,
+        current,
+        wakes: changesWatch,
+        dirty: Effect.fnUntraced(function* (after, head) {
+            // A gap or a long backlog is cheaper and safer to rebuild from
+            // current grants. Never use private contents to produce a patch.
+            if (
+                after > head ||
+                head - after > 256 ||
+                after < ((yield* tables.get(metadata, "head"))?.journalFloor ?? 0)
+            )
+                return;
+            const dirty = new Map<string, Set<Key>>();
+            const entries = yield* tables.query(journal, { where: gt(field("revision"), after) });
+            if (entries.length !== head - after) return;
+            for (const row of entries)
+                for (const { objectType, key } of row.value.commit.changes) {
+                    let keys = dirty.get(objectType);
+                    if (!keys) dirty.set(objectType, (keys = new Set()));
+                    keys.add(key);
+                }
+            return dirty;
+        }),
+    });
     yield* boundary(
         storage.transaction((native) =>
             Effect.gen(function* () {
+                yield* projections.ensureIndexes;
                 yield* tables.ensureIndex(journal, {
                     name: "revision",
                     field: { _tag: "Field", path: ["revision"] },
@@ -451,6 +501,37 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     });
     const trustedStorage: OwnedStorageService = {
         ir: options.ir,
+        projectReplication: (projection) =>
+            Effect.gen(function* () {
+                const projectedHash = yield* boundary(ontologyDefinitionContractHash(projection.visible));
+                const policyHash = yield* boundary(ontologyDefinitionContractHash(projection.ir));
+                // Scope every retained frame and ACK to the entire bound policy
+                // and principal. A cache partition may omit roles or grants.
+                const binding = yield* boundary(
+                    digestBytes({
+                        type: "application/json",
+                        stream: Stream.make(
+                            new TextEncoder().encode(
+                                selectionIdentity.encode([
+                                    source,
+                                    policyHash,
+                                    projection.context,
+                                    projectedHash,
+                                ])
+                            )
+                        ),
+                    })
+                );
+                return {
+                    ...selectedDelivery(binding, projectedHash, projection),
+                    changes: projections.bind(
+                        binding,
+                        { ir: projection.ir, ...read(storage) },
+                        projection.visible,
+                        projection.context
+                    ),
+                };
+            }),
         read: (body) =>
             storage
                 .read((native) => body(read(native)))
@@ -720,54 +801,81 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 : Effect.void
         )
     );
-    const subscribe: NonNullable<OntologyBackendService["subscribe"]> = Effect.fnUntraced(
-        function* (document, policy, resume) {
-            const { subsets } = yield* compileSubscription(
-                options.ir,
-                document,
-                yield* CurrentExecutionContext
-            );
-            return yield* deliveries.open({
-                policy: { ...options.delivery, ...policy },
-                resume,
-                binding: JSON.stringify([source, schemaHash]),
-                // Through the value codec: filter values may be dates, bigints or undefined.
-                identity: selectionIdentity.encode(subsets),
-                changes: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
-                capture: (_tx, emit) =>
-                    boundary(
-                        Effect.gen(function* () {
-                            for (const subset of subsets) {
-                                const store = yield* object(subset.objectType);
-                                yield* scanSelectedRows(
-                                    (query) => boundary(storage.query(store, query)),
-                                    subset.query,
-                                    (row) => emit({ kind: "base", objectType: subset.objectType, ...row })
-                                );
-                            }
-                            const revision = yield* current;
-                            return {
-                                sourceId: source,
-                                schemaHash,
-                                generation: 1,
-                                revision: revision + 1,
-                                cursor: cursor(revision),
-                                coverage: subsets.map((subset) => ({ subset, complete: true })),
-                            };
-                        })
-                    ),
-            });
-        }
+    function selectedDelivery(binding: string, contract: string, projection?: Projection): SelectedDelivery {
+        return {
+            acknowledgeDelivery: (position) => deliveries.acknowledge(position, binding),
+            subscribe: Effect.fnUntraced(function* (document, policy, resume) {
+                const { subsets } = yield* compileSubscription(
+                    projection?.visible ?? options.ir,
+                    document,
+                    projection ? projection.visibleContext : yield* CurrentExecutionContext
+                );
+                return yield* deliveries.open({
+                    policy: { ...options.delivery, ...policy },
+                    resume,
+                    binding,
+                    revalidateOnResume: !!projection,
+                    identity: selectionIdentity.encode(subsets),
+                    changes: changesWatch,
+                    capture: (_tx, emit) =>
+                        boundary(
+                            Effect.gen(function* () {
+                                // All roots share one read transaction. Diff only authorized
+                                // rows so a policy dependency can add, redact or remove an
+                                // unchanged object. Never send private journal positions.
+                                const view =
+                                    projection &&
+                                    (yield* policyView(
+                                        { ir: projection.ir, ...read(storage) },
+                                        projection.context
+                                    ));
+                                for (const subset of subsets) {
+                                    const store = yield* object(subset.objectType);
+                                    const publish = (row: { key: Key; value: Record<string, unknown> }) =>
+                                        emit({ kind: "base", objectType: subset.objectType, ...row });
+                                    if (view) {
+                                        // One grant evaluation per root. Paged evaluation of a
+                                        // residual policy would repeat all grants for every page.
+                                        for (const row of yield* view.tx.loadSubset(
+                                            subset.objectType,
+                                            subset.query
+                                        ))
+                                            yield* publish(row);
+                                    } else
+                                        yield* scanSelectedRows(
+                                            (query) => boundary(storage.query(store, query)),
+                                            subset.query,
+                                            publish
+                                        );
+                                }
+                                const revision = projection ? undefined : yield* current;
+                                return {
+                                    sourceId: source,
+                                    schemaHash: contract,
+                                    generation: 1,
+                                    ...(revision === undefined
+                                        ? { retention: "selection" as const, revision: 0 }
+                                        : { revision: revision + 1, cursor: cursor(revision) }),
+                                    coverage: subsets.map((subset) => ({ subset, complete: true })),
+                                };
+                            })
+                        ),
+                });
+            }),
+        };
+    }
+    const maintenance = collectGarbage.pipe(
+        Effect.andThen(deliveries.collectGarbage),
+        Effect.andThen(projections.collectGarbage),
+        Effect.asVoid
     );
-    const maintenance = collectGarbage.pipe(Effect.andThen(deliveries.collectGarbage), Effect.asVoid);
     return {
         name: "owned",
         storage: trustedStorage,
         sourceId: source,
         maintenance,
         supportsIdempotency: true,
-        subscribe,
-        acknowledgeDelivery: deliveries.acknowledge,
+        ...selectedDelivery(JSON.stringify([source, schemaHash]), schemaHash),
 
         query: queryHandler(
             (document, settings) =>
@@ -975,7 +1083,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         })
                     )
                 ),
-            watch: PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription)),
+            watch: changesWatch,
         },
         attachments: options.attachments,
         encrypted: options.encrypted,

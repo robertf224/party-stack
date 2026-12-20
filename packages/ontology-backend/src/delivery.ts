@@ -45,6 +45,9 @@ export const DeliveryMetadataSchema = Schema.Struct({
     generation: Schema.Int,
     revision: Schema.Int,
     cursor: Schema.optional(Schema.String),
+    /** A restricted view grants only its current membership. Evict values that
+     * leave that selection, including on a switch to another query. */
+    retention: Schema.optional(Schema.Literal("selection")),
     coverage: Schema.Array(
         Schema.Struct({
             subset: CompiledSubsetSchema,
@@ -269,14 +272,19 @@ export const collectDeliveryGarbage = Effect.fn("Delivery.collectGarbage")(funct
 export const acknowledgeDelivery = Effect.fn("Delivery.acknowledge")(function* (
     tables: TablesService,
     namespace: string,
-    position: DeliveryPosition
+    position: DeliveryPosition,
+    binding?: string
 ) {
     yield* boundary(
         tables.transaction((tx) =>
             Effect.gen(function* () {
                 const table = sessionTable(namespace);
                 const session = yield* tx.get(table, position.streamId);
-                if (!session || session.expiresAt < (yield* Clock.currentTimeMillis))
+                if (
+                    !session ||
+                    (binding !== undefined && session.binding !== binding) ||
+                    session.expiresAt < (yield* Clock.currentTimeMillis)
+                )
                     return yield* failure("Delivery expired.", "HistoryExpired");
                 if (
                     !Number.isSafeInteger(position.sequence) ||
@@ -325,6 +333,9 @@ export interface DeliveryOpenOptions {
     readonly renew?: (tx: Transaction) => Effect.Effect<void, BackendError>;
     readonly policy?: DeliveryPolicy;
     readonly binding: string;
+    /** Previously captured bytes may no longer be authorized on reconnect.
+     * Require a new baseline if delivery was interrupted before the ACK. */
+    readonly revalidateOnResume?: boolean;
     readonly identity: string;
     /** Stable selected rows, excluding action interests and local generations. */
     readonly rowSelection?: string;
@@ -334,7 +345,7 @@ export interface DeliveryManager {
     readonly open: (
         options: DeliveryOpenOptions
     ) => Effect.Effect<DeliverySubscription, BackendError, Scope.Scope>;
-    readonly acknowledge: (position: DeliveryPosition) => Effect.Effect<void, BackendError>;
+    readonly acknowledge: (position: DeliveryPosition, binding?: string) => Effect.Effect<void, BackendError>;
     readonly collectGarbage: Effect.Effect<number, BackendError>;
     /**
      * The source's definition changed and these object types' rows changed shape (`"all"`:
@@ -397,8 +408,11 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
     const clearLegacy = Effect.fnUntraced(function* (tx: Transaction, stream: string) {
         for (const part of ["records", "patches"]) yield* deleteStreamRows(tx, legacy(part), stream);
     });
-    const acknowledge = Effect.fn("Delivery.acknowledgeLocal")(function* (position: DeliveryPosition) {
-        yield* acknowledgeDelivery(tables, namespace, position);
+    const acknowledge = Effect.fn("Delivery.acknowledgeLocal")(function* (
+        position: DeliveryPosition,
+        binding?: string
+    ) {
+        yield* acknowledgeDelivery(tables, namespace, position, binding);
         const memory = memories.get(position.streamId);
         if (memory) yield* Queue.offer(memory.acknowledgments, undefined);
     });
@@ -451,12 +465,13 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
                                     if (!prior || prior.expiresAt <= now || prior.binding !== options.binding)
                                         return yield* failure("Delivery history expired.", "HistoryExpired");
                                     if (
+                                        (options.revalidateOnResume && prior.pending) ||
                                         prior.format !== 3 ||
                                         !priorMemory ||
                                         (prior.pending &&
                                             priorMemory.pending?.sequence !== prior.pending.sequence)
                                     ) {
-                                        // A lost owner cannot reconstruct its target hashes. Retire
+                                        // A lost owner or unsafe pending frame requires a fresh capture. Retire
                                         // only this binding-matched session, then report expiry after
                                         // commit so a bounded fresh snapshot can take its slot.
                                         yield* clearLegacy(tx, streamId);
@@ -1087,7 +1102,7 @@ export const makeDeliveryManager = Effect.fnUntraced(function* (options: {
             }).pipe(Stream.interruptWhen(Deferred.await(gone))),
             acknowledge: (position) =>
                 position.streamId === streamId
-                    ? acknowledge(position)
+                    ? acknowledge(position, options.binding)
                     : Effect.fail(failure("Invalid delivery acknowledgment.", "Conflict")),
         };
     });

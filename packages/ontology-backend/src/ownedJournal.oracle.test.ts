@@ -3,6 +3,7 @@ import { o } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { queryChanges, queryChangePage } from "./changePage.js";
 import { objectSubset } from "./subset.js";
@@ -103,6 +104,100 @@ it.live.prop(
             }).pipe(Effect.scoped);
         }),
     { arbitrary: { runs: 100 } }
+);
+
+const policy: OntologyIR = {
+    ...ir,
+    policy: {
+        objects: {
+            select: [
+                q.sub("items", {
+                    from: { source: { objectType: "Item" }, binding: "r" },
+                    where: q.gt(q.field("r", "value"), q.literal(0)),
+                    orderBy: [{ expression: q.field("r", "id") }],
+                    page: { limit: 2 },
+                    select: [q.selectField("id", q.field("r", "id"))],
+                }),
+            ],
+        },
+    },
+};
+const scopedJournal = Effect.gen(function* () {
+    const backend = yield* ownedFixture({
+        namespace: "projected",
+        ir: policy,
+        tables: yield* Memory.make(),
+        mutators: {},
+        delivery: { retentionMs: 1000 },
+        history: { maxCommits: 2 },
+    });
+    const bind = (user: string) =>
+        backend.storage.projectReplication!({
+            ir: policy,
+            context: { user },
+            visible: ir,
+        }).pipe(Effect.map((binding) => binding.changes));
+    return { backend, bind };
+});
+it.effect("an authorized position is opaque, scoped to a principal and expires", () =>
+    Effect.gen(function* () {
+        const { backend, bind } = yield* scopedJournal;
+        const feed = yield* bind("reader");
+        const { cursor } = yield* feed.pull({});
+        const other = yield* bind("other");
+        const expired = { _tag: "Failure", failure: { kind: "HistoryExpired" } };
+        expect(yield* Effect.result(other.pull({ cursor }))).toMatchObject(expired);
+        expect(yield* Effect.result(feed.pull({ cursor: "invented" }))).toMatchObject(expired);
+        yield* TestClock.adjust(1001);
+        expect(yield* Effect.result(feed.pull({ cursor }))).toMatchObject(expired);
+        yield* backend.maintenance!;
+        expect((yield* feed.pull({})).cursor).not.toEqual(cursor);
+    })
+);
+it.effect.prop(
+    "a windowed grant tracks the visible keys after arbitrary edits and skipped pulls",
+    [
+        Schema.Array(
+            Schema.Struct({
+                key: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 5 })),
+                value: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 4 })),
+                pull: Schema.Boolean,
+            })
+        ).check(Schema.isMaxLength(24)),
+    ],
+    ([edits]) =>
+        Effect.gen(function* () {
+            const { backend, bind } = yield* scopedJournal;
+            const feed = yield* bind("reader");
+            const visible = new Set<string>();
+            const source = new Set<string>();
+            let { cursor } = yield* feed.pull({});
+            for (const edit of [...edits, { key: 0, value: 1, pull: true }]) {
+                const id = String(edit.key);
+                yield* backend.storage.transaction((tx) =>
+                    edit.value < 0 ? tx.delete("Item", id) : tx.put("Item", { id, value: edit.value })
+                );
+                if (edit.value > 0) source.add(id);
+                else source.delete(id);
+                if (!edit.pull) continue;
+                const page = yield* feed.pull({ cursor });
+                cursor = page.cursor;
+                const expected = [...source].sort().slice(0, 2);
+                for (const commit of page.commits) {
+                    expect(commit.operationId).toBeUndefined();
+                    for (const change of commit.changes) {
+                        const key = String(change.key);
+                        if (change.kind === "put") {
+                            expect(expected).toContain(key);
+                            expect(change.value).toEqual({ id: key });
+                            visible.add(key);
+                        } else expect(visible.delete(key)).toBe(true);
+                    }
+                }
+                expect([...visible].sort()).toEqual(expected);
+            }
+        }),
+    { arbitrary: { runs: 70 } }
 );
 
 it.effect("a journal page is queryable without comparing opaque positions or losing empty commits", () =>

@@ -229,9 +229,9 @@ rejects direct synchronization calls too. It does not stop the backend's own ups
 sync or maintenance, nor grant any access that its policy denies.
 
 A plain proxy can expose the synchronization capabilities its backend implements.
-A policy-bound proxy currently exposes only invalidation watches; raw change feeds
-and selected-delivery sessions remain unavailable. Privileged diagnostic streams are
-separate and still require explicit internal access.
+A policy-bound provider can invalidate reads. An owned binding can also deliver
+[authorized rows and coalesced changes](/docs/authorization-boundaries).
+Privileged diagnostic streams still require explicit internal access.
 
 ## Serve several ontologies
 

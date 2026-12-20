@@ -596,8 +596,8 @@ test("projected discovery, finite queries and private protocol boundaries use th
                     "optional"
                 );
                 expect(view.ir.actionTypes[0]?.parameters.map((p) => p.name)).toEqual(["item", "title"]);
-                expect(view.backend.changes).toBeUndefined();
-                expect(view.backend.subscribe).toBeUndefined();
+                expect(view.backend.changes?.mode).toBe("projection");
+                expect(view.backend.subscribe).toBeDefined();
                 const other = yield* projectOntologyBackend({
                     backend: owned,
                     ir,
@@ -620,7 +620,7 @@ test("projected discovery, finite queries and private protocol boundaries use th
                 expect(description.definitionHash).toBe(yield* ontologyDefinitionHash(view.ir));
                 expect(description.context).toEqual(principal);
                 expect(description).not.toHaveProperty("query");
-                expect(description.changes).toBeUndefined();
+                expect(description.changes?.mode).toBe("projection");
                 const answer = yield* client.Query({
                     document: {
                         select: [
@@ -632,9 +632,32 @@ test("projected discovery, finite queries and private protocol boundaries use th
                     },
                 });
                 expect(answer).toEqual({ value: { items: [{ title: "Personal" }] } });
-                expect(yield* Effect.result(client.PullChanges({}))).toMatchObject({
+                const page = yield* client.PullChanges({});
+                expect(page.commits).toEqual([
+                    {
+                        cursor: page.cursor,
+                        changes: [
+                            {
+                                kind: "put",
+                                objectType: "Item",
+                                key: "a",
+                                value: { id: "a", owner: "alice", title: "Personal", personal: "allowed" },
+                            },
+                        ],
+                    },
+                ]);
+                yield* owned.storage.transaction((tx) =>
+                    tx.patch("Item", "a", [{ path: ["secret"], value: "changed" }])
+                );
+                expect(yield* client.PullChanges({ cursor: page.cursor })).toEqual({
+                    cursor: page.cursor,
+                    commits: [],
+                    hasMore: false,
+                });
+                const native = yield* owned.changes!.pull({});
+                expect(yield* Effect.result(client.PullChanges({ cursor: native.cursor }))).toMatchObject({
                     _tag: "Failure",
-                    failure: { kind: "NotFound" },
+                    failure: { kind: "HistoryExpired" },
                 });
                 expect(yield* Effect.result(client.DeleteLocalData())).toMatchObject({
                     _tag: "Failure",
@@ -658,6 +681,7 @@ test("an incomplete provider subset cannot establish an authorization grant or a
     const view = await Effect.runPromise(
         projectOntologyBackend({ backend, ir: definition(), context: principal })
     );
+    expect(view.backend.changes).toBeUndefined();
     expect(await Effect.runPromise(Effect.result(view.backend.query(objectSubset("Item"))))).toMatchObject({
         _tag: "Failure",
         failure: { kind: "InvalidResponse" },

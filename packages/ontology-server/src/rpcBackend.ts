@@ -63,6 +63,7 @@ export function makeRpcBackend(
             : undefined,
         changes: description.changes
             ? {
+                  mode: description.changes.mode,
                   objectTypes: description.changes.objectTypes,
                   pull: (request) =>
                       client

@@ -49,7 +49,11 @@ const execute = (tx: OwnedTransaction, request: ActionRequest) =>
         ? tx.delete("Row", String(request.parameters.id))
         : tx.put("Row", { id: request.parameters.id, title: request.parameters.title });
 
-const transferSelection = (child: ReplicaService, source?: ReturnType<typeof replicaStateSource>) =>
+const transferSelection = (
+    child: ReplicaService,
+    source?: ReturnType<typeof replicaStateSource>,
+    selectedOnly = false
+) =>
     Effect.fnUntraced(function* () {
         return yield* Effect.scoped(
             Effect.gen(function* () {
@@ -59,7 +63,12 @@ const transferSelection = (child: ReplicaService, source?: ReturnType<typeof rep
                 for (;;) {
                     for (const frame of yield* pull) {
                         frames.push(frame);
-                        const installed = yield* child.receiveDelivery(frame, opened.generation);
+                        const installed = yield* child.receiveDelivery(
+                            selectedOnly && frame.metadata
+                                ? { ...frame, metadata: { ...frame.metadata, retention: "selection" } }
+                                : frame,
+                            opened.generation
+                        );
                         if (!installed) continue;
                         if (source && installed.metadata.client)
                             yield* source.acknowledge(
@@ -82,8 +91,8 @@ const transferSelection = (child: ReplicaService, source?: ReturnType<typeof rep
         );
     });
 
-test.each(["committed", "speculative"] as const)(
-    "%s query-membership patches replace coverage while retaining unrelated cached rows",
+test.each(["committed", "speculative", "restricted"] as const)(
+    "%s membership patches replace coverage and obey the retention policy",
     async (kind) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -127,7 +136,7 @@ test.each(["committed", "speculative"] as const)(
                         startSync: false,
                         objectCacheGc: false,
                     });
-                    const transfer = transferSelection(child, source);
+                    const transfer = transferSelection(child, source, kind === "restricted");
                     const a = { objectType: "Row", query: { where: eq(field("id"), "a") } };
                     const b = { objectType: "Row", query: { where: eq(field("id"), "b") } };
                     const aScope = yield* Scope.fork(yield* Effect.scope);
@@ -160,7 +169,9 @@ test.each(["committed", "speculative"] as const)(
                         expect(first.at(-1)?.metadata?.generation).toBe(1);
                         expect(second.at(-1)?.metadata?.generation).toBe(1);
                     }
-                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe("a");
+                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe(
+                        kind === "restricted" ? undefined : "a"
+                    );
                     expect((yield* child.loadSubset("Row", b.query)).map((row) => row.key)).toEqual(["b"]);
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, a))).toBe(false);
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, b))).toBe(true);
@@ -172,7 +183,7 @@ test.each(["committed", "speculative"] as const)(
                     expect(coverage).toHaveLength(1);
                     expect(coverage[0]?.value).toMatchObject({ subset: b, complete: true });
 
-                    // A remains cached but is no longer selected. Its deletion is not
+                    // On unrestricted views A remains cached but is no longer selected. Its deletion is not
                     // part of B's record membership, so B's delta cannot remove it.
                     yield* authority.applyAction({
                         id: "delete-a-outside-view",
@@ -188,7 +199,9 @@ test.each(["committed", "speculative"] as const)(
                         ref: { kind: "base", objectType: "Row", key: "b" },
                     });
                     expect(yield* child.confirmed.get("Row", "b")).toBeUndefined();
-                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe("a");
+                    expect((yield* child.confirmed.get("Row", "a"))?.title).toBe(
+                        kind === "restricted" ? undefined : "a"
+                    );
                     expect(yield* child.loadSubset("Row", b.query)).toEqual([]);
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, b))).toBe(true);
 

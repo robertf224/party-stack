@@ -379,6 +379,10 @@ export interface OntologyBackendService {
         attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
     readonly changes?: {
+        /** A journal (default) replays commits. A projection catches up to
+         * today's authorized state in one coalesced batch. Its opaque cursor
+         * never names an upstream commit or proves action completion. */
+        readonly mode?: "journal" | "projection";
         /** A single ordered feed. Omission covers every type (legacy journals).
          * Scoped snapshots must carry a coordinated cursor for each covered type. */
         readonly objectTypes?: readonly string[];

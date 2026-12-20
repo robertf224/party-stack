@@ -343,6 +343,10 @@ it.effect("reconnect captures changes missed while the acknowledged producer was
                 frame.end ? Queue.offer(ends, frame) : Effect.void
             ).pipe(Effect.forkIn(scope));
             const first = yield* Queue.take(ends);
+            expect(yield* Effect.result(deliveries.acknowledge(first, "different-caller"))).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "HistoryExpired" },
+            });
             yield* initial.acknowledge(first);
             const sessions = Table.make<{ installed: number }>({
                 name: JSON.stringify([namespace, "delivery", "sessions"]),

@@ -604,7 +604,49 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                 retryable: false,
             }),
     });
-    const visibleBackend: OntologyBackendService = { ...projected, attachments, encrypted };
+    const replication =
+        storage?.projectReplication &&
+        (yield* storage.projectReplication({
+            ir: boundIr,
+            context,
+            visible: ir,
+            visibleContext: definition.context,
+        }));
+    const visibleBackend: OntologyBackendService = {
+        ...projected,
+        attachments,
+        encrypted,
+        changes: replication && {
+            mode: replication.changes.mode,
+            pull: (request) => expose("changes", replication.changes.pull(request)),
+            watch:
+                replication.changes.watch &&
+                expose(
+                    "changes",
+                    replication.changes.watch.pipe(
+                        Effect.map((events) =>
+                            events.pipe(Stream.mapError((error) => projectFailure("changes", error)))
+                        )
+                    )
+                ),
+        },
+        subscribe:
+            replication &&
+            ((query, policy, resume) =>
+                expose(
+                    "subscribe",
+                    replication.subscribe(query, policy, resume).pipe(
+                        Effect.map((opened) => ({
+                            frames: opened.frames.pipe(
+                                Stream.mapError((error) => projectFailure("subscribe", error))
+                            ),
+                            acknowledge: (position) => expose("acknowledge", opened.acknowledge(position)),
+                        }))
+                    )
+                )),
+        acknowledgeDelivery:
+            replication && ((position) => expose("acknowledge", replication.acknowledgeDelivery(position))),
+    };
     return {
         backend: visibleBackend,
         ir,
@@ -612,6 +654,11 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         // The caller authenticated this principal before constructing the view.
         // This gate only keeps private/admin protocol methods off that endpoint.
         authorize: (request: import("./rpc.js").OntologyRpcRequest) =>
+            (replication &&
+                (request.operation === "PullChanges" ||
+                    request.operation === "WatchChanges" ||
+                    request.operation === "SubscribeSelection" ||
+                    (request.operation === "AckDelivery" && request.kind === "committed"))) ||
             [
                 "Describe",
                 "Query",

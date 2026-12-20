@@ -301,6 +301,56 @@ describe("authorization planning", () => {
         { arbitrary: { runs: 120 } }
     );
 
+    it("tests a keyed child against its one project without reading the other grants", async () => {
+        const ir = definition();
+        ir.policy = {
+            objects: {
+                select: [
+                    sub("projects", {
+                        from: { source: { objectType: "Project" }, binding: "p" },
+                        where: contains(field("p", "admins"), context("user")),
+                        select: [
+                            selectField("id", field("p", "id")),
+                            sub("issues", {
+                                from: { source: { objectType: "Issue" }, binding: "i" },
+                                where: eq(field("i", "projectId"), field("p", "id")),
+                                select: [
+                                    selectField("id", field("i", "id")),
+                                    selectField("title", field("i", "title")),
+                                ],
+                            }),
+                        ],
+                    }),
+                ],
+            },
+        };
+        const data = {
+            Project: Array.from({ length: 1000 }, (_, i) => ({
+                id: "p" + i,
+                admins: i === 500 ? [] : ["alice"],
+            })),
+            Issue: [
+                { id: "mine", projectId: "p123", title: "Allowed", secret: "private" },
+                { id: "theirs", projectId: "p500", title: "Hidden", secret: "private" },
+            ],
+        };
+        for (const key of ["mine", "theirs", "missing"]) {
+            const { source, calls } = reader(ir, data);
+            const read = (r: QueryReader, strategy: "rewrite" | "eager") =>
+                Effect.runPromise(
+                    evaluatePolicyView(r, { user: "alice" }, undefined, strategy).tx.get("Issue", key)
+                );
+            const rows = await read(source, "rewrite");
+            const reference = reader(ir, data);
+            expect(rows).toEqual(await read(reference.source, "eager"));
+            expect(rows).toEqual(key === "mine" ? { id: "mine", title: "Allowed" } : undefined);
+            expect(calls[0]?.objectType).toBe("Issue");
+            expect(calls.reduce((total, call) => total + call.returned, 0)).toBeLessThanOrEqual(2);
+            expect(reference.calls.reduce((total, call) => total + call.returned, 0)).toBeGreaterThanOrEqual(
+                999
+            );
+        }
+    });
     it("rewrites a keyed request into policy scans instead of acquiring all authorized rows", async () => {
         const ir = definition();
         ir.policy = {

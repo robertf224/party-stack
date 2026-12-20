@@ -134,6 +134,7 @@ export function evaluatePolicyView(
               }
             : ir
     );
+    const keys = new Map(ir.objectTypes.map((type) => [type.name, type.primaryKey]));
     const readable = new WeakMap<object, Set<string>>();
     const loadSubset = Effect.fn("Policy.loadSubset")(function* (objectType: string, query: Scan = {}) {
         const guaranteed = properties.guaranteed.get(objectType);
@@ -144,7 +145,13 @@ export function evaluatePolicyView(
             const proposed =
                 strategy === "eager"
                     ? [document]
-                    : authorizationPlans(document, objectType, query, documents.length === 1);
+                    : authorizationPlans(
+                          document,
+                          objectType,
+                          query,
+                          documents.length === 1,
+                          keys.get(objectType)
+                      );
             // A physical caller predicate may use semantics the logical IR cannot
             // express yet. Keep the original plan rather than changing behavior.
             const plans = proposed.some(

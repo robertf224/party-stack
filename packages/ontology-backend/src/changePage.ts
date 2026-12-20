@@ -97,10 +97,24 @@ export const queryChangePage = (
 export const queryChanges = (
     feed: NonNullable<OntologyBackendService["changes"]>,
     document: QueryDocument,
-    options: { cursor?: string; limit?: number; live?: boolean; inputs?: Record<string, unknown> } = {}
+    options: {
+        cursor?: string;
+        limit?: number;
+        live?: boolean;
+        inputs?: Record<string, unknown>;
+        /** Require every commit in order, e.g. for counting transitions. */
+        requireHistory?: boolean;
+    } = {}
 ) =>
     Stream.unwrap(
         Effect.gen(function* () {
+            if (options.requireHistory && feed.mode === "projection")
+                return yield* new BackendError({
+                    operation: "queryChanges",
+                    kind: "NotImplemented",
+                    message: "A coalesced view cannot replay historical events.",
+                    retryable: false,
+                });
             let cursor = options.cursor;
             if (options.live && !feed.watch)
                 return yield* new BackendError({

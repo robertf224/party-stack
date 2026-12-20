@@ -39,6 +39,7 @@ const Current = Schema.Struct({
     speculative: Schema.optional(Schema.Struct({ subscribe: Schema.Boolean, updateView: Schema.Boolean })),
     changes: Schema.optional(
         Schema.Struct({
+            mode: Schema.optional(Schema.Literals(["journal", "projection"])),
             objectTypes: Schema.optional(Schema.Array(Schema.String)),
             watch: Schema.Boolean,
         })

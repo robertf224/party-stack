@@ -160,8 +160,7 @@ and upstream sync are independent of this setting.
 Error disclosure follows the route's IR policy automatically: policy-bound routes
 project messages/issues; private no-policy routes forward the original typed error,
 including its cause.
-See the website's authorization boundaries guide for receipts and planned projected
-change feeds.
+See the website's authorization boundaries guide for receipts and projected change feeds.
 
 ## Stateless backend operations
 
@@ -277,8 +276,10 @@ predicate needs `authenticate` for this. Replica routes require `true`.
 Authentication still runs per request. A predicate must return a boolean; session
 and database checks belong in `authenticate`. Worker helpers enable internal access
 for private app ports. Without an IR policy, explicit internal access grants the raw
-backend/replica protocol. With a policy, raw journals and selected/speculative state
-remain unavailable because those streams are not yet policy-projected.
+backend/replica protocol. With a policy, an owned server can deliver committed rows
+and coalesced changes under the caller's grants. Raw journals, speculative edits,
+and action arguments stay private. Providers without an equivalent projection use
+authorized reads and invalidations.
 
 The low-level RPC guard is internal permission enforcement for transport binders;
 normal server construction has no `authorize` callback. Authentication does not

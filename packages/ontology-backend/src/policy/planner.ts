@@ -1,6 +1,6 @@
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { resolveQuerySources } from "@party-stack/ontology-spec/query/ir";
-import { filterOperand, isComparison, rebindFilter } from "@party-stack/ontology-storage";
+import { resolveQuerySources, selectedProperty, exists, and } from "@party-stack/ontology-spec/query/ir";
+import { fieldValues, filterOperand, isComparison, rebindFilter } from "@party-stack/ontology-storage";
 import { Predicate } from "effect";
 import type { Expression, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
 import type { Filter, Query as Scan } from "@party-stack/ontology-storage";
@@ -39,6 +39,60 @@ function restriction(filter: Filter): { expression?: Filter; exact: boolean } {
     return { expression: filter, exact: true };
 }
 
+/** Start a point read at its requested key. A child reached through an
+ * unwindowed collection has a grant exactly when some qualifying parent
+ * witnesses it. Keep every original predicate. Windows, singletons and
+ * grants choosing fields in the parent scope stay in their original order. */
+function pointGrants(items: readonly QuerySelection[], objectType: string): QuerySelection[] {
+    return items.flatMap((root): QuerySelection[] => {
+        if (root.kind !== "sub" || root.value.cardinality !== "many") return [root];
+        const parent = root.value.query;
+        if (
+            parent.from.source.objectType === objectType ||
+            parent.from.source.ontology ||
+            parent.groupBy ||
+            parent.page ||
+            parent.from.source.related
+        )
+            return [root];
+        const lifted: QuerySelection[] = [];
+        const remaining = parent.select.filter((item) => {
+            if (item.kind !== "sub" || item.value.cardinality !== "many") return true;
+            const child = item.value.query;
+            if (
+                child.from.source.objectType !== objectType ||
+                child.from.source.ontology ||
+                child.from.source.related ||
+                child.groupBy ||
+                child.page ||
+                child.from.binding === parent.from.binding ||
+                child.where?.kind !== "eq" ||
+                !child.select.every(
+                    (col) =>
+                        col.kind === "field" &&
+                        selectedProperty(col.value.expression)?.binding === child.from.binding
+                )
+            )
+                return true;
+            const { left, right } = child.where.value;
+            const bindings = new Set([selectedProperty(left)?.binding, selectedProperty(right)?.binding]);
+            if (!bindings.has(parent.from.binding) || !bindings.has(child.from.binding)) return true;
+            const where = exists({
+                from: parent.from,
+                where: parent.where ? and(parent.where, child.where) : child.where,
+                select: [],
+            });
+            lifted.push({
+                ...item,
+                value: { ...item.value, query: { from: child.from, where, select: child.select } },
+            });
+            return false;
+        });
+        if (!lifted.length) return [root];
+        return [...lifted, { ...root, value: { ...root.value, query: { ...parent, select: remaining } } }];
+    });
+}
+
 /** One independently narrowed path per grant site. Narrowing an ancestor of the
  * same type must not remove a different grant reached through its descendants.
  * Windows and singular cardinality are semantic barriers, not planner hints.
@@ -47,7 +101,8 @@ export function authorizationPlans(
     document: QueryDocument,
     objectType: string,
     scan: Scan,
-    singleDocument = false
+    singleDocument = false,
+    primaryKey?: string
 ): QueryDocument[] {
     const paths = (items: readonly QuerySelection[]): QuerySelection[][] =>
         items.flatMap((item): QuerySelection[][] => {
@@ -122,7 +177,11 @@ export function authorizationPlans(
                 ]);
             return result;
         });
-    const plans = paths(document.select).map((select) => ({ ...document, select }));
+    const point = primaryKey && fieldValues(scan.where, [primaryKey])?.length === 1;
+    const plans = paths(point ? pointGrants(document.select, objectType) : document.select).map((select) => ({
+        ...document,
+        select,
+    }));
     const grant = plans.length === 1 ? plans[0]?.select[0] : undefined;
     if (!singleDocument || grant?.kind !== "sub") return plans;
     const { query, cardinality } = grant.value;
@@ -175,11 +234,29 @@ export function authorizationPlans(
  * granting path's filters, conditions and nested reads. Choices made here
  * narrow invalidations, never the permissions themselves. */
 export function policyDependencies(ir: OntologyIR, objectType: string): readonly string[] {
+    return grantImpact(ir, objectType).types;
+}
+
+/** In the absence of a change to any other input, can a write to T
+ * affect a different row of T? A second reference, lookup or bounded
+ * selection can transfer a grant, so re-evaluate the whole type. */
+export function grantImpact(ir: OntologyIR, objectType: string) {
+    let perKey = true;
+    let occurrences = 0;
     const known = new Set(ir.objectTypes.map((type) => type.name));
     const dependencies = new Set<string>([objectType]);
     function visit(value: unknown): void {
         if (!Predicate.isObject(value)) return;
         if ("kind" in value && value.kind === "literal") return;
+        if (
+            ("kind" in value && value.kind === "lookup") ||
+            ("link" in value && Predicate.isString(value.link)) ||
+            ("cardinality" in value && value.cardinality === "one") ||
+            ("page" in value && value.page) ||
+            ("groupBy" in value && value.groupBy)
+        )
+            perKey = false;
+        if ("objectType" in value && value.objectType === objectType) occurrences++;
         // A lookup's target is determined by expression typing. Conservatively
         // include every local type until dependency analysis tracks those types.
         if ("kind" in value && value.kind === "lookup") for (const type of known) dependencies.add(type);
@@ -199,7 +276,11 @@ export function policyDependencies(ir: OntologyIR, objectType: string): readonly
 
     if (ir.policy) {
         const resolved = resolveQuerySources(ir, ir.policy.objects);
-        for (const plan of authorizationPlans(resolved, objectType, {})) visit(plan);
+        for (const plan of authorizationPlans(resolved, objectType, {})) {
+            occurrences = 0;
+            visit(plan);
+            if (occurrences !== 1) perKey = false;
+        }
     }
-    return [...dependencies];
+    return { types: [...dependencies], perKey };
 }

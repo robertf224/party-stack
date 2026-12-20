@@ -262,7 +262,7 @@ test.each(["predicate", "flag"] as const)(
                 client: Effect.Success<
                     ReturnType<Effect.Success<ReturnType<typeof makeOntologyHttpClient>>["ontology"]>
                 >
-            ) => Effect.Effect<A, unknown>
+            ) => Effect.Effect<A, unknown, Scope.Scope>
         ) =>
             Effect.scoped(
                 Effect.gen(function* () {
@@ -328,7 +328,18 @@ test.each(["predicate", "flag"] as const)(
                                         : { _tag: "Failure", failure: { kind: "NotFound" } }
                                 );
                                 // Public projected descriptions must not expose raw journals or speculative state.
-                                expect(client.backend.changes).toBeUndefined();
+                                expect(client.backend.changes?.mode).toBe("projection");
+                                const changes = yield* client.backend.changes!.pull({});
+                                expect(changes.commits.flatMap((commit) => commit.changes)).toEqual(
+                                    [user, `new-${user}`]
+                                        .map((id) => ({
+                                            kind: "put",
+                                            objectType: "Note",
+                                            key: id,
+                                            value: { id, owner: user },
+                                        }))
+                                        .sort((a, b) => a.key.localeCompare(b.key))
+                                );
                             })
                         )
                     ),
@@ -348,8 +359,27 @@ test.each(["predicate", "flag"] as const)(
                             { key: "alice", value: { id: "alice", owner: "alice" } },
                             { key: "new-alice", value: { id: "new-alice", owner: "alice" } },
                         ]);
-                        expect(client.backend.changes).toBeUndefined();
-                        expect(client.backend.subscribe).toBeUndefined();
+                        expect(client.backend.changes?.mode).toBe("projection");
+                        const selected = yield* client.backend.subscribe!(
+                            objectDocument(objectSubset("Note"))
+                        );
+                        const frames = yield* Stream.runCollect(
+                            Stream.takeUntil(selected.frames, (frame) => frame.end)
+                        );
+                        expect(frames.flatMap((frame) => frame.changes)).toEqual(
+                            ["alice", "new-alice"].map((key) => ({
+                                kind: "put",
+                                record: {
+                                    kind: "base",
+                                    objectType: "Note",
+                                    key,
+                                    value: { id: key, owner: "alice" },
+                                },
+                            }))
+                        );
+                        const end = frames.at(-1)!;
+                        expect(end.metadata?.retention).toBe("selection");
+                        yield* selected.acknowledge({ streamId: end.streamId, sequence: end.sequence });
                         expect(client.description.speculative).toBeUndefined();
                         const rejected = yield* Effect.result(
                             client.backend.applyAction({
