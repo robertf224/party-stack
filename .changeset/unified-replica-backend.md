@@ -4,6 +4,7 @@
 "@party-stack/ontology-server": minor
 "@party-stack/ontology": minor
 "@party-stack/ontology-storage": minor
+"@party-stack/ontology-spec": minor
 "@party-stack/connect": minor
 "@party-stack/duckdb-ontology": minor
 "@party-stack/foundry-ontology": minor
@@ -21,3 +22,5 @@ Use `ontology.query(query, { consistency: "replica" })` for a one-time pull-thro
 Use `ontology.liveQuery(query).subscribe({ onData, onError })` or pass a listener and read `getSnapshot()`. Use `ontology.system.liveQuery(query)` for pending action summaries. The public replica interface replaces `observeSubset`, `observeSource` and `outbox.observe` with live queries. The SDK retains privileged outbox editing through `outbox.collection`. The replica owns view generations and action interests. Native snapshot and incremental delivery share one subscription. Both accept multiple full-object roots in one QueryDocument. Replace `ObjectSelection` and `StateSelection` with queries. Use the `system` ontology binding for a PendingAction root. Replace `parent.accept` with `parent.submit`. Submission now returns only after durable parent acceptance. Read state from the stream or call `parent.read` for a snapshot. Update authorization rules for the single `Submit` operation. Outbox controls now use system actions. Bind retry safety per action, scope a journal with `changes.objectTypes`, share a dataset version with `makeQueryCheck({ intervalMs, version })` returned by `check(document)`, and query journal metadata with `queryChanges`.
 
 A policy-bound owned backend can serve committed selections and `changes.mode: "projection"`. Apply coalesced puts and deletes against the previous view, or replace it after `HistoryExpired`. Use `queryChanges(..., { requireHistory: true })` to require a journal. Speculative sessions and raw commits remain private.
+
+Use `seedOntology(ir, description)` from `@party-stack/ontology-backend/testing` to generate validated synthetic rows for a replayable workload. Full queries and selected subscriptions now prepare lazy indexes on owned backends. Query inputs reuse the compiled schema registry through `compileEffectSchemas(ir).struct(fields)`.

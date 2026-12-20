@@ -1265,33 +1265,18 @@ export const executeQuery = Effect.fn("Query.execute")(function* <E>(
     options: QueryExecutionOptions<E>
 ) {
     // Infrastructure schemas validate values; query IR validation checks their use.
-    let name = "QueryInputs";
-    while ([...options.reader.ir.types, ...options.reader.ir.objectTypes].some((type) => type.name === name))
-        name += "_";
-    const schemas = yield* Effect.try({
-        try: () =>
-            compileEffectSchemas({
-                ...options.reader.ir,
-                types: [
-                    ...options.reader.ir.types,
-                    {
-                        name,
-                        type: {
-                            kind: "struct",
-                            value: { fields: [...(options.inputDefinitions ?? document.inputs ?? [])] },
-                        },
-                    },
-                ],
-            }),
+    // Only the input fields vary per query. Reuse the validated ontology's
+    // reference registry instead of compiling all its actions and objects.
+    const fields = options.inputDefinitions ?? document.inputs;
+    const schema = yield* Effect.try({
+        try: () => compileEffectSchemas(options.reader.ir).struct(fields ?? []),
         catch: (cause) =>
             options.error({
                 kind: "InvalidRequest",
                 message: cause instanceof Error ? cause.message : "Query input schema compilation failed.",
             }),
     });
-    const inputs = yield* Schema.decodeUnknownEffect(Schema.toEncoded(schemas.namedSchemas[name]!))(
-        options.inputs ?? {}
-    ).pipe(
+    const inputs = yield* Schema.decodeUnknownEffect(Schema.toEncoded(schema))(options.inputs ?? {}).pipe(
         Effect.mapError(() =>
             options.error({ kind: "InvalidRequest", message: "Query inputs do not match their definition." })
         )
@@ -1299,6 +1284,6 @@ export const executeQuery = Effect.fn("Query.execute")(function* <E>(
     return yield* queryExecutor({
         ...options,
         inputs: inputs as Record<string, unknown>,
-        inputDefinitions: options.inputDefinitions ?? document.inputs,
+        inputDefinitions: fields,
     }).run(document);
 });

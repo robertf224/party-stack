@@ -1,10 +1,5 @@
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import {
-    observeQuery,
-    executeQuery,
-    queryExecutor,
-    referenceKeyHints,
-} from "@party-stack/ontology-backend/query";
+import { observeQuery, executeQuery, referenceKeyHints } from "@party-stack/ontology-backend/query";
 import { objectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -178,7 +173,6 @@ const observe = Effect.fnUntraced(function* (
         );
 
     let published: Record<string, unknown> | undefined;
-    let validated = false;
     // The answers the latest evaluation read.
     let used = new Map<Dependency, Exit.Exit<Rows, BackendError>>();
     const stale = () => [...used].some(([dependency, answer]) => dependency.answer !== answer);
@@ -236,11 +230,7 @@ const observe = Effect.fnUntraced(function* (
                 aggregation: localOnly ? "evaluate" : "pushdown",
             };
             const result = yield* Effect.raceFirst(
-                Effect.exit(
-                    // `executeQuery` also compiles the whole ontology's schemas to check the inputs,
-                    // which do not change.
-                    validated ? queryExecutor(execution).run(document) : executeQuery(document, execution)
-                ),
+                Effect.exit(executeQuery(document, execution)),
                 // A later edit can make a stalled load irrelevant even after the deadline.
                 // Give slower reads more time on each retry under continuous edits.
                 until(stale).pipe(Effect.andThen(() => (overdue ? Effect.sleep(grace) : Effect.void)))
@@ -252,7 +242,6 @@ const observe = Effect.fnUntraced(function* (
                 continue;
             }
             const { value } = yield* result;
-            validated = true;
             if (!published || !equalValues(published, value)) yield* publish((published = value));
             break;
         }

@@ -15,7 +15,7 @@ import {
     policyIndexes,
     actionReferenceIssues,
 } from "@party-stack/ontology-backend/policy";
-import { queryExecutor, executeQuery } from "@party-stack/ontology-backend/query";
+import { queryExecutor, executeQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import {
     objectSubset,
     resolveSubsetSnapshot,
@@ -41,7 +41,7 @@ import type {
 } from "@party-stack/ontology-backend";
 import type { OwnedReadTransaction, OwnedStorageService } from "@party-stack/ontology-backend/owned";
 import type { QueryReader } from "@party-stack/ontology-backend/query";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 
 export interface OntologyProjectionOptions {
     readonly backend: OntologyBackendService;
@@ -124,15 +124,18 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
 
     const reader = { ...sourceReader, ir: boundIr };
     const withRead = <A>(
-        work: (reader: QueryReader) => Effect.Effect<A, BackendError>
+        work: (reader: QueryReader) => Effect.Effect<A, BackendError>,
+        document?: QueryDocument
     ): Effect.Effect<A, BackendError> =>
         storage
-            ? storage.read((tx) =>
-                  work({
-                      ir: boundIr,
-                      loadSubset: (type, query) => tx.loadSubset(type, query),
-                      loadGroupedSubset: tx.loadGroupedSubset,
-                  })
+            ? storage.read(
+                  (tx) =>
+                      work({
+                          ir: boundIr,
+                          loadSubset: (type, query) => tx.loadSubset(type, query),
+                          loadGroupedSubset: tx.loadGroupedSubset,
+                      }),
+                  document && { ir, document }
               )
             : work(reader);
     const proveIdentity = receiptPolicyProof(boundIr, context);
@@ -279,7 +282,8 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                                 inputs: settings?.inputs,
                                 canReadProperty: view.canReadProperty,
                             }).pipe(Effect.map((result) => result.value));
-                        })
+                        }),
+                        document
                     )
                 ),
             (request) =>
@@ -297,7 +301,8 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                                 Effect.flatMap((view) => view.tx.loadSubset(subset.objectType, subset.query)),
                                 Effect.map((rows) => ({ rows, complete: true }))
                             );
-                        })
+                        }),
+                        objectDocument(request)
                     )
                 )
         ),

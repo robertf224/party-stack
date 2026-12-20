@@ -1,5 +1,5 @@
 import type { ValidationIssue } from "../utils/validation.js";
-import type { OntologyIR, TypeDef } from "./generated/types.js";
+import type { FieldDef, OntologyIR, TypeDef } from "./generated/types.js";
 
 function containsEncrypted(type: TypeDef): boolean {
     switch (type.kind) {
@@ -23,10 +23,14 @@ function containsEncrypted(type: TypeDef): boolean {
 }
 
 /** Reject encrypted wrappers anywhere inside another encrypted value, including named types. */
-export function nestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
+export function nestedEncryptedIssues(ir: OntologyIR, fields?: readonly FieldDef[]): ValidationIssue[] {
+    // An additional struct can reuse a validated definition. Only an
+    // encrypted wrapper introduced by the new fields can start a nesting.
+    if (fields && !fields.some(({ type }) => containsEncrypted(type))) return [];
     // Named definitions are themselves roots, so this structural pass need not
     // expand references. Without any wrapper there can be no nested wrapper.
     if (
+        !fields &&
         !ir.types.some((entry) => containsEncrypted(entry.type)) &&
         !(ir.context?.type && containsEncrypted(ir.context.type)) &&
         !ir.objectTypes.some((object) =>
@@ -88,6 +92,10 @@ export function nestedEncryptedIssues(ir: OntologyIR): ValidationIssue[] {
                 );
                 break;
         }
+    }
+    if (fields) {
+        fields.forEach((field, index) => visit(field.type, ["fields", index, "type"]));
+        return issues;
     }
     if (ir.context?.type) visit(ir.context?.type, ["context", "type"]);
     ir.types.forEach((entry, index) => visit(entry.type, ["types", index, "type"]));

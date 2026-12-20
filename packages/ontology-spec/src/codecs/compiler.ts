@@ -9,6 +9,9 @@ type ValueCodec = Schema.Codec<unknown, unknown>;
 type ObjectCodec = Schema.Codec<Record<string, unknown>, Record<string, unknown>>;
 
 export interface CompiledEffectSchemas {
+    /** Compile a query input or another ad-hoc struct against this
+     * definition's resolved references. Never adds a named type. */
+    readonly struct: (fields: readonly FieldDef[]) => ObjectCodec;
     readonly namedSchemas: Readonly<Record<string, ValueCodec>>;
     readonly objectSchemas: Readonly<Record<string, ObjectCodec>>;
     readonly actionParameterSchemas: Readonly<Record<string, ObjectCodec>>;
@@ -178,7 +181,14 @@ function compile(source: OntologyIR): CompiledEffectSchemas {
             throw new TypeError("Duplicate action or function schema name.");
         return registry(entries);
     };
+    const empty = struct([]);
     return Object.freeze({
+        struct: (fields: readonly FieldDef[]) => {
+            if (!fields.length) return empty;
+            if (nestedEncryptedIssues(ir, fields).length)
+                throw new TypeError("Encrypted values cannot contain another encrypted wrapper.");
+            return struct(fields);
+        },
         namedSchemas: registry(ir.types.map(({ name }) => [name, schemas.get(name)!] as const)),
         objectSchemas: registry(
             ir.objectTypes.map(({ name }) => [name, schemas.get(name)! as ObjectCodec] as const)

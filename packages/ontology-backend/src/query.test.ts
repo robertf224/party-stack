@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { o } from "@party-stack/ontology-spec";
+import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     related,
     local,
@@ -2131,4 +2132,58 @@ describe("filtering an ordered window through a link", () => {
             }),
         { arbitrary: { runs: 150 } }
     );
+});
+
+it("point queries with and without inputs do not recompile unrelated types", async () => {
+    let visits = 0;
+    const ir: OntologyIR = {
+        types: [],
+        functions: [],
+        linkTypes: [],
+        actionTypes: [
+            {
+                name: "unrelated",
+                get displayName() {
+                    visits++;
+                    return "Unrelated";
+                },
+                parameters: [],
+                logic: [],
+            },
+        ],
+        objectTypes: [
+            {
+                name: "Row",
+                displayName: "Row",
+                pluralDisplayName: "Rows",
+                primaryKey: "id",
+                properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            },
+        ],
+    };
+    compileEffectSchemas(ir);
+    expect(visits).toBeGreaterThan(0);
+    visits = 0;
+    for (const typed of [false, true]) {
+        const value = await Effect.runPromise(
+            executeQuery(
+                {
+                    inputs: typed ? [{ name: "id", displayName: "ID", type: o.string({}) }] : undefined,
+                    select: [
+                        sub("rows", {
+                            from: { binding: "r", source: { objectType: "Row" } },
+                            where: eq(field("r", "id"), typed ? input("id") : literal("x")),
+                            select: [selectField("id", field("r", "id"))],
+                        }),
+                    ],
+                },
+                {
+                    reader: { ir, loadSubset: () => Effect.succeed([{ key: "x", value: { id: "x" } }]) },
+                    inputs: typed ? { id: "x" } : undefined,
+                }
+            )
+        );
+        expect(value.value).toEqual({ rows: [{ id: "x" }] });
+        expect(visits).toBe(0);
+    }
 });

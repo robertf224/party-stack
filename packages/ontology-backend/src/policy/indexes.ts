@@ -1,13 +1,36 @@
-import { resolveQuerySource } from "@party-stack/ontology-spec/query/ir";
+import { resolveQuerySource, validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { indexesForQuery, field, contains, eq } from "@party-stack/ontology-storage";
-import type { Expression, OntologyIR, Query, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
+import type {
+    Expression,
+    OntologyIR,
+    Query,
+    QueryDocument,
+    QuerySelection,
+    TypeDef,
+} from "@party-stack/ontology-spec";
 import type { ObjectQuerySource } from "@party-stack/ontology-spec/query/ir";
 import type { Index } from "@party-stack/ontology-storage";
+
+/** A document may contain multiple sources, subqueries and correlations.
+ * Only validated fields in predicates and orderings are index candidates.
+ * Leave invalid documents to the executor for its normal typed diagnostics. */
+export function documentIndexes(ir: OntologyIR, document: QueryDocument) {
+    try {
+        if (validateQueryDocument(ir, document).length) return [];
+        return collectIndexes(ir, document);
+    } catch {
+        return [];
+    }
+}
 
 /** Static policy dependencies keep transaction-local reads indexed without
  * creating indexes from request literals or from arbitrary dynamic paths.
  */
 export function policyIndexes(ir: OntologyIR): { objectType: string; index: Index }[] {
+    return collectIndexes(ir);
+}
+
+function collectIndexes(ir: OntologyIR, document?: QueryDocument) {
     const indexes = new Map<string, { objectType: string; index: Index }>();
     const unwrap = (type: TypeDef, seen = new Set<string>()): TypeDef => {
         if (type.kind === "optional") return unwrap(type.value.type, seen);
@@ -92,7 +115,8 @@ export function policyIndexes(ir: OntologyIR): { objectType: string; index: Inde
         q.orderBy?.forEach((order) => expression(order.expression, scope));
         selection(q.select, scope);
     }
-    if (ir.policy) {
+    if (document) selection(document.select, new Map());
+    else if (ir.policy) {
         selection(ir.policy.objects.select, new Map());
         for (const action of ir.policy.actions ?? []) {
             expression(action.check, new Map());

@@ -2,7 +2,7 @@ import { queryChanges, watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { ownedFixture, seedOntology } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -283,6 +283,100 @@ test("projected changes resume after restart and journal compaction without leak
         )
     );
 });
+
+test.each([7, 42, 0xffffffff])(
+    "skewed grants and skipped changes converge to a fresh policy result (seed %i)",
+    async (seed) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const data = seedOntology(ir, {
+                        version: 1,
+                        seed,
+                        objects: {
+                            Project: {
+                                count: 30,
+                                properties: { owner: { kind: "choice", values: ["alice", "bob"] } },
+                            },
+                            Form: {
+                                count: 300,
+                                properties: {
+                                    projectId: {
+                                        kind: "reference",
+                                        target: "Project",
+                                        hot: { count: 2, probability: 0.75 },
+                                    },
+                                },
+                            },
+                        },
+                    });
+                    const owners = new Map(
+                        [...data.rows("Project")].map((row) => [String(row.id), String(row.owner)])
+                    );
+                    const assigned = new Map(
+                        [...data.rows("Form")].map((row) => [String(row.id), String(row.projectId)])
+                    );
+                    const owned = yield* ownedFixture({
+                        namespace: "grants-" + seed,
+                        ir,
+                        tables: yield* Memory.make(),
+                        mutators: {},
+                        history: { maxCommits: 2 },
+                    });
+                    yield* owned.storage.transaction((tx) =>
+                        Effect.gen(function* () {
+                            for (const type of ["Project", "Form"])
+                                for (const row of data.rows(type)) yield* tx.put(type, row);
+                        })
+                    );
+                    const { backend } = yield* projectOntologyBackend({
+                        backend: owned,
+                        ir,
+                        context: { userId: "alice" },
+                    });
+                    const resident = new Set<string>();
+                    let cursor: string | undefined;
+                    const verify = Effect.gen(function* () {
+                        const expected = new Set(
+                            [...assigned]
+                                .filter(([, project]) => owners.get(project) === "alice")
+                                .map(([form]) => form)
+                        );
+                        const page = yield* backend.changes!.pull({ cursor });
+                        cursor = page.cursor;
+                        for (const commit of page.commits)
+                            for (const change of commit.changes) {
+                                if (change.objectType !== "Form") continue;
+                                const id = String(change.key);
+                                if (change.kind === "put") {
+                                    expect(change.value).toEqual({ id });
+                                    expect(expected.has(id)).toBe(true);
+                                    resident.add(id);
+                                } else expect(resident.delete(id)).toBe(true);
+                            }
+                        expect(resident).toEqual(expected);
+                        expect(
+                            new Set((yield* backend.query(objectSubset("Form"))).rows.map((row) => row.key))
+                        ).toEqual(expected);
+                    });
+                    yield* verify;
+                    for (const i of [0, 1, 23, 1, 0, 29]) {
+                        const id = String(data.key("Project", i));
+                        const owner = owners.get(id) === "alice" ? "bob" : "alice";
+                        owners.set(id, owner);
+                        yield* owned.storage.transaction((tx) => tx.put("Project", { id, owner }));
+                        const form = String(data.key("Form", i * 3));
+                        if (i !== 1) yield* verify;
+                        assigned.set(form, id);
+                        yield* owned.storage.transaction((tx) => tx.put("Form", { id: form, projectId: id }));
+                        if (i !== 1) yield* verify;
+                    }
+                    yield* verify;
+                })
+            )
+        );
+    }
+);
 
 test("an intervening authorized read cannot be lost when the watch coalesces two grants", async () => {
     await Effect.runPromise(

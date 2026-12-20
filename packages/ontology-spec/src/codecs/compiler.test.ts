@@ -181,3 +181,19 @@ it("shares compiled codecs per definition object", () => {
     // Equal definitions in other objects compile independently.
     expect(compileEffectSchemas(definition())).not.toBe(first);
 });
+
+it("compiles independent query inputs against existing references without weakening validation", () => {
+    const ir = definition();
+    ir.types.push({ name: "Secret", type: o.encrypted({ type: o.string({}) }) });
+    const schemas = compileEffectSchemas(ir);
+    expect(schemas.struct([])).toBe(schemas.struct([]));
+    const id = schemas.struct([field("id", o.objectReference({ objectType: "Entry" }))]);
+    const title = schemas.struct([field("id", o.string({}))]);
+    expect(Schema.is(id)({ id: 2 })).toBe(true);
+    expect(Schema.is(title)({ id: "2" })).toBe(true);
+    expect(Schema.is(id)({ id: "2" })).toBe(false);
+    expect(() => schemas.struct([field("f", o.ref({ name: "Missing" }))])).toThrow(/Unknown ontology type/);
+    expect(() => schemas.struct([field("f", o.encrypted({ type: o.ref({ name: "Secret" }) }))])).toThrow(
+        /encrypted wrapper/
+    );
+});

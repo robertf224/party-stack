@@ -34,6 +34,7 @@ import {
     policyView,
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
+import { documentIndexes } from "./policy/indexes.js";
 import { queryHandler } from "./query.js";
 import { executeQuery } from "./query.js";
 import { actionReferenceIssues } from "./references.js";
@@ -55,7 +56,7 @@ import type {
     ObjectChange,
     OntologyBackendService,
 } from "./index.js";
-import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type {
     Index,
@@ -114,7 +115,9 @@ export interface OwnedStorageService {
         projection: Projection
     ) => Effect.Effect<SelectedDelivery & Required<Pick<OntologyBackendService, "changes">>, BackendError>;
     readonly read: <A, E, R>(
-        body: (tx: OwnedReadTransaction) => Effect.Effect<A, E, R>
+        body: (tx: OwnedReadTransaction) => Effect.Effect<A, E, R>,
+        /** Optional public query to index before opening the read snapshot. */
+        plan?: { ir: OntologyIR; document: QueryDocument }
     ) => Effect.Effect<A, E | BackendError, R>;
     /** Data changes and their journal batch commit in the same native transaction. */
     readonly transaction: <A, E, R>(
@@ -499,6 +502,51 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 yield* tables.delete(journal, row.key);
         return encodedCursor;
     });
+    // Install query indexes once per owned instance. Keep the set bounded
+    // by the declared fields, never by query literals. An aborted build
+    // must not make a future read skip preparation.
+    const preparedIndexes = new Set<string>();
+    const prepareIndexes = Effect.fnUntraced(function* (
+        requests: readonly { objectType: string; index: Index }[]
+    ) {
+        const missing = new Map<string, { objectType: string; index: Index }>();
+        for (const { objectType, index } of requests) {
+            const store = model.objects[objectType];
+            if (
+                !store ||
+                (!index.multiEntry &&
+                    !index.size &&
+                    index.field.path.length === 1 &&
+                    index.field.path[0] === store.definition.primaryKey)
+            )
+                continue;
+            const id = JSON.stringify([objectType, index.name]);
+            if (!preparedIndexes.has(id)) missing.set(id, { objectType, index });
+        }
+        if (!missing.size) return;
+        yield* boundary(
+            storage.transaction((tx) =>
+                Effect.forEach(
+                    missing.values(),
+                    ({ objectType, index }) => tx.ensureIndex(model.objects[objectType]!, index),
+                    { discard: true }
+                )
+            )
+        );
+        for (const id of missing.keys()) preparedIndexes.add(id);
+    });
+    const prepareSubsets = (subsets: readonly import("./subset.js").CompiledSubset[]) =>
+        prepareIndexes(
+            subsets.flatMap(({ objectType, query }) => {
+                const store = model.objects[objectType];
+                return store
+                    ? indexesForQuery(query ?? {}, options.ir, store.definition).map((index) => ({
+                          objectType,
+                          index,
+                      }))
+                    : [];
+            })
+        );
     const trustedStorage: OwnedStorageService = {
         ir: options.ir,
         projectReplication: (projection) =>
@@ -532,16 +580,13 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     ),
                 };
             }),
-        read: (body) =>
-            storage
-                .read((native) => body(read(native)))
-                .pipe(
-                    Effect.mapError((error) =>
-                        error instanceof OntologyStorageError
-                            ? classifyBackendFailure("storage", error)
-                            : error
-                    )
-                ),
+        read: (body, plan) =>
+            (plan ? prepareIndexes(documentIndexes(plan.ir, plan.document)) : Effect.void).pipe(
+                Effect.andThen(storage.read((native) => body(read(native)))),
+                Effect.mapError((error) =>
+                    error instanceof OntologyStorageError ? classifyBackendFailure("storage", error) : error
+                )
+            ),
         transaction: (body) =>
             Effect.gen(function* () {
                 const result = yield* storage
@@ -810,6 +855,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     document,
                     projection ? projection.visibleContext : yield* CurrentExecutionContext
                 );
+                yield* prepareSubsets(subsets);
                 return yield* deliveries.open({
                     policy: { ...options.delivery, ...policy },
                     resume,
@@ -879,10 +925,9 @@ const makeOwnedCore = Effect.fnUntraced(function* (
 
         query: queryHandler(
             (document, settings) =>
-                boundary(
-                    storage.read((native) =>
+                trustedStorage.read(
+                    (tx) =>
                         Effect.gen(function* () {
-                            const tx = read(native);
                             return (yield* executeQuery(document, {
                                 reader: {
                                     ir: options.ir,
@@ -892,8 +937,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                                 context: yield* CurrentExecutionContext,
                                 inputs: settings?.inputs,
                             })).value;
-                        })
-                    )
+                        }),
+                    { ir: options.ir, document }
                 ),
             (request) =>
                 boundary(
@@ -903,14 +948,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                             request,
                             yield* CurrentExecutionContext
                         );
-                        const object = model.objects[subset.objectType];
-                        if (object)
-                            for (const index of indexesForQuery(
-                                subset.query ?? {},
-                                options.ir,
-                                object.definition
-                            ))
-                                yield* storage.ensureIndex(object, index);
+                        yield* prepareSubsets([subset]);
                         return yield* storage.read((native) =>
                             Effect.gen(function* () {
                                 const rows = yield* read(native).loadSubset(subset.objectType, subset.query);

@@ -45,3 +45,19 @@ bytes in OPFS. Sign-in uses OAuth PKCE in the tab. It reads
 delete use the generated `createTask`, `updateTask`, and `deleteTask` actions.
 The metadata panel searches the live meta ontology and batch-loads complete
 action definitions through the Composite API.
+
+## Benchmark the board offline
+
+From the repository root run `vp run -t @party-stack/salesforce-task-manager#build`.
+From this app directory run `vpx scripts/benchTasks.ts 100000 42 5 memory`.
+Arguments are task count, seed, samples and storage (`memory` or `sqlite`).
+SQLite uses a temporary directory, removed on exit. No Salesforce configuration
+is required.
+
+The workload uses the generated Task and User definitions and `recentTasks(50)`.
+It moves old tasks into the visible window, checks the exact ordered result and
+verifies subscription membership after each edit. The JSON separates fixture
+loading, first query including index creation, warm queries, writes and delivery
+after commit. Repeating the workload after a direct subset read detects accidental
+dependencies on that path to prepare indexes. These are local backend timings.
+They exclude React rendering, transport and provider latency.
