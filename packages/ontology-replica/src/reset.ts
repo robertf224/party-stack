@@ -7,6 +7,7 @@ import {
 import { makeBlobStorage, type BlobStorageService } from "@party-stack/ontology-storage/blobs";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
+import { replicaPositions, type Position } from "./position.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Transaction } from "@party-stack/ontology-storage/tables";
 import type { RuntimeService } from "@party-stack/runtime";
@@ -49,9 +50,7 @@ export const resetReplicaCache = Effect.fn("Replica.resetCache")(function* (opti
 }) {
     const { runtime, namespace } = options;
     const name = (part: string) => JSON.stringify(["replica", namespace, part]);
-    const position = Table.make<Record<string, unknown> & { signature: string; source: string }>({
-        name: name("position"),
-    });
+    const positions = replicaPositions(name("position"));
     const signature = yield* Effect.try({
         try: () => ontologyDefinitionSignature(options.ir),
         catch: (cause) => classifyBackendFailure("replica.rebuild.definition", cause),
@@ -64,8 +63,8 @@ export const resetReplicaCache = Effect.fn("Replica.resetCache")(function* (opti
     yield* runtime.tables
         .transaction((tx) =>
             Effect.gen(function* () {
-                const stored = yield* tx.get(position, "head", { forUpdate: true });
-                if (stored && stored.source !== options.sourceId)
+                const stored = yield* positions.open(tx);
+                if (stored && stored.position.source !== options.sourceId)
                     return yield* new BackendError({
                         operation: "replica.rebuild",
                         kind: "SourceMismatch",
@@ -75,25 +74,21 @@ export const resetReplicaCache = Effect.fn("Replica.resetCache")(function* (opti
                 // A crash may leave the catalog marker after this transaction committed.
                 // Never repeat the reset, including when a new action now exists.
                 if (stored?.signature === signature) return;
-                const next = yield* resetReplicaHead(
-                    tx,
-                    {
-                        namespace,
-                        blobs,
-                        previousObjectTypes: options.previous.objectTypes.map((type) => type.name),
-                        ir: options.ir,
-                        signature,
-                    },
-                    stored
-                );
-                if (next) yield* tx.put(position, "head", next);
+                yield* resetReplicaHead(tx, {
+                    namespace,
+                    blobs,
+                    previousObjectTypes: options.previous.objectTypes.map((type) => type.name),
+                    ir: options.ir,
+                });
+                if (stored)
+                    yield* positions.install(tx, stored, signature, resetPosition(stored.position), true);
             })
         )
         .pipe(Effect.mapError((cause) => classifyBackendFailure("replica.rebuild", cause)));
 });
 
 /** Empty a cached table and drop its indexes: they were built for the old definition (for
- * example on a primary key that moved), and the replica ensures them again when it opens. */
+ * example on a primary key that moved), and the replica installs them again on demand. */
 const clearTable = (tx: Transaction, tableName: string) =>
     Effect.gen(function* () {
         const table = Table.make({ name: tableName });
@@ -273,16 +268,24 @@ export const resetObjectTypes = (
         }
     });
 
+export const resetPosition = (stored: Position): Position => ({
+    ...stored,
+    cursor: undefined,
+    parentViewIdentity: undefined,
+    deliverySelection: undefined,
+    deliveryMembershipVersion: undefined,
+    deliveryResident: false,
+});
+
 /**
  * Clear a replica's cached data for a new definition inside the caller's transaction, and
- * return the position row to store (undefined when there was none). Keeps the outbox, session
- * ledgers, imported parent actions (replaced by the next snapshot) and every named pin's desired
- * query, so pinned downloads are fetched again. Queued actions are not touched: the replica's
+ * keep the outbox, session ledgers, imported parent actions (replaced by the next snapshot)
+ * and every named pin's desired query, so pinned downloads are fetched again. The replica's
  * startup rebase replays their predictions against the new definition, and one that no longer
  * applies keeps going with its prediction dropped. The caller has checked the source and owns
  * the position row in this transaction.
  */
-export const resetReplicaHead = <Stored extends object>(
+export const resetReplicaHead = (
     tx: Transaction,
     options: {
         readonly namespace: string;
@@ -290,9 +293,7 @@ export const resetReplicaHead = <Stored extends object>(
         /** Object types of the definition being replaced; their tables are cleared too. */
         readonly previousObjectTypes: Iterable<string>;
         readonly ir: OntologyIR;
-        readonly signature: string;
-    },
-    stored: Stored | undefined
+    }
 ) =>
     Effect.gen(function* () {
         const { namespace, blobs } = options;
@@ -341,15 +342,4 @@ export const resetReplicaHead = <Stored extends object>(
             yield* blobs.in(tx).release(name("query-pin-bytes"));
             yield* blobs.in(tx).release(name("query-pin-pending-bytes"));
         }
-        return stored
-            ? {
-                  ...stored,
-                  signature: options.signature,
-                  cursor: undefined,
-                  parentViewIdentity: undefined,
-                  deliverySelection: undefined,
-                  deliveryMembershipVersion: undefined,
-                  deliveryResident: false,
-              }
-            : undefined;
     });

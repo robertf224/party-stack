@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { and, eq, field, inArray, ne, not } from "../model.js";
 import { batchCorrelation, conjuncts } from "./batch.js";
 import { afterCursor, compareRows, cursorOf } from "./evaluate.js";
-import { fieldValues } from "./filter.js";
+import { candidateKeys } from "./filter.js";
 import type { Filter, Key, Query as Scan, Row } from "../model.js";
 import type { QueryReader, QueryExecutionOptions } from "./execute.js";
 import type { Expression, OntologyIR, Query, QueryFrom } from "@party-stack/ontology-spec";
@@ -131,12 +131,7 @@ const uniqueRows = (rows: readonly ObjectRow[]) => {
     });
 };
 
-const allowedKeys = (where: Filter | undefined, name: string) => {
-    for (const term of where ? conjuncts(where) : []) {
-        const values = fieldValues(term, [name]);
-        if (values && values.length <= batch) return [...new Set(values.filter(key))];
-    }
-};
+const allowedKeys = (where: Filter | undefined, name: string) => candidateKeys(where, name, batch);
 /** At most one related row per root row: the link compares the related primary key. */
 const single = (target: Target) => target.relatedKey === target.primaryKey;
 /** The root keys that related rows match: their own keys on a forward link, or the distinct

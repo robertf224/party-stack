@@ -81,6 +81,7 @@ export { applyQuery as evaluateQuery } from "./query/evaluate.js";
 
 export {
     ontologyDefinitionSignature,
+    ontologyDefinitionSignatures,
     ontologyDefinitionContractSignature,
     ontologyDefinitionHash,
     ontologyDefinitionContractHash,

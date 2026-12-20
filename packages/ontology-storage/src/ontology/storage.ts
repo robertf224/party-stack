@@ -91,16 +91,15 @@ export function makeOntologyStorage(
 ): OntologyStorageService {
     const compiled = compiledModel(model);
     const identity = Symbol();
-    const wrap = (
-        tx: Transaction,
-        writable: boolean,
-        mutation: TransactionState["mutation"]
-    ): StorageTransaction => {
-        let checked = false;
+    // One validated binding per service. The token and the rows share the same
+    // database snapshot. Neither a different model nor a new owner inherits it.
+    let validatedToken: string | undefined;
+    const wrap = (tx: Transaction, writable: boolean, mutation: TransactionState["mutation"]) => {
         const guard = Effect.gen(function* () {
-            // Even a literal-only query must reject an escaped transaction handle.
-            yield* tx.query(compiled.stamp, { limit: 0 });
-            if (checked) return;
+            // Every use must reject an escaped transaction handle, even a
+            // literal query. A raw migration can also join this transaction.
+            const token = tx.changeToken && (yield* tx.changeToken(compiled.stamp));
+            if (token !== undefined && token === validatedToken) return;
             const stored = yield* tx.get(compiled.stamp, "definition");
             if (stored && stored.signature !== compiled.signature)
                 return yield* new OntologyStorageError({
@@ -113,9 +112,17 @@ export function makeOntologyStorage(
                             "Ontology storage definition changed; migrate explicitly before reopening this namespace.",
                     }),
                 });
-            if (!stored && writable)
+            if (!stored && writable) {
                 yield* tx.put(compiled.stamp, "definition", { signature: compiled.signature });
-            checked = true;
+                // The first concurrent writers of two distinct rows must not
+                // have to compete to register their table inside their actions.
+                if (tx.prepareTables)
+                    yield* tx.prepareTables(Array.from(compiled.stores.values(), (store) => store.table));
+            }
+            // Concurrent effects can interleave inside this transaction. Only
+            // remember a token observed on both sides of the actual comparison.
+            if (stored && token !== undefined && token === (yield* tx.changeToken!(compiled.stamp)))
+                validatedToken = token;
         });
         const store = (object: ObjectStore<unknown>) =>
             Effect.suspend(() => {
@@ -275,26 +282,29 @@ export function makeOntologyStorage(
                 yield* tx.ensureIndex(definition.table, index);
             }, mutation),
         };
-        return api;
+        return { api, guard };
     };
     const operation = <A, E, R>(
         writable: boolean,
-        body: (tx: StorageTransaction) => Effect.Effect<A, E, R>
+        body: (tx: StorageTransaction) => Effect.Effect<A, E, R>,
+        opening = false
     ) =>
         useTransaction(tables, writable, (state) =>
             Effect.suspend(() => {
-                let tx = state.bindings.get(identity) as StorageTransaction | undefined;
+                let tx = state.bindings.get(identity) as ReturnType<typeof wrap> | undefined;
                 if (!tx) {
                     tx = wrap(state.tx, state.writable, state.mutation);
                     state.bindings.set(identity, tx);
                 }
-                return body(tx);
+                // Opening a storage transaction binds the whole model, even if the
+                // caller only initializes its journal or has no object types yet.
+                return opening ? Effect.andThen(tx.guard, () => body(tx.api)) : body(tx.api);
             })
         );
     const run = <A, E, R>(writable: boolean, body: (tx: StorageTransaction) => Effect.Effect<A, E, R>) =>
         writable
-            ? tables.transaction(() => operation(true, body))
-            : tables.read(() => operation(false, body));
+            ? tables.transaction(() => operation(true, body, true))
+            : tables.read(() => operation(false, body, true));
     function query(
         document: QueryDocument,
         options?: StorageQueryOptions

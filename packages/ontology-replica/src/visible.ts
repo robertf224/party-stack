@@ -80,6 +80,16 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             remember(objectType, key, values.get(key));
         }
     });
+    // A local transaction may refer to a base table by name, without the
+    // engine's table object. Apply the same post-codec key check on that path.
+    const writable = <A>(table: Table<A>): Table<A> => {
+        const type = tableTypes.get(table.name);
+        if (!type) return table;
+        const base = views.get(type)!.base;
+        return table.name === base.name && base.keyField !== undefined && table.keyField !== base.keyField
+            ? { ...table, keyField: base.keyField }
+            : table;
+    };
     const wrapped: Transaction & { readonly resetVisible: () => void } = {
         ...tx,
         // A definition reset clears rows written under another schema; they cannot be read
@@ -89,14 +99,14 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
             before.clear();
         },
         insert: (table, key, value) =>
-            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.insert(table, key, value))),
+            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.insert(writable(table), key, value))),
         put: (table, key, value) =>
-            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.put(table, key, value))),
+            touch(table as Table<unknown>, key).pipe(Effect.andThen(tx.put(writable(table), key, value))),
         putMany: (table, rows) =>
             touchMany(
                 table as Table<unknown>,
                 rows.map((row) => row.key)
-            ).pipe(Effect.andThen(tx.putMany(table, rows))),
+            ).pipe(Effect.andThen(tx.putMany(writable(table), rows))),
         ...(tx.deleteMany && {
             deleteMany: <A>(table: Table<A>, keys: readonly Key[]) =>
                 touchMany(table as Table<unknown>, keys).pipe(Effect.andThen(tx.deleteMany!(table, keys))),

@@ -1,9 +1,10 @@
+import { it } from "@effect/vitest";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
-import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
+import { field, gt, ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { ConfigurationError, OntologyStorageError, Table } from "@party-stack/ontology-storage/tables";
-import { Effect, Exit, Scope } from "effect";
+import { Effect, Exit, Schema, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./testing.js";
 import type { ReplicaOptions } from "./testing.js";
@@ -139,6 +140,88 @@ test("reopened replicas keep the full definition signature that app storage migr
     );
 });
 
+it.effect.prop(
+    "upgrading a single-row position keeps its cursor and sequence, then queues without reading or writing the definition",
+    [
+        Schema.Struct({
+            sequence: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
+            cursor: Schema.String,
+        }),
+    ],
+    ([progress]) =>
+        Effect.gen(function* () {
+            const ir = definition("Legacy");
+            const storage = yield* Memory.make();
+            const namespace = "legacy-cache";
+            const position = Table.make<Record<string, unknown>>({
+                name: JSON.stringify(["replica", namespace, "position"]),
+            });
+            const backend = yield* ownedFixture({
+                ir,
+                namespace: "legacy-source",
+                tables: yield* Memory.make(),
+                mutators: {},
+            });
+            const signature = ontologyDefinitionSignature(ir);
+            yield* storage.put(position, "head", { ...progress, source: backend.sourceId, signature });
+            const headerAccesses: string[] = [];
+            const tables: typeof storage = {
+                ...storage,
+                transaction: (body) =>
+                    storage.transaction((tx) =>
+                        body({
+                            ...tx,
+                            get: (table, key, settings) => {
+                                if (table.name === position.name && key === "head")
+                                    headerAccesses.push("get");
+                                return tx.get(table, key, settings);
+                            },
+                            put: (table, key, value) => {
+                                if (table.name === position.name && key === "head")
+                                    headerAccesses.push("put");
+                                return tx.put(table, key, value);
+                            },
+                        })
+                    ),
+            };
+            const options: ReplicaOptions = {
+                ir,
+                tables,
+                namespace,
+                backend,
+                startSync: false,
+                execute: () => Effect.void,
+            };
+            for (const id of ["first", "second"]) {
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const replica = yield* makeReplica(options);
+                        yield* replica.enqueue({ id, name: "write", parameters: {} });
+                        expect((yield* replica.pending).map((p) => p.sequence)).toEqual(
+                            id === "first"
+                                ? [progress.sequence + 1]
+                                : [progress.sequence + 1, progress.sequence + 2]
+                        );
+                    })
+                );
+            }
+            expect(headerAccesses).toEqual(["get", "put", "get"]);
+            const header = (yield* storage.get(position, "head"))!;
+            expect(header.signature).toBe(signature);
+            const state = (yield* storage.get(position, header.progressKey as string))!;
+            expect(state.cursor).toBe(progress.cursor);
+            expect(state.sequence).toBe(progress.sequence + 2);
+            expect(state).not.toHaveProperty("signature");
+            // An interrupted or corrupt cache must never silently reuse sequence numbers.
+            yield* storage.delete(position, header.progressKey as string);
+            expect(yield* Effect.result(makeReplica(options))).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "SchemaMismatch" },
+            });
+        }),
+    { arbitrary: { runs: 24, seed: "position-upgrade-v1" }, timeout: 30_000 }
+);
+
 test("a definition reset keeps queued actions and replays their predictions against the new definition", async () => {
     await Effect.runPromise(
         Effect.scoped(
@@ -247,7 +330,7 @@ test("a reset rolls back with a failed open, a changed source is refused, an unr
                         Effect.asVoid
                     );
                 yield* open({});
-                const position = Table.make<{ source: string; signature: string }>({
+                const position = Table.make<{ source: string; signature: string; progressKey: string }>({
                     name: JSON.stringify(["replica", "rollback-cache", "position"]),
                 });
                 const rows = Table.make<{ id: string; count: number }>({
@@ -255,6 +338,20 @@ test("a reset rolls back with a failed open, a changed source is refused, an unr
                 });
                 const head = (yield* tables.get(position, "head"))!;
                 yield* tables.put(rows, "item", { id: "item", count: 1 });
+
+                const progress = Table.make<Record<string, unknown>>({ name: position.name });
+                const legacy = {
+                    ...(yield* tables.get(progress, head.progressKey))!,
+                    signature: head.signature,
+                };
+                yield* tables.delete(progress, head.progressKey);
+                yield* tables.put(progress, "head", legacy);
+                failIndexes = true;
+                expect(yield* Effect.result(open({}))).toMatchObject({ _tag: "Failure" });
+                expect(yield* tables.query(progress)).toEqual([{ key: "head", value: legacy }]);
+                failIndexes = false;
+                yield* open({});
+                const migrated = (yield* tables.get(position, "head"))!;
 
                 // The reset runs in the startup transaction: when opening fails after it, the
                 // reset rolls back too and the old cache stays as it was.
@@ -265,7 +362,8 @@ test("a reset rolls back with a failed open, a changed source is refused, an unr
                     yield* Effect.result(open({ ir: rekeyed, onDefinitionChange: "reset" }))
                 ).toMatchObject({ _tag: "Failure" });
                 failIndexes = false;
-                expect(yield* tables.get(position, "head")).toEqual(head);
+                expect(yield* tables.get(position, "head")).toEqual(migrated);
+                expect(yield* tables.get(progress, migrated.progressKey)).toMatchObject({ sequence: 0 });
                 expect(yield* tables.get(rows, "item")).toEqual({ id: "item", count: 1 });
 
                 // A different source is never reset into.
@@ -283,16 +381,20 @@ test("a reset rolls back with a failed open, a changed source is refused, an unr
                 expect(yield* tables.get(rows, "item")).toEqual({ id: "item", count: 1 });
 
                 // A stored definition that can no longer be read cannot be compared, so everything resets.
-                yield* tables.put(position, "head", { ...head, signature: "unreadable" });
+                yield* tables.put(position, "head", { ...migrated, signature: "unreadable" });
                 yield* open({ onDefinitionChange: "reset" });
                 expect(yield* tables.get(rows, "item")).toBeUndefined();
                 expect((yield* tables.get(position, "head"))?.signature).toBe(head.signature);
+                expect(yield* tables.get(progress, migrated.progressKey)).toBeUndefined();
 
-                // A new primary key opens: the reset drops the type's old indexes, including the
-                // unique primary-key index, and opening ensures them on the new field.
+                // Old releases built a secondary PK index on every type. A reset
+                // drops its old field and the first range read builds the new one.
+                yield* tables.ensureIndex(rows, { name: "primaryKey", field: field("id"), unique: true });
                 yield* tables.put(rows, "item", { id: "item", count: 1 });
-                yield* open({ ir: rekeyed, onDefinitionChange: "reset" });
+                const next = yield* makeReplica({ ...options, ir: rekeyed, onDefinitionChange: "reset" });
                 expect(yield* tables.get(rows, "item")).toBeUndefined();
+                expect(yield* storage.read((tx) => tx.indexes(rows))).toEqual([]);
+                yield* next.demand({ objectType: "Item", query: { where: gt(field("count"), 0) } });
                 const indexes = yield* storage.read((tx) => tx.indexes(rows));
                 expect(indexes.find((index) => index.name === "primaryKey")?.field.path).toEqual(["count"]);
             })

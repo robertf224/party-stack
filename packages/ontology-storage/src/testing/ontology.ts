@@ -193,6 +193,48 @@ export const runOntologyContract = Effect.fnUntraced(function* (tables: TablesSe
         makeOntologyStorage(drifted, tables).get(drifted.objects.Task, 1),
         "DefinitionMismatch"
     );
+    yield* errorReason(
+        makeOntologyStorage(drifted, tables).transaction(() => Effect.void),
+        "DefinitionMismatch"
+    );
+    // Migrations use the ordinary table by name. A cached validation must
+    // see changes from that handle as well as writes made by another model.
+    const stamp = Table.make<{ signature: string }>({
+        name: JSON.stringify(["ontology", model.namespace, "model"]),
+    });
+    const original = yield* tables.get(stamp, "definition");
+    if (!original) throw new Error("Missing storage model stamp.");
+    const migrated = { signature: "another model" };
+    const rollback = yield* Effect.result(
+        tables.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* storage.get(users, "user");
+                yield* tx.put(stamp, "definition", migrated);
+                yield* errorReason(storage.get(users, "user"), "DefinitionMismatch");
+                return yield* Effect.fail("migration interrupted");
+            })
+        )
+    );
+    assert(
+        Result.isFailure(rollback) && rollback.failure === "migration interrupted",
+        "Expected a migration rollback."
+    );
+    assert(
+        (yield* storage.get(users, "user"))?.name === "Owner",
+        "A rolled-back migration changed the binding."
+    );
+    yield* tables.putMany(stamp, [{ key: "definition", value: migrated }]);
+    yield* errorReason(storage.get(users, "user"), "DefinitionMismatch");
+    yield* tables.put(stamp, "definition", original);
+    assert((yield* storage.get(users, "user"))?.name === "Owner", "Restoring a model failed to reopen it.");
+    // Replacing the model by deletion and installation must also invalidate
+    // every prior binding. This is how app migrations install a new shape.
+    yield* tables.delete(stamp, "definition");
+    const nextModel = makeOntologyStorage(drifted, tables);
+    yield* nextModel.transaction(() => Effect.void);
+    yield* errorReason(storage.get(users, "user"), "DefinitionMismatch");
+    yield* tables.put(stamp, "definition", original);
+    yield* errorReason(nextModel.get(drifted.objects.User, "user"), "DefinitionMismatch");
     const other = yield* makeStorageModel({ namespace: "other_namespace", ir, schemas });
     assert(
         (yield* makeOntologyStorage(other, tables).get(other.objects.Task, 1)) === undefined,

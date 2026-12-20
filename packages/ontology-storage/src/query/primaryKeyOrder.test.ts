@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Arbitrary, Effect, Result, Schema } from "effect";
 import { expect, test } from "vitest";
 import * as Memory from "../memory/tables.js";
-import { Table, field, type Key, type Query } from "../model.js";
+import { Table, and, eq, field, inArray, not, or, type Key, type Query } from "../model.js";
 import { applyQuery, cursorOf } from "./evaluate.js";
 import { primaryKeyOrder } from "./primaryKeyOrder.js";
 
@@ -89,6 +89,82 @@ it.effect.prop(
                 expect(applyQuery(rows, primaryKeyOrder(scan, "id"))).toEqual(applyQuery(rows, scan));
         }),
     { arbitrary: { runs: 160, size: 8, seed: "declared-pk-order-v1" } }
+);
+
+it.effect.prop(
+    "bounded key probes preserve filters, order and pagination against a scan",
+    [
+        Schema.Struct({
+            keys: Schema.Array(
+                Schema.Union([
+                    Schema.Int.check(Schema.isBetween({ minimum: -8, maximum: 8 })),
+                    Schema.Literals(["1", "a", "", "z", "💛"]),
+                ])
+            ),
+            descending: Schema.Boolean,
+            cursor: Schema.Boolean,
+        }),
+    ],
+    ([input]) =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const table = Table.make<{ id: Key; rank: number }>({ name: "keyed", keyField: "id" });
+            const keys: Key[] = ["a", "1", "", "💛", ...Array.from({ length: 17 }, (_, i) => i - 8)];
+            const rows = keys.map((key, i) => ({ key, value: { id: key, rank: i % 3 } }));
+            yield* tables.putMany(table, rows);
+            const id = field("id");
+            const member = inArray(id, [...input.keys, "1", 1, 1, -0, null, undefined, true]);
+            const rank = eq(field("rank"), 1);
+            const query = ordered(input.descending ? "desc" : "asc");
+            for (const where of [
+                member,
+                and(rank, member),
+                and(member, eq(1, id)),
+                or(member, rank),
+                not(member),
+                and(member, or(rank, eq(id, "a"))),
+                and(inArray(id, []), rank),
+                eq(null, id),
+            ]) {
+                const scan = {
+                    ...query,
+                    where,
+                    ...(input.cursor ? { after: cursorOf(rows[5]!, query) } : {}),
+                };
+                expect(yield* tables.query(table, scan)).toEqual(applyQuery(rows, scan));
+            }
+        }),
+    { arbitrary: { runs: 80, size: 16, seed: "key-probes-v1" } }
+);
+
+it.effect("declared key probes decode only distinct candidate rows and still check the storage version", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const table = Table.make<{ id: number; rank: number }>({ name: "probes", keyField: "id" });
+        const rows = Array.from({ length: 1024 }, (_, id) => ({ key: id, value: { id, rank: id % 7 } }));
+        yield* tables.putMany(table, rows);
+        let decoded = 0;
+        const probe = {
+            ...table,
+            decode: (data: string) => {
+                decoded++;
+                return table.decode(data);
+            },
+        };
+        const where = and(eq(field("rank"), 2), inArray(field("id"), [2, 9, 2, 4, 5000]));
+        expect(yield* tables.query(probe, { where })).toEqual([rows[2], rows[9]]);
+        expect(decoded).toBe(3);
+        decoded = 0;
+        expect(yield* tables.query(probe, { where: eq(4, field("id")) })).toEqual([rows[4]]);
+        expect(decoded).toBe(1);
+        const incompatible = { ...table, version: 2 };
+        expect(
+            yield* Effect.result(tables.query(incompatible, { where: inArray(field("id"), []) }))
+        ).toMatchObject({
+            _tag: "Failure",
+            failure: { reason: { _tag: "SchemaMismatch" } },
+        });
+    })
 );
 
 it.effect("a declared key is checked after codec normalization for single and bulk writes", () =>

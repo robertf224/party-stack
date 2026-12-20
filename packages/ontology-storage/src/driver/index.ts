@@ -16,6 +16,8 @@ export interface StoredRow {
  * and every other projection. Entries for array indexes can be empty. */
 export type IndexUpdate = Required<Pick<StoredRow, "key" | "indexValues">>;
 export interface StoredIndex extends Index {
+    /** Opaque row change token on a tracked table's schema record only. */
+    readonly changeToken?: string;
     readonly table: string;
     readonly version: number;
 }
@@ -147,6 +149,12 @@ export interface DriverTransaction {
     /** Publish only after backfill. Native drivers validate uniqueness before DDL so
      * expected conflicts can be caught without aborting the native transaction. */
     readonly putIndex: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
+    /** Atomically replace the table's internal schema record without DDL.
+     * Enables cheap change checks on rarely-written tables. */
+    readonly replaceSchema?: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
+    /** Insert missing schema records as a batch without replacing existing
+     * versions. Use for stores that coordinate first writes across connections. */
+    readonly prepareSchemas?: (tables: readonly StoredIndex[]) => Effect.Effect<void, OntologyStorageError>;
     /** Remove one published index within the current transaction: its definition, its
      * entries and its case-insensitive companion's (`caseInsensitiveIndex(name)`), and
      * any native structure created for either. A missing index is a no-op. */

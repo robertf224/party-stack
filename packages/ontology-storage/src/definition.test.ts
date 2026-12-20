@@ -4,7 +4,11 @@ import { OntologyIRSchema } from "@party-stack/ontology-spec/effect";
 import { Arbitrary, Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
-import { ontologyDefinitionContractSignature, ontologyDefinitionSignature } from "./definition.js";
+import {
+    ontologyDefinitionContractSignature,
+    ontologyDefinitionSignature,
+    ontologyDefinitionSignatures,
+} from "./definition.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const definition: OntologyIR = {
@@ -370,6 +374,28 @@ it.effect.prop(
         }),
     { arbitrary: { runs: 50, seed: "definition-contract-literals-v1" } }
 );
+
+test("replica setup normalizes a definition once and shares the two identities with separate callers", () => {
+    const ir = decorated("Paired");
+    let reads = 0;
+    const counted = () => ({
+        ...ir,
+        get objectTypes() {
+            reads++;
+            return ir.objectTypes;
+        },
+    });
+    const signature = ontologyDefinitionSignature(counted());
+    const once = reads;
+    expect(once).toBeGreaterThan(0);
+    const contractSignature = ontologyDefinitionContractSignature(structuredClone(ir));
+    const source = counted();
+    expect(ontologyDefinitionSignatures(source)).toEqual({ signature, contractSignature });
+    expect(ontologyDefinitionSignature(source)).toBe(signature);
+    expect(ontologyDefinitionContractSignature(source)).toBe(contractSignature);
+    expect(ontologyDefinitionSignatures(source)).toEqual({ signature, contractSignature });
+    expect(reads).toBe(2 * once);
+});
 
 test("signatures are computed once per definition object", () => {
     const original = decorated("Cached");

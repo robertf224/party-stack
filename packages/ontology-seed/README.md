@@ -68,6 +68,76 @@ const projectId = data.key("Project", 0);
 const page = [...data.rows("Task", 500, 600)]; // end is exclusive
 ```
 
+## Replay a query on an isolated backend
+
+Install `@party-stack/ontology-seed`, `@party-stack/ontology-backend`,
+`@party-stack/ontology-spec`, `@party-stack/runtime` and `effect` as development
+dependencies. Save this as `replay.ts` in an ESM package and run it with
+`node replay.ts` on Node 24 or newer. It creates a fresh in-memory store,
+loads bounded batches and checks each result against the generated key.
+The timer excludes setup, writes and assertions.
+
+```ts
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
+import * as q from "@party-stack/ontology-spec/query/ir";
+import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
+import { Effect } from "effect";
+
+const seed = 42;
+const ir = syntheticOntology({ seed, objectTypes: 1200 });
+const data = seedOntology(ir, { version: 1, seed, objects: { Type0: { count: 1000 } } });
+const id = data.key("Type0", 41);
+const document = {
+    select: [
+        q.sub("items", {
+            from: { source: { objectType: "Type0" }, binding: "item" },
+            where: q.eq(q.field("item", "id"), q.literal(id)),
+            select: [q.selectField("id", q.field("item", "id"))],
+        }),
+    ],
+};
+
+const test = Effect.gen(function* () {
+    const runtime = yield* (yield* Runtimes).acquire({ owner: "test", namespace: "demo" });
+    const backend = yield* makeOwnedBackend({ ir }).pipe(Effect.provideService(Runtime, runtime));
+    for (const type of data.objectTypes) {
+        const count = data.count(type);
+        for (let begin = 0; begin < count; begin += 500) {
+            const end = Math.min(count, begin + 500);
+            yield* backend.storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    for (const row of data.rows(type, begin, end)) yield* tx.put(type, row);
+                })
+            );
+        }
+    }
+    for (let i = 0; i < 6; i++) {
+        const start = performance.now();
+        const actual = yield* backend.query(document);
+        const elapsed = performance.now() - start;
+        if (!q.equalValues(actual, { items: [{ id }] })) throw new Error("Point read failed");
+        console.log({ seed, phase: i === 0 ? "first" : "repeat", ms: elapsed });
+    }
+});
+
+await Effect.runPromise(test.pipe(Effect.scoped, Effect.provide(Runtimes.layer(MemoryRuntime.layer))));
+```
+
+To exercise an app, substitute its IR, recipe and query document. If using
+the SDK builder, use `const compiled = compileQuery(yourQuery)` from
+`@party-stack/ontology/query`. Pass `compiled.document` to the backend and
+check `compiled.unwrap(actual)` against rows derived independently from the
+fixture. See the [task board benchmark](../../apps/salesforce-task-manager/scripts/benchTasks.ts)
+for a live window with a row moving into the top 50.
+
+Vary one dimension at a time. Keep the query and rows fixed while growing
+the catalog. Then hold the catalog fixed and grow the matching rows and
+link fan-out. Record the first read separately, repeat with the same seed
+on each version and include the device and storage driver with timings.
+Direct fixture writes skip actions and authorization. To exercise those,
+issue the edits through the same client and permissions as your app.
+
 ## How values are chosen
 
 - Set `defaultCount` to include every type. Otherwise `objects` selects the
@@ -108,6 +178,11 @@ The repository includes these replay commands after building the packages.
 
 - From the root, `node --expose-gc packages/ontology/bench/seedScale.ts 1000000 42`
   measures validated generation and setup across different definition sizes.
+- From the root, `node packages/ontology/bench/ownedScale.ts 1 9 42 sqlite`
+  measures full model open, inserts and point reads in the owned backend.
+  Set the first argument to `0.1`, `1` or `3` for 120, 1,200 or 3,600 types.
+- From the root, `node packages/ontology/bench/metadataInstall.ts --scale 1 --storage sqlite --reopen`
+  measures opening a replica and reusing its catalog on disk.
 - From the root, `node packages/ontology/bench/seededQueries.ts 1 5 42` reads a single
   row on a large synthetic definition with and without query parameters.
 - From `apps/salesforce-task-manager`, `vpx scripts/benchTasks.ts 100000 42 5 memory`

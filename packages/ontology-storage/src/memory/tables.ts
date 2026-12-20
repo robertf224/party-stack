@@ -139,6 +139,10 @@ export const make = () =>
                             if (byRow !== previous.byRow)
                                 putIndex(table, name, sorted ? { sorted, byRow } : undefined);
                         };
+                        const writeDefinition = (definition: StoredIndex) =>
+                            run(true, () => {
+                                definitionsForWrite(definition.table).set(definition.name, definition);
+                            });
                         const raw: DriverTransaction = {
                             query: (table, indexes, query) => queryRows(raw, table, indexes, query),
                             get: (table, key) =>
@@ -238,10 +242,8 @@ export const make = () =>
                                 }),
                             indexes: (table) =>
                                 run(false, () => [...(working.definitions.get(table)?.values() ?? [])]),
-                            putIndex: (definition) =>
-                                run(true, () => {
-                                    definitionsForWrite(definition.table).set(definition.name, definition);
-                                }),
+                            replaceSchema: writeDefinition,
+                            putIndex: writeDefinition,
                             deleteIndex: (table, name) =>
                                 run(true, () => {
                                     if (working.definitions.get(table)?.has(name))

@@ -1,5 +1,6 @@
 import { validateField } from "../ontology/fields.js";
-import { filterOperand } from "./filter.js";
+import { candidateKeys, filterOperand } from "./filter.js";
+import { primaryKeyOrder } from "./primaryKeyOrder.js";
 import type { Field, Index, Query, Filter } from "../model.js";
 import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
@@ -12,6 +13,10 @@ const indexModes = { scalar: false, elements: true, size: "list", presence: "siz
  * it preserves undefined and null and maps every present point to zero. */
 export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectTypeDef): readonly Index[] {
     const indexes = new Map<string, Index>();
+    // A small eq/IN probe uses the row key directly. The final ascending
+    // key is already the storage tie-breaker. Only other shapes (e.g.
+    // descending order or a range) benefit from a secondary key index.
+    const points = candidateKeys(query.where, object.primaryKey);
     const store = { name: object.name, definition: object };
     const add = (field: Field, kind: keyof typeof indexModes) => {
         if (field.path.length !== 1 || !object.properties.some((property) => property.name === field.path[0]))
@@ -20,6 +25,10 @@ export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectType
             validateField(ir, store, field, indexModes[kind]);
         } catch {
             return false;
+        }
+        if (kind === "scalar" && field.path[0] === object.primaryKey) {
+            if (!points) indexes.set("primaryKey", { name: "primaryKey", field, unique: true });
+            return true;
         }
         const name = `query:${kind}:${JSON.stringify(field.path)}`;
         indexes.set(name, {
@@ -52,6 +61,6 @@ export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectType
         }
     };
     if (query.where) visit(query.where);
-    query.orderBy?.forEach((order) => add(order.field, "scalar"));
+    primaryKeyOrder(query, object.primaryKey).orderBy?.forEach((order) => add(order.field, "scalar"));
     return [...indexes.values()];
 }

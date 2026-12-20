@@ -84,11 +84,19 @@ const contextIdentity = Table.make<unknown>({ name: "endpoint-context" });
 
 class EndpointKey<T extends OntologyBindingOptions<unknown>> implements Equal.Equal {
     readonly identity;
+    readonly hash: number;
     constructor(
         readonly ontology: string,
         readonly options: T,
         readonly context: Record<string, unknown> | undefined
     ) {
+        // Context identity includes dates, maps, sets and undefined fields.
+        const caller = context === undefined ? undefined : contextIdentity.encode(context);
+        // A route usually has only one live owner. Hashing a backend or replica
+        // walks the entire catalog and mutable service graph. Select a bucket
+        // with the route and caller, then compare every binding option below
+        // so a new owner or definition can coexist with the old one.
+        this.hash = Hash.array([ontology, options.kind, caller]);
         this.identity = [
             ontology,
             options.kind,
@@ -99,9 +107,7 @@ class EndpointKey<T extends OntologyBindingOptions<unknown>> implements Equal.Eq
                   ? options.cache
                   : undefined,
             options.ir,
-            // Through the value codec, so contexts that differ only in a date, map, set or
-            // undefined field never share an endpoint.
-            context === undefined ? undefined : contextIdentity.encode(context),
+            caller,
             options.authenticate,
             options.dangerouslyAllowInternalAccess,
             options.enableRealtime,
@@ -113,12 +119,17 @@ class EndpointKey<T extends OntologyBindingOptions<unknown>> implements Equal.Eq
         ];
     }
     [Hash.symbol]() {
-        return Hash.array(this.identity);
+        return this.hash;
     }
     [Equal.symbol](other: Equal.Equal) {
         return (
             other instanceof EndpointKey &&
-            this.identity.every((value, index) => Equal.equals(value, other.identity[index]))
+            // Nested Equal.equals can hash even a shared reference to detect
+            // cycles. These settings predate the key and cannot refer to it.
+            this.identity.every(
+                (value, index) =>
+                    value === other.identity[index] || Equal.equals(value, other.identity[index])
+            )
         );
     }
 }

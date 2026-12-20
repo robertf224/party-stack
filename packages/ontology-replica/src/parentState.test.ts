@@ -7,6 +7,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
@@ -844,6 +845,34 @@ test("parent restart keeps identity; reset, conflicting payloads and invalid row
                     (yield* Effect.result(child.receiveParentState(yield* reopened.snapshotState)))._tag
                 ).toBe("Failure");
                 expect(yield* count(child)).toBe(14);
+            })
+        )
+    );
+});
+
+test("an imported snapshot shares the local definition and retains it across a cosmetic rename", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const f = yield* fixture();
+                const tables = yield* Memory.make();
+                const state = yield* f.parent.snapshotState;
+                const head = Table.make<{ definition?: string }>({
+                    name: JSON.stringify(["replica", "child", "parent-head"]),
+                });
+                const scope = yield* Scope.make();
+                const first = yield* Scope.provide(client(state, { tables }), scope);
+                expect(yield* tables.get(head, "head")).toMatchObject({ sourceId: state.sourceId });
+                expect((yield* tables.get(head, "head"))!.definition).toBeUndefined();
+                expect((yield* first.replica.parentState)?.definition).toBe(state.definition);
+                yield* Scope.close(scope, Exit.void);
+                const renamed = {
+                    ...ir,
+                    objectTypes: ir.objectTypes.map((type) => ({ ...type, displayName: "Total" })),
+                };
+                const reopened = yield* makeReplica({ ...first.options, ir: renamed });
+                expect((yield* reopened.parentState)?.definition).toBe(state.definition);
+                expect(yield* count(reopened)).toBe(10);
             })
         )
     );

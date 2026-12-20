@@ -353,6 +353,32 @@ the number of shadowed keys so early deletions do not produce an incorrect short
 page. It loads the entire sparse override table: callers must bound that table.
 Both sources must be read through the same `read`/`transaction` callback.
 
+## Validating a cached read
+
+For a rarely changed table, `tx.changeToken?.(table)` can avoid loading a large
+value on every transaction. The first call inside a write transaction opts
+that table into tracking where the driver supports it. A read-only call cannot
+enable tracking. Always read the token and the corresponding values in the
+same transaction.
+
+- Only reuse a validated value when both tokens are defined, equal and
+  belong to the same store and table. An absent method or an undefined
+  token requires a fresh read. Never order tokens or use them as feed cursors.
+- A write through any Tables handle for that table invalidates its token in
+  the same transaction. A rollback restores the old token. An unsuccessful
+  insert may also invalidate it. Each write to a tracked table incurs an
+  additional metadata write, so leave hot tables untracked.
+- All writers, including migration tools, must use a version of Tables
+  that participates in tracking. Coordinate upgrades before enabling it.
+  Direct SQL writes bypass this contract.
+
+Drivers can implement `replaceSchema` to update a table's schema record
+inside its transaction. Drivers without it always use ordinary reads.
+`tx.prepareTables` is a separate optional batch optimization for concurrent
+writers. PostgreSQL registers absent table versions up front so two first
+writes to different rows do not race to insert the same schema record.
+Individual accesses still check the stored version.
+
 ## Migrations and boundaries
 
 Automatic application migrations are deferred. A table's optional `version`

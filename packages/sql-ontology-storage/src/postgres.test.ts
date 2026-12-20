@@ -133,6 +133,41 @@ test("independent writers overlap and a read transaction keeps its snapshot with
     );
 });
 
+test("schema change tokens follow snapshot isolation across independent connections", async () => {
+    await run(
+        Effect.gen(function* () {
+            const name = prefix();
+            const a = yield* make({ prefix: name });
+            const b = yield* make({ prefix: name });
+            const table = Table.make<string>({ name: "model" });
+            yield* a.put(table, "definition", "before");
+            const token = yield* a.transaction((tx) => tx.changeToken!(table));
+            expect(token).toBeDefined();
+            expect(yield* b.changeToken!(table)).toBe(token);
+            const ready = yield* Deferred.make<void>();
+            const commit = yield* Deferred.make<void>();
+            const reader = yield* Effect.forkChild(
+                a.read((tx) =>
+                    Effect.gen(function* () {
+                        expect(yield* tx.changeToken!(table)).toBe(token);
+                        yield* Deferred.succeed(ready, undefined);
+                        yield* Deferred.await(commit);
+                        expect(yield* tx.get(table, "definition")).toBe("before");
+                        expect(yield* tx.changeToken!(table)).toBe(token);
+                    })
+                )
+            );
+            yield* Deferred.await(ready).pipe(Effect.timeout("3 seconds"));
+            yield* b
+                .put(table, "definition", "after")
+                .pipe(Effect.timeout("3 seconds"), Effect.ensuring(Deferred.succeed(commit, undefined)));
+            yield* Fiber.join(reader);
+            expect(yield* a.changeToken!(table)).not.toBe(token);
+            expect(yield* a.get(table, "definition")).toBe("after");
+        })
+    );
+});
+
 test("write-intent reads preserve increments and predicate coordination prevents write skew", async () => {
     await run(
         Effect.gen(function* () {

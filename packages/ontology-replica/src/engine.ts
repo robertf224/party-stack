@@ -9,7 +9,7 @@ import { objectDocument, planQueryPoll } from "@party-stack/ontology-backend/que
 import { compileSubscription } from "@party-stack/ontology-backend/subset";
 import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
 import {
-    ontologyDefinitionSignature,
+    ontologyDefinitionSignatures,
     ontologyDefinitionContractSignature,
     ontologyDefinitionContractHash,
 } from "@party-stack/ontology-storage";
@@ -118,12 +118,14 @@ import { objectTypesWithAttachments } from "./attachmentCapability.js";
 import { makeDemandCache, type DemandPolicy } from "./demandCache.js";
 import { putIncomingRow, putIncomingBaseRows } from "./incoming.js";
 import { connectReplicaDelivery } from "./parent.js";
+import { missingPosition, replicaPositions, type Position } from "./position.js";
 import { deliveryRecovery } from "./recovery.js";
 import {
     changedIdTypes,
     planDefinitionReset,
     resetObjectTypes,
     resetReplicaHead,
+    resetPosition,
     type DefinitionResetPlan,
 } from "./reset.js";
 import { superviseWatch } from "./watch.js";
@@ -198,21 +200,6 @@ const clientView = ({ generation, selection }: PlannedView): ClientView => {
     }
     return { generation, query: trackActions(objectDocument(roots), selection.actionIds) };
 };
-interface Position {
-    changeScope?: string;
-    cursor?: string;
-    sequence: number;
-    source: string;
-    signature: string;
-    mode?: "parent";
-    parentClient?: ClientToken;
-    parentSubmissionSequence?: number;
-    parentViewGeneration?: number;
-    parentViewIdentity?: string;
-    deliverySelection?: string;
-    deliveryMembershipVersion?: 1;
-    deliveryResident?: boolean;
-}
 interface Coverage {
     complete?: boolean;
     subset: CompiledSubset;
@@ -734,7 +721,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     });
     const queryViews = queryCache(options.tables, name, stateHead);
     const imported = Table.make<
-        Omit<ReplicaStateSnapshot, "objects" | "pending" | "completed"> & {
+        Omit<ReplicaStateSnapshot, "objects" | "pending" | "completed" | "definition"> & {
+            /** Omitted while it matches the definition stored at position/head. */
+            definition?: string;
             /** Digest fences reused revisions even when local cache rows have been evicted. */
             digest?: string;
             resident?: boolean;
@@ -989,12 +978,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const journalReceipts = Table.make<ActionReceipt & { observedAt: number }>({
         name: name("journal-receipts"),
     });
-    const metadata = Table.make<Position>({ name: name("position") });
-    // Object types whose base table has its primary-key index, by type, with the key it indexes.
-    // Indexes persist, so an open ensures only the types this does not list (new ones, or a
-    // changed key), instead of reading every type's index catalog. A storage migration that
-    // drops indexes must clear it.
-    const typeIndexes = Table.make<{ readonly primaryKey: string }>({ name: name("type-indexes") });
+    const positions = replicaPositions(name("position"));
+    let progressKey: string;
     // Each past window can retain a page of row keys. Exclude invalidated proofs
     // in storage before decoding them. The flag is absent on new confirmations.
     // Cached/offline reads and collection still need the full history.
@@ -1036,14 +1021,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const rootCounts = new Map<string, number>();
     const rootGate = yield* Semaphore.make(1);
     const pins = Table.make<{ objectType: string; key: Key }>({ name: name("pins") });
-    const signature = yield* Effect.try({
-        try: () => ontologyDefinitionSignature(options.ir),
+    const { signature, contractSignature } = yield* Effect.try({
+        try: () => ontologyDefinitionSignatures(options.ir),
         catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    }).pipe(Effect.withSpan("Replica.make.definitionSignature"));
-    const contractSignature = yield* Effect.try({
-        try: () => ontologyDefinitionContractSignature(options.ir),
-        catch: (cause) => fault("InvalidConfiguration", "Invalid ontology definition.", cause),
-    }).pipe(Effect.withSpan("Replica.make.contractSignature"));
+    }).pipe(Effect.withSpan("Replica.make.definitionSignatures"));
     const sameDefinitionContract = (stored: string) => {
         if (stored === signature) return true;
         try {
@@ -1692,76 +1673,64 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     : blocker,
         };
     };
-    const position = (tx: ReadTransaction) =>
-        Effect.gen(function* () {
-            const stored = yield* tx.get(metadata, "head");
-            if (
-                stored &&
-                (stored.source !== sourceId ||
-                    stored.changeScope !== changeScope ||
-                    (stored.mode === "parent") !== Boolean(parentSession))
-            )
-                return yield* fault(
-                    "SourceMismatch",
-                    "Replica source changed; reset this namespace explicitly."
-                );
-            if (stored && !sameDefinitionContract(stored.signature))
+    const checkSource = (stored: Position) =>
+        stored.source !== sourceId ||
+        stored.changeScope !== changeScope ||
+        (stored.mode === "parent") !== Boolean(parentSession)
+            ? fault("SourceMismatch", "Replica source changed; reset this namespace explicitly.")
+            : Effect.void;
+    const position = Effect.fnUntraced(function* (tx: ReadTransaction) {
+        const stored = yield* tx.get(positions.progress, progressKey);
+        if (!stored) return yield* missingPosition();
+        yield* checkSource(stored);
+        return stored;
+    });
+    const openPosition = Effect.fnUntraced(function* (tx: Transaction) {
+        const stored = yield* positions.open(tx);
+        let current: Position = stored?.position ?? {
+            sequence: 0,
+            source: sourceId,
+            ...(changeScope ? { changeScope } : {}),
+            ...(parentSession ? { mode: "parent" } : {}),
+        };
+        yield* checkSource(current);
+        let plan: DefinitionResetPlan | undefined;
+        if (stored && !sameDefinitionContract(stored.signature)) {
+            if (options.onDefinitionChange !== "reset")
                 return yield* fault(
                     "SchemaMismatch",
                     "Replica definition changed; migrate or reset this namespace explicitly."
                 );
-            return stored
-                ? { ...stored, signature }
-                : {
-                      sequence: 0,
-                      source: sourceId,
-                      ...(changeScope ? { changeScope } : {}),
-                      signature,
-                      ...(parentSession ? { mode: "parent" as const } : {}),
-                  };
-        });
-    /** With `onDefinitionChange: "reset"`, clear a cache stored under another definition
-     * contract before the replica opens; returns the replaced stored signature. */
-    const resetChangedDefinition = (tx: Transaction) =>
-        Effect.gen(function* () {
-            if (options.onDefinitionChange !== "reset") return undefined;
-            const stored = yield* tx.get(metadata, "head");
-            if (!stored || stored.source !== sourceId || sameDefinitionContract(stored.signature))
-                return undefined;
-            // Only what changed, for a backend-fed replica and for one fed by a protocol source:
-            // its parent sends the changed types' rows again on the same delivery stream, or
-            // starts the stream over when it cannot.
-            const plan: DefinitionResetPlan = planDefinitionReset(
-                storedDefinition(stored.signature),
-                options.ir
-            );
-            // Cleared rows were written under another schema; the visible-change tracker must
-            // not read them back with the new codecs.
+            // Clear only what changed. A parent sends those types' rows again on the
+            // same delivery stream or starts the stream over when it cannot.
+            plan = planDefinitionReset(storedDefinition(stored.signature), options.ir);
+            // The visible-change tracker must not read old rows with the new codecs.
             (tx as Transaction & { readonly resetVisible?: () => void }).resetVisible?.();
             if (plan.kind === "all") {
-                const next = yield* resetReplicaHead(
-                    tx,
-                    {
-                        namespace: options.namespace,
-                        blobs: options.blobs,
-                        previousObjectTypes: storedObjectTypes(stored.signature),
-                        ir: options.ir,
-                        signature,
-                    },
-                    stored
-                );
-                if (next) yield* tx.put(metadata, "head", next);
-            } else {
-                if (plan.kind === "types")
-                    yield* resetObjectTypes(tx, {
-                        namespace: options.namespace,
-                        blobs: options.blobs,
-                        types: plan.types,
-                    });
-                yield* tx.put(metadata, "head", { ...stored, signature });
-            }
-            return { plan };
-        });
+                yield* resetReplicaHead(tx, {
+                    namespace: options.namespace,
+                    blobs: options.blobs,
+                    previousObjectTypes: storedObjectTypes(stored.signature),
+                    ir: options.ir,
+                });
+                current = resetPosition(current);
+            } else if (plan.kind === "types")
+                yield* resetObjectTypes(tx, {
+                    namespace: options.namespace,
+                    blobs: options.blobs,
+                    types: plan.types,
+                });
+        }
+        if (parentSession && stored && stored.signature !== signature) {
+            // A cosmetic change can keep imported rows. Preserve the original
+            // definition for replay and digest checks until the next delivery.
+            const parent = yield* tx.get(imported, "head");
+            if (parent && parent.definition === undefined)
+                yield* tx.put(imported, "head", { ...parent, definition: stored.signature });
+        }
+        progressKey = yield* positions.install(tx, stored, signature, current, plan !== undefined);
+        return plan && { plan };
+    });
     const reader = (tx: ReadTransaction, confirmed: boolean): OwnedReadTransaction => ({
         get: (type, key) =>
             boundary(
@@ -2075,10 +2044,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             Effect.gen(function* () {
                 // In the startup transaction, so a startup failure (for example an index that a
                 // changed primary key cannot reuse) rolls the reset back with it.
-                resetFrom = yield* resetChangedDefinition(tx).pipe(
+                resetFrom = yield* openPosition(tx).pipe(
                     Effect.withSpan("Replica.make.checkDefinitionChange")
                 );
-                yield* tx.put(metadata, "head", yield* position(tx));
                 // One designated owner opens this namespace. Query/read leases from
                 // a previous incarnation are volatile; pins and outbox roots are separate.
                 const startedAt = yield* Clock.currentTimeMillis;
@@ -2128,24 +2096,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 }
                 for (const row of yield* tx.query(actionQueries))
                     if (!readable(row.value.subset)) yield* tx.delete(actionQueries, row.key);
-                const indexed = new Map(
-                    (yield* tx.query(typeIndexes)).map((row) => [String(row.key), row.value.primaryKey])
-                );
-                yield* Effect.forEach(
-                    views,
-                    ([type, v]) => {
-                        const primaryKey = definitions.get(type)!.primaryKey;
-                        if (indexed.get(type) === primaryKey) return Effect.void;
-                        return tx
-                            .ensureIndex(v.base, {
-                                name: "primaryKey",
-                                field: field(primaryKey),
-                                unique: true,
-                            })
-                            .pipe(Effect.andThen(tx.put(typeIndexes, type, { primaryKey })));
-                    },
-                    { discard: true }
-                ).pipe(Effect.withSpan("Replica.make.ensureTypeIndexes"));
                 // Overlays hold only the predictions of pending actions, and every rebase commits
                 // with the write that caused it. With nothing pending, every overlay is empty, so
                 // none needs clearing now or by the next rebase.
@@ -2977,7 +2927,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             }
                         }
                         yield* clearBarrier(page.cursor);
-                        yield* tx.put(metadata, "head", { ...current, cursor: page.cursor });
+                        yield* tx.put(positions.progress, progressKey, { ...current, cursor: page.cursor });
                         yield* rebase(tx);
                     })
                 )
@@ -3031,7 +2981,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 tables.transaction((tx) =>
                     Effect.gen(function* () {
                         const previous = yield* position(tx);
-                        yield* tx.put(metadata, "head", { ...previous, cursor: anchor.cursor });
+                        yield* tx.put(positions.progress, progressKey, {
+                            ...previous,
+                            cursor: anchor.cursor,
+                        });
                         yield* tx.clear(coverage);
                         for (const write of writes) yield* write(tx);
                         for (const entry of entries)
@@ -4402,6 +4355,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         const { digest: _digest, resident: _resident, ...publicHead } = head;
         return {
             ...publicHead,
+            definition: head.definition ?? signature,
             objects,
             pending: (yield* tx.query(importedPending)).map((row) => row.value),
             completed: (yield* tx.query(importedCompleted)).map((row) => row.value),
@@ -4570,7 +4524,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         };
         const resolved = sourcePredicts ? yield* forwardOnly(tx, proposed) : yield* replay(tx, proposed);
         yield* tx.put(outbox, invocation.id, resolved);
-        yield* tx.put(metadata, "head", { ...state, sequence: resolved.sequence });
+        yield* tx.put(positions.progress, progressKey, { ...state, sequence: resolved.sequence });
         return resolved;
     });
     const awaitPass = (pass: Effect.Effect<Effect.Effect<void, BackendError> | undefined, BackendError>) =>
@@ -4668,7 +4622,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                         });
                                     }
                                 const current = yield* position(tx);
-                                yield* tx.put(metadata, "head", {
+                                yield* tx.put(positions.progress, progressKey, {
                                     ...current,
                                     parentClient: undefined,
                                     parentSubmissionSequence: 0,
@@ -4685,7 +4639,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             tables.transaction((tx) =>
                 Effect.gen(function* () {
                     const current = yield* position(tx);
-                    yield* tx.put(metadata, "head", {
+                    yield* tx.put(positions.progress, progressKey, {
                         ...current,
                         parentClient: lease.client,
                         parentSubmissionSequence: Math.max(
@@ -4807,7 +4761,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     if (!Number.isSafeInteger(generation) || generation < 1)
                         return yield* fault("Internal", "Selected view generation exhausted.");
                     if (current.parentViewIdentity !== identity)
-                        yield* tx.put(metadata, "head", {
+                        yield* tx.put(positions.progress, progressKey, {
                             ...current,
                             parentViewGeneration: generation,
                             parentViewIdentity: identity,
@@ -5633,7 +5587,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             updatedAt: yield* Clock.currentTimeMillis,
                         });
                     }
-                    yield* tx.put(metadata, "head", {
+                    yield* tx.put(positions.progress, progressKey, {
                         ...current,
                         cursor: batch.metadata.cursor,
                         deliverySelection,
@@ -5657,7 +5611,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         yield* tx.put(imported, "head", {
                             sourceId,
                             revision: batch.metadata.revision,
-                            definition: signature,
                             resident: true,
                             view: { generation: batch.metadata.generation },
                         });
@@ -5674,14 +5627,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 const definition = definitions.get(subset.objectType)!;
                 const codec = Table.make<CompiledSubset>({ name: "subset-copy" });
                 return {
-                    // Initialization already installed the unique scalar PK
-                    // index. Automatic query indexes need no duplicate copy.
-                    indexes: indexesForQuery(subset.query ?? {}, options.ir, definition).filter(
-                        (index) =>
-                            index.multiEntry ||
-                            index.field.path.length !== 1 ||
-                            index.field.path[0] !== definition.primaryKey
-                    ),
+                    indexes: indexesForQuery(subset.query ?? {}, options.ir, definition),
                     key: subsetKey(subset),
                     copy: codec.decode(codec.encode(subset)),
                 };
@@ -6255,7 +6201,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                               (queryOwner ??= queryBinding([
                                   ownSourceId,
                                   sourceId,
-                                  signature,
+                                  // Binding to both protects against schema drift and
+                                  // a cache rebuild under an identical contract (e.g.
+                                  // a provider id changed). Never synchronously hash
+                                  // a multi-megabyte definition on the first query.
+                                  schemaHash,
+                                  progressKey,
                                   options.context,
                               ])),
                               objectType,
@@ -7079,7 +7030,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         yield* tx.put(imported, "head", {
                             sourceId: snapshot.sourceId,
                             revision: snapshot.revision,
-                            definition: snapshot.definition,
+                            ...(snapshot.definition === signature ? {} : { definition: snapshot.definition }),
                             digest,
                             resident: true,
                             ...(snapshot.view ? { view: snapshot.view } : {}),
@@ -7160,7 +7111,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                         ...claimed,
                                         submission: { clientId: session.client.clientId, sequence },
                                     };
-                                    yield* tx.put(metadata, "head", {
+                                    yield* tx.put(positions.progress, progressKey, {
                                         ...state,
                                         parentSubmissionSequence: sequence,
                                     });
@@ -7818,7 +7769,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     )))
                             ) {
                                 const current = yield* position(tx);
-                                yield* tx.put(metadata, "head", {
+                                yield* tx.put(positions.progress, progressKey, {
                                     ...current,
                                     deliveryResident: false,
                                     parentViewIdentity: undefined,

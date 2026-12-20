@@ -127,6 +127,8 @@ function rawTransaction(
             () => tx.objectStore("rows").getAll(bounds(table, after), count(limit)) as IDBRequest<StoredRow[]>
         );
     });
+    const writeDefinition = (index: StoredIndex) =>
+        run(() => tx.objectStore("definitions").put(index)).pipe(Effect.asVoid);
     const raw: DriverTransaction = {
         query: (table, indexes, query) => queryRows(raw, table, indexes, query),
         clear: Effect.fnUntraced(function* (table: string) {
@@ -201,7 +203,8 @@ function rawTransaction(
             run(
                 () => tx.objectStore("definitions").index("table").getAll(table) as IDBRequest<StoredIndex[]>
             ),
-        putIndex: (index) => run(() => tx.objectStore("definitions").put(index)).pipe(Effect.asVoid),
+        replaceSchema: writeDefinition,
+        putIndex: writeDefinition,
         deleteIndex: Effect.fnUntraced(function* (table: string, name: string) {
             yield* run(() => tx.objectStore("definitions").delete([table, name]));
             for (const index of [name, caseInsensitiveIndex(name)])

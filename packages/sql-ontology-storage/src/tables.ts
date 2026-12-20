@@ -11,6 +11,7 @@ import {
     type Entry,
     type Range,
     type StoredRow,
+    type StoredIndex,
 } from "@party-stack/ontology-storage/driver";
 import { Tables, OntologyStorageError, UniqueConstraint } from "@party-stack/ontology-storage/tables";
 import { Array as Arr, Effect, Layer, Option, Stream } from "effect";
@@ -298,6 +299,19 @@ export const make = Effect.fnUntraced(function* (
                             ),
                         ...(dialect === "pg"
                             ? {
+                                  // A single parameter keeps even very wide models below
+                                  // the statement limit. Stable ordering avoids conflicting
+                                  // registration batches taking row locks in opposite orders.
+                                  prepareSchemas: (stamps: readonly StoredIndex[]) =>
+                                      write(
+                                          run(
+                                              sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)
+                                          SELECT item->>'table',item->>'name',item::text
+                                          FROM jsonb_array_elements(${JSON.stringify(stamps)}::jsonb) AS item
+                                          ORDER BY item->>'table' COLLATE "C"
+                                          ON CONFLICT (table_name,index_name) DO NOTHING`
+                                          ).pipe(Effect.asVoid)
+                                      ),
                                   allocateRevision: (stream: string, minimum: number) =>
                                       write(
                                           Postgres.allocateRevision(sql, prefix, stream, minimum).pipe(
@@ -622,6 +636,15 @@ export const make = Effect.fnUntraced(function* (
                                             })
                                         )
                                     )
+                                )
+                            ),
+                        replaceSchema: (index) =>
+                            write(
+                                coordinate(
+                                    coordination?.predicate(index.table),
+                                    run(
+                                        sql`UPDATE ${sql(definitions)} SET data=${JSON.stringify(index)} WHERE table_name=${index.table} AND index_name=${index.name}`
+                                    ).pipe(Effect.asVoid)
                                 )
                             ),
                         putIndex: (index) =>

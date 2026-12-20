@@ -1,6 +1,12 @@
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { afterEach, describe, expect, it, test, vi } from "vite-plus/test";
-import { configureNativeSha256, digestBytes, scopedByteSource } from "./bytes.js";
+import {
+    configureNativeSha256,
+    digestBytes,
+    digestBytesSync,
+    digestText,
+    scopedByteSource,
+} from "./bytes.js";
 
 test("caller scopes release an acquired source before consumption without closing its owner", async () => {
     await Effect.runPromise(
@@ -87,6 +93,16 @@ test("closing the caller interrupts pending acquisition and active consumption",
 describe("native SHA-256", () => {
     const portable = (bytes: Uint8Array<ArrayBuffer>) => Effect.runPromise(digestBytes(new Blob([bytes])));
     afterEach(() => configureNativeSha256(undefined));
+
+    it("uses the same identity for pre-encoded definition text with the built-in and configured digest", async () => {
+        const text = "9🍁\u0000é".repeat(12000);
+        const expected = digestBytesSync(new TextEncoder().encode(text));
+        expect(await Effect.runPromise(digestText(text))).toBe(expected);
+        const native = vi.fn((input: Uint8Array<ArrayBuffer>) => crypto.subtle.digest("SHA-256", input));
+        configureNativeSha256(native);
+        expect(await Effect.runPromise(digestText(text))).toBe(expected);
+        expect(native).toHaveBeenCalledTimes(1);
+    });
 
     it("hashes bounded inputs with the platform digest and matches portable output", async () => {
         const bytes = new Uint8Array(200_000).map((_, index) => index % 251);

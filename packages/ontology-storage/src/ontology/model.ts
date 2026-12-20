@@ -54,7 +54,15 @@ export function compiledModel(model: StorageModel): CompiledModel {
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function typeIdentity(value: unknown): unknown {
     if (Array.isArray(value))
-        return value.map(typeIdentity).sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)));
+        // Comparison keys can be complete object definitions. Serialize each
+        // once per list, preserving the exact ordering of existing stamps.
+        return value
+            .map((entry) => {
+                const item = typeIdentity(entry);
+                return { item, key: JSON.stringify(item) };
+            })
+            .sort((a, b) => compare(a.key, b.key))
+            .map(({ item }) => item);
     if (Predicate.isObject(value)) {
         return Object.fromEntries(
             Object.entries(value)

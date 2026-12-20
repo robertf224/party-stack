@@ -2,7 +2,7 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
-import { eq, field } from "@party-stack/ontology-storage";
+import { eq, field, gt } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Option, Stream } from "effect";
 import { expect, test } from "vitest";
@@ -29,7 +29,7 @@ const ir: OntologyIR = {
     ],
 };
 
-test("automatic PK queries reuse the initialized unique index, without changing explicit index installation", async () => {
+test("point lookups use the row key, secondary PK indexes install on demand and explicit indexes still work", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -113,15 +113,14 @@ test("automatic PK queries reuse the initialized unique index, without changing 
                         limit: 1,
                     },
                 });
-                expect(installed).toEqual([
-                    { name: "primaryKey", field: field("id"), unique: true },
-                    { name: 'query:scalar:["rank"]', field: field("rank") },
-                ]);
+                expect(installed).toEqual([{ name: 'query:scalar:["rank"]', field: field("rank") }]);
                 decoded = 0;
                 expect(
                     yield* replica.loadSubset("Item", { where: eq(field("id"), "item-201") })
                 ).toMatchObject([{ key: "item-201", value: { id: "item-201", rank: 201 } }]);
-                expect(decoded).toBe(1); // Existing PK index, not a full resident-row scan.
+                expect(decoded).toBe(1);
+                yield* replica.demand({ objectType: "Item", query: { where: gt(field("id"), "item-219") } });
+                expect(installed.at(-1)).toEqual({ name: "primaryKey", field: field("id"), unique: true });
                 const explicit = { name: "custom-id-index", field: field("id") };
                 yield* replica.ensureIndex("Item", explicit);
                 expect(installed.at(-1)).toEqual(explicit);

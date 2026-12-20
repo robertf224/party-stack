@@ -1,5 +1,5 @@
 import { fieldExpression, rowBinding } from "../model.js";
-import type { Field, Filter } from "../model.js";
+import type { Field, Filter, Key } from "../model.js";
 import type { Expression } from "@party-stack/ontology-spec";
 
 /** One operand of a validated storage filter comparison. */
@@ -91,6 +91,34 @@ export function fieldValues(
     if (named(left) && right?.kind === "literal") return [right.value];
     if (named(right) && left?.kind === "literal") return [left.value];
     return undefined;
+}
+
+/** A small candidate set for a key lookup or a join probe. Intersecting
+ * conjuncts can only shrink the set. Never lift a restriction through OR
+ * or NOT. Callers still apply the original predicate to candidates. */
+export function candidateKeys(
+    where: Filter | undefined,
+    name: string,
+    maxKeys = 256
+): readonly Key[] | undefined {
+    if (where?.kind === "and") {
+        let best: readonly Key[] | undefined;
+        for (const term of where.value.expressions) {
+            const keys = candidateKeys(term, name, maxKeys);
+            if (keys && (!best || keys.length < best.length)) best = keys;
+        }
+        return best;
+    }
+    const values = fieldValues(where, [name]);
+    if (!values || values.length > maxKeys) return;
+    return [
+        ...new Set(
+            values.filter(
+                (value): value is Key =>
+                    typeof value === "string" || (typeof value === "number" && Number.isFinite(value))
+            )
+        ),
+    ];
 }
 
 export const isComparison = (expression: Expression): expression is FilterComparison =>

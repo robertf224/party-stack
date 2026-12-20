@@ -234,16 +234,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     const storage = makeOntologyStorage(model, options.tables, { blobs: options.blobs });
     const tables = options.tables;
     const deliveries = yield* makeDeliveryManager({ tables, namespace: options.namespace });
-    const definitionSignature = yield* Effect.try({
+    yield* Effect.try({
         try: () => ontologyDefinitionContractSignature(options.ir),
         catch: (cause) => fault("definition", "InvalidConfiguration", "Invalid ontology definition.", cause),
     });
-    const schemaHash = yield* boundary(
-        digestBytes({
-            type: "application/json",
-            stream: Stream.make(new TextEncoder().encode(definitionSignature)),
-        })
-    );
+    const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir));
     const maxCommits = options.history?.maxCommits ?? 10_000;
     if ((maxCommits !== Infinity && !Number.isSafeInteger(maxCommits)) || maxCommits < 1)
         return yield* fault(
@@ -351,7 +346,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         }),
     });
     yield* boundary(
-        storage.transaction((native) =>
+        storage.transaction(() =>
             Effect.gen(function* () {
                 yield* projections.ensureIndexes;
                 yield* tables.ensureIndex(journal, {
@@ -359,12 +354,6 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     field: { _tag: "Field", path: ["revision"] },
                     unique: true,
                 });
-                for (const object of Object.values(model.objects))
-                    yield* native.ensureIndex(object, {
-                        name: "primaryKey",
-                        field: { _tag: "Field", path: [object.definition.primaryKey] },
-                        unique: true,
-                    });
                 const head = yield* tables.get(metadata, "head");
                 source = head?.source ?? `${options.namespace}:${crypto.randomUUID()}`;
                 if (!head) yield* tables.put(metadata, "head", { source, revision: 0 });
@@ -511,15 +500,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     ) {
         const missing = new Map<string, { objectType: string; index: Index }>();
         for (const { objectType, index } of requests) {
-            const store = model.objects[objectType];
-            if (
-                !store ||
-                (!index.multiEntry &&
-                    !index.size &&
-                    index.field.path.length === 1 &&
-                    index.field.path[0] === store.definition.primaryKey)
-            )
-                continue;
+            if (!model.objects[objectType]) continue;
             const id = JSON.stringify([objectType, index.name]);
             if (!preparedIndexes.has(id)) missing.set(id, { objectType, index });
         }

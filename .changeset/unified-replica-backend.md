@@ -69,3 +69,7 @@ The SDK drops its TanStack DB dependencies and no longer emits collection descri
 To keep TanStack DB, install `@party-stack/ontology-tanstack-db` and run `ontology-tanstack-db generate`. Use `createTanStackDb(view)`, pass the returned `client` to `DbProvider` and call `cleanup()` before closing the view. The adapter ships its own DB patches. Use `pnpm exec ontology-tanstack-db setup` and `check`. Commit the copied patch files along with pnpm's workspace configuration and lockfile.
 
 Local live queries maintain equality-correlated `exists` and `not(exists(...))` filters by tracking matching counts, including parameterized queries and ordered pages. Queries with explicit join-direction hints and remote reads retain the general planner. Finite queries, replica inputs and subscription subsets now share scan lowering.
+
+Open large definitions with lazy secondary indexes and keep replica progress separate from the stored definition. A replica upgrades the previous position on open and preserves cached rows and pending edits. Once upgraded, use the new replica version for that cache. Older readers will reject the new position.
+
+Owned backends reuse validated model signatures using optional Tables change tokens and use primary-key lookups for small key filters. Upgrade all writers to the same version before migrating shared definitions. Use Tables for writes to tracked data. Custom drivers without tracking continue to read and validate the complete stamp.

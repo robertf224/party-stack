@@ -8,7 +8,7 @@ import { o } from "@party-stack/ontology-spec";
 import { field, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { Context, Deferred, Effect, Fiber, Stream } from "effect";
+import { Context, Deferred, Effect, Fiber, Hash, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
@@ -50,6 +50,39 @@ const setup = Effect.fnUntraced(function* (id: string) {
     });
     yield* backend.storage.transaction((tx) => tx.put("Issue", { id }));
     return backend;
+});
+
+test("binding an endpoint skips hashing the owner and separates replacements in the same bucket", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const hash = vi.fn(() => 0);
+                const first = { ...(yield* setup("first")), [Hash.symbol]: hash };
+                const second = { ...(yield* setup("second")), [Hash.symbol]: hash };
+                let backend = first;
+                const server = yield* makeOntologyServer({
+                    enableRealtime: true,
+                    resolve: () =>
+                        Effect.succeed({
+                            kind: "owned" as const,
+                            backend,
+                            dangerouslyAllowInternalAccess: true as const,
+                        }),
+                });
+                const open = () => server.bind("issues");
+                const a = yield* open();
+                expect(yield* open()).toBe(a);
+                expect(hash).not.toHaveBeenCalled();
+                backend = second;
+                const b = yield* open();
+                expect(b).not.toBe(a);
+                expect(yield* a.options.backend!.query(query)).toEqual({ issues: [{ id: "first" }] });
+                expect(yield* b.options.backend!.query(query)).toEqual({ issues: [{ id: "second" }] });
+                backend = first;
+                expect(yield* open()).toBe(a);
+            })
+        )
+    );
 });
 
 test("HTTP routing isolates ontologies and holds the resolved owner until a stream is cancelled", async () => {

@@ -192,6 +192,12 @@ Presentation metadata and definition ordering do not change the storage identity
 Migration execution is a future checkpoint. A model copies/freezes its definitions,
 and tokens from another model are rejected.
 
+Storage validates the namespace definition on open and reuses a validated
+signature while its [Tables change token](./TABLES.md#validating-a-cached-read)
+stays the same. Drivers without tracking read the signature each time.
+Upgrade all writers before changing a shared definition. Write the migration
+through Tables so existing services detect it even across connections.
+
 When supplying generated codecs, the IR and codecs must come from the same generation. Model setup checks
 object names and primary keys; it does not prove an arbitrary hand-authored Effect
 codec is equivalent to the entire ontology. Existing rows are validated on reads
@@ -231,6 +237,12 @@ The planner can use the ascending row key that already breaks ties for
 `ORDER BY title, id`. A descending ID or a cursor that supplies a different
 ID keeps its original ordering semantics. A unique index alone cannot prove
 that its field equals the row key.
+
+A key equality or a small positive `in` inside a conjunction can use a
+batched row lookup. The executor rechecks the whole predicate, order,
+cursor and limit on the candidates. This avoids eagerly creating a second
+unique index per type. Range scans and descending order can still use a
+secondary index when needed.
 
 ## Engine entry points
 

@@ -142,6 +142,21 @@ export const configureNativeSha256 = (digest: NativeSha256 | undefined) => {
 };
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+/** Hash an already materialized string without slicing it into upload frames
+ * and copying them back into a contiguous buffer. Respect the same bound and
+ * explicit platform digest as streamed attachments. */
+export const digestText = Effect.fnUntraced(function* (text: string) {
+    const bytes = new TextEncoder().encode(text);
+    const native = nativeSha256;
+    if (bytes.byteLength > nativeDigestLimit)
+        return yield* digestBytes({ type: "text/plain", size: bytes.byteLength, stream: Stream.make(bytes) });
+    if (!native && !globalThis.crypto?.subtle) return digestBytesSync(bytes);
+    const hash = yield* Effect.tryPromise(() =>
+        native ? native(bytes) : globalThis.crypto.subtle.digest("SHA-256", bytes)
+    );
+    return hex(new Uint8Array(hash));
+});
+
 export const digestBytes = Effect.fnUntraced(function* (input: ByteInput) {
     const native = nativeSha256;
     const source = byteSource(input);

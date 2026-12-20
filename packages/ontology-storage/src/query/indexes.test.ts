@@ -10,6 +10,7 @@ import {
     field,
     gt,
     gte,
+    inArray,
     isNull,
     isUndefined,
     length,
@@ -122,6 +123,25 @@ test("geopoint presence uses one index and distinguishes absent, null and presen
     expect(names(eq(length(point), 0))).toEqual([]);
     expect(names(isUndefined(field("point", "lat")))).toEqual([]);
     expect(indexesForQuery({ orderBy: [{ field: point }] }, ir, object)).toEqual([]);
+});
+
+test("use native keys for points and final ascending order, keep lazy indexes for ranges and large sets", () => {
+    const id = field("id");
+    const pk = { name: "primaryKey", field: id, unique: true };
+    expect(names(and(eq(id, "a"), eq(field("rank"), 2)))).toEqual(['query:scalar:["rank"]']);
+    expect(names(inArray(id, ["a", "b"]))).toEqual([]);
+    expect(indexesForQuery({ orderBy: [{ field: id }] }, ir, object)).toEqual([]);
+    expect(indexesForQuery({ orderBy: [{ field: id, direction: "desc" }] }, ir, object)).toEqual([pk]);
+    expect(indexesForQuery({ where: gt(id, "a") }, ir, object)).toEqual([pk]);
+    expect(
+        names(
+            inArray(
+                id,
+                Array.from({ length: 1000 }, (_, i) => String(i))
+            )
+        )
+    ).toEqual(["primaryKey"]);
+    expect(names(or(eq(id, "a"), eq(id, "b")))).toEqual(["primaryKey"]);
 });
 
 test("missing-value checks on a list build their lazy indexes over list rows and answer exactly", async () => {

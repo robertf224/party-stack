@@ -10,6 +10,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect } from "vitest";
 import { replicaController } from "./internal.js";
+import { replicaPositions } from "./position.js";
 import { materializeQuery } from "./queryChanges.js";
 import { makeReplica } from "./service.js";
 import { observeRows } from "./visible.js";
@@ -378,6 +379,49 @@ it.effect(
         )
 );
 
+it.effect("a new cache generation rejects checkpoints for the same source, contract and revision", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const namespace = "new-generation";
+            const name = (suffix: string) => JSON.stringify(["replica", namespace, suffix]);
+            const positions = replicaPositions(name("position"));
+            const base = Table.make<Value>({ name: name("base:Item") });
+            const backend = yield* ownedFixture({
+                ir,
+                namespace: "generation-source",
+                tables: yield* Memory.make(),
+                mutators: {},
+            });
+            const doc = objectDocument(objectSubset("Item", { where: lt(field("value"), 4) }), ["value"]);
+            const read = (populate = false) =>
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const replica = yield* makeReplica({ ir, namespace, tables, live: false, backend });
+                        if (populate)
+                            yield* replicaController(replica).localTransaction((tx) =>
+                                tx.put(base, "one", { id: "one", value: 1 })
+                            );
+                        return yield* materializeQuery(
+                            replica.liveQuery(doc, { readFrom: "local", checkpoint: true })
+                        ).pipe(Stream.take(1), Stream.runCollect);
+                    })
+                );
+            expect(yield* read(true)).toEqual([{ rows: [{ value: 1 }] }]);
+            // Simulate a cache replacement that has caught up to the very same
+            // revision. Only the generation distinguishes the two memberships.
+            yield* tables.transaction((tx) =>
+                Effect.gen(function* () {
+                    const prior = (yield* positions.open(tx))!;
+                    yield* positions.install(tx, prior, prior.signature, prior.position, true);
+                    yield* tx.put(base, "two", { id: "two", value: 2 });
+                })
+            );
+            expect(yield* read()).toEqual([{ rows: [{ value: 1 }, { value: 2 }] }]);
+        })
+    )
+);
+
 it.effect("a demand receipt tracks visible writes only and closes with its owner", () =>
     Effect.scoped(
         Effect.gen(function* () {
@@ -464,9 +508,24 @@ it.effect(
                     yield* controller.localTransaction((tx) => tx.insert(base, "one", row("one", 2).value))
                 ).toBe(false);
                 expect(yield* fence).toBe(inserted);
-                // A distinct physical key still conflicts with the unique object primary key.
+                // Even a raw alias for the base table must match its declared
+                // primary key. A malformed write fails before publication.
+                for (const write of [
+                    controller.localTransaction((tx) => tx.insert(base, "other", row("one", 3).value)),
+                    controller.localTransaction((tx) => tx.put(base, "other", row("one", 3).value)),
+                    controller.localTransaction((tx) =>
+                        tx.putMany(base, [{ key: "other", value: row("one", 3).value }])
+                    ),
+                ])
+                    expect(yield* Effect.result(write)).toMatchObject({ _tag: "Failure" });
+                // A well-formed insert can still collide with a secondary unique index.
+                yield* controller.localTransaction((tx) =>
+                    tx.ensureIndex(base, { name: "unique-value", field: field("value"), unique: true })
+                );
                 expect(
-                    yield* controller.localTransaction((tx) => tx.insert(base, "other", row("one", 3).value))
+                    yield* controller.localTransaction((tx) =>
+                        tx.insert(base, "other", row("other", 1).value)
+                    )
                 ).toBe(false);
                 expect(yield* fence).toBe(inserted);
                 expect(

@@ -8,5 +8,6 @@ export const StoredIndexSchema = Schema.Struct({
     multiEntry: Schema.optional(Schema.Boolean),
     size: Schema.optional(Schema.Boolean),
     table: Schema.String,
+    changeToken: Schema.optional(Schema.String),
     version: Schema.Int,
 });

@@ -283,20 +283,21 @@ test.each([
                 const position = Table.make<Record<string, unknown>>({
                     name: JSON.stringify(["replica", namespace, "position"]),
                 });
+                const progressKey = (yield* tables.get(position, "head"))!.progressKey as string;
                 if (invalidation === "gc") {
                     expect(yield* child.collectGarbage({ minUnusedAgeMs: 0, maxCandidates: 10 })).toBe(1);
                     expect(yield* child.confirmed.get("Row", "a")).toBeUndefined();
                     expect(yield* tables.read((tx) => child.hasCoverage(tx, a))).toBe(false);
-                    expect((yield* tables.get(position, "head"))?.deliveryResident).toBe(false);
+                    expect((yield* tables.get(position, progressKey))?.deliveryResident).toBe(false);
                 } else {
                     // Simulate persisted metadata from before installed-membership
                     // tracking existed. Keep its real receiver position and cached row.
                     yield* tables.transaction((tx) =>
                         Effect.gen(function* () {
-                            const head = { ...(yield* tx.get(position, "head"))! };
+                            const head = { ...(yield* tx.get(position, progressKey))! };
                             delete head.deliveryMembershipVersion;
                             delete head.deliveryResident;
-                            yield* tx.put(position, "head", head);
+                            yield* tx.put(position, progressKey, head);
                         })
                     );
                 }
@@ -312,7 +313,7 @@ test.each([
                 });
                 expect((yield* child.confirmed.get("Row", "a"))?.title).toBe("a");
                 expect(yield* tables.read((tx) => child.hasCoverage(tx, a))).toBe(true);
-                expect(yield* tables.get(position, "head")).toMatchObject({
+                expect(yield* tables.get(position, progressKey)).toMatchObject({
                     deliveryMembershipVersion: 1,
                     deliveryResident: true,
                 });
