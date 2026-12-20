@@ -144,26 +144,23 @@ scrolls to an offscreen region. Each mounted instance has its own React ID, so a
 shared query retains all its consumers. Registrations follow committed hook results
 and are removed on unmount or query replacement, including React Strict Mode cleanup.
 
-The initial transform covers named `useLiveQuery`, `useLiveInfiniteQuery`, and
-`useLiveSuspenseQuery` imports (including aliases) called directly inside named
-React function components. It tags native JSX elements, including elements in
-fragments and portals, without changing refs or query arguments. Components that
-only return other components have no native region to highlight. Custom-hook
-indirection, namespace imports and unnamed components are not yet instrumented.
-Source locations supplement instance identity; they are not the highlight target.
-The highlight excludes devtools and its enclosing containers, and sits below the
-devtools panel. Hover anywhere on a card to preview; the query itself is a keyboard
-and click target. Issue-tracker's profile identity owns a primary-key user demand
-directly, providing a small component example alongside its broader page queries.
+The transform recognizes named `useLiveQuery` and `useLiveSuspenseQuery`
+imports from `@party-stack/ontology-react` in named React components. It also
+recognizes props typed as `FragmentData<typeof selection>` from
+`@party-stack/ontology/query`, including renamed imports, destructured props and
+local type aliases. The development build tags native JSX elements, including
+elements in fragments and portals. Production builds have no injected helpers
+or DOM tags. A component that renders only other components has no native region
+of its own. Custom hooks, namespace imports, type aliases from other files and
+anonymous components can leave some owners unattributed.
 
-Attribution reads existing collection subscriptions and matches their exact subset
-requests. It never subscribes, reads rows or acquires extra demand. The private
-TanStack DB 0.14 graph inspection is isolated in `attribution/tanstack.ts`, covered
-by an integration test, and fails closed on unknown shapes. Unattributed demand
-remains visible without guessing its component. Component metadata stays in the
-tab and does not enter replication requests. The plugin only runs during Vite
-serve; production builds do not inject helpers or DOM tags. Server rendering can
-import the helpers safely; registration happens only after client commit.
+The inspector follows committed query snapshots to their active scans through
+`diagnostics.queryPlan`. It matches a child prop by identity inside its parent's
+selected output. A copied object or a matching primary key from another view
+does not establish ownership. Field labels show the selected projection, including
+a stored path when a property was renamed. They do not track JavaScript property
+access. The inspector never opens another query or acquires demand. Attribution
+stays in the tab and disappears when the consumer leaves.
 
 ## Diagnostic transport
 

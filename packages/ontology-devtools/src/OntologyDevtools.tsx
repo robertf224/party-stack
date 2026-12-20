@@ -3,7 +3,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Tabs } from "@base-ui/react/tabs";
 import { Tooltip } from "@base-ui/react/tooltip";
 import NumberFlow from "@number-flow/react";
-import { OntologyProvider, useLiveQuery, useSuspenseQuery } from "@party-stack/ontology-react";
+import { OntologyProvider, useLiveQuery, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { queryBuilder } from "@party-stack/ontology/query";
 import {
     createColumnHelper,
@@ -773,7 +773,7 @@ function ObjectTable({
     const ordered = query
         .from({ row: objectType.name })
         .orderBy(({ row }) => row[column]!, selectedSort?.desc ? "desc" : "asc");
-    const { data: items } = useSuspenseQuery(
+    const { data: items } = useLiveSuspenseQuery(
         ontology.liveQuery(ordered.limit(visible + 1), { readFrom: "local" })
     );
     const hasNextPage = items.length > visible;

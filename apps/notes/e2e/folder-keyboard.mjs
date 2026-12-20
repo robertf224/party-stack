@@ -11,16 +11,16 @@ const errors = [];
 const states = [];
 page.on("pageerror", (error) => errors.push(error.message));
 try {
-    await page.goto(new URL("/", base).href);
+    await page.goto(new URL("/folders/device%3Apersonal", base).href);
     const rows = page.locator(".note-list .note-preview");
     await rows.first().waitFor();
     const firstId = await rows.first().getAttribute("data-note-id");
-    const folder = page.getByRole("link", { name: "Notes", exact: true });
+    const folder = page.getByRole("link", { name: "Personal", exact: true });
     if (!(await folder.isVisible()))
         await page.getByRole("button", { name: "Show folders", exact: true }).click();
     const focusedId = () => page.evaluate(() => document.activeElement?.getAttribute("data-note-id"));
     const openNote = async (id, stage) => {
-        await page.waitForURL((url) => decodeURIComponent(url.pathname) === `/notes/${id}`);
+        await page.waitForURL((url) => decodeURIComponent(url.pathname) === `/folders/device:personal/${id}`);
         await page.locator(`.note-page[data-note-id="${id}"]`).waitFor();
         assert.equal(await focusedId(), id, "Opening a note from the list must keep list focus");
         assert.equal(
@@ -43,7 +43,7 @@ try {
         await openNote(selectedId, "list-down");
     }
     await page.keyboard.press("ArrowLeft");
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Notes");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Personal");
     await page.keyboard.press("ArrowRight");
     await openNote(selectedId, "folder-to-existing-selection");
     if (hasSecond) {

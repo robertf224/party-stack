@@ -1,4 +1,4 @@
-import { useOntology, useSuspenseQuery, type FragmentRef } from "@party-stack/ontology-react";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { Folder } from "lucide-react";
 import { Suspense, type ReactElement, type ReactNode } from "react";
 import { defaultNotebookId } from "../ontology/folders";
@@ -6,10 +6,11 @@ import { downloadFolder } from "./downloadFolder";
 import { DownloadStatus } from "./DownloadStatus";
 import { FolderLink, folderLinkFragment } from "./FolderLink";
 import type { NotesOntology } from "../ontology/generated/types";
+import type { FragmentData } from "@party-stack/ontology/query";
 
 type FolderRow = {
     id: string;
-    link: FragmentRef<typeof folderLinkFragment>;
+    link: FragmentData<typeof folderLinkFragment>;
     pinId?: string;
     ready?: boolean;
     error?: unknown;
@@ -42,7 +43,7 @@ function FolderRows({ nav, folders }: Props) {
 }
 
 function DownloadedFolders({ nav, folders }: Props) {
-    const { data: entries } = useSuspenseQuery(useOntology().pins(downloadFolder).entries);
+    const { data: entries } = useLiveSuspenseQuery(useOntology().pins(downloadFolder).entries);
     const pins = new Map(entries.map((entry) => [entry.inputs.folderId, entry]));
     return (
         <FolderRows

@@ -1,6 +1,6 @@
 import { PartyStackLogomark } from "@party-stack/design-system/brand";
 import { systemQuery } from "@party-stack/ontology";
-import { useSuspenseQuery } from "@party-stack/ontology-react";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { CircleAlert, CircleCheck, LoaderCircle, Paperclip, Pin } from "lucide-react";
 import { Suspense } from "react";
 import { DisclosureSummary } from "./DisclosureSummary.js";
@@ -28,7 +28,7 @@ export function Pinned({ ontology }: { ontology: LiveOntology }) {
 }
 
 function PinInventory({ ontology }: { ontology: LiveOntology }) {
-    const { data: downloads } = useSuspenseQuery(
+    const { data: downloads } = useLiveSuspenseQuery(
         ontology.system.liveQuery(
             systemQuery
                 .from({ pin: "Pin" })

@@ -5,7 +5,6 @@ import { QueryPills } from "./QueryPills.js";
 import { demandId } from "./replicationActivity.js";
 import type { ReplicationLoad, ReplicationDemand } from "./replicationActivity.js";
 import type { ObjectTypeDef } from "@party-stack/ontology";
-import type { CollectionDemandDiagnostic } from "@party-stack/ontology/tanstack";
 
 function formatInterval(ms: number | undefined) {
     if (ms === undefined) return "configured interval";
@@ -23,7 +22,6 @@ function StepNote({ label, children }: { label: "Filter" | "Data"; children: Rea
 }
 
 export function QueryPushdown({
-    requests = [],
     native,
     demand,
     load,
@@ -37,7 +35,6 @@ export function QueryPushdown({
     sourceName,
     checking = false,
 }: {
-    requests?: readonly CollectionDemandDiagnostic[];
     native?: ReactNode;
     demand: ReplicationDemand;
     load?: ReplicationLoad;
@@ -51,17 +48,6 @@ export function QueryPushdown({
     sourceName?: string;
     checking?: boolean;
 }) {
-    const preserved = requests.every((request) => (request.filterExact ?? request.exact) === true);
-    const incompleteFilter = requests.some((request) => (request.filterExact ?? request.exact) === false);
-    const localOrder = requests.some((request) => request.orderExact === false);
-    const localLimit = requests.some(
-        (request) => request.requested?.limit !== undefined && request.query?.limit === undefined
-    );
-    const localSteps = [
-        incompleteFilter && "This tab filters the replica’s response to finish evaluating the query.",
-        localOrder && "This tab sorts the replica’s response.",
-        localLimit && "This tab applies the query limit to the replica’s response.",
-    ].filter((step): step is string => typeof step === "string");
     const queryId = demandId(demand);
     const [lastCheck, setLastCheck] = useState({
         queryId,
@@ -104,9 +90,7 @@ export function QueryPushdown({
     const residualFilter = plan?.predicates.some((term) => term.execution !== "source");
     const filterStatus = plan?.predicates.length
         ? plan.predicates.every((term) => term.execution === "source")
-            ? incompleteFilter
-                ? `Fully pushed down to ${source}; this tab still evaluates the remaining conditions.`
-                : `Fully pushed down to ${source}.`
+            ? `Fully pushed down to ${source}.`
             : plan.predicates.every((term) => term.execution === "adapter" || term.execution === "engine")
               ? `Not pushed down to ${source}.`
               : `Partly pushed down to ${source}.`
@@ -233,25 +217,9 @@ export function QueryPushdown({
                     <StepNote label="Filter">
                         {native
                             ? "The replica maintains this scan for the query below."
-                            : requests.length === 0
-                              ? "Translation not reported."
-                              : preserved
-                                ? demand.query?.where || requests.some((request) => request.requested?.where)
-                                    ? "Unchanged."
-                                    : "No filter requested."
-                                : incompleteFilter
-                                  ? "Broadened; remaining conditions evaluated in this tab."
-                                  : "Translation not reported."}
+                            : "Requested query not reported."}
                     </StepNote>
-                    {native ??
-                        (requests.length === 0 || !preserved || localOrder || localLimit ? (
-                            <QueryPills query={demand.query} object={object} />
-                        ) : null)}
-                    {localSteps.map((step) => (
-                        <p className="ps-query-step-note" key={step}>
-                            {step}
-                        </p>
-                    ))}
+                    {native ?? <QueryPills query={demand.query} object={object} />}
                     {parentReplica ? (
                         <StepNote label="Data">Live demand forwarded to the {sourceReplica}.</StepNote>
                     ) : (

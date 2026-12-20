@@ -8,18 +8,23 @@ export function useDemandOwner(name: string, source: string): DemandOwner {
 }
 /** Preserve the hook's result and query identity; register only committed consumers. */
 export function useDemandQuery<A extends object>(owner: DemandOwner, result: A): A {
-    const collection =
-        "collection" in result && typeof result.collection === "object"
-            ? result.collection
-            : "status" in result && result.status === "ready"
-              ? result
-              : undefined;
-    useEffect(() => (collection ? registerQueryConsumer(owner, collection) : undefined), [owner, collection]);
+    const ready = "status" in result && result.status === "ready" ? result : undefined;
+    useEffect(() => (ready ? registerQueryConsumer(owner, ready) : undefined), [owner, ready]);
     return result;
 }
 
-/** Singular fragments return their selected value, including an absent row. */
-export function useDemandFragment<A>(owner: DemandOwner, result: A, collection: object): A {
-    useEffect(() => registerQueryConsumer(owner, collection), [owner, collection]);
-    return result;
+/** Record a committed fragment by reference. Reading a plain props descriptor
+ * avoids calling getters on behalf of instrumentation. */
+export function useDemandFragment(owner: DemandOwner, input: unknown, property?: string) {
+    const value: unknown =
+        property === undefined || input == null
+            ? input
+            : Object.getOwnPropertyDescriptor(input, property)?.value;
+    useEffect(
+        () =>
+            value !== null && typeof value === "object"
+                ? registerQueryConsumer(owner, value, "fragment")
+                : undefined,
+        [owner, value]
+    );
 }

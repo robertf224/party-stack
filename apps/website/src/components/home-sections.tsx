@@ -64,7 +64,7 @@ const capabilities = [
         heading: "Keep the UI in the loop.",
         description:
             "Declare what a component needs. Queries acquire the data and update as local or remote changes arrive.",
-        code: `const { data } = useSuspenseQuery(\n  query.from({ todo: "Todo" })\n    .where(({ todo }) => eq(todo.done, false))\n);`,
+        code: `const { data } = useLiveSuspenseQuery(\n  query.from({ todo: "Todo" })\n    .where(({ todo }) => eq(todo.done, false))\n);`,
         href: "queries",
     },
     {

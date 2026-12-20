@@ -1,7 +1,7 @@
 "use client";
 import { systemQuery } from "@party-stack/ontology";
 import { useOntology } from "./context.js";
-import { useSuspenseQuery } from "./liveQuery.js";
+import { useLiveSuspenseQuery } from "./liveQuery.js";
 import type { ReplicaStatusRecord } from "@party-stack/ontology";
 
 /**
@@ -12,6 +12,8 @@ import type { ReplicaStatusRecord } from "@party-stack/ontology";
  */
 export function useReplicaStatus(): ReplicaStatusRecord | undefined {
     const ontology = useOntology();
-    const { data } = useSuspenseQuery(ontology.system.liveQuery(systemQuery.from({ replica: "Replica" })));
+    const { data } = useLiveSuspenseQuery(
+        ontology.system.liveQuery(systemQuery.from({ replica: "Replica" }))
+    );
     return data[0];
 }

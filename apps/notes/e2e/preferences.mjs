@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createLiveOntology } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
-import { queryOnce } from "@tanstack/db";
+import { queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
@@ -10,7 +10,8 @@ if (!base) throw new Error("Pass the Notes preview URL and optional local RPC UR
 const sdk = await createLiveOntology({
     client: httpClient(process.argv[3] ?? "http://127.0.0.1:5173/api/ontology/rpc"),
 });
-const [original] = await queryOnce((q) => q.from({ preferences: sdk.objects.Preferences }));
+const preferences = queryBuilder().from({ preferences: "Preferences" });
+const [original] = await sdk.query(preferences);
 assert(original, "Preferences must be in the Notes ontology");
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" });
@@ -48,7 +49,7 @@ try {
     const deadline = Date.now() + 10_000;
     let persisted;
     do {
-        [persisted] = await queryOnce((q) => q.from({ preferences: sdk.objects.Preferences }));
+        [persisted] = await sdk.query(preferences);
         if (persisted.foldersWidth === expected) break;
         await new Promise((resolve) => setTimeout(resolve, 25));
     } while (Date.now() < deadline);
@@ -59,7 +60,7 @@ try {
 
     console.log("Resize persisted after reconnect and reload");
     // The sidebar shortcut works from the editor without capturing Cmd+B.
-    await page.goto(new URL("/notes/ada%3Aproject", base).href);
+    await page.goto(new URL("/notes/device%3Aproject", base).href);
     const editor = page.getByRole("textbox", { name: "Note content", exact: true });
     await editor.locator("p").first().click();
     await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Note content");
@@ -71,6 +72,7 @@ try {
     await page.keyboard.press("Meta+j");
     await page.getByRole("button", { name: "Hide folders", exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator(".notes-app.compact-layout").waitFor();
     await page.keyboard.press("Control+j");
     const menu = page.getByRole("dialog", { name: "Folders", exact: true });
     await menu.waitFor();

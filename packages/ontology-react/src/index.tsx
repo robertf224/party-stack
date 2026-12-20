@@ -1,7 +1,7 @@
 "use client";
 import { OntologyContext } from "./context.js";
 export { useOntology } from "./context.js";
-export { useLiveQuery, useSuspenseQuery } from "./liveQuery.js";
+export { useLiveQuery, useLiveSuspenseQuery } from "./liveQuery.js";
 import { QueryResourcesContext, type QueryResources } from "./queryResources.js";
 export { useReplicaStatus } from "./replicaStatus.js";
 

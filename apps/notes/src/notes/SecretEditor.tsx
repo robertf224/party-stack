@@ -1,18 +1,13 @@
-import {
-    defineFragment,
-    useFragment,
-    useOntology,
-    type FragmentData,
-    type FragmentRef,
-} from "@party-stack/ontology-react";
+import { useOntology } from "@party-stack/ontology-react";
 import { Eye, EyeOff, KeyRound, LockKeyhole } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { GlassButton, textError } from "./ui";
 import { useWorkspace } from "./workspaceContext";
 import type { NotesOntology } from "../ontology/generated/types";
+import type { FragmentData } from "@party-stack/ontology/query";
 
-export const secretEditorFragment = defineFragment(objects.Note, (note) => ({
+export const secretEditorFragment = query.fragment("Note", (note) => ({
     id: note.id,
     title: note.title,
     kind: note.kind,
@@ -20,9 +15,8 @@ export const secretEditorFragment = defineFragment(objects.Note, (note) => ({
     trashed: note.trashed,
 }));
 
-export function SecretEditor({ note }: { note: FragmentRef<typeof secretEditorFragment> }) {
-    const { data: value } = useFragment(note);
-    return value && value.kind !== "note" ? <SecretEditorContent value={value} /> : null;
+export function SecretEditor({ note }: { note: FragmentData<typeof secretEditorFragment> }) {
+    return note.kind !== "note" ? <SecretEditorContent value={note} /> : null;
 }
 
 function SecretEditorContent({ value: note }: { value: FragmentData<typeof secretEditorFragment> }) {

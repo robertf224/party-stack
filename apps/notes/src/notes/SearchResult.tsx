@@ -1,12 +1,13 @@
-import { defineFragment, useFragment, useOntology, type FragmentRef } from "@party-stack/ontology-react";
+import { useOntology } from "@party-stack/ontology-react";
 import { Link } from "@tanstack/react-router";
 import { FileText, KeyRound, LockKeyhole } from "lucide-react";
 import { defaultNotebookId } from "../ontology/folders";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { noteLocation } from "./navigation";
 import type { NotesOntology } from "../ontology/generated/types";
+import type { FragmentData } from "@party-stack/ontology/query";
 
-export const searchResultFragment = defineFragment(objects.Note, (note) => ({
+export const searchResultFragment = query.fragment("Note", (note) => ({
     id: note.id,
     notebookId: note.notebookId,
     title: note.title,
@@ -17,18 +18,17 @@ export function SearchResult({
     note,
     close,
 }: {
-    note: FragmentRef<typeof searchResultFragment>;
+    note: FragmentData<typeof searchResultFragment>;
     close: () => void;
 }) {
-    const { data: value } = useFragment(note);
     const ontology = useOntology<NotesOntology>();
-    return value ? (
+    return (
         <Link
             {...noteLocation(
-                value.notebookId === defaultNotebookId(ontology.context.userId)
+                note.notebookId === defaultNotebookId(ontology.context.userId)
                     ? "all"
-                    : `folder:${value.notebookId}`,
-                value.id
+                    : `folder:${note.notebookId}`,
+                note.id
             )}
             onClick={close}
             onKeyDown={(event) => {
@@ -41,8 +41,8 @@ export function SearchResult({
                 ]?.focus();
             }}
         >
-            {value.kind === "login" ? <KeyRound /> : value.kind === "secure" ? <LockKeyhole /> : <FileText />}
-            <span>{value.title || "Untitled"}</span>
+            {note.kind === "login" ? <KeyRound /> : note.kind === "secure" ? <LockKeyhole /> : <FileText />}
+            <span>{note.title || "Untitled"}</span>
         </Link>
-    ) : null;
+    );
 }

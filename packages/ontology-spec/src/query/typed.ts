@@ -526,6 +526,16 @@ type ValueScope<V> =
           : SelectionScope<V>;
 /** A selection's result. A selection with `selectCase` spreads is a union: one object per arm. */
 type ResultOf<Sel> = Sel extends unknown ? { -readonly [K in keyof Sel]: ValueResult<Sel[K]> } : never;
+/** Plain data passed to the component that declared this selection. */
+export type FragmentData<F extends (...args: never[]) => unknown> = ResultOf<ReturnType<F>>;
+type FragmentSelection = {
+    readonly [key: string]: Expr<unknown, "row", unknown> | Plain | undefined | FragmentSelection;
+};
+export type Fragment<
+    O extends OntologyDefinition,
+    N extends keyof O["objectTypes"] & string,
+    S extends FragmentSelection,
+> = (row: RowRef<O, N>) => S;
 /** The inputs a selection reads, from its expressions and its nested queries. */
 type SelectionInputs<Sel> = Sel extends unknown
     ? { [K in keyof Sel]-?: ValueInputs<Sel[K]> }[keyof Sel]
@@ -1213,6 +1223,13 @@ export interface QueryStart<O extends OntologyDefinition, I = never, E = QueryEn
  * that every query from it requires. Codegen exports one as `query`.
  */
 export interface QueryBuilder<O extends OntologyDefinition> extends QueryStart<O> {
+    /** A reusable row projection. Call it inside select (or another fragment).
+     * It compiles to ordinary fields of the enclosing query, with no independent
+     * subscription, registration or runtime object to dereference. */
+    fragment<const N extends keyof O["objectTypes"] & string, const S extends FragmentSelection>(
+        objectType: N,
+        select: (row: RowRef<O, NoInfer<N>>) => S
+    ): Fragment<O, N, S>;
     /**
      * Declares inputs: values supplied when a query runs. Callbacks read them as `$inputs`, next to
      * the rows, and every query from the returned `from` requires them all, read or not:
@@ -1261,6 +1278,6 @@ export function queryBuilder<O extends OntologyDefinition>(): QueryBuilder<O> {
         };
     return Object.assign(
         (options: { readonly inputs: State["inputs"] }) => ({ from: from(options.inputs) }),
-        { from: from({}) }
+        { from: from({}), fragment: (_type: string, select: unknown) => select }
     ) as never;
 }

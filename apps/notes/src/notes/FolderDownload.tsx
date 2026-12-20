@@ -1,4 +1,4 @@
-import { useOntology, useSuspenseQuery } from "@party-stack/ontology-react";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { Suspense, useState } from "react";
 import { downloadFolder } from "./downloadFolder";
 import { DownloadStatus, downloadState } from "./DownloadStatus";
@@ -7,7 +7,7 @@ import { IconButton, textError } from "./ui";
 function FolderDownloadControl({ folderId }: { folderId: string }) {
     const ontology = useOntology();
     const downloads = ontology.pins(downloadFolder);
-    const { data: entries } = useSuspenseQuery(downloads.entries);
+    const { data: entries } = useLiveSuspenseQuery(downloads.entries);
     const pin = entries.find((entry) => entry.inputs.folderId === folderId);
     const [failure, setFailure] = useState<string>();
     const status = downloadState(pin);

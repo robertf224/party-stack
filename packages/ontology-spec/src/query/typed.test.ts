@@ -24,6 +24,7 @@ import {
     sum,
     timeBucket,
     type Expr,
+    type FragmentData,
     type QueryInputs,
     type QueryResult,
 } from "./index.js";
@@ -110,6 +111,30 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("composes typed fragments into ordinary projections without broadening their row type", () => {
+        const label = query.fragment("Task", (task) => ({ name: task.status }));
+        const card = query.fragment("Task", (task) => ({ key: task.id, label: label(task) }));
+        type Data = FragmentData<typeof card>;
+        expectTypeOf<Data>().toEqualTypeOf<{ key: string; label: { name: string | undefined } }>();
+        const list = query.from({ task: "Task" }).select(({ task }) => ({ card: card(task) }));
+        expectTypeOf<QueryResult<typeof list>>().toEqualTypeOf<{ card: Data }[]>();
+        const inline = query
+            .from({ task: "Task" })
+            .select(({ task }) => ({ card: { key: task.id, label: { name: task.status } } }));
+        expect(list.ir).toEqual(inline.ir);
+        valid(compileQuery(list).document);
+        const nested = query.from({ project: "Project" }).select(({ project }) => ({
+            tasks: query
+                .from({ task: related(project, "tasks") })
+                .select(({ task }) => ({ card: card(task) })),
+        }));
+        valid(compileQuery(nested).document);
+        // @ts-expect-error a Project is not a Task
+        query.from({ project: "Project" }).select(({ project }) => ({ card: card(project) }));
+        // @ts-expect-error a query must be selected at a query boundary
+        query.fragment("Task", (task) => ({ children: query.from({ project: related(task, "project") }) }));
+    });
+
     it("after(row) resolves the real primary key and nested sort fields without embedding unrelated properties", () => {
         type Directory = {
             objectTypes: {

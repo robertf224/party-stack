@@ -48,6 +48,8 @@ export type {
     Expr,
     ExprScope,
     From,
+    Fragment,
+    FragmentData,
     Grouped,
     Operand,
     QueryInputs,

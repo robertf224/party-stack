@@ -4,7 +4,7 @@ import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { Effect, Stream } from "effect";
 import { Component, StrictMode, Suspense, useDeferredValue, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { OntologyProvider, useLiveQuery, useSuspenseQuery } from "../src/index.js";
+import { OntologyProvider, useLiveQuery, useLiveSuspenseQuery } from "../src/index.js";
 
 type Item = { id: string; group: string };
 const ir: OntologyIR = {
@@ -95,7 +95,7 @@ const initial = params.get("initial") ?? "a";
 let type: (s: string) => void;
 let show: (s: boolean) => void;
 function Results({ group }: { group: string }) {
-    const { data, completeness } = useSuspenseQuery(search(group), { waitFor: "complete" });
+    const { data, completeness } = useLiveSuspenseQuery(search(group), { waitFor: "complete" });
     return <output data-testid="results">{group + ":" + data.length + ":" + completeness}</output>;
 }
 function Passive({ group }: { group: string }) {

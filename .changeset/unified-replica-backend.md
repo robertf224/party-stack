@@ -51,4 +51,6 @@ The TanStack DB adapter and definition follower now use the public query feed. `
 
 Pass typed queries or query documents to `tx.query` in SDK functions and actions, and use `tx.get(objectType, key)` for one whole row. The executor reads the current transaction directly. Remove callback-style TanStack queries, `createReadTx` and `OntologyMutatorObjects`. Foundry staged-write adapters can implement the same transaction reads through their ambient client.
 
-Use `useLiveQuery` and `useSuspenseQuery` from `@party-stack/ontology-react` with typed queries, query documents or SDK handles. Equivalent active queries share one producer per view. Read settings and inputs participate in identity. A suspended transition keeps the visible result active until its replacement commits.
+Use `useLiveQuery` and `useLiveSuspenseQuery` from `@party-stack/ontology-react` with typed queries, query documents or SDK handles. Equivalent active queries share one producer per view. Read settings and inputs participate in identity. A suspended transition keeps the visible result active until its replacement commits.
+
+Declare a typed projection with `query.fragment("Task", task => ({ title: task.title }))`, call it inside a parent selection, and pass the value to a child typed with `FragmentData<typeof preview>` from `@party-stack/ontology/query`. The devtools Vite plugin tracks these props alongside native query hooks and shows their fields on the shared scan. Nested projections keep their object identity when only sibling fields change on incremental flat queries.

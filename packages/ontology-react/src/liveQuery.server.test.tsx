@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { renderToString } from "react-dom/server";
 import { expect, test, vi } from "vite-plus/test";
-import { useLiveQuery, useSuspenseQuery } from "./liveQuery.js";
+import { useLiveQuery, useLiveSuspenseQuery } from "./liveQuery.js";
 import type { LiveQuery } from "@party-stack/ontology";
 
 test("server rendering consumes a preloaded view or suspends without starting demand", () => {
@@ -13,7 +13,7 @@ test("server rendering consumes a preloaded view or suspends without starting de
     };
     function Contents({ query }: { query: LiveQuery<string> }) {
         const snapshot = useLiveQuery(query);
-        const result = useSuspenseQuery(query);
+        const result = useLiveSuspenseQuery(query);
         return <p>{snapshot.status + " " + result.data}</p>;
     }
     expect(renderToString(<Contents query={ready} />)).toContain("ready confirmed");

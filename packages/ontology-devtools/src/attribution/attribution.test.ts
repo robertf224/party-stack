@@ -1,140 +1,121 @@
-import {
-    persistedCollectionOptions,
-    scopedCollection,
-    storageSubset,
-    getCollectionDemands,
-} from "@party-stack/ontology/tanstack";
-import { createLiveQueryCollection, eq } from "@tanstack/db";
-import { Effect, Stream } from "effect";
+import { createLiveOntology, type OntologyIR } from "@party-stack/ontology";
+import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
+import { queryBuilder } from "@party-stack/ontology/query";
+import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { registerQueryConsumer, queryConsumers } from "./registry.js";
-import { queryDemandGraph, demandOwners } from "./tanstack.js";
-import type { OntologyIR } from "@party-stack/ontology";
+import { queryOwners } from "./native.js";
+import { registerQueryConsumer, queryConsumers, subscribeAttribution } from "./registry.js";
 
 const ir: OntologyIR = {
     types: [],
     actionTypes: [],
     linkTypes: [],
     functions: [],
-    objectTypes: [
-        {
-            name: "Note",
-            displayName: "Note",
-            pluralDisplayName: "Notes",
-            primaryKey: "id",
-            properties: [{ name: "id", displayName: "ID", type: { kind: "string", value: {} } }],
-        },
-    ],
+    objectTypes: ["Note", "Task"].map((name) => ({
+        name,
+        displayName: name,
+        pluralDisplayName: name + "s",
+        primaryKey: "id",
+        properties: [{ name: "id", displayName: "ID", type: { kind: "string", value: {} } }],
+    })),
 };
+type Definition = {
+    objectTypes: { Note: { id: string }; Task: { id: string } };
+    actionTypes: {};
+    functions: {};
+};
+const owner = (id: string) => ({ id, name: id, source: id + ".tsx" });
+const builder = queryBuilder<Definition>();
+const preview = builder.fragment("Note", (row) => ({ meta: { label: row.id } }));
+const notes = builder.from({ note: "Note" }).select(({ note }) => ({ id: note.id, card: preview(note) }));
 
-test("actual TanStack subscription identities attribute shared queries to each instance without acquiring extra demand", async () => {
-    await Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                let acquisitions = 0;
-                const source = yield* scopedCollection(
-                    yield* persistedCollectionOptions<{ id: string }, string>({
-                        id: "attribution-notes",
-                        getKey: (row) => row.id,
-                        changes: Stream.never,
-                        load: Effect.succeed([]),
-                        acquireDemand: Effect.sync(() => {
-                            acquisitions++;
-                        }),
-                        describeSubset: (subset) => ({
-                            objectType: "Note",
-                            query: storageSubset(subset, ir, "Note"),
-                        }),
-                    })
-                );
-                const query = createLiveQueryCollection((q) =>
-                    q
-                        .from({ note: source })
-                        .where(({ note }) => eq(note.id, "one"))
-                        .orderBy(({ note }) => note.id)
-                );
-                const subscription = query.subscribeChanges(() => {});
-                const dispose = [
-                    registerQueryConsumer(
-                        { id: "instance-a", name: "NoteList", source: "List.tsx:1" },
-                        query
-                    ),
-                    registerQueryConsumer(
-                        { id: "instance-b", name: "NoteList", source: "List.tsx:1" },
-                        query
-                    ),
-                    registerQueryConsumer(
-                        { id: "instance-a", name: "NoteList", source: "List.tsx:1" },
-                        query
-                    ),
-                ];
-                yield* Effect.addFinalizer(() =>
-                    Effect.promise(async () => {
-                        dispose.forEach((release) => release());
-                        subscription.unsubscribe();
-                        await query.cleanup();
-                    })
-                );
-                yield* Effect.promise(() =>
-                    vi.waitFor(() => expect(getCollectionDemands(source)).toHaveLength(1))
-                );
-                const graph = queryDemandGraph(query);
-                expect(graph).toHaveLength(1);
-                expect(graph[0]?.query?.where).toEqual({
-                    kind: "eq",
-                    value: {
-                        left: {
-                            kind: "getAt",
-                            value: {
-                                source: { kind: "localReference", value: { name: "row" } },
-                                path: ["id"],
-                            },
-                        },
-                        right: { kind: "literal", value: { value: "one" } },
-                    },
-                });
-                const before = acquisitions;
-                expect(demandOwners(graph[0]!, [source]).map((owner) => owner.id)).toEqual([
-                    "instance-a",
-                    "instance-b",
-                ]);
-                expect(demandOwners(graph[0]!, [{}])).toEqual([]);
-                expect(acquisitions).toBe(before);
-                dispose[0]!();
-                dispose[2]!();
-                expect(demandOwners(graph[0]!, [source]).map((owner) => owner.id)).toEqual(["instance-b"]);
-            })
-        )
-    );
+test("one shared result attributes nested fields only to committed instances with that exact object and view", async () => {
+    const live = await createLiveOntology<Definition>({
+        ir,
+        backend: makeOwnedBackend({ ir }).pipe(
+            Effect.tap((backend) => backend.storage.transaction((tx) => tx.put("Note", { id: "one" })))
+        ),
+    });
+    const updates = vi.fn();
+    const stop = subscribeAttribution(updates);
+    const release: (() => void)[] = [];
+    try {
+        const handle = live.liveQuery(notes);
+        release.push(handle.subscribe(() => {}));
+        await expect.poll(() => handle.getSnapshot().status).toBe("ready");
+        const result = handle.getSnapshot();
+        if (result.status !== "ready") throw new Error("Not ready");
+        const { card } = result.data[0]!;
+        const unmount = registerQueryConsumer(owner("preview"), card.meta, "fragment");
+        release.push(
+            unmount,
+            registerQueryConsumer(owner("copy"), { ...card.meta }, "fragment"),
+            registerQueryConsumer(owner("parent"), result),
+            registerQueryConsumer(owner("parent"), result),
+            registerQueryConsumer(owner("second"), result)
+        );
+        const inspect = () => [...queryOwners(live.diagnostics, ir).values()];
+        expect(queryOwners({ queryPlan: () => undefined }, ir).size).toBe(0);
+        expect(inspect()).toHaveLength(1);
+        expect(
+            inspect()[0]!
+                .owners.map((o) => o.id)
+                .sort()
+        ).toEqual(["parent", "preview", "second"]);
+        expect([...inspect()[0]!.fragments.values()]).toEqual([{ owner: owner("preview"), fields: ["id"] }]);
+        expect(updates).toHaveBeenCalledTimes(5);
+        unmount();
+        expect(inspect()[0]!.owners.map((o) => o.id)).toEqual(["parent", "second"]);
+        expect(inspect()[0]!.fragments.size).toBe(0);
+    } finally {
+        for (const dispose of release) dispose();
+        stop();
+        await live.cleanup();
+    }
     expect(queryConsumers()).toEqual([]);
 });
 
-test("unknown TanStack graph shapes fail closed", () => {
-    expect(queryDemandGraph({})).toEqual([]);
-    expect(
-        queryDemandGraph({
-            utils: {
-                [Symbol("liveQueryInternal")]: {
-                    getBuilder: () => {
-                        throw new Error("Changed internals");
-                    },
-                },
-            },
-        })
-    ).toEqual([]);
-});
-
-test("pooled result inspection never touches the materializing proxy getter", () => {
-    const source = {};
-    const materialize = vi.fn(() => {
-        throw new Error("Inspection materialized a query");
+test("named roots attribute children only to their own type, without inspecting opaque values", async () => {
+    const live = await createLiveOntology<Definition>({
+        ir,
+        backend: makeOwnedBackend({ ir }).pipe(
+            Effect.tap((backend) =>
+                backend.storage.transaction((tx) =>
+                    Effect.all([tx.put("Note", { id: "same" }), tx.put("Task", { id: "same" })])
+                )
+            )
+        ),
     });
-    const proxy = new Proxy(
-        { source, partition: { source, subscription: {} }, groupKey: "group", collection: undefined },
-        {
-            get: materialize,
-        }
-    );
-    expect(queryDemandGraph(proxy)).toEqual([]);
-    expect(materialize).not.toHaveBeenCalled();
+    const released: (() => void)[] = [];
+    try {
+        const handle = live.liveQuery({
+            notes,
+            tasks: builder.from({ task: "Task" }).select(({ task }) => ({ id: task.id })),
+        });
+        released.push(handle.subscribe(() => {}));
+        await expect.poll(() => handle.getSnapshot().status).toBe("ready");
+        const result = handle.getSnapshot();
+        if (result.status !== "ready") throw new Error("Not ready");
+        const unknown = new Proxy(
+            {},
+            {
+                get() {
+                    throw new Error("inspected unknown property");
+                },
+            }
+        );
+        released.push(
+            registerQueryConsumer(owner("parent"), result),
+            registerQueryConsumer(owner("card"), result.data.notes[0]!.card, "fragment"),
+            registerQueryConsumer(owner("opaque"), unknown, "fragment")
+        );
+        const tracked = queryOwners(live.diagnostics, ir);
+        const byRoot = [...tracked.values()].map((group) => group.owners.map((o) => o.id));
+        expect(byRoot).toHaveLength(2);
+        expect(byRoot).toContainEqual(["parent", "card"]);
+        expect(byRoot).toContainEqual(["parent"]);
+    } finally {
+        for (const stop of released) stop();
+        await live.cleanup();
+    }
 });

@@ -1167,6 +1167,49 @@ test("equivalent inline queries share an active producer without mixing result s
     }
 });
 
+test("nested fragments reuse untouched projections and match a fresh query through edits and moves", async () => {
+    const f = await open([task("a", "p", "a"), task("b", "q", "b")]);
+    const menu = query.fragment("Task", (row) => ({ id: row.id, projectId: row.projectId, enabled: true }));
+    const card = query.fragment("Task", (row) => ({ label: row.title, menu: menu(row) }));
+    const list = query
+        .from({ row: "Task" })
+        .orderBy(({ row }) => row.title)
+        .select(({ row }) => ({ card: card(row) }));
+    const handle = f.live.liveQuery(list);
+    const stop = handle.subscribe(() => {});
+    const read = () => {
+        const snapshot = handle.getSnapshot();
+        if (snapshot.status === "error") throw snapshot.error;
+        if (snapshot.status !== "ready") throw new Error("not yet ready");
+        return snapshot.data;
+    };
+    try {
+        await expect.poll(() => handle.getSnapshot().status).toBe("ready");
+        const before = read();
+        expect(before).toEqual(await f.live.query(list));
+        expect(f.watches.size).toBe(1);
+        const loads = f.loads.length;
+        f.change(task("a", "p", "z"));
+        await expect.poll(() => read()[1]?.card.label).toBe("z");
+        const after = read();
+        expect(after[0]).toBe(before[1]);
+        expect(after[1]?.card).not.toBe(before[0]?.card);
+        expect(after[1]?.card.menu).toBe(before[0]?.card.menu);
+        expect(before[0]?.card.label).toBe("a");
+        expect(after).toEqual(await f.live.query(list, { readFrom: "local" }));
+        f.change(task("a", undefined, "z"));
+        await expect.poll(() => read()[1]?.card.menu.projectId).toBeUndefined();
+        expect(read()[1]?.card.menu).not.toBe(after[1]?.card.menu);
+        expect(after[1]?.card.menu.projectId).toBe("p");
+        expect(read()).toEqual(await f.live.query(list, { readFrom: "local" }));
+        expect(f.loads.length).toBe(loads);
+        expect(f.watches.size).toBe(1);
+    } finally {
+        stop();
+        await f.live.cleanup();
+    }
+});
+
 test("the diagnostic plan reports the actual canonical leases for unfiltered and shared queries", async () => {
     const f = await open([task("a", "p"), task("b", "p")]);
     const second = await open([]);

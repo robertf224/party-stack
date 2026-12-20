@@ -70,16 +70,16 @@ export function useLiveQuery(input: Input, options?: LiveQueryOptions): LiveQuer
 
 /** Suspend for the requested first answer. Further changes, including a
  * temporarily weaker coverage proof, are part of the same visible result. */
-export function useSuspenseQuery<A>(query: LiveQuery<A>): Ready<A>;
-export function useSuspenseQuery<const Q extends Typed>(
+export function useLiveSuspenseQuery<A>(query: LiveQuery<A>): Ready<A>;
+export function useLiveSuspenseQuery<const Q extends Typed>(
     query: Q,
     ...options: LiveTypedOptions<Q>
 ): Ready<QueryResult<Q>>;
-export function useSuspenseQuery(
+export function useLiveSuspenseQuery(
     document: QueryDocument,
     options?: LiveQueryOptions
 ): Ready<Record<string, unknown>>;
-export function useSuspenseQuery(input: Input, options?: LiveQueryOptions): Ready<unknown> {
+export function useLiveSuspenseQuery(input: Input, options?: LiveQueryOptions): Ready<unknown> {
     const query = useHandle(input, options);
     const resources = useContext(QueryResourcesContext);
     const [slot] = useState(() => ({}));
@@ -96,6 +96,7 @@ export function useSuspenseQuery(input: Input, options?: LiveQueryOptions): Read
     if (result.status === "error") throw result.error;
     if (result.status === "ready") return result;
     if (typeof window === "undefined") throw serverPending;
-    if (!resources) throw new Error("useSuspenseQuery requires an OntologyProvider to own pending reads.");
+    if (!resources)
+        throw new Error("useLiveSuspenseQuery requires an OntologyProvider to own pending reads.");
     throw resources.wait(slot, query);
 }

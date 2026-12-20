@@ -5,7 +5,7 @@ import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 
 const baseline = process.argv.includes("--baseline");
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createLiveOntology({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const empty = crypto.randomUUID();
 const anchor = crypto.randomUUID();
 const browser = await chromium.launch();
@@ -36,6 +36,7 @@ try {
     await page.goto(process.argv[2]);
     const list = page.getByRole("listbox", { name: "Notes", exact: true });
     await list.waitFor();
+    await page.getByRole("link", { name: "Personal", exact: true }).click();
     await page.locator(`.note-preview[data-note-id="${anchor}"]`).focus();
     await page.keyboard.press("ArrowDown");
     await page.waitForURL((url) => decodeURIComponent(url.pathname).endsWith(empty));

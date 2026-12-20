@@ -29,12 +29,12 @@ nearest error boundary. No browser resources open during server rendering.
 For a view acquired elsewhere:
 
 ```tsx
-import { OntologyProvider, useSuspenseQuery } from "@party-stack/ontology-react";
+import { OntologyProvider, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { eq } from "@party-stack/ontology/query";
 import { query } from "./ontology/generated/query";
 
 function Issues() {
-    const { data } = useSuspenseQuery(
+    const { data } = useLiveSuspenseQuery(
         query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open")),
         { waitFor: "complete" }
     );
@@ -60,7 +60,7 @@ The provider borrows an existing view. Its owner calls `ontology.cleanup()`.
 
 `useLiveQuery(query, options)` returns a snapshot with `status` set to
 `"loading"`, `"ready"` or `"error"`. A ready result has `data` and
-`completeness`. `useSuspenseQuery(query, options)` returns the same ready
+`completeness`. `useLiveSuspenseQuery(query, options)` returns the same ready
 snapshot. It suspends until the first answer and throws errors to the nearest
 error boundary. Both hooks also take an existing live query handle. For example,
 `useLiveQuery(view.liveQuery(tasks))` works without a provider. A Suspense

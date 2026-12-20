@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL.");
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createLiveOntology({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" });
 const page = await context.newPage();

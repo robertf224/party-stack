@@ -5,7 +5,8 @@ export interface DemandOwner {
 }
 export interface QueryConsumer {
     readonly owner: DemandOwner;
-    readonly collection: object;
+    readonly kind: "query" | "fragment";
+    readonly value: object;
 }
 const consumers = new Set<QueryConsumer>();
 const listeners = new Set<() => void>();
@@ -14,8 +15,12 @@ const changed = () => {
     revision++;
     for (const listener of listeners) listener();
 };
-export function registerQueryConsumer(owner: DemandOwner, collection: object) {
-    const consumer = { owner, collection };
+export function registerQueryConsumer(
+    owner: DemandOwner,
+    value: object,
+    kind: QueryConsumer["kind"] = "query"
+) {
+    const consumer = { owner, value, kind };
     consumers.add(consumer);
     changed();
     return () => {

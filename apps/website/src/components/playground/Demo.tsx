@@ -1,5 +1,5 @@
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
-import { OntologyProvider, useOntology, useSuspenseQuery } from "@party-stack/ontology-react";
+import { OntologyProvider, useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { and, eq, ilike, or, queryBuilder } from "@party-stack/ontology/query";
 import { workerClient } from "@party-stack/ontology/worker";
 import { webRuntime } from "@party-stack/web-runtime";
@@ -181,7 +181,7 @@ function CreateTodo() {
 
 function Todos({ query }: { query: typeof initialQuery }) {
     const ontology = useOntology();
-    const { data } = useSuspenseQuery(query(builder));
+    const { data } = useLiveSuspenseQuery(query(builder));
     const [error, setError] = useState<string>();
     const submit = (work: Promise<unknown>) => {
         setError(undefined);

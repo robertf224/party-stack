@@ -1,24 +1,19 @@
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
-import {
-    defineFragment,
-    useFragment,
-    useOntology,
-    type FragmentData,
-    type FragmentRef,
-} from "@party-stack/ontology-react";
+import { useOntology } from "@party-stack/ontology-react";
 import { useNavigate } from "@tanstack/react-router";
 import { Pencil, Trash2 } from "lucide-react";
 import { useState, type ReactElement } from "react";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { FolderForm } from "./FolderForm";
 import { collectionLocation } from "./navigation";
 import { DialogBackdrop, DialogHeader, GlassButton, textError } from "./ui";
 import { useWorkspace } from "./workspaceContext";
 import type { NotesOntology } from "../ontology/generated/types";
+import type { FragmentData } from "@party-stack/ontology/query";
 
-export const folderMenuFragment = defineFragment(objects.Notebook, (folder) => ({
+export const folderMenuFragment = query.fragment("Notebook", (folder) => ({
     id: folder.id,
     name: folder.name,
     color: folder.color,
@@ -29,12 +24,11 @@ export function FolderMenu({
     trigger,
     contextMenu = false,
 }: {
-    folder: FragmentRef<typeof folderMenuFragment>;
+    folder: FragmentData<typeof folderMenuFragment>;
     trigger: ReactElement;
     contextMenu?: boolean;
 }) {
-    const { data: value } = useFragment(folder);
-    return value ? <FolderMenuContent folder={value} trigger={trigger} contextMenu={contextMenu} /> : null;
+    return <FolderMenuContent folder={folder} trigger={trigger} contextMenu={contextMenu} />;
 }
 
 function FolderMenuContent({

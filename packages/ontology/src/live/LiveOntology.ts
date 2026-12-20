@@ -86,6 +86,9 @@ export type LiveOntologyFunctions<Functions extends OntologyDefinition["function
 };
 
 export interface LiveQueryPlan {
+    /** A single typed root returns its selected data directly. Raw documents
+     * and named query groups return a record keyed by root name. */
+    readonly single: boolean;
     readonly document: QueryDocument;
     readonly demands: readonly import("@party-stack/ontology-backend/subset").CompiledSubset[];
 }

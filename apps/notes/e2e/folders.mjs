@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { createLiveOntology } from "@party-stack/ontology";
-import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { eq, field } from "@party-stack/ontology-storage/tables";
 import { httpClient } from "@party-stack/ontology/http";
-import { Effect } from "effect";
+import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
-const rpc = "http://127.0.0.1:5173/api/ontology/rpc";
+const rpc = "http://localhost:5173/api/ontology/rpc";
 const sdk = await createLiveOntology({ client: httpClient(rpc) });
 const folderId = crypto.randomUUID();
 const noteId = crypto.randomUUID();
@@ -17,19 +15,14 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 960 
 const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
-const read = (type, id) =>
-    Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const client = yield* httpClient(rpc);
-                const remote = yield* client.ontology();
-                const result = yield* remote.backend.loadSubset(
-                    objectSubset(type, { where: eq(field("id"), id) })
-                );
-                return result.rows[0]?.value;
-            })
-        )
+const read = async (type, id) => {
+    const [row] = await sdk.query(
+        queryBuilder()
+            .from({ row: type })
+            .where(({ row }) => eq(row.id, id))
     );
+    return row;
+};
 try {
     await sdk.actions.createNotebook({ id: folderId, name: title, color: "#d4a72c" });
     await sdk.actions.createNote({

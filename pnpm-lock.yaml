@@ -252,12 +252,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -367,12 +361,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)
@@ -597,12 +585,6 @@ importers:
       '@party-stack/web-runtime':
         specifier: workspace:*
         version: link:../../packages/web-runtime
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-router':
         specifier: ^1.168.7
         version: 1.168.7(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -2039,12 +2021,6 @@ importers:
       '@tailwindcss/postcss':
         specifier: ^4.1.17
         version: 4.1.17
-      '@tanstack/db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=84d2d054749e962a82415a1427f03fc0385b542fe87c720ce9367e35a44643b0)(typescript@7.0.2)
-      '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.8
-        version: 1.0.0-rc.1.8(patch_hash=361762ba2451f0945ca56f2c430eba4de3cd9dd57defa8f453b7a7b1151faac8)(react@19.3.0)(typescript@7.0.2)
       '@tanstack/react-devtools':
         specifier: ^0.10.9
         version: 0.10.9(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(csstype@3.2.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(solid-js@1.9.14)

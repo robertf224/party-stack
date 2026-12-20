@@ -71,7 +71,7 @@ export function Queries({ ontology }: { ontology: LiveOntology }) {
                     Number(Boolean(b.query?.where)) - Number(Boolean(a.query?.where)) ||
                     a.objectType.localeCompare(b.objectType)
             ) ?? [];
-    const attribution = queryOwners(ontology.diagnostics);
+    const attribution = queryOwners(ontology.diagnostics, ontology.ir);
     return (
         <div className="ps-diagnostics-screen" aria-label="Queries inspector">
             {error && (
@@ -133,14 +133,30 @@ export function Queries({ ontology }: { ontology: LiveOntology }) {
                             </header>
                             <QueryPushdown
                                 key={ontology.replica?.sourceId}
-                                native={tracked?.queries.map((query, index) => (
-                                    <QueryDocumentView
-                                        key={index}
-                                        query={query}
-                                        ir={ontology.ir}
-                                        label="Requested query"
-                                    />
-                                ))}
+                                native={
+                                    tracked && (
+                                        <>
+                                            {[...tracked.fragments].map(([id, { owner, fields }]) => (
+                                                <p
+                                                    key={id}
+                                                    title={owner.source}
+                                                    className="ps-query-step-note ps-query-fragment"
+                                                >
+                                                    <strong>{owner.name}</strong>{" "}
+                                                    {fields.join(", ") || "Nested selection"}
+                                                </p>
+                                            ))}
+                                            {tracked.queries.map((query, index) => (
+                                                <QueryDocumentView
+                                                    key={index}
+                                                    query={query}
+                                                    ir={ontology.ir}
+                                                    label="Requested query"
+                                                />
+                                            ))}
+                                        </>
+                                    )
+                                }
                                 demand={demand}
                                 load={latest}
                                 previousLoad={previousLoad}

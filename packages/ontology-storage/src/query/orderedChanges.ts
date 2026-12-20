@@ -16,7 +16,7 @@ export interface OrderedChanges<A> {
 /** Incrementally order keyed inputs that already satisfy their filter and window.
  * Keep the sort tuple separate from the projected value. Two equal projections
  * may reorder, and an edit to a non-selected field may leave both unchanged. */
-export function orderedChanges<A, B>(query: Query, project: (row: Row<A>) => B) {
+export function orderedChanges<A, B>(query: Query, project: (row: Row<A>, previous?: NoInfer<B>) => B) {
     const state = orderedIndex<B>(query);
 
     // Initial inputs are sorted by the reader. Load in linear time.
@@ -40,7 +40,7 @@ export function orderedChanges<A, B>(query: Query, project: (row: Row<A>) => B) 
             const { key } = row;
             const previous = state.get(key);
             const cursor = cursorOf(row, query);
-            const value = project(row);
+            const value = project(row, previous?.value);
             if (previous && !state.compare(previous.cursor, cursor) && equalValues(previous.value, value))
                 continue;
             state.set(cursor, value);

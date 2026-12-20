@@ -119,7 +119,7 @@ try {
             return inspectTab(ids);
         }, ids);
         await writeFile("/tmp/party-notes-deletion-tab.json", JSON.stringify(tab, null, 2));
-        console.error("Tab sources:", JSON.stringify(tab.sources));
+        console.error("Mounted consumers:", JSON.stringify(tab.consumers));
         if (deleting) {
             try {
                 await page

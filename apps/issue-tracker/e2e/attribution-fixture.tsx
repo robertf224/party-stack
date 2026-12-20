@@ -6,7 +6,7 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
 import { useLiveQuery } from "@party-stack/ontology-react";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { eq, queryBuilder } from "@party-stack/ontology/query";
+import { eq, queryBuilder, type FragmentData } from "@party-stack/ontology/query";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
 import { Effect, Exit, Scope, Tracer } from "effect";
@@ -139,7 +139,13 @@ async function recordTraceFixtures() {
     );
 }
 
-const notes = queryBuilder<Definition>().from({ note: "Note" });
+const query = queryBuilder<Definition>();
+const notes = query.from({ note: "Note" });
+const card = query.fragment("Note", (row) => ({ label: row.id }));
+function Preview({ note: data }: { note: FragmentData<typeof card> }) {
+    return <span data-testid={"preview-" + data.label}>{data.label}</span>;
+}
+const pooledNotes = notes.select(({ note }) => ({ id: note.id, preview: card(note) }));
 function NoteList({ id, instance }: { id: string; instance: string }) {
     const result = useLiveQuery(
         ontology.liveQuery(
@@ -168,18 +174,20 @@ function NoteList({ id, instance }: { id: string; instance: string }) {
         </>
     );
 }
-function PooledList({ id, instance }: { id: string; instance: string }) {
-    const result = useLiveQuery(ontology.liveQuery(notes));
+function PooledList({ id, instance, preview }: { id: string; instance: string; preview: boolean }) {
+    const result = useLiveQuery(ontology.liveQuery(pooledNotes));
     if (result.status === "error") throw result.error;
     const data = result.status === "ready" ? result.data.filter((note) => note.id === id) : [];
     return (
         <section data-testid={instance} style={{ minHeight: 90, padding: 20, margin: 20 }}>
             Pooled: {id}, {data.length} notes
+            {preview && data.map((row) => <Preview key={row.id} note={row.preview} />)}
         </section>
     );
 }
 function Fixture() {
     const [theme, setTheme] = useState<"dark" | "light">("dark");
+    const [previews, setPreviews] = useState(false);
     const [pooled, setPooled] = useState(false);
     const [second, showSecond] = useState(true);
     const [id, setId] = useState("one");
@@ -195,6 +203,7 @@ function Fixture() {
                     Use {theme === "dark" ? "light" : "dark"} theme
                 </button>
                 <button onClick={() => setPooled(true)}>Use pooled</button>
+                {pooled && <button onClick={() => setPreviews(!previews)}>Toggle previews</button>}
                 <button onClick={loadPreview}>Load attachment preview</button>
                 <button onClick={() => void recordTraceFixtures()}>Record trace fixtures</button>
                 <button onClick={() => showSecond(false)}>Hide second</button>
@@ -204,8 +213,8 @@ function Fixture() {
             <div style={{ paddingTop: 1000, paddingBottom: 500 }}>
                 {pooled ? (
                     <>
-                        <PooledList id="one" instance="pooled-first" />
-                        <PooledList id="two" instance="pooled-second" />
+                        <PooledList preview={previews} id="one" instance="pooled-first" />
+                        <PooledList preview={previews} id="two" instance="pooled-second" />
                     </>
                 ) : (
                     <>

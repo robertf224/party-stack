@@ -1,11 +1,8 @@
 import { transformAsync, types as t, type NodePath, type PluginObj } from "@babel/core";
 import type { Plugin } from "vite-plus";
 
-const queryHooks = new Map([
-    ["@tanstack/react-db", new Set(["useLiveQuery", "useLiveInfiniteQuery", "useLiveSuspenseQuery"])],
-    ["@party-stack/ontology-react", new Set(["useLiveQuery", "useSuspenseQuery", "useFragment"])],
-    ["@party-stack/db-fragments/react", new Set(["useFragment", "useListFragment", "useLiveSuspenseQuery"])],
-]);
+const hooks = "@party-stack/ontology-react";
+const builders = new Set(["@party-stack/ontology/query", "@party-stack/ontology-spec/query"]);
 const marker = "party-stack-demand-attribution";
 type ComponentPath = NodePath<t.FunctionDeclaration | t.FunctionExpression | t.ArrowFunctionExpression>;
 
@@ -16,14 +13,83 @@ function componentName(path: ComponentPath): string | undefined {
     return parent.isVariableDeclarator() && t.isIdentifier(parent.node.id) ? parent.node.id.name : undefined;
 }
 
+/** FragmentData is a type, so the compiled component needs no wrapper, marker
+ * prop, or fragment hook in production. Resolve only local, explicit annotations.
+ * Destructuring may rename a property or supply a default. Always use the
+ * resulting binding, never re-evaluate the original expression. */
+function fragmentProps(program: t.Program) {
+    const names = new Set<string>();
+    const aliases = new Map<string, t.TSType>();
+    for (const item of program.body) {
+        if (t.isImportDeclaration(item) && builders.has(item.source.value))
+            for (const spec of item.specifiers)
+                if (t.isImportSpecifier(spec) && t.isIdentifier(spec.imported, { name: "FragmentData" }))
+                    names.add(spec.local.name);
+        const node = t.isExportNamedDeclaration(item) ? item.declaration : item;
+        if (t.isTSTypeAliasDeclaration(node)) aliases.set(node.id.name, node.typeAnnotation);
+        if (t.isTSInterfaceDeclaration(node)) aliases.set(node.id.name, t.tsTypeLiteral(node.body.body));
+    }
+    const resolve = (type?: t.TSType) => {
+        const seen = new Set<string>();
+        while (t.isTSTypeReference(type) && t.isIdentifier(type.typeName)) {
+            const name = type.typeName.name;
+            if (!aliases.has(name) || seen.has(name)) break;
+            seen.add(name);
+            type = aliases.get(name);
+        }
+        return type;
+    };
+    return (component: ComponentPath) => {
+        const refs: t.Expression[][] = [];
+        if (!names.size) return refs;
+        const props = component.node.params[0];
+        if (
+            !(t.isObjectPattern(props) || t.isIdentifier(props)) ||
+            !t.isTSTypeAnnotation(props.typeAnnotation)
+        )
+            return refs;
+        const type = resolve(props.typeAnnotation.typeAnnotation);
+        if (!t.isTSTypeLiteral(type)) return refs;
+        for (const member of type.members) {
+            if (!t.isTSPropertySignature(member) || member.computed || !t.isIdentifier(member.key)) continue;
+            const ref = resolve(member.typeAnnotation?.typeAnnotation);
+            if (!t.isTSTypeReference(ref) || !t.isIdentifier(ref.typeName) || !names.has(ref.typeName.name))
+                continue;
+            const name = member.key.name;
+            if (t.isIdentifier(props)) {
+                refs.push([t.identifier(props.name), t.stringLiteral(name)]);
+                continue;
+            }
+            const pair = props.properties.find(
+                (prop) => t.isObjectProperty(prop) && !prop.computed && t.isIdentifier(prop.key, { name })
+            );
+            if (!t.isObjectProperty(pair)) continue;
+            const value = t.isAssignmentPattern(pair.value) ? pair.value.left : pair.value;
+            if (t.isIdentifier(value)) refs.push([t.identifier(value.name)]);
+        }
+        return refs;
+    };
+}
+
 export async function transformDemandAttribution(code: string, filename: string) {
-    if (code.includes(marker) || ![...queryHooks.keys()].some((source) => code.includes(source))) return null;
+    if (code.includes(marker) || !(code.includes(hooks) || code.includes("FragmentData"))) return null;
     let modified = false;
     const instrumentation = (): PluginObj => {
         const owners = new Map<
             t.Node,
-            { path: ComponentPath; name: string; owner: t.Identifier; fragments: t.Identifier[] }
+            { path: ComponentPath; name: string; owner: t.Identifier; fragments: t.Expression[][] }
         >();
+        function ownerFor(path: ComponentPath) {
+            const name = componentName(path);
+            if (!name || !/^[A-Z]/u.test(name)) return;
+            let owner = owners.get(path.node);
+            if (!owner) {
+                owner = { path, name, owner: path.scope.generateUidIdentifier("demandOwner"), fragments: [] };
+                owners.set(path.node, owner);
+            }
+            return owner;
+        }
+        let propsFor: ReturnType<typeof fragmentProps>;
         let ownerHook: t.Identifier;
         let queryHook: t.Identifier;
         let fragmentHook: t.Identifier;
@@ -33,6 +99,7 @@ export async function transformDemandAttribution(code: string, filename: string)
             visitor: {
                 Program: {
                     enter(path) {
+                        propsFor = fragmentProps(path.node);
                         const fresh = (base: string) => {
                             let name = base,
                                 suffix = 0;
@@ -63,15 +130,15 @@ export async function transformDemandAttribution(code: string, filename: string)
                                     ),
                                 ])
                             );
-                            if (entry.fragments.length)
-                                entry.path.node.body.body.splice(
-                                    1,
-                                    0,
-                                    t.variableDeclaration(
-                                        "let",
-                                        entry.fragments.map((id) => t.variableDeclarator(t.cloneNode(id)))
+                            entry.path.node.body.body.splice(
+                                1,
+                                0,
+                                ...entry.fragments.map((args) =>
+                                    t.expressionStatement(
+                                        t.callExpression(fragmentHook, [t.cloneNode(entry.owner), ...args])
                                     )
-                                );
+                                )
+                            );
                             entry.path.traverse({
                                 JSXOpeningElement(element) {
                                     if (
@@ -124,6 +191,15 @@ export async function transformDemandAttribution(code: string, filename: string)
                         modified = true;
                     },
                 },
+                "FunctionDeclaration|FunctionExpression|ArrowFunctionExpression"(path) {
+                    const component = path as ComponentPath;
+                    const refs = propsFor(component);
+                    if (!refs.length) return;
+                    const owner = ownerFor(component);
+                    if (!owner) return;
+                    owner.fragments.push(...refs);
+                    hasFragments = true;
+                },
                 CallExpression(path) {
                     const callee = path.get("callee");
                     if (!callee.isIdentifier()) return;
@@ -133,7 +209,8 @@ export async function transformDemandAttribution(code: string, filename: string)
                     const name = t.isIdentifier(imported) ? imported.name : imported.value;
                     if (
                         !binding.path.parentPath.isImportDeclaration() ||
-                        !queryHooks.get(binding.path.parentPath.node.source.value)?.has(name)
+                        binding.path.parentPath.node.source.value !== hooks ||
+                        (name !== "useLiveQuery" && name !== "useLiveSuspenseQuery")
                     )
                         return;
                     const parent = path.getFunctionParent();
@@ -146,39 +223,10 @@ export async function transformDemandAttribution(code: string, filename: string)
                         )
                     )
                         return;
-                    const nameOfComponent = componentName(parent);
-                    if (!nameOfComponent || !/^[A-Z]/u.test(nameOfComponent)) return;
-                    const fragment = name === "useFragment" ? path.node.arguments[0] : undefined;
-                    if (name === "useFragment" && !t.isExpression(fragment)) return;
-                    let entry = owners.get(parent.node);
-                    if (!entry) {
-                        entry = {
-                            path: parent,
-                            name: nameOfComponent,
-                            owner: parent.scope.generateUidIdentifier("demandOwner"),
-                            fragments: [],
-                        };
-                        owners.set(parent.node, entry);
-                    }
-                    if (t.isExpression(fragment)) {
-                        // Evaluate the caller's input once, in its original position.
-                        // The selected row itself can be undefined or contain a
-                        // property named collection, so attribution uses this input.
-                        const input = parent.scope.generateUidIdentifier("demandFragment");
-                        entry.fragments.push(input);
-                        path.node.arguments[0] = t.assignmentExpression("=", t.cloneNode(input), fragment);
-                        hasFragments = true;
-                        path.replaceWith(
-                            t.callExpression(fragmentHook, [
-                                t.cloneNode(entry.owner),
-                                path.node,
-                                t.cloneNode(input),
-                            ])
-                        );
-                    } else {
-                        hasQueries = true;
-                        path.replaceWith(t.callExpression(queryHook, [t.cloneNode(entry.owner), path.node]));
-                    }
+                    const entry = ownerFor(parent);
+                    if (!entry) return;
+                    hasQueries = true;
+                    path.replaceWith(t.callExpression(queryHook, [t.cloneNode(entry.owner), path.node]));
                     path.skip();
                 },
             },

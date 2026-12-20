@@ -3,7 +3,7 @@ import { createLiveOntology } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 const base = process.argv[2];
-const sdk = await createLiveOntology({ client: httpClient("http://127.0.0.1:5173/api/ontology/rpc") });
+const sdk = await createLiveOntology({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const folder = crypto.randomUUID();
 const browser = await chromium.launch(
     process.env.PARTY_BROWSER_CHANNEL ? { channel: process.env.PARTY_BROWSER_CHANNEL } : {}
@@ -18,10 +18,10 @@ try {
     made = true;
     await page.goto(new URL(`/folders/${folder}`, base).href);
     await page.getByRole("listbox", { name: "Notes", exact: true }).waitFor();
-    await page.evaluate(async (folder) => {
+    await page.evaluate(async () => {
         const { recordNewNotes } = await import("/e2e/local-latency.ts");
-        window.notesTiming = recordNewNotes(folder);
-    }, folder);
+        window.notesTiming = recordNewNotes();
+    });
     const cdp = await context.newCDPSession(page);
     if (process.argv[3] === "profile") {
         await cdp.send("Profiler.enable");

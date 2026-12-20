@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createLiveOntology } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
-import { eq, field, literal, selectField, sub } from "@party-stack/ontology/query/ir";
-import { Effect } from "effect";
+import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
@@ -154,27 +153,11 @@ try {
         )
     );
     if (createdNote) {
-        const rows = await Effect.runPromise(
-            Effect.scoped(
-                Effect.gen(function* () {
-                    const server = yield* httpClient(
-                        process.argv[3] ?? "http://127.0.0.1:5173/api/ontology/rpc"
-                    );
-                    const remote = yield* server.ontology();
-                    return yield* remote.backend.query({
-                        select: [
-                            sub("notes", {
-                                from: { source: { objectType: "Note" }, binding: "note" },
-                                where: eq(field("note", "id"), literal(createdNote)),
-                                select: [
-                                    selectField("title", field("note", "title")),
-                                    selectField("body", field("note", "bodyMarkdown")),
-                                ],
-                            }),
-                        ],
-                    });
-                })
-            )
+        const rows = await sdk.query(
+            queryBuilder()
+                .from({ note: "Note" })
+                .where(({ note }) => eq(note.id, createdNote))
+                .select(({ note }) => ({ title: note.title, body: note.bodyMarkdown }))
         );
         console.error("Authoritative fixture:", rows);
     }

@@ -61,7 +61,7 @@ export function makeLiveQuery(
             context,
             () => Stream.unwrap(Effect.map(acquire, (replica) => replica.liveQuery(document, options))),
             (result) => unwrap(result) as Result,
-            { key, active, diagnostics, document }
+            { key, active, diagnostics, document, single: typed?.single === true }
         );
     };
 }
@@ -75,6 +75,7 @@ export function makeQueryHandle<Result>(
     unwrap: (result: Record<string, unknown>) => Result,
     group?: {
         readonly diagnostics?: WeakMap<object, LiveQueryPlan>;
+        readonly single: boolean;
         readonly document: QueryDocument;
         readonly key: string;
         readonly active: Map<string, LiveQuery<unknown>>;
@@ -90,6 +91,7 @@ export function makeQueryHandle<Result>(
         const scans = new Set<CompiledSubset>();
         const plan = group?.diagnostics && {
             document: group.document,
+            single: group.single,
             get demands() {
                 return [...scans];
             },

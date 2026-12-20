@@ -326,6 +326,26 @@ test.skipIf(!url)(
                 .poll(() => page.locator(`.ps-demand-highlight[data-owner-id^='${pooledId}:']`).count())
                 .toBeGreaterThan(0);
             expect(await page.getByLabel("Backend loads").innerText()).toBe(pooledLoads);
+            // Two child props from the same query share its only demand.
+            const toggle = page.getByRole("button", { name: "Toggle previews" });
+            await toggle.click();
+            await expect
+                .poll(() => pooled.locator(".ps-query-owners").getAttribute("aria-label"))
+                .toBe("4 components");
+            expect(await pooled.locator(".ps-query-fragment").allTextContents()).toEqual(["Preview id"]);
+            const previewId = await page.getByTestId("preview-one").getAttribute("data-ps-demand-owner");
+            expect(previewId).toBeTruthy();
+            expect(previewId).not.toEqual(pooledId);
+            await pooled.locator(".ps-query-component-target").focus();
+            await expect
+                .poll(() => page.locator(`.ps-demand-highlight[data-owner-id^='${previewId}:']`).count())
+                .toBeGreaterThan(0);
+            await toggle.click();
+            await expect
+                .poll(() => pooled.locator(".ps-query-owners").getAttribute("aria-label"))
+                .toBe("2 components");
+            expect(await pooled.locator(".ps-query-fragment").count()).toBe(0);
+            expect(await page.getByLabel("Backend loads").innerText()).toBe(pooledLoads);
             await verifyTracing(page);
             await verifyThemeSurfaces(page);
             expect(errors).toEqual([]);
