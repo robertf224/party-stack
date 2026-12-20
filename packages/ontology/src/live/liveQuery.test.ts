@@ -922,6 +922,43 @@ test("localOnly reads the rows on this device, and groups them, without upstream
     }
 });
 
+test("parameterized local existence fills the next slot and reverses an optimistic relationship change", async () => {
+    const f = await open(
+        [],
+        asRuntimeLayer(() => ({
+            owner: "user",
+            namespace: "existence-rollback",
+            blobBytes: new MemoryBlobBytesStore(),
+            connectivity: { isConnected: false, subscribe: () => () => undefined },
+        }))
+    );
+    try {
+        const seen = record<{ id: string }[]>();
+        const ids = () => seen.results.map((rows) => rows.map((r) => r.id).join(""));
+        const entries = record<{ id: string; sequence: number }[]>();
+        f.live.outbox.entries.subscribe(entries);
+        f.live.liveQuery(inRegion, { readFrom: "local", inputs: { region: "West" } }).subscribe(seen);
+        await expect.poll(ids).toEqual([""]);
+        f.save(
+            { ...project("x", "West"), create: true },
+            { ...project("y", "West"), create: true },
+            { ...task("a", "x"), create: true },
+            { ...task("b", "x"), create: true },
+            { ...task("c", "y"), create: true }
+        );
+        await expect.poll(ids).toEqual(["", "ab"]);
+        f.save(project("x", "East"));
+        await expect.poll(ids).toEqual(["", "ab", "c"]);
+        await expect.poll(() => entries.results.at(-1)).toHaveLength(2);
+        const rollback = entries.results.at(-1)!.reduce((a, b) => (a.sequence > b.sequence ? a : b));
+        await f.live.outbox.remove(rollback.id);
+        await expect.poll(ids).toEqual(["", "ab", "c", "ab"]);
+        expect([f.loads, f.source.queries, f.watches.size, seen.errors]).toEqual([[], 0, 0, []]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
 test("an offline group window and singleton retract predictions together when the action is removed", async () => {
     const f = await open(
         [],

@@ -1,14 +1,12 @@
 import { and as conjunction, resolveQuerySource } from "@party-stack/ontology-spec/query/ir";
 import { Effect } from "effect";
 import { and, eq, field, inArray, ne, not } from "../model.js";
-import { batchCorrelation } from "./batch.js";
+import { batchCorrelation, conjuncts } from "./batch.js";
 import { afterCursor, compareRows, cursorOf } from "./evaluate.js";
 import { fieldValues } from "./filter.js";
 import type { Filter, Key, Query as Scan, Row } from "../model.js";
 import type { QueryReader, QueryExecutionOptions } from "./execute.js";
 import type { Expression, OntologyIR, Query, QueryFrom } from "@party-stack/ontology-spec";
-
-const terms = (e: Expression): Expression[] => (e.kind === "and" ? e.value.expressions.flatMap(terms) : [e]);
 
 interface Relationship {
     readonly from: QueryFrom;
@@ -32,7 +30,7 @@ export function relationships(ir: OntologyIR, query: Query) {
     if (!root) return;
     const predicates: Expression[] = [];
     const links: Relationship[] = [];
-    for (const term of terms(query.where)) {
+    for (const term of conjuncts(query.where)) {
         if (term.kind !== "exists") {
             predicates.push(term);
             continue;
@@ -134,7 +132,7 @@ const uniqueRows = (rows: readonly ObjectRow[]) => {
 };
 
 const allowedKeys = (where: Filter | undefined, name: string) => {
-    for (const term of where ? terms(where) : []) {
+    for (const term of where ? conjuncts(where) : []) {
         const values = fieldValues(term, [name]);
         if (values && values.length <= batch) return [...new Set(values.filter(key))];
     }

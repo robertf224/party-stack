@@ -4,27 +4,59 @@ import {
     requestedRows,
     type ReadLimits,
 } from "@party-stack/ontology-backend";
-import { compileObjectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
+import { prepareQuery } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import type { LiveQueryOptions } from "./liveQuery.js";
 import type { ReplicaService } from "./service.js";
-import type { Query } from "@party-stack/ontology-spec";
+import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
+import type { Query, QueryDocument } from "@party-stack/ontology-spec";
 
-/** Require an exact physical input. Decline before opening demand if the
- * general executor must evaluate a residual or an unsupported ordering. */
-export const exactInput = Effect.fnUntraced(function* (
+/** Bind inputs once per plan. A dependency on another object during
+ * lowering sends the whole document to the general executor. */
+export function prepareInputs(
     replica: Pick<ReplicaService, "ir" | "context">,
-    query: Query
+    document: QueryDocument,
+    settings: LiveQueryOptions
 ) {
-    const { from, where, orderBy, page } = query;
-    const type = from.source.objectType;
-    if (!type || query.groupBy || from.source.related || from.source.ontology) return;
-    const subset = { from: { binding: from.binding, source: { objectType: type } }, where, orderBy, page };
-    return yield* compileObjectSubset(replica.ir, subset, replica.context).pipe(
-        Effect.catch((error) =>
-            error.kind === "NotImplemented" ? Effect.succeed(undefined) : Effect.fail(error)
-        )
-    );
+    return prepareQuery(document, {
+        reader: {
+            ir: replica.ir,
+            loadSubset: () =>
+                Effect.fail(
+                    new BackendError({
+                        operation: "query",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "The input depends on another source.",
+                    })
+                ),
+        },
+        context: replica.context,
+        inputs: settings.inputs,
+        error: (failure) => new BackendError({ ...failure, operation: "query", retryable: false }),
+    });
+}
+export type InputPlan = Effect.Success<ReturnType<typeof prepareInputs>>;
+
+/** Require an exact physical input. A residual would make demand incomplete. */
+export const exactInput = Effect.fnUntraced(function* (
+    executor: InputPlan,
+    query: Query
+): Effect.fn.Return<CompiledSubset | undefined, BackendError> {
+    const source = query.from.source;
+    if (!source.objectType || query.groupBy || source.related || source.ontology) return;
+    const scan = yield* executor
+        .lowerScan(query)
+        .pipe(
+            Effect.catch((error) =>
+                error.kind === "NotImplemented" ? Effect.succeed(undefined) : Effect.fail(error)
+            )
+        );
+    if (!scan) return;
+    return {
+        objectType: source.objectType,
+        ...(Object.values(scan).some((v) => v !== undefined) ? { query: scan } : {}),
+    };
 });
 
 export interface BoundedInput {

@@ -1,18 +1,14 @@
-import { BackendError } from "@party-stack/ontology-backend";
 import { field as expression, selectField, validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, field, type Order } from "@party-stack/ontology-storage";
-import {
-    groupChanges,
-    orderedChanges,
-    prepareQuery,
-    type GroupValue,
-} from "@party-stack/ontology-storage/query";
+import { groupChanges, orderedChanges, type GroupValue } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
+import { prepareInputs } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import type { LiveQueryOptions } from "./liveQuery.js";
 import type { LiveQueryChange } from "./queryChanges.js";
 import type { Entity, IncrementalQuery, Read } from "./queryInput.js";
 import type { ReplicaService } from "./service.js";
+import type { BackendError } from "@party-stack/ontology-backend";
 import type { Expression, QueryDocument } from "@party-stack/ontology-spec";
 
 /** A resident aggregate never asks an upstream for every row. Use the
@@ -30,23 +26,7 @@ export const groupedQuery = Effect.fnUntraced(function* (
     )
         return;
     if (validateQueryDocument(replica.ir, document).length) return;
-    const executor = yield* prepareQuery(document, {
-        reader: {
-            ir: replica.ir,
-            loadSubset: () =>
-                Effect.fail(
-                    new BackendError({
-                        operation: "query",
-                        kind: "NotImplemented",
-                        retryable: false,
-                        message: "An aggregate input depends on another source.",
-                    })
-                ),
-        },
-        context: replica.context,
-        inputs: settings.inputs,
-        error: (failure) => new BackendError({ ...failure, operation: "query", retryable: false }),
-    });
+    const executor = yield* prepareInputs(replica, document, settings);
     type Commit = (roots: Record<string, LiveQueryChange>) => void;
     const plans: ((read: Read) => Effect.Effect<Commit, BackendError>)[] = [];
     for (const item of document.select) {

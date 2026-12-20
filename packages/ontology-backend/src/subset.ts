@@ -1,6 +1,6 @@
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { QuerySchema, fieldExpression, rebindFilter } from "@party-stack/ontology-storage";
+import { fieldExpression, rebindFilter } from "@party-stack/ontology-storage";
 import { Effect, Predicate as EffectPredicate, Schema } from "effect";
 import { BackendError } from "./errors.js";
 import { objectRead, queryExecutor } from "./query.js";
@@ -117,43 +117,8 @@ export const compileObjectSubset = Effect.fnUntraced(function* (
         });
     const reader = { ir, loadSubset: () => Effect.fail(unsupported()) };
     const executor = queryExecutor({ reader, context });
-    let where;
-    if (subset.where) {
-        const lowered = yield* executor.lower(subset.where, subset.from, new Map());
-        if (!lowered.exact) return yield* unsupported();
-        where = lowered.where;
-    }
-    const orderBy = [];
-    for (const order of subset.orderBy ?? []) {
-        const e = order.expression;
-        if (
-            e.kind !== "getAt" ||
-            e.value.source.kind !== "localReference" ||
-            e.value.source.value.name !== subset.from.binding
-        )
-            return yield* unsupported();
-        orderBy.push({
-            field: { _tag: "Field" as const, path: e.value.path },
-            direction: order.direction,
-            nulls: order.nulls,
-        });
-    }
-    const query = yield* Schema.decodeUnknownEffect(QuerySchema)({
-        where,
-        ...(orderBy.length ? { orderBy } : {}),
-        ...subset.page,
-    }).pipe(
-        Effect.mapError(
-            (cause) =>
-                new BackendError({
-                    operation: "subset.compile",
-                    kind: "InvalidRequest",
-                    retryable: false,
-                    message: "Invalid subset window or operands.",
-                    cause,
-                })
-        )
-    );
+    const query = yield* executor.lowerScan(subset);
+    if (!query) return yield* unsupported();
     return {
         objectType: subset.from.source.objectType,
         ...(Object.values(query).some((value) => value !== undefined) ? { query } : {}),

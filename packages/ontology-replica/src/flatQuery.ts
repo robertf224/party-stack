@@ -2,7 +2,7 @@ import { BackendError, type ReadLimits } from "@party-stack/ontology-backend";
 import { validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { orderedChanges } from "@party-stack/ontology-storage/query";
 import { Effect, Stream } from "effect";
-import { exactInput, boundedInput } from "./inputPlan.js";
+import { exactInput, boundedInput, prepareInputs } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import { progress, satisfies } from "./queryProgress.js";
 import { queryRows } from "./queryRows.js";
@@ -23,14 +23,7 @@ export const flatQuery = Effect.fnUntraced(function* (
     limits?: ReadLimits
 ) {
     const item = document.select[0];
-    if (
-        document.select.length !== 1 ||
-        item?.kind !== "sub" ||
-        item.value.cardinality !== "many" ||
-        document.inputs?.length ||
-        settings.inputs
-    )
-        return;
+    if (document.select.length !== 1 || item?.kind !== "sub" || item.value.cardinality !== "many") return;
     const { from, select } = item.value.query;
     const project = projectFields(select, from.binding);
     if (!project) return;
@@ -43,7 +36,7 @@ export const flatQuery = Effect.fnUntraced(function* (
             message: "Invalid query definition.",
             issues,
         });
-    const compiled = yield* exactInput(replica, item.value.query);
+    const compiled = yield* exactInput(yield* prepareInputs(replica, document, settings), item.value.query);
     if (!compiled) return;
     const pk = replica.ir.objectTypes.find((t) => t.name === compiled.objectType)!.primaryKey;
     const { scan, probe, check } = boundedInput(compiled, pk, settings, limits);

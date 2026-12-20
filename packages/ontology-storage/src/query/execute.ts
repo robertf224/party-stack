@@ -21,9 +21,19 @@ import { validateField } from "../ontology/fields.js";
 import { withObjectSources } from "../ontology/sources.js";
 import { reduceAggregate, timeBucketValue } from "./aggregate.js";
 import { batchCorrelation, correlationBatchSize } from "./batch.js";
+import { QuerySchema } from "./codec.js";
 import { compareScalar, readField, scalarKey } from "./evaluate.js";
 import { readRelationships, relationships, type Target } from "./relationships.js";
-import type { AggregateQuery, AggregateResult, Field, Key, Query as Scan, Row, Scalar } from "../model.js";
+import type {
+    Order,
+    AggregateQuery,
+    AggregateResult,
+    Field,
+    Key,
+    Query as Scan,
+    Row,
+    Scalar,
+} from "../model.js";
 import type {
     Expression,
     FieldDef,
@@ -115,6 +125,7 @@ export interface QueryExecutionOptions<E> {
     readonly aggregation?: "evaluate" | "pushdown";
 }
 type Scope = Map<string, unknown>;
+const isScan = Schema.is(QuerySchema);
 type Aggregate = Extract<Expression, { kind: "count" | "sum" | "avg" | "min" | "max" | "percentile" }>;
 const aggregateKinds = new Set(["count", "sum", "avg", "min", "max", "percentile"]);
 const isAggregate = (e: Expression): e is Aggregate => aggregateKinds.has(e.kind);
@@ -638,6 +649,40 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         );
         return install(q.from.source, reader, rows);
     });
+    // Finite queries, subscription inputs and object subsets must agree on
+    // the exact same field ordering and whether it is safe to push a page.
+    type ScanSource = Pick<Query, "from" | "where" | "orderBy" | "page">;
+    function storageOrder(q: ScanSource) {
+        const order: Order[] = [];
+        for (const { expression: e, direction, nulls } of q.orderBy ?? []) {
+            if (
+                e.kind !== "getAt" ||
+                e.value.source.kind !== "localReference" ||
+                e.value.source.value.name !== q.from.binding
+            )
+                return;
+            order.push({ field: field(...e.value.path), direction, nulls });
+        }
+        return order;
+    }
+    const scanPlan = Effect.fnUntraced(function* (q: ScanSource, parent: Scope) {
+        const candidate =
+            options.strategy === "reference"
+                ? { exact: false }
+                : q.where
+                  ? yield* lower(q.where, q.from, parent)
+                  : { exact: true };
+        const orderBy = storageOrder(q);
+        const directOrder = orderBy !== undefined;
+        const pushedPage = candidate.exact && directOrder && !options.canReadProperty;
+        const scan = {
+            where: candidate.where,
+            ...(orderBy?.length ? { orderBy } : {}),
+            ...(pushedPage ? q.page : undefined),
+        };
+        if (!isScan(scan)) return yield* fail("Invalid subset window or operands.");
+        return { scan, exact: candidate.exact, directOrder, pushedPage };
+    });
     const queryRows = Effect.fnUntraced(function* (
         original: Query,
         parent: Scope,
@@ -653,34 +698,10 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             ? yield* attempt(() => resolveQuery(original, parent))
             : original;
         let uncertain = false;
-        const candidate =
-            options.strategy === "reference"
-                ? { exact: false }
-                : q.where
-                  ? yield* lower(q.where, q.from, parent)
-                  : { exact: true };
-        const directOrder =
-            q.orderBy?.every(
-                (o) =>
-                    o.expression.kind === "getAt" &&
-                    o.expression.value.source.kind === "localReference" &&
-                    o.expression.value.source.value.name === q.from.binding
-            ) ?? true;
-        let scan: Scan = { where: candidate.where };
-        if (directOrder)
-            scan = {
-                ...scan,
-                orderBy: q.orderBy?.map((o) => ({
-                    field: field(...(o.expression as Extract<Expression, { kind: "getAt" }>).value.path),
-                    direction: o.direction,
-                    nulls: o.nulls,
-                })),
-            };
-        const pushedPage = candidate.exact && directOrder && !options.canReadProperty;
-        if (pushedPage) Object.assign(scan, q.page);
+        const { scan, exact, directOrder, pushedPage } = yield* scanPlan(q, parent);
         const prefetched = batched.get(original)?.get(parent);
         const joined =
-            !candidate.exact &&
+            !exact &&
             directOrder &&
             !prefetched &&
             !options.canReadProperty &&
@@ -809,14 +830,8 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             if (query.page?.after || (windowed && !source(query.from.source).loadGroupedSubset)) continue;
             const plan = batchCorrelation(query, windowed);
             if (!plan) continue;
-            const directOrder =
-                query.orderBy?.every(
-                    (order) =>
-                        order.expression.kind === "getAt" &&
-                        order.expression.value.source.kind === "localReference" &&
-                        order.expression.value.source.value.name === query.from.binding
-                ) ?? true;
-            if (windowed && !directOrder) continue;
+            const orderBy = windowed ? storageOrder(query) : undefined;
+            if (windowed && !orderBy) continue;
             const residual = plan.residual
                 ? yield* lower(plan.residual, query.from, parents[0]!)
                 : { exact: true, where: undefined };
@@ -859,14 +874,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                         ? {
                               limit: query.page?.limit,
                               offset: query.page?.offset,
-                              orderBy: query.orderBy?.map((order) => ({
-                                  field: field(
-                                      ...(order.expression as Extract<Expression, { kind: "getAt" }>).value
-                                          .path
-                                  ),
-                                  direction: order.direction,
-                                  nulls: order.nulls,
-                              })),
+                              orderBy: orderBy?.length ? orderBy : undefined,
                           }
                         : {}),
                 };
@@ -1257,6 +1265,12 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     return {
         evaluate,
         lower,
+        /** A subscription may use a scan as its only input when no residual
+         * predicate, ordering or window still needs evaluating. */
+        lowerScan: Effect.fnUntraced(function* (query: ScanSource): Effect.fn.Return<Scan | undefined, E> {
+            const { scan, pushedPage } = yield* scanPlan(query, new Map());
+            return pushedPage ? scan : undefined;
+        }),
         lowerGroup,
         run: Effect.fnUntraced(function* (document: QueryDocument) {
             const issues = yield* attempt(() =>

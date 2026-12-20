@@ -13,7 +13,8 @@ export function queryOracle(
     ir: OntologyIR,
     document: QueryDocument,
     plan: IncrementalQuery,
-    rows: (type: string) => SourceRow[]
+    rows: (type: string) => SourceRow[],
+    inputs?: Record<string, unknown>
 ) {
     const materialized = queryMaterializer();
     const reader: QueryReader = {
@@ -51,7 +52,7 @@ export function queryOracle(
             if (!used.has(id)) open.delete(id);
             else input.before.clear();
         }
-        const snapshot = yield* executeQuery(document, { reader, strategy: "reference" });
+        const snapshot = yield* executeQuery(document, { reader, inputs, strategy: "reference" });
         expect(materialized.read()).toEqual(snapshot.value);
         expect(last).toEqual(previous);
     });

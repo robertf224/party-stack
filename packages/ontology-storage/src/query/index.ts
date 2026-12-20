@@ -6,7 +6,8 @@ export {
     readField,
     scalarKey,
 } from "./evaluate.js";
-export { batchCorrelation, correlationBatchSize } from "./batch.js";
+export { batchCorrelation, conjuncts, correlationBatchSize } from "./batch.js";
+export { existenceChanges } from "./existenceChanges.js";
 export { correlatedChanges } from "./correlatedChanges.js";
 export { groupChanges, type GroupValue } from "./groupChanges.js";
 export { windowChanges } from "./windowChanges.js";

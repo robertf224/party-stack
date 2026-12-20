@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
@@ -83,34 +83,96 @@ const scenario = Schema.Struct({
     ).check(Schema.isMinLength(4), Schema.isMaxLength(12)),
 });
 
+const exercise = (document: QueryDocument, trial: Schema.Schema.Type<typeof scenario>, local = false) =>
+    Effect.gen(function* () {
+        const inputs = document.inputs ? { omit: "3" } : undefined;
+        const plan = yield* correlatedQuery(
+            { ir, context: {} },
+            document,
+            local ? { readFrom: "local", inputs } : {}
+        );
+        if (!plan) throw new Error("Expected a maintained join");
+        const projects = new Map<Key, SourceRow>(),
+            tasks = new Map<Key, SourceRow>();
+        for (let n = 0; n < 5; n++) put(projects, "p" + n, String(n % 2));
+        for (let n = 0; n < 14; n++) put(tasks, "t" + n, String(n % 3), "p" + (n % 3));
+        const rows = (name: string) => [...(name === "Task" ? tasks : projects).values()];
+        const tick = queryOracle(ir, document, plan, rows, inputs);
+        yield* tick(true, false);
+        for (const commit of trial.commits) {
+            for (const event of commit.edits) {
+                const { parent, id, label, owner } = event;
+                const target = parent ? projects : tasks;
+                const key = parent ? "p" + (id % 5) : "t" + id;
+                if (event.remove) target.delete(key);
+                else put(target, key, label, parent ? undefined : owner);
+                if (commit.retry) yield* tick(false, true);
+            }
+            yield* tick(commit.replacement, false);
+        }
+    });
+
 it.effect.prop(
     "incremental correlations match reference execution after moves, window shifts, retries and shared-key churn",
     [scenario],
-    ([trial]) =>
-        Effect.gen(function* () {
-            const document = query(trial.windowed, trial.inverse);
-            const plan = yield* correlatedQuery({ ir, context: {} }, document, {});
-            if (!plan) throw new Error("Expected a maintained join");
-            const projects = new Map<Key, SourceRow>(),
-                tasks = new Map<Key, SourceRow>();
-            for (let n = 0; n < 5; n++) put(projects, "p" + n, String(n % 2));
-            for (let n = 0; n < 14; n++) put(tasks, "t" + n, String(n % 3), "p" + (n % 3));
-            const rows = (name: string) => [...(name === "Task" ? tasks : projects).values()];
-            const tick = queryOracle(ir, document, plan, rows);
-            yield* tick(true, false);
-            for (const commit of trial.commits) {
-                for (const event of commit.edits) {
-                    const { parent, id, label, owner } = event;
-                    const target = parent ? projects : tasks;
-                    const key = parent ? "p" + (id % 5) : "t" + id;
-                    if (event.remove) target.delete(key);
-                    else put(target, key, label, parent ? undefined : owner);
-                    if (commit.retry) yield* tick(false, true);
-                }
-                yield* tick(commit.replacement, false);
-            }
-        }),
+    ([trial]) => exercise(query(trial.windowed, trial.inverse), trial),
     { timeout: 30_000 }
+);
+
+const membership = (
+    inverse: boolean,
+    negative: boolean,
+    windowed: boolean,
+    offset: number,
+    include: boolean,
+    second: boolean
+) => {
+    const predicate = (label: string) =>
+        q.exists({
+            select: [],
+            from: { binding: "match", source: q.related(q.local("p"), inverse ? "project" : "tasks") },
+            where: q.ne(q.field("match", "label"), label === "3" ? q.input("omit") : q.literal(label)),
+            ...(offset ? { page: { offset, limit: 2 } } : {}),
+        });
+    const term = predicate("3");
+    const template = query(windowed, inverse).select[0]!;
+    if (template.kind !== "sub") throw new Error("Expected a subquery");
+    return {
+        inputs: [{ name: "omit", displayName: "Omit", type: o.string({}) }],
+        select: [
+            q.sub("root", {
+                ...template.value.query,
+                select: include ? template.value.query.select : select("p"),
+                page: windowed ? { limit: 2, offset: 1 } : undefined,
+                where: q.and(
+                    q.ne(q.field("p", "label"), q.literal("2")),
+                    negative ? q.not(term) : term,
+                    ...(second ? [predicate("0")] : [])
+                ),
+            }),
+        ],
+    };
+};
+
+it.effect.prop(
+    "existence filters track membership, last matches, shared owners, retries and page boundaries",
+    [scenario, Schema.Boolean, Schema.Boolean, Schema.Boolean, Schema.Boolean],
+    ([trial, negative, offset, include, second]) =>
+        exercise(
+            membership(trial.inverse, negative, trial.windowed, offset ? 1 : 0, include, second),
+            trial,
+            true
+        ),
+    { timeout: 30000 }
+);
+it.effect("maintaining local existence never widens a parent request on remote reads", () =>
+    Effect.gen(function* () {
+        const document = membership(false, false, true, 0, false, false);
+        for (const readFrom of [undefined, "replica", "committed"] as const)
+            expect(
+                yield* correlatedQuery({ ir, context: {} }, document, { readFrom, inputs: { omit: "3" } })
+            ).toBeUndefined();
+    })
 );
 
 test("a held input retains the original row until commit, even across an intermediate reset", () => {

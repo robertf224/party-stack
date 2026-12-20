@@ -72,3 +72,24 @@ counts source statements, decoded rows, returned rows, attachment transfers and
 device statements separately. The harness prepares statements individually, as
 a mobile bridge would. Timings include both replicas and simulated round trips.
 Setup, screen rendering and image decoding are excluded.
+
+### Generating and replaying data
+
+Use [`@party-stack/ontology-seed`](../ontology-seed/README.md) for
+schema-checked demo data and synthetic definitions. The
+[task manager](../../apps/salesforce-task-manager/README.md#replay-board-interactions-offline)
+reuses one recipe for a database benchmark and a browser replay.
+
+A local live query may maintain equality-based `exists` and `not(exists(...))`
+conditions by counting matching rows per join key. A title edit can leave
+the count unchanged. Closing a project's last open task changes membership
+and may bring another project into the page. The local plan reads resident
+candidates before applying the window. Explicit join-direction hints and
+pull-through reads keep using the general planner to preserve bounded demand.
+
+After building the SDK, run
+`node ../ontology-replica/scripts/correlations.mjs 100000 5 exists` here.
+The script changes one task per revision, asserts the exact page against
+fresh execution, and measures query computation separately from initial
+loading, persistence, transport and rendering. Use `nested` instead of
+`exists` to exercise a projected list of related tasks.
