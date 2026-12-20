@@ -41,6 +41,12 @@ and a memory child. It checks page order against an independent sort, grows a
 Attachment references share a pool of generated PNGs. Lists must fetch no image
 bytes, and opening a cached image again must make no upstream request.
 
-The source is a synthetic in-memory evaluator. The SQLite harness prepares
-statements individually, as a mobile bridge would. Timings include both replicas
-and a simulated round trip. They exclude screen rendering and image decoding.
+The source is a separate indexed SQLite database on disk. It stores full synthetic
+rows in batches. The independent oracle keeps only sort keys and row numbers.
+The 100,000-row setting stores over 2.7 GB of generated data across three types
+at 110 properties. Allow additional disk space for indexes and the write-ahead log.
+Use `BENCH_EXPLAIN=1` to print plans for slow ordered queries. The JSON report
+counts source statements, decoded rows, returned rows, attachment transfers and
+device statements separately. The harness prepares statements individually, as
+a mobile bridge would. Timings include both replicas and simulated round trips.
+Setup, screen rendering and image decoding are excluded.

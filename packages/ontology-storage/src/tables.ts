@@ -26,13 +26,14 @@ import {
     fieldIndex,
     sizeKey,
     keyCode,
-    matches,
+    compileFilter,
     readField,
     sameField,
     scalarKey,
     validateQuery,
 } from "./query/evaluate.js";
 import { executeQuery } from "./query/execute.js";
+import { primaryKeyOrder } from "./query/primaryKeyOrder.js";
 import { FieldSchema, IndexSchema } from "./query/schema.js";
 import { StoredIndexSchema } from "./storage/schema.js";
 import { utf8Bytes } from "./storage/values.js";
@@ -210,6 +211,13 @@ const prepareValue = <A>(table: Table<A>, key: Key, value: A) => {
     } catch (cause) {
         throw new PreparationFailure(codecError("decode", cause));
     }
+    if (
+        table.keyField !== undefined &&
+        (canonical as Record<string, unknown> | null)?.[table.keyField] !== key
+    )
+        throw new PreparationFailure(
+            queryError("key", new Error("The decoded key field must equal the storage key."))
+        );
     return { code, data, canonical };
 };
 const indexCodes = (index: StoredIndex, value: unknown) => {
@@ -364,6 +372,7 @@ function transaction(
                 : codec("decode", () =>
                       result.rows.map((row) => ({ key: decodeKey(row.key), value: table.decode(row.data) }))
                   );
+        if (table.keyField !== undefined) query = primaryKeyOrder(query, table.keyField);
         let result = yield* raw.query(table, indexes, query);
         if (result.complete) return yield* decode(result);
         if (!result.orderedBatch || query.limit === undefined) {
@@ -373,10 +382,11 @@ function transaction(
         // The driver orders the candidates natively but cannot apply the whole filter. Filter its
         // ordered batches until the window is full, instead of reading every candidate.
         const wanted = (query.offset ?? 0) + query.limit;
+        const test = compileFilter(query.where);
         const matched: Row<A>[] = [];
         for (;;) {
             const candidates = yield* decode(result);
-            for (const row of candidates) if (matches(row.value, query.where)) matched.push(row);
+            for (const row of candidates) if (test(row.value)) matched.push(row);
             if (
                 matched.length >= wanted ||
                 !candidates.length ||
@@ -413,6 +423,7 @@ function transaction(
         });
         const indexes = yield* definitions(table);
         if (query.limit === 0) return [];
+        if (table.keyField !== undefined) query = primaryKeyOrder(query, table.keyField);
         const result = yield* raw.queryGrouped!(table, indexes, partition, query);
         return result === undefined
             ? undefined

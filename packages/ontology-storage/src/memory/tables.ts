@@ -164,6 +164,22 @@ export const make = () =>
                                               );
                                     return BTree.slice(keys, start, BTree.size(keys), false, options.limit);
                                 }),
+                            rowPage: (table, { after, limit, offset = 0 }) =>
+                                run(false, () => {
+                                    const rows = get(working.rows, table);
+                                    if (!rows) return [];
+                                    const start =
+                                        after === undefined
+                                            ? 0
+                                            : BTree.rank(rows.keys, (k) => Order.String(k, after), true);
+                                    return BTree.slice(
+                                        rows.keys,
+                                        start + offset,
+                                        BTree.size(rows.keys),
+                                        false,
+                                        limit
+                                    ).map((key) => get(rows.byKey, key)!);
+                                }),
                             rows: (table) =>
                                 run(false, () => {
                                     const rows = get(working.rows, table);

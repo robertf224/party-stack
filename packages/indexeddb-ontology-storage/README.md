@@ -28,3 +28,11 @@ and setup reference is in [TABLES.md](./TABLES.md).
 See [ontology-storage](../ontology-storage/README.md) for the object API, transactions,
 schema drift guards, and the attachment/GC boundary. This initial port does not
 provide blob bytes, automatic cache eviction, or schema migrations.
+
+## Bounded reads
+
+Run `vp test bench --project browser --run src/keyset.browser.bench.ts` here
+to measure a page of 101 rows starting 90% of the way into 10,000 and 100,000
+rows. The Chromium benchmark checks each page against deterministic keys
+before timing it. It tests both primary-key order and an indexed title with
+2,500 ties followed by the primary key. Setup and index writes are excluded.

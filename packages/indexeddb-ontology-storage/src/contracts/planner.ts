@@ -24,6 +24,7 @@ export const checkPlanner = () =>
         Effect.gen(function* () {
             const tables = yield* make({ databaseName: crypto.randomUUID() });
             const table = Table.make<{
+                id: number;
                 n: number;
                 category: number;
                 name: string;
@@ -31,10 +32,12 @@ export const checkPlanner = () =>
                 keep?: boolean;
             }>({
                 name: "planner_rows",
+                keyField: "id",
             });
             const all = Array.from({ length: 1000 }, (_, i) => ({
                 key: i,
                 value: {
+                    id: i,
                     n: Math.floor(i / 3),
                     category: i % 100,
                     name: `Prefix-${i}`,
@@ -100,6 +103,35 @@ export const checkPlanner = () =>
                     }
                     return request;
                 });
+                // One bounded native request for an unfiltered page even with
+                // an explicit primary-key order, a keyset cursor and an offset.
+                const keyPage: Query = { orderBy: [{ field: field("id") }], limit: 11, offset: 5 };
+                for (const query of [
+                    { limit: 11 },
+                    keyPage,
+                    { ...keyPage, after: cursorOf(all[650]!, keyPage) },
+                ]) {
+                    yield* check(query, 0);
+                    expect(
+                        indexScans.mock.contexts.some(
+                            (index) => (index as IDBIndex).objectStore.name === "rows"
+                        )
+                    ).toBe(false);
+                    expect(scans.mock.calls.map(([, limit]) => limit)).toEqual([11]);
+                }
+                yield* check({ where: eq(field("keep"), true), limit: 4 }, 0);
+                expect(
+                    indexScans.mock.contexts.some((index) => (index as IDBIndex).objectStore.name === "rows")
+                ).toBe(false);
+                expect(scans.mock.calls.every(([, limit]) => limit !== undefined && limit <= 128)).toBe(true);
+                expect(scans.mock.calls.length).toBeLessThanOrEqual(3);
+                const ordered: Query = {
+                    orderBy: [{ field: field("category") }, { field: field("id") }],
+                    limit: 7,
+                };
+                const sorted = applyQuery(all, { orderBy: ordered.orderBy });
+                yield* check({ ...ordered, after: cursorOf(sorted[720]!, ordered) }, 7);
+                expect(scans.mock.calls.map(([, limit]) => limit)).toEqual([7]);
                 yield* check(
                     { where: inArray(field("category"), [7, ...Array.from({ length: 160 }, (_, i) => i)]) },
                     1000
@@ -240,7 +272,7 @@ export const checkPlanner = () =>
                 expect(
                     indexScans.mock.contexts.some((index) => (index as IDBIndex).objectStore.name === "rows")
                 ).toBe(true);
-                yield* tables.put(table, 999, { n: 333, category: 99, name: "Renamed" });
+                yield* tables.put(table, 999, { id: 999, n: 333, category: 99, name: "Renamed" });
                 expect(yield* tables.query(table, { where: ilike(field("name"), "prefix-999") })).toEqual([]);
                 yield* tables.delete(table, 990);
                 expect(
@@ -260,14 +292,24 @@ export const checkPlanner = () =>
                     ).toHaveLength(0);
                     expect(oldEntries.mock.calls).toHaveLength(0);
                     // A new key has no old index entries to remove.
-                    yield* tables.put(table, 1001, { n: 400, category: 101, name: "New row", tags: ["new"] });
+                    yield* tables.put(table, 1001, {
+                        id: 1001,
+                        n: 400,
+                        category: 101,
+                        name: "New row",
+                        tags: ["new"],
+                    });
                     expect(oldEntries.mock.calls).toHaveLength(0);
                     expect(yield* tables.query(table, { where: contains(field("tags"), "new") })).toEqual([
-                        { key: 1001, value: { n: 400, category: 101, name: "New row", tags: ["new"] } },
+                        {
+                            key: 1001,
+                            value: { id: 1001, n: 400, category: 101, name: "New row", tags: ["new"] },
+                        },
                     ]);
                     // Multi-entry order and duplicates do not change membership.
                     puts.mockClear();
                     yield* tables.put(table, 1001, {
+                        id: 1001,
                         n: 400,
                         category: 101,
                         name: "New row",

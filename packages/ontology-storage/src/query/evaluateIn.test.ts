@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vitest";
-import { inArray, type Scalar } from "../model.js";
+import { and, or, not, eq, inArray, type Scalar } from "../model.js";
 import { applyQuery, compareScalar, matches } from "./evaluate.js";
 import { inValues } from "./filter.js";
 
@@ -104,6 +104,10 @@ test("a batch rechecks a long ID list once per evaluation, without carrying a st
     }));
     const keys = () => applyQuery(rows, { where }).map((row) => row.key);
     expect(keys()).toEqual([...ids.keys(), 512, 515]);
+    expect(visits).toBeLessThan(16);
+    visits = 0;
+    const nested = and(eq(0, 0), or(eq(0, 1), not(not(where))));
+    expect(applyQuery(rows, { where: nested }).map((r) => r.key)).toEqual([...ids.keys(), 512, 515]);
     expect(visits).toBeLessThan(16);
     first = "replacement";
     expect(keys()).toEqual([...ids.keys()].slice(1).concat(512, 515, 518));

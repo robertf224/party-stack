@@ -161,6 +161,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                         key,
                         table: Table.make({
                             name: JSON.stringify(["ontology", options.namespace, "object", definition.name]),
+                            keyField: definition.primaryKey,
                             codec: { encode: core, decode: core },
                         }),
                         encode: Schema.encodeUnknownSync(schema),

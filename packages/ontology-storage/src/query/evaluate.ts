@@ -348,9 +348,26 @@ function keyMembership(where: Filter | undefined) {
     };
 }
 
+/** Compile membership once per evaluation. This includes conjunctions added
+ * during authorization and residuals that span multiple storage pages. */
+export function compileFilter(where: Filter | undefined): (value: unknown) => boolean {
+    if (!where) return () => true;
+    if (where.kind === "and" || where.kind === "or") {
+        const tests = where.value.expressions.map(compileFilter);
+        return where.kind === "and"
+            ? (value) => tests.every((check) => check(value))
+            : (value) => tests.some((check) => check(value));
+    }
+    if (where.kind === "not") {
+        const test = compileFilter(where.value.expression);
+        return (value) => !test(value);
+    }
+    return keyMembership(where) ?? ((value) => matches(value, where));
+}
+
 export function applyQuery<A>(rows: readonly Row<A>[], query: Query = {}): Row<A>[] {
     validateQuery(query);
-    const indexed = rows.length > 1 ? keyMembership(query.where) : undefined;
+    const indexed = rows.length > 1 ? compileFilter(query.where) : undefined;
     return rows
         .filter(
             (row) =>

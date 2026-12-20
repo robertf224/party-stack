@@ -1,7 +1,17 @@
 import { DatabaseSync } from "node:sqlite";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { indexesForQuery, makeOntologyStorage, makeStorageModel } from "@party-stack/ontology-storage";
-import { Table, eq, field, contains, and, ne, ilike } from "@party-stack/ontology-storage/tables";
+import {
+    Table,
+    applyQuery,
+    cursorOf,
+    eq,
+    field,
+    contains,
+    and,
+    ne,
+    ilike,
+} from "@party-stack/ontology-storage/tables";
 import { Effect, Exit } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -62,6 +72,36 @@ const fixtureWith = Effect.fnUntraced(function* (maxParameters?: number) {
     return { tables, tasks, task, statements, count, sql };
 });
 
+test("a declared key gives a bounded title and id seek without a temporary sort", async () => {
+    await Effect.runPromise(
+        Effect.gen(function* () {
+            const { tables, task, statements, sql } = yield* fixture;
+            const table = Table.make<Task>({ name: "Survey", keyField: "id" });
+            for (const name of ["id", "title"])
+                yield* tables.ensureIndex(table, { name, field: field(name) });
+            const rows = Array.from({ length: 501 }, (_, i) => task(i));
+            yield* tables.putMany(table, rows);
+            const orderBy = [{ field: field("title") }, { field: field("id") }];
+            const cursor = cursorOf(rows[327]!, { orderBy });
+            for (const after of [undefined, cursor]) {
+                const query = { orderBy, after, limit: 10 };
+                statements.length = 0;
+                expect(yield* tables.query(table, query)).toEqual(applyQuery(rows, query));
+                const captured = statements.find(
+                    (s) => s.startsWith("SELECT row_key,data FROM") && s.includes("ORDER BY")
+                );
+                expect(captured).toBeDefined();
+                const plan = yield* sql.unsafe<{ detail: string }>(
+                    "EXPLAIN QUERY PLAN " + captured,
+                    Array.from(captured!.matchAll(/\?/g), () => null)
+                );
+                const text = plan.map((p) => p.detail).join(" ");
+                expect(text).toMatch(/USING INDEX party_tables_i_/);
+                expect(text).not.toMatch(/TEMP B-TREE|SCAN /);
+            }
+        }).pipe(Effect.scoped)
+    );
+});
 test("backfill patches rows by primary key in bounded batches and preserves published indexes", async () => {
     await Effect.runPromise(
         Effect.gen(function* () {

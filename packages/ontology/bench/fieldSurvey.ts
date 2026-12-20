@@ -112,7 +112,10 @@ const description: SeedDescription = {
 };
 const seedData = seedOntology(ir, description);
 const tables = new Map(
-    Object.keys(description.objects).map((name) => [name, Table.make<Record<string, unknown>>({ name })])
+    Object.keys(description.objects).map((name) => [
+        name,
+        Table.make<Record<string, unknown>>({ name, keyField: "id" }),
+    ])
 );
 const oracle = new Map<string, { key: string; title: string; index: number }[]>();
 const scope = Effect.runSync(Scope.make());

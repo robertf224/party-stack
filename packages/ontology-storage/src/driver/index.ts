@@ -99,6 +99,12 @@ export interface DriverTransaction {
     readonly dataBytes?: (
         tables: readonly string[]
     ) => Effect.Effect<Readonly<Record<string, number>>, OntologyStorageError>;
+    /** A range of rows in ascending storage-key order. The boundary is exclusive.
+     * Used by the shared planner for key-ordered windows, including residual filters. */
+    readonly rowPage?: (
+        table: string,
+        options: { readonly after?: string; readonly limit?: number; readonly offset?: number }
+    ) => Effect.Effect<readonly StoredRow[], OntologyStorageError>;
     readonly rows: (table: string) => Effect.Effect<readonly StoredRow[], OntologyStorageError>;
     /** Bounded batches/iteration within the active transaction; do not buffer the whole table. */
     readonly scanRows: (table: string) => Stream.Stream<StoredRow, OntologyStorageError>;

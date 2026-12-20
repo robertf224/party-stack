@@ -221,6 +221,17 @@ or schedule row eviction. The backend/replica owns journaling, demand, row
 retention and GC scheduling; the blob service provides its own collection
 operation for that lifecycle to call.
 
+## Key-ordered reads
+
+For rows whose decoded top-level ID always equals the storage key, declare
+`Table.make({ name: "Task", keyField: "id" })`. The field must match on every
+existing row and every writer must preserve it. Writes check the decoded
+value. Changing that invariant for existing data requires a migration.
+The planner can use the ascending row key that already breaks ties for
+`ORDER BY title, id`. A descending ID or a cursor that supplies a different
+ID keeps its original ordering semantics. A unique index alone cannot prove
+that its field equals the row key.
+
 ## Engine entry points
 
 `/tables` exposes the ported dynamic engine to drivers and advanced infrastructure;

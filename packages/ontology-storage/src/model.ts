@@ -82,6 +82,9 @@ export interface ReadTable<A> {
     readonly name: string;
     /** Version this when the persisted representation or index meaning changes. */
     readonly version: number;
+    /** If declared, this top-level property of every decoded row equals its storage key.
+     * This must also hold for existing rows of this version. Checked on writes. */
+    readonly keyField?: string;
     readonly decode: (encoded: string) => A;
 }
 export interface Table<A> extends ReadTable<A> {
@@ -95,6 +98,7 @@ export const Table = {
     make<A>(options: {
         readonly name: string;
         readonly codec?: ValueCodec<A>;
+        readonly keyField?: string;
         readonly version?: number;
     }): Table<A> {
         if (!options.name || !Number.isSafeInteger(options.version ?? 1) || (options.version ?? 1) < 1) {
@@ -103,6 +107,7 @@ export const Table = {
         return {
             name: options.name,
             version: options.version ?? 1,
+            ...(options.keyField === undefined ? {} : { keyField: options.keyField }),
             encode: (value) => encodeValue(options.codec ? options.codec.encode(value) : value),
             decode: (encoded) =>
                 options.codec ? options.codec.decode(decodeValue(encoded)) : (decodeValue(encoded) as A),

@@ -106,6 +106,27 @@ function rawTransaction(
             if (keys.length < INDEX_BACKFILL_BATCH_SIZE) break;
         }
     });
+    const bounds = (table: string, after?: string) =>
+        keyRange.bound(after === undefined ? [table] : [table, after], [table, []], after !== undefined);
+    const count = (n?: number) => (n !== undefined && n <= 0xffffffff ? n : undefined);
+    const rowPage = Effect.fnUntraced(function* (
+        table: string,
+        { after, limit, offset = 0 }: { after?: string; limit?: number; offset?: number }
+    ) {
+        if (limit === 0) return [];
+        // Advance over keys only. Structured cloning large values just to throw them
+        // away would make the cost of a deep page depend on payload size.
+        if (offset > 0) {
+            const skipped = yield* run(() =>
+                tx.objectStore("rows").getAllKeys(bounds(table, after), count(offset))
+            );
+            if (skipped.length < offset) return [];
+            after = (skipped[offset - 1] as [string, string])[1];
+        }
+        return yield* run(
+            () => tx.objectStore("rows").getAll(bounds(table, after), count(limit)) as IDBRequest<StoredRow[]>
+        );
+    });
     const raw: DriverTransaction = {
         query: (table, indexes, query) => queryRows(raw, table, indexes, query),
         clear: Effect.fnUntraced(function* (table: string) {
@@ -117,34 +138,14 @@ function rawTransaction(
             run(() => tx.objectStore("rows").get([table, key]) as IDBRequest<StoredRow | undefined>),
         keys: (table, options) =>
             run(() =>
-                tx
-                    .objectStore("rows")
-                    .getAllKeys(
-                        keyRange.bound(
-                            options.after === undefined ? [table] : [table, options.after],
-                            [table, []],
-                            options.after !== undefined
-                        ),
-                        options.limit !== undefined && options.limit <= 0xffffffff ? options.limit : undefined
-                    )
+                tx.objectStore("rows").getAllKeys(bounds(table, options.after), count(options.limit))
             ).pipe(Effect.map((keys) => keys.map((key) => (key as [string, string])[1]))),
         rows: (table) =>
             run(() => tx.objectStore("rows").index("table").getAll(table) as IDBRequest<StoredRow[]>),
+        rowPage,
         scanRows: (table) =>
             Stream.paginate(undefined as string | undefined, (after) =>
-                run(
-                    () =>
-                        tx
-                            .objectStore("rows")
-                            .getAll(
-                                keyRange.bound(
-                                    after === undefined ? [table] : [table, after],
-                                    [table, []],
-                                    after !== undefined
-                                ),
-                                INDEX_BACKFILL_BATCH_SIZE
-                            ) as IDBRequest<StoredRow[]>
-                ).pipe(
+                rowPage(table, { after, limit: INDEX_BACKFILL_BATCH_SIZE }).pipe(
                     Effect.map(
                         (rows) =>
                             [

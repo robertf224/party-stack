@@ -6,7 +6,7 @@ import {
     decodeKey,
     fieldIndex,
     keyCode,
-    matches,
+    compileFilter,
     sameField,
     scalarKey,
 } from "../query/evaluate.js";
@@ -89,6 +89,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
     if (!index) return undefined;
     const bounds = orderedRange(plan, index.name);
     if (plan && !bounds && (yield* estimatePlan(raw, table.name, plan)) <= INDEX_BATCH_SIZE) return undefined;
+    const test = compileFilter(query.where);
     const segments = yield* attempt(() => scanSegments(order, query, bounds));
     const selected: StoredRow[] = [],
         decodedRows: Row<A>[] = [];
@@ -112,12 +113,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
                 )
             );
             for (const item of rows) {
-                if (
-                    !item ||
-                    !(yield* attempt(
-                        () => matches(item.row.value, query.where) && afterCursor(item.row, query)
-                    ))
-                )
+                if (!item || !(yield* attempt(() => test(item.row.value) && afterCursor(item.row, query))))
                     continue;
                 if (skipped < (query.offset ?? 0)) skipped++;
                 else {
@@ -227,6 +223,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
     const index = indexes.find((index) => fieldIndex(index) && sameField(index.field, first.field));
     if (!index) return undefined;
     if (plan && (yield* estimatePlan(raw, table.name, plan)) <= INDEX_BATCH_SIZE) return undefined;
+    const test = compileFilter(query.where);
     const segments = yield* attempt(() => scanSegments(first, query, orderedRange(plan, index.name)));
     const indexedOrder = orders.every((order) =>
         indexes.some((index) => fieldIndex(index) && sameField(index.field, order.field))
@@ -316,8 +313,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
                     // bounded page was decoded. Do not hydrate its whole group.
                     if (indexedOrder && ++groupEntries > 1) return "fallback";
                     const item = values[i];
-                    if (item && matches(item.row.value, query.where) && afterCursor(item.row, query))
-                        group.push(item);
+                    if (item && test(item.row.value) && afterCursor(item.row, query)) group.push(item);
                 }
                 return "continue";
             });

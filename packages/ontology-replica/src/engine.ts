@@ -111,7 +111,6 @@ import { objectTypesWithAttachments } from "./attachmentCapability.js";
 import { makeDemandCache, type DemandPolicy } from "./demandCache.js";
 import { putIncomingRow, putIncomingBaseRows } from "./incoming.js";
 import { connectReplicaDelivery } from "./parent.js";
-import { primaryKeyQueries, primaryKeyTableQuery } from "./primaryKeyOrder.js";
 import { deliveryRecovery } from "./recovery.js";
 import {
     changedIdTypes,
@@ -727,7 +726,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const importedPending = Table.make<PendingAction>({ name: name("parent-pending") });
     const importedCompleted = Table.make<PendingAction>({ name: name("parent-completed") });
     const views = new Map<string, Overlay<ObjectValue>>();
-    const primaryKeys = new Map<ReadTable<unknown>, string>();
     const visibleEvents = yield* PubSub.sliding<VisibleCommit>(16);
     yield* Effect.addFinalizer(() => PubSub.shutdown(visibleEvents));
     const cachePressure = yield* Queue.sliding<void>(1);
@@ -755,8 +753,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     );
     const tables: TablesService = {
         ...options.tables,
-        query: primaryKeyTableQuery(options.tables.query, primaryKeys),
-        read: (body) => options.tables.read((tx) => body(primaryKeyQueries(tx, primaryKeys))),
         transaction: (body) =>
             options.tables
                 .transaction((tx) =>
@@ -773,7 +769,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     message: "Replica scope is closed.",
                                 }),
                             });
-                        const tracked = trackVisible(primaryKeyQueries(tx, primaryKeys), views);
+                        const tracked = trackVisible(tx, views);
                         const hooks: Array<() => void> = [];
                         transactions.set(tracked.tx, { hooks, remember: tracked.remember });
                         const result = yield* body(tracked.tx);
@@ -868,12 +864,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
             const base = Table.make<ObjectValue>({
                 name: name(`${parentSession ? "parent-base" : "base"}:${type.name}`),
+                keyField: type.primaryKey,
                 codec: encryptedCacheCodec(
                     { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
                     properties
                 ),
             });
-            primaryKeys.set(base, type.primaryKey);
             const inherited = parentSession
                 ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
                 : undefined;
@@ -4874,15 +4870,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             }
     });
     const captureSelection = Effect.fnUntraced(function* (
-        storage: Transaction,
+        tx: Transaction,
         selected: PlannedView,
         emit: (record: DeliveryRecord) => Effect.Effect<void, BackendError>,
         speculative: boolean,
         checkpoint?: (generation: number) => Effect.Effect<void, BackendError>
     ) {
         const withAsyncPageRead = speculative ? tables.withAsyncPageRead : undefined;
-        // Apply object-query translation without publishing extra revisions.
-        const tx = primaryKeyQueries(storage, primaryKeys);
         // Watching the outbox doesn't imply an action is pending. An empty
         // inspection without requested outcomes is a row-only capture. Prove
         // that in this same transaction, before allowing early replacement.

@@ -6,7 +6,7 @@ import {
     decodeKey,
     fieldIndex,
     keyCode,
-    matches,
+    compileFilter,
     sameField,
     scalarKey,
     validateQuery,
@@ -33,6 +33,11 @@ export const queryRows = Effect.fnUntraced(function* <A>(
     // decoding every value here and again there buys no query semantics.
     if (!query.where && !query.orderBy?.length) {
         const after = query.after && (yield* attempt("query", () => keyCode(query.after!.key)));
+        if (raw.rowPage)
+            return {
+                rows: yield* raw.rowPage(table.name, { after, limit: query.limit, offset: query.offset }),
+                complete: true,
+            };
         const rows = [...(yield* raw.rows(table.name))];
         return {
             rows: rows
@@ -45,6 +50,7 @@ export const queryRows = Effect.fnUntraced(function* <A>(
             complete: true,
         };
     }
+    const test = compileFilter(query.where);
     const originals = new Map<Key, StoredRow>();
     const finish = (rows: readonly Row<A>[]): DriverQueryResult<A> => ({
         rows: rows.map((row) => originals.get(row.key)!),
@@ -81,7 +87,7 @@ export const queryRows = Effect.fnUntraced(function* <A>(
                 for (const stored of rows) {
                     if (!stored) continue;
                     const value = yield* codec("decode", () => table.decode(stored.data));
-                    if (!(yield* attempt("query", () => matches(value, query.where)))) continue;
+                    if (!(yield* attempt("query", () => test(value)))) continue;
                     if (skipped < (query.offset ?? 0)) skipped++;
                     else {
                         selected.push(stored);
@@ -120,7 +126,7 @@ export const queryRows = Effect.fnUntraced(function* <A>(
             for (const row of batch) {
                 if (!row) continue;
                 const value = yield* codec("decode", () => table.decode(row.data));
-                if (!(yield* attempt("query", () => matches(value, query.where)))) continue;
+                if (!(yield* attempt("query", () => test(value)))) continue;
                 if (skipped < (query.offset ?? 0)) skipped++;
                 else {
                     selected.push(row);
@@ -132,6 +138,34 @@ export const queryRows = Effect.fnUntraced(function* <A>(
         }
         return { rows: selected, complete: true, decodedRows };
     }
+    if (!keys && raw.rowPage && !query.orderBy?.length && query.limit !== undefined) {
+        // No usable predicate index. Walk the key range once and stop as soon
+        // as the requested number of residual matches is known.
+        let after = query.after && keyCode(query.after.key);
+        const selected: StoredRow[] = [],
+            decodedRows: Row<A>[] = [];
+        let skipped = 0;
+        let limit = Math.min(128, (query.offset ?? 0) + query.limit);
+        while (selected.length < query.limit) {
+            const page = yield* raw.rowPage(table.name, { after, limit });
+            for (const row of page) {
+                if (selected.length === query.limit) break;
+                const value = yield* codec("decode", () => table.decode(row.data));
+                if (!(yield* attempt("query", () => test(value)))) continue;
+                if (skipped < (query.offset ?? 0)) skipped++;
+                else {
+                    selected.push(row);
+                    decodedRows.push({ key: decodeKey(row.key), value });
+                }
+            }
+            if (page.length < limit || selected.length === query.limit) break;
+            // Increase batch size when matches are sparse. Never issue one
+            // database round trip per rejected row for a one-row request.
+            limit = Math.min(128, 2 * limit);
+            after = page.at(-1)!.key;
+        }
+        return { rows: selected, decodedRows, complete: true };
+    }
     const stored: StoredRow[] = [];
     if (keys) {
         const ids = [...keys];
@@ -142,7 +176,7 @@ export const queryRows = Effect.fnUntraced(function* <A>(
             );
             for (const row of batch) if (row) stored.push(row);
         }
-    } else stored.push(...(yield* raw.rows(table.name)));
+    } else for (const row of yield* raw.rows(table.name)) stored.push(row);
     const decoded = yield* codec("decode", () =>
         stored.map((row) => {
             const key = decodeKey(row.key);
@@ -216,6 +250,7 @@ const indexedCompositeWindow = Effect.fnUntraced(function* <A>(
         indexes.find((index) => fieldIndex(index) && sameField(index.field, order.field))
     );
     if (ordered.some((index) => !index)) return undefined;
+    const test = compileFilter(query.where);
     const columns = yield* Effect.forEach(
         ordered,
         Effect.fnUntraced(function* (index) {
@@ -272,7 +307,7 @@ const indexedCompositeWindow = Effect.fnUntraced(function* <A>(
         for (const stored of batch) {
             if (!stored) continue;
             const value = yield* codec("decode", () => table.decode(stored.data));
-            if (!(yield* attempt("query", () => matches(value, query.where)))) continue;
+            if (!(yield* attempt("query", () => test(value)))) continue;
             if (skipped < (query.offset ?? 0)) skipped++;
             else {
                 selected.push(stored);
