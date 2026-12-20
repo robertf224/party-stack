@@ -1141,7 +1141,11 @@ export const compileQuery = (
         /** Resolve after(row) against the actual primary key. The SDK supplies this. */
         readonly ir?: OntologyIR;
     }
-): { readonly document: QueryDocument; readonly unwrap: (result: Record<string, unknown>) => unknown } => {
+): {
+    readonly document: QueryDocument;
+    readonly single: boolean;
+    readonly unwrap: (result: Record<string, unknown>) => unknown;
+} => {
     const single = query instanceof Builder;
     const inputs = new Map<string, FieldDef>();
     const compiled = selections(
@@ -1156,6 +1160,7 @@ export const compileQuery = (
         ? unwrapRows
         : (value: unknown) => value;
     return {
+        single,
         document: { ...(inputs.size ? { inputs: [...inputs.values()] } : {}), select },
         unwrap: single ? (result) => unwrap(result[resultName]) : (result) => unwrap(result),
     };

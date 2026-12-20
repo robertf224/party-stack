@@ -29,15 +29,15 @@ nearest error boundary. No browser resources open during server rendering.
 For a view acquired elsewhere:
 
 ```tsx
-import { OntologyProvider } from "@party-stack/ontology-react";
-import { eq, useLiveSuspenseQuery } from "@tanstack/react-db";
-import { objects } from "./ontology/generated/collections";
-import type { AppOntology } from "./ontology/generated/types";
+import { OntologyProvider, useSuspenseQuery } from "@party-stack/ontology-react";
+import { eq } from "@party-stack/ontology/query";
+import { query } from "./ontology/generated/query";
 
 function Issues() {
-    const { data } = useLiveSuspenseQuery({
-        query: (q) => q.from({ issue: objects.Issue }).where(({ issue }) => eq(issue.status, "Open")),
-    });
+    const { data } = useSuspenseQuery(
+        query.from({ issue: "Issue" }).where(({ issue }) => eq(issue.status, "Open")),
+        { waitFor: "complete" }
+    );
     return (
         <ul>
             {data.map((issue) => (
@@ -55,11 +55,36 @@ function Issues() {
 ```
 
 The provider borrows an existing view. Its owner calls `ontology.cleanup()`.
-`ontology generate` emits `generated/collections.ts`. You can also declare descriptors
-manually with a primary-key map, such as `ontologyCollections<AppOntology>({ Issue: "id" })`.
-Descriptors and `ontology.objects` resolve to the same client-owned collections.
-The helper also returns `cachedObjects`, which reads the local cache
-without acquiring remote demand.
+
+## Read a query
+
+`useLiveQuery(query, options)` returns a snapshot with `status` set to
+`"loading"`, `"ready"` or `"error"`. A ready result has `data` and
+`completeness`. `useSuspenseQuery(query, options)` returns the same ready
+snapshot. It suspends until the first answer and throws errors to the nearest
+error boundary. Both hooks also take an existing live query handle. For example,
+`useLiveQuery(view.liveQuery(tasks))` works without a provider. A Suspense
+read needs a provider to own demand before the component commits.
+
+Use `readFrom: "replica"` to acquire missing rows and show predictions.
+Use `"local"` to read only resident rows. Use `"committed"` to ask the
+source directly. Grouped queries default to committed, other queries to replica.
+`waitFor` chooses the first acceptable answer. `"local"` can be empty
+while loading. `"prefix"` waits for a proven start or a complete result.
+When `completeness === "prefix"`, only `data.slice(0, prefixLength)` is
+proven. `"complete"` waits for the requested window, including a confirmed
+empty page. After the first answer a weaker proof updates the snapshot without
+hiding the UI. An upstream coverage proof can still represent cached data.
+
+The same active query shares one subscription within a view. Changing inputs
+or read settings opens a distinct view of the query. Growing an ordered limit
+can reuse the earlier prefix. For a search that should keep old results on
+screen, pass React's `useDeferredValue` result into the query. A pending
+transition is released when superseded. Closing the provider also releases
+reads that suspended before committing. An unclaimed first render expires
+after a minute, or five seconds after an answer arrives. A still-mounted
+reader can retry. Server rendering uses an already available snapshot or
+the Suspense fallback and starts no demand.
 
 ## Select an ontology from a server
 

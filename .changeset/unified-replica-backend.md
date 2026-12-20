@@ -3,6 +3,7 @@
 "@party-stack/ontology-replica": minor
 "@party-stack/ontology-server": minor
 "@party-stack/ontology": minor
+"@party-stack/ontology-react": minor
 "@party-stack/ontology-storage": minor
 "@party-stack/sql-ontology-storage": patch
 "@party-stack/indexeddb-ontology-storage": patch
@@ -48,3 +49,5 @@ Pass `{ checkpoint: true }` to a live query to recover local input membership af
 The TanStack DB adapter and definition follower now use the public query feed. `replica.demand.acquire` returns a local `{ revision }` receipt so a mirror can wait until it has applied an acquired result. Query the private `PendingAction.entry` on `replica.outbox.liveQuery` only from the local owner. Public system queries continue to return summaries.
 
 Pass typed queries or query documents to `tx.query` in SDK functions and actions, and use `tx.get(objectType, key)` for one whole row. The executor reads the current transaction directly. Remove callback-style TanStack queries, `createReadTx` and `OntologyMutatorObjects`. Foundry staged-write adapters can implement the same transaction reads through their ambient client.
+
+Use `useLiveQuery` and `useSuspenseQuery` from `@party-stack/ontology-react` with typed queries, query documents or SDK handles. Equivalent active queries share one producer per view. Read settings and inputs participate in identity. A suspended transition keeps the visible result active until its replacement commits.

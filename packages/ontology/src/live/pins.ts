@@ -269,7 +269,7 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
         clear: (name: string) => update({ clearName: name }),
     }) satisfies OntologyPins;
     const system: OntologySystem = {
-        liveQuery: makeLiveQuery(control, owner, captured),
+        liveQuery: makeLiveQuery(control, owner, captured, () => systemOntology),
         objects: { Pin: collection, Replica: replicaCollection },
         actions: { updatePins: ({ change }) => update(change) },
         functions: {

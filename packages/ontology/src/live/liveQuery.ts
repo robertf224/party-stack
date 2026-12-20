@@ -1,6 +1,7 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { querySnapshots, type ReplicaService } from "@party-stack/ontology-replica";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
+import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Fiber, Stream } from "effect";
 import type {
     LiveOntology,
@@ -9,22 +10,47 @@ import type {
     LiveQuerySnapshot,
     LiveQueryOptions,
 } from "./LiveOntology.js";
-import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { Context, Scope } from "effect";
 
-/** A handle shares one producer across its listeners. Merely constructing
- * it during a render acquires nothing. A closing view fences late responses. */
+const identity = Table.make({ name: "live-query" });
+const loading = { status: "loading" } as const;
+
+/** Active calls in this view share a producer even when the builder or
+ * inputs are constructed inline. Never cache an idle handle or share across
+ * owners. A raw document, a named record and a single typed query can have
+ * identical wire representations and different return values. */
 export function makeLiveQuery(
-    acquire: Effect.Effect<ReplicaService, import("@party-stack/ontology-backend").BackendError>,
+    acquire: Effect.Effect<
+        Pick<ReplicaService, "liveQuery">,
+        import("@party-stack/ontology-backend").BackendError
+    >,
     view: Scope.Scope,
-    context: Context.Context<never>
+    context: Context.Context<never>,
+    ir: () => OntologyIR
 ): LiveOntology["liveQuery"] {
+    const active = new Map<string, LiveQuery<unknown>>();
     return function create<Result>(
         query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
-        options?: LiveQueryOptions
+        options: LiveQueryOptions = {}
     ): LiveQuery<Result> {
-        const loading = { status: "loading" } as const;
+        const typed = isTypedQuery(query) ? compileQuery(query, { ir: ir() }) : undefined;
+        const document = typed?.document ?? (query as QueryDocument);
+        const unwrap = typed?.unwrap ?? ((result: unknown) => result);
+        const key = identity.encode([
+            typed ? (typed.single ? "single" : "record") : "document",
+            document,
+            {
+                inputs: options.inputs,
+                readFrom: options.readFrom,
+                waitFor: options.waitFor,
+                checkpoint: options.checkpoint ?? false,
+            },
+        ]);
+        const lookup = () => active.get(key) as LiveQuery<Result> | undefined;
+        const existing = lookup();
+        if (existing) return existing;
         let snapshot: LiveQuerySnapshot<Result> = loading;
         const listeners = new Set<() => void>();
         let running: Fiber.Fiber<void> | undefined;
@@ -37,9 +63,6 @@ export function makeLiveQuery(
             const fiber = Effect.yieldNow.pipe(
                 Effect.andThen(
                     Effect.flatMap(acquire, (replica) => {
-                        const { document, unwrap } = isTypedQuery(query)
-                            ? compileQuery(query, { ir: replica.ir })
-                            : { document: query as QueryDocument, unwrap: (result: unknown) => result };
                         let current: { input: Record<string, unknown>; output: Result } | undefined;
                         return Stream.runForEach(
                             querySnapshots(replica.liveQuery(document, options)),
@@ -66,10 +89,18 @@ export function makeLiveQuery(
             );
             running = fiber;
         };
-        return {
-            getSnapshot: () => snapshot,
+        const handle: LiveQuery<Result> = {
+            getSnapshot: () => {
+                const shared = lookup();
+                return shared && shared !== handle ? shared.getSnapshot() : snapshot;
+            },
             subscribe(listener: LiveQueryListener<Result>) {
                 if (view.state._tag === "Closed") return () => {};
+                // Concurrent first renders can each hold an idle handle.
+                // Join whichever one subscribed first.
+                const shared = lookup();
+                if (shared && shared !== handle) return shared.subscribe(listener);
+                active.set(key, handle);
                 let previous: LiveQuerySnapshot<Result> | undefined;
                 const notify = () => {
                     const last = previous;
@@ -91,6 +122,7 @@ export function makeLiveQuery(
                 }
                 return () => {
                     if (!listeners.delete(notify) || listeners.size) return;
+                    active.delete(key);
                     const last = running;
                     running = undefined;
                     snapshot = loading;
@@ -98,5 +130,6 @@ export function makeLiveQuery(
                 };
             },
         };
+        return handle;
     };
 }

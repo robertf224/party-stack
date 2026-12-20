@@ -1,6 +1,8 @@
 "use client";
 import { OntologyContext } from "./context.js";
 export { useOntology } from "./context.js";
+export { useLiveQuery, useSuspenseQuery } from "./liveQuery.js";
+import { QueryResourcesContext, type QueryResources } from "./queryResources.js";
 export { useReplicaStatus } from "./replicaStatus.js";
 
 import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
@@ -8,7 +10,7 @@ import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { DbProvider } from "@tanstack/react-db";
 import { Effect } from "effect";
 import { createContext, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AttachmentResourcesContext, makeAttachmentResources } from "./attachmentResources.js";
+import { AttachmentResourcesContext, makeViewResources } from "./attachmentResources.js";
 import { useViewOptions } from "./options.js";
 import { OwnedResource, OwnedResourceLease, OwnedValue } from "./resource.js";
 import type { AttachmentPromiseCache } from "./attachmentPromiseCache.js";
@@ -168,7 +170,7 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
         () => async () => {
             await closing.current?.catch(() => {});
             const ontology = await createLiveOntology<Definition>(options);
-            const resources = makeAttachmentResources();
+            const resources = makeViewResources();
             let closed: Promise<void> | undefined;
             let reopening = false;
             const reopen = () => {
@@ -202,7 +204,7 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
     return (
         <OwnedResource open={open}>
             {({ ontology, resources }) => (
-                <ViewProvider ontology={ontology} attachments={resources.cache}>
+                <ViewProvider ontology={ontology} attachments={resources.cache} queries={resources.queries}>
                     {children}
                 </ViewProvider>
             )}
@@ -222,14 +224,14 @@ function BorrowedViewProvider<Definition extends OntologyDefinition>({
     readonly children?: ReactNode;
 }) {
     const client = useSyncExternalStore(subscribeClient, clientSnapshot, serverSnapshot);
-    const open = useMemo(() => () => makeAttachmentResources(), [ontology]);
+    const open = useMemo(() => () => makeViewResources(), [ontology]);
     // Borrowed views still render during SSR. On the client an independent owner
     // commits before attachment readers can suspend, without owning the ontology.
     if (!client) return <ViewProvider ontology={ontology}>{children}</ViewProvider>;
     return (
         <OwnedValue open={open}>
-            {({ cache }) => (
-                <ViewProvider ontology={ontology} attachments={cache}>
+            {({ cache, queries }) => (
+                <ViewProvider ontology={ontology} attachments={cache} queries={queries}>
                     {children}
                 </ViewProvider>
             )}
@@ -240,16 +242,20 @@ function BorrowedViewProvider<Definition extends OntologyDefinition>({
 function ViewProvider<Definition extends OntologyDefinition>({
     ontology,
     attachments,
+    queries,
     children,
 }: {
     readonly ontology: LiveOntology<Definition>;
     readonly attachments?: AttachmentPromiseCache;
+    readonly queries?: QueryResources;
     readonly children?: ReactNode;
 }) {
     return (
         <OntologyContext value={ontology as unknown as LiveOntology}>
             <AttachmentResourcesContext value={attachments}>
-                <DbProvider client={ontology.dbClient}>{children}</DbProvider>
+                <QueryResourcesContext value={queries}>
+                    <DbProvider client={ontology.dbClient}>{children}</DbProvider>
+                </QueryResourcesContext>
             </AttachmentResourcesContext>
         </OntologyContext>
     );

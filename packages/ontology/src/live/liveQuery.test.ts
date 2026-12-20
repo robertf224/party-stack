@@ -1131,6 +1131,37 @@ test("results and inputs are typed for typed queries, and documents take plain i
     }
 });
 
+test("equivalent inline queries share an active producer without mixing result shapes or read settings", async () => {
+    const f = await open([task("a", "p")]);
+    try {
+        const list = () => query.from({ task: "Task" }).select(({ task }) => ({ id: task.id }));
+        const first = f.live.liveQuery(list());
+        const other = f.live.liveQuery(list()); // Both renders can happen before either subscribes.
+        const recordView = f.live.liveQuery({ result: list() });
+        const release = first.subscribe(() => {});
+        const second = other.subscribe(() => {});
+        const named = recordView.subscribe(() => {});
+        await expect.poll(() => first.getSnapshot().status).toBe("ready");
+        await expect.poll(() => recordView.getSnapshot().status).toBe("ready");
+        expect(recordView.getSnapshot()).toMatchObject({ data: { result: [{ id: "a" }] } });
+        expect(first.getSnapshot()).toMatchObject({ data: [{ id: "a" }] });
+        expect(other.getSnapshot()).toBe(first.getSnapshot());
+        expect(f.live.liveQuery(list())).toBe(first);
+        expect(f.live.liveQuery(list(), { readFrom: "local" })).not.toBe(first);
+        expect(f.live.liveQuery(list(), { waitFor: "complete" })).not.toBe(first);
+        expect(f.live.liveQuery(list(), { checkpoint: true })).not.toBe(first);
+        release();
+        named();
+        expect(other.getSnapshot().status).toBe("ready");
+        second();
+        expect(first.getSnapshot().status).toBe("loading");
+        expect(other.getSnapshot().status).toBe("loading");
+        expect(f.live.liveQuery(list())).not.toBe(first);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
 test("a live query shares demand, publishes stable snapshots, and releases the last subscriber", async () => {
     const f = await open([task("a", "p")]);
     try {

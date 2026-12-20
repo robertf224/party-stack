@@ -142,7 +142,7 @@ export interface LiveQuery<Result> {
     /** The first subscriber starts demand and the last unsubscribe releases it. */
     readonly subscribe: (listener: LiveQueryListener<Result>) => () => void;
 }
-type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
+export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveQueryOptions, "inputs">]
     : [options: Omit<LiveQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 

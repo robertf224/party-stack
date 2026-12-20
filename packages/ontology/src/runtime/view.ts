@@ -366,7 +366,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         outbox,
         pins: system.pins,
         system: system.system,
-        liveQuery: makeLiveQuery(Effect.succeed(replica), owner, captured),
+        liveQuery: makeLiveQuery(Effect.succeed(replica), owner, captured, () => replica.ir),
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,

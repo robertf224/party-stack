@@ -8,17 +8,9 @@ import {
     type DragEndEvent,
 } from "@dnd-kit/core";
 import { createOntologyDevtoolsPlugin, ontologyDevtoolsTrigger } from "@party-stack/ontology-devtools";
+import { useLiveQuery } from "@party-stack/ontology-react";
 import { TanStackDevtools } from "@tanstack/react-devtools";
-import {
-    use,
-    useEffect,
-    useMemo,
-    useRef,
-    useState,
-    useSyncExternalStore,
-    type FormEvent,
-    type ReactNode,
-} from "react";
+import { use, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Temporal } from "temporal-polyfill";
 import ontology from "../ontology/ontology";
 import { actionSearch, recentTasks } from "./queries";
@@ -72,8 +64,7 @@ export function TaskManager() {
 
 function ConnectedTaskManager({ ontologies }: { ontologies: SalesforceOntologies }) {
     const { data, meta, userId } = ontologies;
-    const live = useMemo(() => data.liveQuery(recentTasks(50)), [data]);
-    const result = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+    const result = useLiveQuery(data.liveQuery(recentTasks(50)));
     const tasks = result.status === "ready" ? result.data : [];
     const [taskDialog, setTaskDialog] = useState<Task | null>();
     const [saving, setSaving] = useState(false);
