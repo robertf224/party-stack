@@ -76,4 +76,4 @@ Owned backends reuse validated model signatures using optional Tables change tok
 
 Authorized feeds narrow simple parent grants to the affected children. Verify the saved membership when consuming a cursor after a change. Query planning can batch a scalar equality join against a compatible primary key even without a link declaration.
 
-Owned queries can use the project keys granted in a snapshot to read allowed child rows in batches, including per-parent windows. Conditional fields and competing paths retain separate policy evaluation.
+Owned queries can use the project keys granted in a snapshot to read allowed child rows in batches, including per-parent windows. Conditional fields and competing paths retain separate policy evaluation. A page of child rows alone can reuse the relationship planner to visit selective parents first or check matching children in order.

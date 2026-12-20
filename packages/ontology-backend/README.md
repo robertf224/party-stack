@@ -228,6 +228,13 @@ project keys prove access to the linked issues. The executor can then read
 the issues in batches and use a grouped window when storage supports it.
 The policy still controls which fields leave the backend.
 
+When the app asks only for issues, the policy can still supply the path
+through projects. A page or key lookup can become an `EXISTS` check on
+the parent. The shared join planner can start with a small set of projects,
+check the project of a named issue, or test ordered batches of issues until
+the page fills. It counts offsets and limits over authorized matches.
+A full listing can start from the policy's project selection directly.
+
 This works for a single unwindowed grant path through the parent primary
 key and a visible foreign key, expressed as either a link or an equality.
 The policy must grant fixed sets of fields. A second project grant might
@@ -270,5 +277,6 @@ counts toward the feed's default 10,000-record membership limit.
 Run `node packages/ontology/bench/authorization.ts 100000 5 42 sqlite query`
 to compare authorized reads with an explicit owner filter on the same
 storage. Each path must match a separate ownership model for both five
-tasks per project and all linked tasks. The report includes statement
+tasks per project and all linked tasks. It also checks a standalone task page, a visible key and a hidden key against
+an explicit `EXISTS` query. The report includes statement
 counts and elapsed times, excluding one warm-up per case.

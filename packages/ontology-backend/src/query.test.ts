@@ -1483,8 +1483,9 @@ describe("policies and nested queries", () => {
             Schema.optional(rank),
             Schema.optional(rank),
             Schema.optional(Schema.Struct({ limit: rank, offset: rank })),
+            Schema.optional(Schema.Struct({ rank, key: Schema.Literals(["0", "10", "2"]) })),
         ],
-        ([shape, values, limit, offset, floor, rootPage]) =>
+        ([shape, values, limit, offset, floor, rootPage, after]) =>
             Effect.gen(function* () {
                 const { definition, visible } = grants(shape);
                 const data = {
@@ -1497,11 +1498,21 @@ describe("policies and nested queries", () => {
                     })),
                 };
                 const context = { user: "user" };
-                const query = request(
-                    limit === undefined ? undefined : { limit, offset },
-                    floor,
-                    shape === "conditional",
-                    rootPage
+                const page = limit === undefined ? undefined : { limit, offset };
+                const query = request(page, floor, shape === "conditional", rootPage);
+                // An issues-only client has no authorized parent keys yet.
+                // Count the page over matching children, even on a tied cursor.
+                query.select.unshift(
+                    sub("standalone", {
+                        from: { source: { objectType: "Issue" }, binding: "one" },
+                        where:
+                            floor === undefined
+                                ? undefined
+                                : eq(field("one", "title"), literal("Task " + floor)),
+                        page: after ? { limit, after: { values: [after.rank], key: after.key } } : page,
+                        orderBy: [{ expression: field("one", "rank"), direction: "desc" }],
+                        select: [selectField("id", field("one", "id"))],
+                    })
                 );
                 // The oracle shares no permission rewrite, parent keys, batching or
                 // pagination pushdown. Materialize all grants before the app query.

@@ -133,6 +133,25 @@ const run = Effect.gen(function* () {
                 }),
             ],
         });
+        const measure = Effect.fnUntraced(function* (
+            name: string,
+            build: (manual: boolean) => QueryDocument,
+            expected: unknown,
+            rows: number
+        ) {
+            for (let i = -1; i < iterations; i++)
+                for (const manual of i % 2 ? [true, false] : [false, true]) {
+                    const phase = name + (manual ? "Direct" : "Authorized");
+                    const plan = build(manual);
+                    stats.clear();
+                    const start = performance.now();
+                    const result = yield* (manual ? owned : backend).query(plan);
+                    const ms = performance.now() - start;
+                    const statements = Array.from(stats.values()).reduce((sum, n) => sum + n.count, 0);
+                    deepStrictEqual(structuredClone(result), expected);
+                    if (i >= 0) (captures[phase] ??= []).push({ ms, rows, statements });
+                }
+        });
         for (const top of [true, false]) {
             const expected = [...allowed].sort().map((id) => ({
                 id,
@@ -142,18 +161,49 @@ const run = Effect.gen(function* () {
                     .map((key) => ({ id: key })),
             }));
             const rows = expected.reduce((n, p) => n + p.tasks.length, 0);
-            for (let i = -1; i < iterations; i++)
-                for (const manual of i % 2 ? [true, false] : [false, true]) {
-                    const phase = (top ? "top" : "full") + (manual ? "Direct" : "Authorized");
-                    const plan = document(manual, top);
-                    stats.clear();
-                    const start = performance.now();
-                    const result = yield* (manual ? owned : backend).query(plan);
-                    const ms = performance.now() - start;
-                    const statements = Array.from(stats.values()).reduce((sum, n) => sum + n.count, 0);
-                    deepStrictEqual(structuredClone(result), { projects: expected });
-                    if (i >= 0) (captures[phase] ??= []).push({ ms, rows, statements });
-                }
+            yield* measure(
+                top ? "top" : "full",
+                (manual) => document(manual, top),
+                { projects: expected },
+                rows
+            );
+        }
+        // The application only requests tasks. The explicit baseline checks
+        // the parent with EXISTS. A point read should visit one task and one
+        // project, and a page should count only visible tasks.
+        const visible = [...allowed].flatMap((id) => byProject.get(id)!).sort();
+        for (const shape of ["page", "key", "forbidden"] as const) {
+            const key =
+                shape === "page" ? undefined : shape === "key" ? visible[0] : byProject.get(project(1))![0];
+            if (shape !== "page") ok(key);
+            const expected = key === undefined ? visible.slice(0, 50) : shape === "key" ? [key] : [];
+            yield* measure(
+                shape,
+                (manual) => {
+                    const access = q.exists({
+                        from: { source: { objectType: "Project" }, binding: "p" },
+                        where: q.and(
+                            q.eq(q.field("p", "owner"), q.literal("viewer")),
+                            q.eq(q.field("row", "project"), q.field("p", "id"))
+                        ),
+                        select: [],
+                    });
+                    const target = key !== undefined ? q.eq(q.field("row", "id"), q.literal(key)) : undefined;
+                    return {
+                        select: [
+                            q.sub("tasks", {
+                                from: { source: { objectType: "Task" }, binding: "row" },
+                                where: manual ? (target ? q.and(target, access) : access) : target,
+                                orderBy: [{ expression: q.field("row", "id"), direction: "asc" }],
+                                page: { limit: 50 },
+                                select: [q.selectField("id", q.field("row", "id"))],
+                            }),
+                        ],
+                    };
+                },
+                { tasks: expected.map((id) => ({ id })) },
+                expected.length
+            );
         }
         return {
             node: process.version,

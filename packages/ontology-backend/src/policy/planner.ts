@@ -120,11 +120,14 @@ export function inheritedGrants(document: QueryDocument, primaryKeys: ReadonlyMa
     return result;
 }
 
-/** Start a point read at its requested key. A child reached through an
+/** Express a child grant as a semijoin. A keyed read can start at the
+ * child. For an ordered page the ordinary relationship planner can probe
+ * either side, pushing authorized keys into the scan or testing one
+ * ordered page at a time before counting matches. A child reached through an
  * unwindowed collection has a grant exactly when some qualifying parent
  * witnesses it. Keep every original predicate. Windows, singletons and
  * grants choosing fields in the parent scope stay in their original order. */
-function pointGrants(items: readonly QuerySelection[], objectType: string): QuerySelection[] {
+function liftChildGrants(items: readonly QuerySelection[], objectType: string): QuerySelection[] {
     return items.flatMap((root): QuerySelection[] => {
         if (root.kind !== "sub" || root.value.cardinality !== "many") return [root];
         const parent = root.value.query;
@@ -244,10 +247,13 @@ export function authorizationPlans(
         });
     const keys = primaryKey ? fieldValues(scan.where, [primaryKey]) : undefined;
     const point = keys && keys.length > 0 && keys.length <= grantKeyLimit;
-    const plans = paths(point ? pointGrants(document.select, objectType) : document.select).map((select) => ({
-        ...document,
-        select,
-    }));
+    const page = singleDocument && (scan.limit !== undefined || scan.after !== undefined);
+    const plans = paths(point || page ? liftChildGrants(document.select, objectType) : document.select).map(
+        (select) => ({
+            ...document,
+            select,
+        })
+    );
     const grant = plans.length === 1 ? plans[0]?.select[0] : undefined;
     if (!singleDocument || grant?.kind !== "sub") return plans;
     const { query, cardinality } = grant.value;
@@ -265,8 +271,7 @@ export function authorizationPlans(
         query.groupBy ||
         cardinality === "one" ||
         query.select.some((selection) => selection.kind !== "field") ||
-        !scan.orderBy?.length ||
-        scan.orderBy.some((order) => order.field.path.length !== 1) ||
+        scan.orderBy?.some((order) => order.field.path.length !== 1) ||
         (limit === undefined && !after) ||
         (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) ||
         !Number.isSafeInteger(offset) ||
@@ -276,7 +281,7 @@ export function authorizationPlans(
     )
         return plans;
     const source = o.Expression.localReference({ name: query.from.binding });
-    const orderBy = scan.orderBy.map(({ field, direction, nulls }) => ({
+    const orderBy = scan.orderBy?.map(({ field, direction, nulls }) => ({
         expression: o.Expression.getAt({ source, path: [...field.path] }),
         direction,
         nulls,

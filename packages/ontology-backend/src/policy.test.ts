@@ -332,6 +332,48 @@ describe("authorization planning", () => {
         { arbitrary: { runs: 120 } }
     );
 
+    it.effect("pages root issues through selective projects or a small ordered issue prefix", () =>
+        Effect.gen(function* () {
+            const ir = projectGrants();
+            // Denied issues sort before every allowed one in the sparse case.
+            // In the dense case the first ordered page already has enough.
+            for (const sparse of [true, false])
+                for (const sort of [true, false]) {
+                    const data = {
+                        Project: Array.from({ length: 500 }, (_, i) => ({
+                            id: "p" + i,
+                            admins: !sparse || i === 499 ? ["alice"] : [],
+                        })),
+                        Issue: Array.from({ length: 5000 }, (_, i) => {
+                            const id = String(i).padStart(5, "0");
+                            return { id, title: id, projectId: "p" + Math.floor(i / 10), secret: "hidden" };
+                        }),
+                    };
+                    const query: Scan = {
+                        orderBy: sort ? [{ field: scanField("title"), direction: "asc" }] : undefined,
+                        limit: 4,
+                        offset: 2,
+                    };
+                    const { source, calls } = reader(ir, data);
+                    const view = evaluatePolicyView(source, { user: "alice" });
+                    const result = yield* view.tx.loadSubset("Issue", query);
+                    const start = sparse ? 4992 : 2;
+                    expect(result.map((row) => row.value)).toEqual(
+                        data.Issue.slice(start, start + 4).map(({ id, title }) => ({ id, title }))
+                    );
+                    const seen = (objectType: string) =>
+                        calls.filter((c) => c.objectType === objectType).reduce((n, c) => n + c.returned, 0);
+                    expect(seen("Project")).toBeLessThan(40);
+                    expect(seen("Issue")).toBeLessThan(40);
+                    if (sparse)
+                        expect(calls.map((c) => [c.objectType, c.query?.limit, c.returned])).toContainEqual([
+                            "Issue",
+                            6,
+                            6,
+                        ]);
+                }
+        })
+    );
     it("tests a keyed child against its one project without reading the other grants", async () => {
         const ir = projectGrants();
         const data = {
@@ -712,15 +754,20 @@ it("narrows a token's Post Approval/Bid grant while preserving the final caller 
     expect(planned).toEqual(oracle);
     expect(planned.map((row) => row.key)).toEqual(["bid-b"]);
     expect(calls.map((call) => call.objectType)).toEqual(["PostApproval", "Bid"]);
-    expect(calls[0]!.query?.where).toEqual(scanEq(scanField("id"), "approval-42"));
-    expect(calls[1]!.returned).toBe(2);
-    expect(calls[1]!.query?.limit).toBeUndefined();
+    expect(
+        evaluateQuery(
+            data.PostApproval.map((value) => ({ key: value.id, value })),
+            calls[0]!.query
+        ).map((row) => row.key)
+    ).toEqual(["approval-42"]);
+    expect(calls[1]!.returned).toBe(1);
+    expect(calls[1]!.query?.limit).toBe(1);
     expect(
         evaluateQuery(
             data.Bid.map((value) => ({ key: value.id, value })),
             calls[1]!.query
         ).map((row) => row.key)
-    ).toEqual(["bid-a", "bid-b"]);
+    ).toEqual(["bid-b"]);
 });
 
 it("reads only the ordered authorized prefix, then masks fields and applies the caller's offset", async () => {
