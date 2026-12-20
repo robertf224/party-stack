@@ -6,9 +6,9 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Clock, Deferred, Effect, Exit, PubSub, Queue, Random, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { connectReplicaDelivery } from "./parent.js";
+import { connectReplicaDelivery } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 /** Reconnect waits are jittered within the retry interval; these tests time the longest wait. */
@@ -81,7 +81,7 @@ it.effect(
                 let closed = 0;
                 const source: BoundParent = {
                     ...actual,
-                    subscribe: (session, view, policy, resume) =>
+                    openDelivery: (session, view, policy, resume) =>
                         Effect.gen(function* () {
                             const attempt = ++attempts;
                             yield* Effect.acquireRelease(
@@ -98,7 +98,7 @@ it.effect(
                             if (attempt <= 2) return yield* expired();
                             const loss = yield* Deferred.make<void>();
                             losses.set(attempt, loss);
-                            const subscription = yield* actual.subscribe!(session, view, policy, resume);
+                            const subscription = yield* actual.openDelivery!(session, view, policy, resume);
                             return {
                                 ...subscription,
                                 frames: subscription.frames.pipe(
@@ -215,11 +215,11 @@ for (const failureAt of ["semantic", "delivery"] as const)
                         let attempts = 0;
                         const source: BoundParent = {
                             ...actual,
-                            subscribe: (session, view, policy, resume) =>
+                            openDelivery: (session, view, policy, resume) =>
                                 Effect.gen(function* () {
                                     const attempt = ++attempts;
                                     yield* Queue.offer(opened, attempt);
-                                    const subscription = yield* actual.subscribe!(
+                                    const subscription = yield* actual.openDelivery!(
                                         session,
                                         view,
                                         policy,
@@ -350,7 +350,7 @@ for (const failureAt of ["acquire", "stream"] as const)
                         };
                         const source: BoundParent = {
                             ...actual,
-                            subscribe: () =>
+                            openDelivery: () =>
                                 Effect.gen(function* () {
                                     const attempt = ++attempts;
                                     yield* Effect.acquireRelease(
@@ -420,7 +420,7 @@ for (const kind of ["SchemaMismatch", "SourceMismatch"] as const)
                 let waits = 0;
                 const source: BoundParent = {
                     ...actual,
-                    subscribe: () =>
+                    openDelivery: () =>
                         Effect.suspend(() => {
                             attempts++;
                             return Effect.fail(

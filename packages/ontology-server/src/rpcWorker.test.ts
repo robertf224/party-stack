@@ -1,10 +1,11 @@
 import * as BrowserWorker from "@effect/platform-browser/BrowserWorker";
 import * as BrowserWorkerRunner from "@effect/platform-browser/BrowserWorkerRunner";
 import { BackendError } from "@party-stack/ontology-backend";
+import { liveQueryHandler } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
+import { replicaSessions } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, literal, selectField, sub } from "@party-stack/ontology-spec/query/ir";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
@@ -23,9 +24,8 @@ const speculativeSource = (connection: OntologyClient) => {
 };
 const holdSelection = Effect.fnUntraced(function* (client: OntologyClient) {
     const parent = speculativeSource(client);
-    const subscription = yield* parent.subscribe!(yield* parent.openClient(), {
-        generation: 1,
-        query: objectDocument(objectSubset("Counter")),
+    const subscription = yield* client.backend.liveQuery!(objectDocument(objectSubset("Counter")), {
+        delivery: { client: { session: yield* parent.openClient(), generation: 1 } },
     });
     const pull = yield* Stream.toPull(subscription.frames);
     yield* pull;
@@ -122,7 +122,7 @@ test("multipart worker delivery carries a rejection after successful actions fro
                     mutators: { increment },
                     outbox: { failureStrategy: "discard-all" },
                 });
-                const source = { sourceId: parent.sourceId, speculative: replicaStateSource(parent) };
+                const source = { sourceId: parent.sourceId, ...replicaSessions(parent) };
                 const connect = Effect.fnUntraced(function* (namespace: string) {
                     const connection = yield* openPort({ backend: { ...backend, ...source } });
                     return yield* makeReplica({
@@ -139,7 +139,9 @@ test("multipart worker delivery carries a rejection after successful actions fro
                 yield* first.demand.acquire(subset);
                 yield* second.demand.acquire(subset);
                 const system = yield* second.demand.pins.backend;
-                const inventory = yield* system.subscribe!(objectDocument(objectSubset("PendingAction")));
+                const inventory = yield* system.liveQuery!(objectDocument(objectSubset("PendingAction")), {
+                    delivery: {},
+                });
                 yield* Stream.runForEach(inventory.frames, (frame) =>
                     frame.end ? inventory.acknowledge(frame) : Effect.void
                 ).pipe(Effect.forkScoped({ startImmediately: true }));
@@ -323,7 +325,9 @@ test("private worker commands preserve a declared IR policy", async () => {
                         changes: [{ kind: "put", objectType: "Counter", key: "one", value: { id: "one" } }],
                     },
                 ]);
-                const delivery = yield* client.backend.subscribe!(objectDocument(objectSubset("Counter")));
+                const delivery = yield* client.backend.liveQuery!(objectDocument(objectSubset("Counter")), {
+                    delivery: {},
+                });
                 const first = yield* delivery.frames.pipe(
                     Stream.takeUntil((frame) => frame.end),
                     Stream.runCollect
@@ -426,14 +430,14 @@ test("a finite query pulls through a cold worker in one selected read without a 
                 });
                 const port = yield* openPort({ replica: owner, dangerouslyAllowInternalAccess: true });
                 const source = speculativeSource(port);
-                const subscribe = vi.fn(source.subscribe!);
+                const liveQuery = vi.spyOn(port.backend, "liveQuery");
                 const read = vi.fn(source.read);
                 const tab = yield* makeReplica({
                     namespace: "finite-tab",
                     ir,
                     tables: yield* Memory.make(),
                     live: false,
-                    backend: { ...port.backend, speculative: { ...source, read, subscribe } },
+                    backend: { ...port.backend, speculative: { ...source, read } },
                 });
                 expect(yield* owner.get("Counter", "one")).toBeUndefined();
                 const result = yield* tab.query(objectDocument(objectSubset("Counter")), {
@@ -441,7 +445,7 @@ test("a finite query pulls through a cold worker in one selected read without a 
                 });
                 expect(result).toEqual({ rows: [{ value: { id: "one", count: 1 } }] });
                 expect(read).toHaveBeenCalledTimes(1);
-                expect(subscribe).not.toHaveBeenCalled();
+                expect(liveQuery).not.toHaveBeenCalled();
                 expect((yield* owner.status.get).demands).toHaveLength(0);
                 expect((yield* tab.status.get).demands).toHaveLength(0);
             })
@@ -540,28 +544,26 @@ test("closing one port releases its demands without closing the shared source", 
                 const binding = {
                     ...backend,
                     sourceId: parent.sourceId,
-                    speculative: replicaStateSource(parent),
+                    ...replicaSessions(parent),
                 };
-                const source = {
-                    ...binding.speculative,
-                    subscribe: (...args: Parameters<NonNullable<typeof binding.speculative.subscribe>>) =>
-                        Effect.gen(function* () {
-                            yield* Effect.acquireRelease(
-                                Effect.sync(() => leases++),
-                                () =>
-                                    Effect.sync(() => {
-                                        leases--;
-                                    })
-                            );
-                            return yield* binding.speculative.subscribe!(...args);
-                        }),
-                };
+                const liveQuery = liveQueryHandler(binding.liveQuery, (...args) =>
+                    Effect.gen(function* () {
+                        yield* Effect.acquireRelease(
+                            Effect.sync(() => leases++),
+                            () =>
+                                Effect.sync(() => {
+                                    leases--;
+                                })
+                        );
+                        return yield* binding.liveQuery(...args);
+                    })
+                );
                 const firstScope = yield* Scope.make();
                 const first = yield* Scope.provide(
-                    openPort({ backend: { ...binding, speculative: source } }),
+                    openPort({ backend: { ...binding, liveQuery } }),
                     firstScope
                 );
-                const second = yield* openPort({ backend: { ...binding, speculative: source } });
+                const second = yield* openPort({ backend: { ...binding, liveQuery } });
                 yield* Scope.provide(holdSelection(first), firstScope);
                 yield* holdSelection(second);
                 expect(leases).toBe(2);
@@ -575,7 +577,9 @@ test("closing one port releases its demands without closing the shared source", 
                     optimistic: true,
                 });
                 yield* parent.outbox.wait("survivor");
-                expect((yield* source.read(session)).state.objects[0]?.base[0]?.value.count).toBe(1);
+                expect(
+                    (yield* binding.speculative.read(session)).state.objects[0]?.base[0]?.value.count
+                ).toBe(1);
             })
         )
     );

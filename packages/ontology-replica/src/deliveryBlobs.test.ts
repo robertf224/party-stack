@@ -6,6 +6,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type { DeliveryChange, DeliveryRecord } from "@party-stack/ontology-backend/delivery";
 import type { Query } from "@party-stack/ontology-storage";
@@ -134,7 +135,7 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
     });
     // Acquire a real session and definition witness; frames below vary only the selected rows.
     const connection = yield* Scope.fork(yield* Effect.scope);
-    const opened = yield* Scope.provide(child.openParentDelivery(source), connection);
+    const opened = yield* Scope.provide(child.openParentDelivery(testSessions(source)), connection);
     const pull = yield* Scope.provide(Stream.toPull(opened.subscription.frames), connection);
     const metadata = (yield* pull)[0]!.metadata!;
     yield* Scope.close(connection, Exit.void);

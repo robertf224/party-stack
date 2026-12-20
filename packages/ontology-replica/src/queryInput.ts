@@ -2,10 +2,10 @@ import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, type Key, type Row, type Query } from "@party-stack/ontology-storage";
 import { afterCursor } from "@party-stack/ontology-storage/query";
 import type { BoundedInput } from "./inputPlan.js";
-import type { LiveQueryChange } from "./queryChanges.js";
 import type { Evidence } from "./queryProgress.js";
 import type { ReplicaRowsBatch } from "./visible.js";
 import type { BackendError } from "@party-stack/ontology-backend";
+import type { LiveQueryChange } from "@party-stack/ontology-backend/query";
 import type { Effect } from "effect";
 
 export type Entity = Record<string, unknown>;

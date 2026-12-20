@@ -277,8 +277,8 @@ test("catalog retains a portable accepted bootstrap before the next replica open
                     definitionHash: "accepted-definition",
                     context,
                     supportsIdempotency: true,
-                    subscribe: true,
-                    changes: { watch: true },
+                    delivery: true,
+                    changes: { mode: "journal", watch: true },
                     watch: true,
                     resolveActionParameters: false,
                     system: false,
@@ -357,7 +357,7 @@ test("catalog bootstrap updates preserve the accepted record on source or contex
                 for (const description of [
                     { ...bootstrap, context: { user: "bob" } },
                     { ...bootstrap, sourceId: "different-source" },
-                    { ...bootstrap, speculative: { subscribe: false, updateView: false } },
+                    { ...bootstrap, speculative: { delivery: false, updateView: false } },
                 ]) {
                     expect(yield* Effect.result(catalog.saveBootstrap("issues", description))).toMatchObject({
                         _tag: "Failure",

@@ -16,10 +16,10 @@ import { Effect, Exit, Scope, Stream, Deferred, Schema, PubSub } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplicaKernel } from "./engine.js";
-import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeQueryPin } from "./pins.js";
 import { makeReplica } from "./service.js";
 import { pinRecordKey } from "./systemOntology.js";
+import { sessionFixture as sessions, testSessions } from "./testing.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -760,17 +760,16 @@ test.each(["committed", "speculative", "snapshot"] as const)(
                         backend: parent
                             ? {
                                   ...authority,
-                                  sourceId: parent.sourceId,
-                                  speculative: {
+                                  ...testSessions({
                                       ...sessions(parent),
-                                      subscribe: (session, view, policy, resume) =>
-                                          sessions(parent).subscribe!(
+                                      openDelivery: (session, view, policy, resume) =>
+                                          sessions(parent).openDelivery!(
                                               session,
                                               view,
                                               { ...policy, snapshotOnly: kind === "snapshot" },
                                               resume
                                           ),
-                                  },
+                                  }),
                               }
                             : authority,
                     });

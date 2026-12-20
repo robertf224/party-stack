@@ -65,7 +65,8 @@ test("parent acceptance forwards consecutive offline edits without waiting for r
                     ...original,
                     // Hold all row/action-state delivery back. Acceptance must still let
                     // the ephemeral child hand its entire action tail to the owner.
-                    subscribe: () => Effect.succeed({ frames: Stream.never, acknowledge: () => Effect.void }),
+                    openDelivery: () =>
+                        Effect.succeed({ frames: Stream.never, acknowledge: () => Effect.void }),
                 };
                 const child = yield* makeReplica({
                     namespace: "offline-tab",
@@ -206,6 +207,7 @@ test("journal failure retries on its recovery deadline rather than the data poll
                     backend: {
                         ...quiet,
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.gen(function* () {
                                     pulls++;
@@ -507,12 +509,12 @@ test.each([false, true])(
                     const accepted = yield* Deferred.make<void>();
                     const source = {
                         ...original,
-                        subscribe: (
+                        openDelivery: (
                             ...[session, view, policy, resume]: Parameters<
-                                NonNullable<typeof original.subscribe>
+                                NonNullable<typeof original.openDelivery>
                             >
                         ) =>
-                            original.subscribe!(
+                            original.openDelivery!(
                                 session,
                                 view,
                                 { ...policy, snapshotOnly: !incremental },
@@ -628,6 +630,7 @@ test("receipt catch-up and state refresh share a journal Retry-After deadline wi
                                 };
                             }),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.gen(function* () {
                                     pulls++;
@@ -695,6 +698,7 @@ test("journal watch recovery catches up missed commits without a polling heartbe
                     backend: {
                         ...quiet,
                         changes: {
+                            mode: "journal",
                             pull: (request) =>
                                 Effect.gen(function* () {
                                     pulls++;

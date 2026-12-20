@@ -8,8 +8,9 @@ attachment/decrypt capabilities and optional journal/watch interfaces.
 reads and writes only its supplied transaction; callers own commit/rollback and
 journaling. Replica replay and authoritative execution share it. Native custom
 mutators receive an `ActionTransaction` with point/subset reads, writes and finite
-QueryDocument execution. The `ontology` package separately adapts Promise/TanStack
-mutators into this Effect-native contract.
+QueryDocument execution. The `ontology` package adapts SDK
+mutators into this Effect-native contract. TanStack DB support lives in the optional
+`@party-stack/ontology-tanstack-db` adapter.
 
 `/subset` lowers object-bound spec subsets to provider/storage candidates. Replica
 demand uses spec expressions; physical scans remain below that public boundary.
@@ -46,8 +47,11 @@ native attachments.stage capability, where available.
 
 `query(document, { inputs })` executes a projection. `query(subset)` reads a keyed snapshot
 for replication. `watch(document)` acquires a watch. The adapter planner can choose different
-execution and watch fragments for the same query. `changes.pull` reads the journal for the
-covered types and `changes.watch` acquires its wake-up feed.
+execution and watch fragments for the same query. Every `changes` provider declares its
+mode. With `mode: "journal"`, `changes.pull({ cursor })` replays ordered commits for
+the covered types. In an owned backend this reads the same journal that the write
+transaction appends to. A cursor older than the retention floor yields `HistoryExpired`.
+`changes.watch` supplies wake-up hints. A reconnecting reader resumes with `pull`.
 
 An owned binding with a row policy can instead advertise `changes.mode === "projection"`.
 Start without a cursor for the current authorized rows. Apply the whole response and
@@ -86,9 +90,47 @@ Changes between acquisition and snapshot consumption remain observable. Merely
 returning a lazy `Stream.fromPubSub` inside `Effect.succeed` does not establish this
 guarantee: acquire its subscription first. Parent acceptance is a separate replica
 handoff operation; an ordinary action receipt reports authoritative commitment.
-A native `subscribe(document)` maintains a selection of full objects in one ordered
-stream. The replica owns its demand, receipt interests and generation. Applications
-use `ontology.liveQuery(query)` for derived results, including projections and groups.
+
+## Live queries
+
+A database can maintain a result without participating in replication. Supply
+`liveQuery(document, settings)` to `makeOntologyBackend`. Return a scoped stream of
+`LiveQueryBatch` updates for a supported document, or return `undefined` before
+opening a stream to let the planner handle it. The provider receives the validated
+document, bound inputs and the intersection of its read limits with the caller's.
+An error after acquisition ends that attempt. If a provider ends the stream
+without a caller cancellation, the planner reports a retryable `Unavailable`,
+including when the caller is still waiting for a complete first result.
+
+```ts
+import { liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
+
+// A headless consumer receives changes. A UI can request snapshots.
+const changes = liveQuery(backend, ir, document, { inputs, waitFor: "complete" });
+const snapshots = materializeQuery(changes);
+```
+
+The first batch resets the view. Each root either replaces its whole value or
+supplies removals and ordered row placements. Row keys survive projections that
+omit the primary key. Multiple roots advance together. When the requested first
+proof arrives after earlier updates, the consumer gets one reset containing all
+the rows through that point. Subsequent batches flow through unchanged. A result
+revision is local to the stream and cannot resume a journal.
+
+The planner first tries a native stream for the complete document. Otherwise
+it registers all necessary watches, checks or polling before the first read.
+One invalidation re-evaluates the whole document. Only changed roots are sent.
+A client of an RPC endpoint opens one `LiveQuery` stream and the server plans it.
+
+A replica can instead ask `backend.liveQuery(document, { delivery: { resume } })`
+to retain complete objects at a resumable position. This mode returns a scoped
+`DeliverySubscription` with frames and an acknowledgment. The binding exposes
+`acknowledgeDelivery.committed` for a retained view that can be acknowledged
+after a reconnect. A session can supply `delivery.client` to combine domain rows,
+predictions and authorized system state. Its acknowledgments use the speculative
+channel. `liveQueryHandler` implements both overloads. Applications use
+`ontology.liveQuery(query)` and leave session identity, generation, action
+interest and acknowledgment to the replica.
 
 ## Cheap change checks
 

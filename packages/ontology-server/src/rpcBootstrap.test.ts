@@ -128,8 +128,8 @@ test.each([
                 const description = {
                     ...fixture.description,
                     speculative:
-                        replication === "speculative" ? { subscribe: true, updateView: true } : undefined,
-                    subscribe: true,
+                        replication === "speculative" ? { delivery: true, updateView: true } : undefined,
+                    delivery: true,
                 };
                 const describe = vi.fn(() => Effect.succeed({ ...description, contractHash: metadataHash }));
                 const raw = withDescribe(fixture.raw, describe);
@@ -137,7 +137,7 @@ test.each([
                 const client = yield* makeOntologyProtocolClient(
                     {
                         ...raw,
-                        Subscribe: (() => Stream.make(frame)) as OntologyRpcClient["Subscribe"],
+                        LiveQuery: (() => Stream.make(frame)) as OntologyRpcClient["LiveQuery"],
                     },
                     {
                         description,
@@ -145,19 +145,26 @@ test.each([
                         onIncompatible: (error) => Deferred.succeed(notified, error).pipe(Effect.asVoid),
                     }
                 );
-                const delivery = client.backend.speculative
-                    ? yield* client.backend.speculative.subscribe!(
-                          {
-                              client: {
-                                  sourceId: description.sourceId,
-                                  clientId: "test",
-                                  resumeKey: "test",
-                              },
-                              connectionId: "test",
-                          },
-                          { generation: 1, query: { select: [] } }
-                      )
-                    : yield* client.backend.subscribe!({ select: [] });
+                const delivery = yield* client.backend.liveQuery!(
+                    { select: [] },
+                    {
+                        delivery: {
+                            client: client.backend.speculative
+                                ? {
+                                      generation: 1,
+                                      session: {
+                                          client: {
+                                              sourceId: description.sourceId,
+                                              clientId: "test",
+                                              resumeKey: "test",
+                                          },
+                                          connectionId: "test",
+                                      },
+                                  }
+                                : undefined,
+                        },
+                    }
+                );
                 expect(yield* Effect.result(Stream.runCollect(delivery.frames))).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: expectedKind },

@@ -218,6 +218,7 @@ test.each(["watchSubset", "changes"] as const)(
                             ? { watch: () => Effect.succeed(watched) }
                             : {
                                   changes: {
+                                      mode: "journal",
                                       watch: Effect.succeed(watched),
                                       pull: () => Effect.die("Unexpected raw journal"),
                                   },
@@ -255,7 +256,7 @@ test.each(["watchSubset", "changes"] as const)(
                     failure: { retryable: true, retryAfterMs: 4321, actionOutcome: "unknown" },
                 });
             expect(backend.changes).toBeUndefined();
-            expect(backend.subscribe).toBeUndefined();
+            expect(backend.liveQuery).toBeUndefined();
         }
     }
 );

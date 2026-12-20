@@ -1,8 +1,8 @@
 import { executeQuery, type QueryReader } from "@party-stack/ontology-backend/query";
+import { queryMaterializer } from "@party-stack/ontology-backend/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { expect } from "vitest";
-import { queryMaterializer } from "./queryChanges.js";
 import { QueryInput, type IncrementalQuery, type SourceRow } from "./queryInput.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 

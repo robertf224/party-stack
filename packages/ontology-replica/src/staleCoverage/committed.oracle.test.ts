@@ -39,8 +39,9 @@ const fixture = Effect.fnUntraced(function* (serial: boolean, tables?: TablesSer
         backend: {
             ...owned,
             sourceId: "journal",
-            subscribe: undefined,
+            liveQuery: undefined,
             changes: {
+                mode: "journal",
                 pull: ({ cursor }) =>
                     Effect.succeed({
                         cursor: page.cursor,
@@ -182,8 +183,9 @@ it.effect("a scoped journal maintains its own type while another type still need
             execute: () => Effect.void,
             backend: {
                 ...owned,
-                subscribe: undefined,
+                liveQuery: undefined,
                 changes: {
+                    mode: "journal",
                     objectTypes: ["Item"],
                     pull: () => Effect.succeed({ cursor: "commit-A", commits: [], hasMore: false }),
                 },

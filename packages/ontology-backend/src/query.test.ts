@@ -37,7 +37,7 @@ import { TestClock } from "effect/testing";
 import { describe, expect } from "vitest";
 import { BackendError } from "./errors.js";
 import { authorizeAction, policyView } from "./policy.js";
-import { objectRead, objectDocument, structuralQueryKey, observeQuery } from "./query.js";
+import { objectRead, objectDocument, structuralQueryKey, liveQuery, materializeQuery } from "./query.js";
 import { executeQuery, queryExecutor, makeOntologyBackend, referenceKeyHints } from "./query.js";
 import { objectSubset } from "./subset.js";
 import { compileObjectSubset, compileSubscription } from "./subset.js";
@@ -400,11 +400,53 @@ it.effect("a failed watch registration ends observation without widening the req
             },
         });
         const request = document();
-        expect(yield* observeQuery(backend, ir, request).pipe(Stream.runHead, Effect.result)).toMatchObject({
+        expect(yield* liveQuery(backend, ir, request).pipe(Stream.runHead, Effect.result)).toMatchObject({
             _tag: "Failure",
             failure: { message: "Watch unavailable" },
         });
         expect(attempts).toEqual([request]);
+    })
+);
+
+it.effect("ending a native view reports lost liveness even before a requested proof", () =>
+    Effect.gen(function* () {
+        const initial = {
+            reset: true,
+            completeness: "local" as const,
+            roots: { projects: { kind: "value" as const, value: [] } },
+        };
+        for (const hasInitial of [false, true]) {
+            const backend = makeOntologyBackend({
+                ir,
+                name: "interrupted",
+                sourceId: "interrupted",
+                action: () => undefined,
+                executeFunction: () => Effect.die("unused"),
+                liveQuery: () => (hasInitial ? Stream.make(initial) : Stream.empty),
+                watch: () => Effect.die("must not replan a view which already opened"),
+            });
+            const result = yield* liveQuery(backend, ir, document(), { waitFor: "complete" }).pipe(
+                Stream.runHead,
+                Effect.result
+            );
+            expect(result).toMatchObject({
+                _tag: "Failure",
+                failure: { kind: "Unavailable", retryable: true },
+            });
+            if (hasInitial) {
+                const updates: boolean[] = [];
+                const end = yield* liveQuery(backend, ir, document()).pipe(
+                    Stream.runForEach((batch) =>
+                        Effect.sync(() => {
+                            updates.push(batch.reset);
+                        })
+                    ),
+                    Effect.result
+                );
+                expect(updates).toEqual([true]);
+                expect(end).toMatchObject({ _tag: "Failure", failure: { kind: "Unavailable" } });
+            }
+        }
     })
 );
 
@@ -434,10 +476,11 @@ it.effect("a committed observation combines scoped journal and row watches befor
             execute: () =>
                 Effect.gen(function* () {
                     expect(watching).toBe(2);
-                    if (!reads) yield* Queue.offer(hints, undefined);
-                    return { projects: [{ id: String(++reads) }] };
+                    if (++reads < 3) yield* Queue.offer(hints, undefined);
+                    return { projects: [{ id: reads === 3 ? "2" : "1" }] };
                 }),
             changes: {
+                mode: "journal",
                 objectTypes: ["Project"],
                 pull: () => Effect.die("unused"),
                 watch: acquire(Stream.fromQueue(hints)),
@@ -447,13 +490,16 @@ it.effect("a committed observation combines scoped journal and row watches befor
                     ? acquire(Stream.never)
                     : undefined,
         });
-        const unavailable = observeQuery({ ...backend, watch: undefined }, ir, document());
+        const unavailable = liveQuery({ ...backend, watch: undefined }, ir, document());
         expect(yield* Stream.runHead(unavailable).pipe(Effect.result)).toMatchObject({
             _tag: "Failure",
             failure: { kind: "NotImplemented" },
         });
         expect([watching, reads]).toEqual([0, 0]);
-        const results = yield* observeQuery(backend, ir, document()).pipe(Stream.take(2), Stream.runCollect);
+        // Bound the wire stream before materialization, which also hides empty updates.
+        const updates = liveQuery(backend, ir, document()).pipe(Stream.take(2));
+        const results = yield* Stream.runCollect(materializeQuery(updates));
+        expect(reads).toBe(3); // An unchanged re-read must not publish another batch.
         expect(results).toEqual([{ projects: [{ id: "1" }] }, { projects: [{ id: "2" }] }]);
         expect(watching).toBe(0);
     })

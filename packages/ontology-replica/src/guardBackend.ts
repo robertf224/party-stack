@@ -37,10 +37,6 @@ export const guardBackend = (backend: OntologyBackendService): OntologyBackendSe
         (subset, settings) => guard("loadSubset", () => backend.query(subset, settings))
     ),
 
-    ...(backend.acknowledgeDelivery && {
-        acknowledgeDelivery: (position) =>
-            guard("acknowledgeDelivery", () => backend.acknowledgeDelivery!(position)),
-    }),
     ...(backend.resolveActionParameters && {
         resolveActionParameters: (name, parameters) =>
             guard("resolveActionParameters", () => backend.resolveActionParameters!(name, parameters)),

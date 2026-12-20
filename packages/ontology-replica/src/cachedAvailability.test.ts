@@ -9,7 +9,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { replicaStateSource } from "./parent.js";
+import { replicaStateSource } from "./testing.js";
 import { makeReplica } from "./testing.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -199,7 +199,7 @@ it.effect("snapshot fallback preserves cached confirmation separately from curre
     Effect.scoped(
         Effect.gen(function* () {
             const f = yield* fixture();
-            const source = { ...replicaStateSource(f.replica), subscribe: undefined };
+            const source = { ...replicaStateSource(f.replica), openDelivery: undefined };
             const child = yield* makeReplica({
                 ir,
                 tables: yield* Memory.make(),

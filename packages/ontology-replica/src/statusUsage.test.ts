@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
+import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -9,7 +10,6 @@ import { makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Fiber, Stream } from "effect";
 import { expect } from "vitest";
 import { replicaController } from "./internal.js";
-import { materializeQuery } from "./queryChanges.js";
 import { makeReplica } from "./service.js";
 import type { ReplicaStatus } from "./status.js";
 import type { ReadTransaction, TablesService } from "@party-stack/ontology-storage/tables";

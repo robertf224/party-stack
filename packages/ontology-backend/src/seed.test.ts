@@ -134,7 +134,9 @@ test.each(["document", "subscription"])(
                                       )
                                 : Effect.scoped(
                                       Effect.gen(function* () {
-                                          const delivery = yield* owner.subscribe!(selection);
+                                          const delivery = yield* owner.liveQuery!(selection, {
+                                              delivery: {},
+                                          });
                                           const frames = yield* delivery.frames.pipe(
                                               Stream.takeUntil((f) => f.end),
                                               Stream.runCollect

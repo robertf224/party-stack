@@ -5,10 +5,10 @@ import { Effect } from "effect";
 import { prepareInputs } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import type { LiveQueryOptions } from "./liveQuery.js";
-import type { LiveQueryChange } from "./queryChanges.js";
 import type { Entity, IncrementalQuery, Read } from "./queryInput.js";
 import type { ReplicaService } from "./service.js";
 import type { BackendError } from "@party-stack/ontology-backend";
+import type { LiveQueryChange } from "@party-stack/ontology-backend/query";
 import type { Expression, QueryDocument } from "@party-stack/ontology-spec";
 
 /** A resident aggregate never asks an upstream for every row. Use the

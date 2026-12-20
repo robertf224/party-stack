@@ -13,8 +13,8 @@ export {
     queryMaterializer,
     querySnapshots,
     materializeQuery,
-} from "./queryChanges.js";
-export { type QueryProgress, satisfies as satisfiesQuery } from "./queryProgress.js";
+} from "@party-stack/ontology-backend/query";
+export { type QueryProgress, satisfiesQuery } from "@party-stack/ontology-backend/query";
 export { QueryDemandObserver } from "./queryRows.js";
 export type { LiveQueryOptions as ReplicaLiveQueryOptions } from "./liveQuery.js";
 export { makeReplica } from "./make.js";

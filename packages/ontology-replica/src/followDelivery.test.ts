@@ -6,10 +6,10 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Schedule, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeReplica as makeFollowingReplica } from "./make.js";
+import { sessionFixture as sessions } from "./testing.js";
 import { editableMetadata, makeReplica as makeChild } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -83,14 +83,16 @@ const reopen = (
                 const delivered: { objectType: string; kind: string }[] = [];
                 const streams = new Set<string>();
                 const current = (): Record<string, unknown> => {
-                    return { sourceId: parent.sourceId, supportsIdempotency: true, ...sessions(parent) };
+                    return { ...sessions(parent) };
                 };
                 const source = new Proxy({} as BoundParent, {
                     get: (_, key) => {
-                        if (key === "subscribe")
-                            return (...args: Parameters<NonNullable<BoundParent["subscribe"]>>) =>
+                        if (key === "openDelivery")
+                            return (...args: Parameters<NonNullable<BoundParent["openDelivery"]>>) =>
                                 Effect.map(
-                                    (current().subscribe as NonNullable<BoundParent["subscribe"]>)(...args),
+                                    (current().openDelivery as NonNullable<BoundParent["openDelivery"]>)(
+                                        ...args
+                                    ),
                                     (subscription) => ({
                                         ...subscription,
                                         frames: subscription.frames.pipe(

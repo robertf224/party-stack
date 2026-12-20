@@ -38,11 +38,11 @@ const binding = {
 };
 const Current = Schema.Struct({
     ...binding,
-    subscribe: Schema.optional(Schema.Boolean),
-    speculative: Schema.optional(Schema.Struct({ subscribe: Schema.Boolean, updateView: Schema.Boolean })),
+    delivery: Schema.optional(Schema.Boolean),
+    speculative: Schema.optional(Schema.Struct({ delivery: Schema.Boolean, updateView: Schema.Boolean })),
     changes: Schema.optional(
         Schema.Struct({
-            mode: Schema.optional(Schema.Literals(["journal", "projection"])),
+            mode: Schema.Literals(["journal", "projection"]),
             objectTypes: Schema.optional(Schema.Array(Schema.String)),
             watch: Schema.Boolean,
         })
@@ -79,13 +79,15 @@ export const OntologyDescriptionCodec = Schema.Union([Legacy, Current]).pipe(
             } = value;
             return {
                 ...rest,
-                subscribe: delivery,
+                delivery,
                 speculative:
                     replication === "speculative"
-                        ? { subscribe: !!stateDelivery, updateView: !!stateDelivery }
+                        ? { delivery: !!stateDelivery, updateView: !!stateDelivery }
                         : undefined,
                 changes:
-                    changes || changeTypes ? { objectTypes: changeTypes, watch: !!watchChanges } : undefined,
+                    changes || changeTypes
+                        ? { mode: "journal" as const, objectTypes: changeTypes, watch: !!watchChanges }
+                        : undefined,
                 resolveActionParameters: actionParameterResolution,
             };
         }),

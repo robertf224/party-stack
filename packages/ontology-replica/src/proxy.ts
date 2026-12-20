@@ -31,14 +31,22 @@ export const makeCachedProxy = Effect.fn("OntologyProxy.make")(function* (option
         state.invalidatedGeneration = Math.max(state.invalidatedGeneration, generation);
         if (generation === state.writeGeneration) state.dirtyTypes = [];
     });
-    const { query: _upstreamQuery, speculative: _parent, ...upstream } = options.backend;
+    const {
+        query: _upstreamQuery,
+        liveQuery: _liveQuery,
+        speculative: _parent,
+        ...upstream
+    } = options.backend;
     return makeOntologyBackend({
         ...upstream,
         ir: options.replica.ir,
         context: options.context,
         name: `cached:${options.backend.name}`,
-        subscribe: options.replica.subscribe,
-        acknowledgeDelivery: (position) => options.replica.acknowledgeDelivery(position, false),
+        openDelivery: (query, { delivery: { policy, resume } }) =>
+            options.replica.subscribe(query, policy, resume),
+        acknowledgeDelivery: {
+            committed: (position) => options.replica.acknowledgeDelivery(position, false),
+        },
         scan: Effect.fn("OntologyProxy.loadSubset")((request) =>
             Effect.scoped(
                 Effect.gen(function* () {

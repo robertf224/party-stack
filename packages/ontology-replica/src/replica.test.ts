@@ -81,6 +81,7 @@ test("offline enqueue, restart, ordered rebase and reconnect never require netwo
                             return backend.applyAction(action);
                         }),
                     changes: {
+                        mode: "journal",
                         pull: (query) =>
                             Effect.suspend(() => {
                                 requests++;
@@ -263,6 +264,7 @@ test("historical journal pages cannot regress a newer coordinated subset snapsho
                         })
                     ),
                     changes: {
+                        mode: "journal",
                         pull: (request) =>
                             Effect.gen(function* () {
                                 if (!catchingUp) return { commits: [], cursor: "0", hasMore: false };
@@ -1040,6 +1042,7 @@ test("a fatal journal error stops background source IO until explicitly recovere
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("Unexpected write"),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.suspend(() => {
                                     pulls++;
@@ -1102,6 +1105,7 @@ test("journal retry deadlines are not extended by intervening callers", async ()
                         executeFunction: () => Effect.void,
                         applyAction: () => Effect.die("Unexpected write"),
                         changes: {
+                            mode: "journal",
                             pull: () =>
                                 Effect.suspend(() =>
                                     ++pulls === 1

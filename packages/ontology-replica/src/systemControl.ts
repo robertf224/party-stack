@@ -1,6 +1,11 @@
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { executeQuery } from "@party-stack/ontology-backend/query";
+import {
+    executeQuery,
+    liveQuery,
+    liveQueryHandler,
+    queryObjectTypes,
+} from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -223,21 +228,23 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
         ...backend,
         // A subscribed inventory also needs inherited actions. A status or
         // pin reader must never implicitly subscribe to the parent's outbox.
-        subscribe:
-            backend.subscribe &&
-            ((document, policy, resume) =>
+        liveQuery: liveQueryHandler(
+            (document, settings) =>
+                queryObjectTypes(systemOntology, document)?.includes("PendingAction")
+                    ? Stream.unwrap(
+                          options.engine
+                              .retainActions()
+                              .pipe(Effect.as(liveQuery(backend, systemOntology, document, settings)))
+                      )
+                    : backend.liveQuery?.(document, settings),
+            (document, settings) =>
                 Effect.gen(function* () {
-                    const delivery = yield* backend.subscribe!(document, policy, resume);
-                    if (
-                        document.select.some(
-                            (root) =>
-                                root.kind === "sub" &&
-                                root.value.query.from.source.objectType === "PendingAction"
-                        )
-                    )
+                    const delivery = yield* backend.liveQuery!(document, settings);
+                    if (queryObjectTypes(systemOntology, document)?.includes("PendingAction"))
                         yield* options.engine.retainActions();
                     return delivery;
-                })),
+                })
+        ),
         // Dispatch directly to the owner, never queue a command behind the action it must unblock.
         // The owned pin journal deduplicates pin writes only. Control commands have no keyed receipt.
         supportsIdempotency: false,

@@ -1,14 +1,15 @@
 import { BackendError, type ReadLimits } from "@party-stack/ontology-backend";
+import { satisfiesQuery as satisfies } from "@party-stack/ontology-backend/query";
 import { validateQueryDocument } from "@party-stack/ontology-spec/query/ir";
 import { orderedChanges } from "@party-stack/ontology-storage/query";
 import { Effect, Stream } from "effect";
 import { exactInput, boundedInput, prepareInputs } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
-import { progress, satisfies } from "./queryProgress.js";
+import { progress } from "./queryProgress.js";
 import { queryRows } from "./queryRows.js";
 import type { LiveQueryOptions } from "./liveQuery.js";
-import type { LiveQueryBatch } from "./queryChanges.js";
 import type { ReplicaService } from "./service.js";
+import type { LiveQueryBatch } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 
 type Value = Record<string, unknown>;

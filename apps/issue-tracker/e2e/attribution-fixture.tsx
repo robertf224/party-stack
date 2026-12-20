@@ -65,7 +65,7 @@ const ontology = await createLiveOntology<Definition>({
     backend: Effect.succeed({
         ...backend,
         // This fixture specifically exercises finite-load pushdown diagnostics.
-        subscribe: undefined,
+        liveQuery: undefined,
         acknowledgeDelivery: undefined,
         query: queryHandler(backend.query, (request) =>
             Effect.flatMap(compileObjectSubset(ir, request), (query) =>

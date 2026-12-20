@@ -1,6 +1,6 @@
 import { queryChanges, watchObjects } from "@party-stack/ontology-backend";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectDocument, liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { seedOntology } from "@party-stack/ontology-seed";
@@ -71,6 +71,41 @@ const ir: OntologyIR = {
     },
 };
 
+test("live results re-evaluate grants without forwarding the raw native stream", async () => {
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    namespace: "live-policy",
+                    ir,
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                const owner = (name: string) =>
+                    owned.storage.transaction((tx) => tx.put("Project", { id: "p", owner: name }));
+                yield* owner("bob");
+                yield* owned.storage.transaction((tx) => tx.put("Form", { id: "f", projectId: "p" }));
+                const raw = vi.spyOn(owned, "liveQuery");
+                const view = yield* projectOntologyBackend({
+                    ir,
+                    context: { userId: "alice" },
+                    backend: owned,
+                });
+                const document = objectDocument(objectSubset("Form"));
+                const pull = yield* Stream.toPull(
+                    materializeQuery(liveQuery(view.backend, view.ir, document))
+                );
+                expect(yield* pull).toEqual([{ rows: [] }]);
+                yield* owner("alice");
+                expect(yield* pull).toEqual([{ rows: [{ value: { id: "f" } }] }]);
+                yield* owner("bob");
+                expect(yield* pull).toEqual([{ rows: [] }]);
+                expect(raw).not.toHaveBeenCalled();
+            })
+        ).pipe(Effect.timeout("3 seconds"))
+    );
+});
+
 test.each([false, true])(
     "projected selections follow grants on untouched rows (snapshot only %s)",
     async (snapshotOnly) => {
@@ -93,7 +128,9 @@ test.each([false, true])(
                         backend: owned,
                     });
                     const query = objectDocument(objectSubset("Form"));
-                    const delivery = yield* backend.subscribe!(query, { snapshotOnly });
+                    const delivery = yield* backend.liveQuery!(query, {
+                        delivery: { policy: { snapshotOnly } },
+                    });
                     const pull = yield* Stream.toPull(delivery.frames);
                     const next = Effect.fnUntraced(function* () {
                         const [frame] = yield* pull;
@@ -145,16 +182,20 @@ test("a projected delivery fences other principals, policy changes and unacknowl
                 const bob = yield* bind("bob");
                 const query = objectDocument(objectSubset("Form"));
                 const open = yield* Scope.fork(yield* Effect.scope);
-                const delivery = yield* Scope.provide(backend.subscribe!(query), open);
+                const delivery = yield* Scope.provide(backend.liveQuery!(query, { delivery: {} }), open);
                 const pull = yield* Scope.provide(Stream.toPull(delivery.frames), open);
                 const [frame] = yield* pull;
                 expect(frame.changes[0]?.kind).toBe("put");
                 const position = { streamId: frame.streamId, sequence: frame.sequence };
-                expect(yield* Effect.result(bob.backend.acknowledgeDelivery!(position))).toMatchObject({
+                expect(
+                    yield* Effect.result(bob.backend.acknowledgeDelivery!.committed!(position))
+                ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "HistoryExpired" },
                 });
-                expect(yield* Effect.result(bob.backend.subscribe!(query, {}, position))).toMatchObject({
+                expect(
+                    yield* Effect.result(bob.backend.liveQuery!(query, { delivery: { resume: position } }))
+                ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "HistoryExpired" },
                 });
@@ -163,7 +204,9 @@ test("a projected delivery fences other principals, policy changes and unacknowl
                 if (root.kind !== "sub") return yield* Effect.die("missing root");
                 root.value.query.where = q.eq(q.field("p", "owner"), q.literal("nobody"));
                 const rebound = yield* bind("alice", tightened);
-                expect(yield* Effect.result(rebound.backend.acknowledgeDelivery!(position))).toMatchObject({
+                expect(
+                    yield* Effect.result(rebound.backend.acknowledgeDelivery!.committed!(position))
+                ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "HistoryExpired" },
                 });
@@ -172,9 +215,11 @@ test("a projected delivery fences other principals, policy changes and unacknowl
                 // The prior stream can have a partial frame in flight. Its payload
                 // must never be replayed after the row is no longer authorized.
                 expect(
-                    yield* Effect.result(backend.subscribe!(query, {}, { ...position, sequence: 0 }))
+                    yield* Effect.result(
+                        backend.liveQuery!(query, { delivery: { resume: { ...position, sequence: 0 } } })
+                    )
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "HistoryExpired" } });
-                const fresh = yield* backend.subscribe!(query);
+                const fresh = yield* backend.liveQuery!(query, { delivery: {} });
                 const read = yield* Stream.toPull(fresh.frames);
                 const [replacement] = yield* read;
                 expect(replacement.changes).toEqual([]);
@@ -493,7 +538,7 @@ test("a projected Form watch notices Project access changes and releases all dep
                     backend: {
                         ...owned,
                         changes: undefined,
-                        subscribe: undefined,
+                        liveQuery: undefined,
                         watch: watchObjects((subset) => {
                             const type = subset.from.source.objectType;
                             requested.push(type);

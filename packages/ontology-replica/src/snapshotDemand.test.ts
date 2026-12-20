@@ -5,8 +5,8 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { replicaStateSource as sessions } from "./infrastructure.js";
 import { makeReplica } from "./service.js";
+import { sessionFixture as sessions, testSessions } from "./testing.js";
 
 const ir: OntologyIR = {
     types: [],
@@ -42,7 +42,11 @@ const setup = Effect.fnUntraced(function* () {
 
     return {
         owned,
-        parent: { sourceId: parent.sourceId, supportsIdempotency: true, speculative: sessions(parent) },
+        parent: {
+            supportsIdempotency: true,
+            ...testSessions(sessions(parent)),
+            fixture: sessions(parent),
+        },
     };
 });
 
@@ -60,10 +64,8 @@ test("device offline status does not block a finite read from a reachable local 
                     backend: {
                         ...owned,
                         ...parent,
-                        speculative: {
-                            ...parent.speculative,
-                            subscribe: undefined,
-                        },
+                        liveQuery: undefined,
+                        acknowledgeDelivery: undefined,
                     },
                 });
                 yield* child.demand.acquire(subset).pipe(Effect.timeout(500));
@@ -87,7 +89,8 @@ test("a parent without selected delivery can only serve one-shot children", asyn
                         backend: {
                             ...owned,
                             ...parent,
-                            speculative: { ...parent.speculative, subscribe: undefined },
+                            liveQuery: undefined,
+                            acknowledgeDelivery: undefined,
                         },
                     })
                 );
@@ -115,9 +118,9 @@ test.each(["RateLimited", "Forbidden"] as const)(
                         backend: {
                             ...owned,
                             ...parent,
-                            speculative: {
-                                ...parent.speculative,
-                                subscribe: (session, view, policy) =>
+                            ...testSessions({
+                                ...parent.fixture,
+                                openDelivery: (session, view, policy) =>
                                     Effect.gen(function* () {
                                         const attempt = yield* Effect.acquireRelease(
                                             Effect.sync(() => {
@@ -129,7 +132,7 @@ test.each(["RateLimited", "Forbidden"] as const)(
                                                     active--;
                                                 })
                                         );
-                                        const subscription = yield* parent.speculative.subscribe!(
+                                        const subscription = yield* parent.fixture.openDelivery!(
                                             session,
                                             view,
                                             { ...policy, snapshotOnly: true }
@@ -143,7 +146,7 @@ test.each(["RateLimited", "Forbidden"] as const)(
                                                               Effect.andThen(
                                                                   Effect.fail(
                                                                       new BackendError({
-                                                                          operation: "Subscribe",
+                                                                          operation: "LiveQuery",
                                                                           kind,
                                                                           retryable: kind === "RateLimited",
                                                                           retryAfterMs: 2500,
@@ -157,7 +160,7 @@ test.each(["RateLimited", "Forbidden"] as const)(
                                             ),
                                         };
                                     }),
-                            },
+                            }),
                         },
                     }).pipe(Scope.provide(owner));
                     yield* Scope.provide(child.demand.acquire(subset), owner);
@@ -199,9 +202,9 @@ test.each(["failure", "defect"] as const)(
                         backend: {
                             ...owned,
                             ...parent,
-                            speculative: {
-                                ...parent.speculative,
-                                subscribe: () =>
+                            ...testSessions({
+                                ...parent.fixture,
+                                openDelivery: () =>
                                     Effect.gen(function* () {
                                         yield* Effect.acquireRelease(
                                             Effect.sync(() => active++),
@@ -214,14 +217,14 @@ test.each(["failure", "defect"] as const)(
                                             ? Effect.die("private startup detail")
                                             : Effect.fail(
                                                   new BackendError({
-                                                      operation: "Subscribe",
+                                                      operation: "LiveQuery",
                                                       kind: "Forbidden",
                                                       retryable: false,
                                                       message: "Stopped.",
                                                   })
                                               );
                                     }),
-                            },
+                            }),
                         },
                     });
                     const result = yield* Effect.result(

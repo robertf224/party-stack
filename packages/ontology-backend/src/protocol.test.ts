@@ -23,9 +23,9 @@ test("offline bindings normalize old capabilities and keep them across another s
         actionParameterResolution: true,
     });
     expect(saved).toMatchObject({
-        subscribe: true,
-        speculative: { subscribe: true, updateView: true },
-        changes: { objectTypes: ["Task"], watch: true },
+        delivery: true,
+        speculative: { delivery: true, updateView: true },
+        changes: { mode: "journal", objectTypes: ["Task"], watch: true },
         resolveActionParameters: true,
     });
     expect(saved).not.toHaveProperty("replication");

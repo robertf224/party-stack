@@ -5,6 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource, type ReplicaService } from "./testing.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
@@ -57,7 +58,7 @@ const transferSelection = (
     Effect.fnUntraced(function* () {
         return yield* Effect.scoped(
             Effect.gen(function* () {
-                const opened = yield* child.openParentDelivery(source);
+                const opened = yield* child.openParentDelivery(source && testSessions(source));
                 const pull = yield* Stream.toPull(opened.subscription.frames);
                 let frames: DeliveryFrame[] = [];
                 for (;;) {

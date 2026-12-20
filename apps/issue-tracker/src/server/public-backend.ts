@@ -60,6 +60,10 @@ export function publicBackend(backend: OntologyBackendService, ir: OntologyIR): 
                 backend.executeFunction(name, parameters)
             ),
         changes: backend.changes && {
+            // Project each commit in place. Keep the upstream replay guarantee and never
+            // advertise a private type or turn a scoped feed into full coverage.
+            mode: backend.changes.mode,
+            objectTypes: backend.changes.objectTypes?.filter((type) => Object.hasOwn(project, type)),
             pull: (request) =>
                 Effect.map(backend.changes!.pull(request), (page) => ({
                     ...page,

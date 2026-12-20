@@ -11,6 +11,7 @@ import {
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
 import type {
     TablesService,
@@ -185,7 +186,9 @@ test.each(["committed", "speculative"] as const)(
                     const transfer = Effect.fnUntraced(function* () {
                         yield* Effect.scoped(
                             Effect.gen(function* () {
-                                const opened = yield* child.openParentDelivery(source);
+                                const opened = yield* child.openParentDelivery(
+                                    source && testSessions(source)
+                                );
                                 const pull = yield* Stream.toPull(opened.subscription.frames);
                                 for (;;)
                                     for (const frame of yield* pull) {

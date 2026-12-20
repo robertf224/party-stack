@@ -245,7 +245,9 @@ test("the local replica protocol accepts speculative actions and streams state",
                 const state = yield* source.read(session, view);
                 expect(state.state.pending.map((entry) => entry.invocation.id)).toEqual(["edit-one"]);
                 expect(yield* parent.get("Item", "a")).toMatchObject({ title: "Optimistic" });
-                const delivery = yield* source.subscribe!(session, view);
+                const delivery = yield* connection.backend.liveQuery!(view.query, {
+                    delivery: { client: { session, generation: view.generation } },
+                });
                 const pull = yield* Stream.toPull(delivery.frames);
                 let installed = false;
                 while (!installed) {

@@ -1,9 +1,17 @@
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
 import {
     boundedReader,
-    observeQuery,
+    liveQuery as committedLiveQuery,
     executeQuery,
     referenceKeyHints,
+} from "@party-stack/ontology-backend/query";
+import { materializeQuery, resultChanges, type LiveQueryBatch } from "@party-stack/ontology-backend/query";
+import {
+    completeProgress as complete,
+    localProgress as local,
+    sameProgress,
+    satisfiesQuery as satisfies,
+    type QueryProgress,
 } from "@party-stack/ontology-backend/query";
 import { type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -12,9 +20,7 @@ import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "ef
 import { correlatedQuery } from "./correlatedQuery.js";
 import { flatQuery } from "./flatQuery.js";
 import { groupedQuery } from "./groupedQuery.js";
-import { materializeQuery, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
 import { QueryInput } from "./queryInput.js";
-import { complete, local, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
 import { queryRows } from "./queryRows.js";
 import { outboxOntology, pendingActionRecord } from "./systemOntology.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -138,11 +144,9 @@ export function liveQuery(
             })
         );
     if (options.readFrom === "committed" || (!options.readFrom && hasGroup(document.select)))
-        return Stream.suspend(() => {
-            const diff = resultChanges();
-            return observeQuery(backend, replica.ir, document, { inputs: options.inputs }).pipe(
-                Stream.map((value) => diff(value))
-            );
+        return committedLiveQuery(backend, replica.ir, document, {
+            inputs: options.inputs,
+            waitFor: options.waitFor,
         });
     if (options.readFrom === "replica" && hasGroup(document.select))
         return Stream.fail(

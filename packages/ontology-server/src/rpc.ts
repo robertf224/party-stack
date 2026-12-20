@@ -1,10 +1,15 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    classifyBackendFailure,
+    ReadLimitsCodec,
+    type LiveQueryBatch,
+} from "@party-stack/ontology-backend";
 import {
     ClientLeaseSchema,
     ClientSessionSchema,
     ClientTokenSchema,
 } from "@party-stack/ontology-backend/clients";
-import { DeliveryFrameCodec, DeliveryPositionSchema } from "@party-stack/ontology-backend/delivery";
+import { DeliveryFrameSchema, DeliveryPositionSchema } from "@party-stack/ontology-backend/delivery";
 import { OntologyDescriptionCodec, ontologyProtocolVersion } from "@party-stack/ontology-backend/description";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import {
@@ -12,11 +17,13 @@ import {
     ClientSubmissionCodec,
     ClientViewCodec,
     QueryDocumentCodec,
+    LiveQueryBatchSchema,
+    protocolValueCodec,
 } from "@party-stack/ontology-backend/protocol";
-import { objectDocument, planQueryWatch } from "@party-stack/ontology-backend/query";
+import { objectDocument, planQueryWatch, liveQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { systemOntology } from "@party-stack/ontology-replica";
-import { replicaStateSource, pendingActionCommand } from "@party-stack/ontology-replica/infrastructure";
+import { replicaSessions, pendingActionCommand } from "@party-stack/ontology-replica/infrastructure";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import {
     ontologyDefinitionSignature,
@@ -78,19 +85,27 @@ const DeliveryStrategy = Schema.Literals(["auto", "snapshot", "incremental"]);
 const Description = OntologyDescriptionCodec;
 const ReplicaRpcs = RpcGroup.make(
     Rpc.make("Describe", { success: Description, error: BackendError }),
-    Rpc.make("Subscribe", {
+    Rpc.make("LiveQuery", {
         payload: Schema.Union([
             Schema.Struct({
-                query: QueryDocumentCodec,
-                resume: Schema.optional(DeliveryPositionSchema),
+                kind: Schema.Literal("result"),
+                document: QueryDocumentCodec,
+                inputs: Schema.optional(protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))),
+                readLimits: Schema.optional(ReadLimitsCodec),
             }),
             Schema.Struct({
-                session: ClientSessionSchema,
-                view: ClientViewCodec,
+                kind: Schema.Literal("retained"),
+                document: QueryDocumentCodec,
                 resume: Schema.optional(DeliveryPositionSchema),
+                client: Schema.optional(
+                    Schema.Struct({
+                        session: ClientSessionSchema,
+                        generation: Counter.check(Schema.isGreaterThan(0)),
+                    })
+                ),
             }),
         ]),
-        success: DeliveryFrameCodec,
+        success: protocolValueCodec(Schema.Union([LiveQueryBatchSchema, DeliveryFrameSchema])),
         error: BackendError,
         stream: true,
     }),
@@ -238,10 +253,10 @@ export type OntologyRpcRequest =
       }
     | { readonly operation: "Submit"; readonly submission: ClientSubmission }
     | {
-          readonly operation: "SubscribeSelection";
-          readonly query: ClientView["query"];
+          readonly operation: "LiveQuery";
+          readonly document: ClientView["query"];
+          readonly client?: { readonly session: ClientSession; readonly generation: number };
       }
-    | { readonly operation: "SubscribeState"; readonly session: ClientSession; readonly view: ClientView }
     | { readonly operation: "UpdateView"; readonly session: ClientSession; readonly view: ClientView }
     | {
           readonly operation: "AckDelivery";
@@ -296,9 +311,8 @@ const clientSyncOperations: ReadonlySet<OntologyRpcRequest["operation"]> = new S
     "Watch",
     "WatchChanges",
     "PullChanges",
-    "SubscribeSelection",
+    "LiveQuery",
     "AckDelivery",
-    "SubscribeState",
     "UpdateView",
     "OpenClient",
     "Read",
@@ -314,7 +328,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         const view =
             "view" in request ? request.view : "submission" in request ? request.submission.view : undefined;
         if (
-            view?.query.select.some(
+            (request.operation === "LiveQuery" ? request.document : view?.query)?.select.some(
                 (root) => root.kind === "sub" && root.value.query.from.source.ontology === "system"
             )
         )
@@ -378,11 +392,14 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
     };
     // The replica can become available after worker startup. Never derive raw sessions from
     // a projected endpoint or add upstream capabilities to a private port.
-    const parent = () => {
-        if (options.backend) return options.backend.speculative ?? unavailable;
+    const endpoint = ():
+        | Pick<OntologyBackendService, "liveQuery" | "acknowledgeDelivery" | "speculative">
+        | undefined => {
+        if (operationOptions.backend) return operationOptions.backend;
         const replica = privateReplica(options);
-        return replica ? replicaStateSource(replica) : unavailable;
+        return replica && replicaSessions(replica);
     };
+    const parent = () => endpoint()?.speculative ?? unavailable;
     return ReplicaRpcs.toLayer({
         Describe: (_, context) =>
             authorize({ operation: "Describe" }, context.headers).pipe(
@@ -402,19 +419,19 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                                     })
                             )
                         );
-                        const source = parent();
+                        const backend = endpoint();
+                        const source = backend?.speculative;
                         const committedDelivery =
-                            clientSync &&
-                            Boolean(
-                                operationOptions.backend?.subscribe &&
-                                operationOptions.backend.acknowledgeDelivery
-                            );
+                            clientSync && !!backend?.liveQuery && !!backend.acknowledgeDelivery?.committed;
                         const speculativeDelivery =
-                            clientSync && Boolean(source.subscribe && source.acknowledgeDelivery);
+                            clientSync &&
+                            !!source &&
+                            !!backend?.liveQuery &&
+                            !!backend.acknowledgeDelivery?.speculative;
                         if (
                             clientSync &&
                             strategy === "incremental" &&
-                            !(source !== unavailable ? speculativeDelivery : committedDelivery)
+                            !(source ? speculativeDelivery : committedDelivery)
                         )
                             return yield* new BackendError({
                                 operation: "describe",
@@ -451,9 +468,9 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         return {
                             version: ontologyProtocolVersion,
                             speculative:
-                                clientSync && source !== unavailable
+                                clientSync && source
                                     ? {
-                                          subscribe: speculativeDelivery,
+                                          delivery: speculativeDelivery,
                                           updateView: speculativeDelivery && !!source.updateView,
                                       }
                                     : undefined,
@@ -464,7 +481,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             actionCapabilities: options.backend?.actionCapabilities,
                             supportsIdempotency:
                                 options.backend?.supportsIdempotency ?? Boolean(privateReplica(options)),
-                            subscribe: committedDelivery,
+                            delivery: committedDelivery,
                             changes:
                                 clientSync && operationOptions.backend?.changes
                                     ? {
@@ -507,61 +524,73 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                     })
                 )
             ),
-        Subscribe: (request, context) =>
+        LiveQuery: (request, context) =>
             Stream.unwrap(
-                Effect.gen(function* () {
-                    if ("query" in request) {
+                Effect.gen(function* (): Effect.fn.Return<
+                    Stream.Stream<DeliveryFrame | LiveQueryBatch, BackendError>,
+                    BackendError,
+                    R | Scope.Scope
+                > {
+                    const { document } = request;
+                    if (request.kind === "result") {
+                        // A result stream conveys the data of Query and the ongoing
+                        // access of Watch. Require both, including on direct RPC calls.
                         yield* authorize(
-                            { operation: "SubscribeSelection", query: request.query },
+                            { operation: "Query", document, inputs: request.inputs },
                             context.headers
                         );
-                        if (!operationOptions.backend?.subscribe) return yield* unavailableDelivery();
-                        const delivery = yield* operationOptions.backend.subscribe(
-                            request.query,
-                            deliveryPolicy,
-                            request.resume
-                        );
-                        return delivery.frames.pipe(
-                            Stream.mapEffect((frame) =>
-                                Effect.gen(function* () {
-                                    if (!frame.metadata) return frame;
-                                    if (frame.metadata.sourceId !== options.backend!.sourceId)
-                                        return yield* new BackendError({
-                                            operation: "delivery",
-                                            kind: "SourceMismatch",
-                                            message: "The committed delivery source changed.",
-                                            retryable: false,
-                                        });
-                                    return frame;
-                                })
-                            )
-                        );
+                        yield* authorize({ operation: "Watch", document }, context.headers);
+                        yield* options.ready ?? Effect.void;
+                        const backend = operationOptions.backend;
+                        if (!backend) return yield* unavailableDelivery();
+                        return liveQuery(backend, options.ir ?? options.replica?.ir, document, {
+                            inputs: request.inputs,
+                            readLimits: request.readLimits,
+                        });
                     }
-                    yield* authorize({ operation: "SubscribeState", ...request }, context.headers);
-                    const source = parent();
-                    if (!source.subscribe) return yield* unavailableDelivery();
-                    const delivery = yield* source.subscribe(
-                        request.session,
-                        request.view,
-                        deliveryPolicy,
-                        request.resume
-                    );
+                    const { client, resume } = request;
+                    yield* authorize({ operation: "LiveQuery", document, client }, context.headers);
+                    yield* options.ready ?? Effect.void;
+                    const backend = endpoint();
+                    const kind = client ? "speculative" : "committed";
+                    if (
+                        !backend?.liveQuery ||
+                        !backend.acknowledgeDelivery?.[kind] ||
+                        (client && !backend.speculative)
+                    )
+                        return yield* unavailableDelivery();
+                    const delivery = yield* backend.liveQuery(document, {
+                        delivery: { client, policy: deliveryPolicy, resume },
+                    });
+                    const expectedSource = bindingSourceId(options);
                     return delivery.frames.pipe(
-                        Stream.map((frame) => ({
-                            ...frame,
-                            changes: frame.changes.map((change) =>
-                                change.kind === "put" &&
-                                (change.record.kind === "pending" || change.record.kind === "completed")
-                                    ? {
-                                          ...change,
-                                          record: {
-                                              ...change.record,
-                                              value: projectActionFailure(change.record.value, options),
-                                          },
-                                      }
-                                    : change
-                            ),
-                        }))
+                        Stream.mapEffect((frame) => {
+                            if (frame.metadata && frame.metadata.sourceId !== expectedSource)
+                                return Effect.fail(
+                                    new BackendError({
+                                        operation: "delivery",
+                                        kind: "SourceMismatch",
+                                        retryable: false,
+                                        message: "The delivery source changed.",
+                                    })
+                                );
+                            if (!client) return Effect.succeed(frame);
+                            return Effect.succeed({
+                                ...frame,
+                                changes: frame.changes.map((change) =>
+                                    change.kind === "put" &&
+                                    (change.record.kind === "pending" || change.record.kind === "completed")
+                                        ? {
+                                              ...change,
+                                              record: {
+                                                  ...change.record,
+                                                  value: projectActionFailure(change.record.value, options),
+                                              },
+                                          }
+                                        : change
+                                ),
+                            });
+                        })
                     );
                 })
             ),
@@ -569,7 +598,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
             authorize({ operation: "UpdateView", ...request }, context.headers).pipe(
                 Effect.andThen(() => {
                     const source = parent();
-                    if (!source.subscribe) return unavailableDelivery();
+                    if (!endpoint()?.acknowledgeDelivery?.speculative) return unavailableDelivery();
                     return source.updateView
                         ? source.updateView(request.session, request.view)
                         : Effect.fail(
@@ -585,10 +614,9 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         AckDelivery: (request, context) =>
             authorize({ operation: "AckDelivery", ...request }, context.headers).pipe(
                 Effect.andThen(() => {
-                    const ack =
-                        request.kind === "committed"
-                            ? operationOptions.backend?.acknowledgeDelivery
-                            : parent().acknowledgeDelivery;
+                    const backend = endpoint();
+                    if (request.kind === "speculative" && !backend?.speculative) return unavailableSource();
+                    const ack = backend?.acknowledgeDelivery?.[request.kind];
                     return ack ? ack(request.position) : unavailableSource();
                 })
             ),
@@ -819,7 +847,7 @@ const protocolIdentity = (description: OntologyDescription) => ({
     speculative: description.speculative,
     supportsIdempotency: description.supportsIdempotency,
     actionCapabilities: description.actionCapabilities,
-    subscribe: Boolean(description.subscribe),
+    delivery: Boolean(description.delivery),
     changes: description.changes,
     watch: Boolean(description.watch),
     resolveActionParameters: Boolean(description.resolveActionParameters),
@@ -974,8 +1002,8 @@ const makeDefinitionClient = Effect.fnUntraced(function* (
     // Requests carry it too, so a server whose definition changed rejects them with
     // SchemaMismatch instead of serving them under a contract the client does not know.
     const headers = expectedBindingHeaders(description, schemaHash);
-    const checkFrame = Effect.fnUntraced(function* (frame: DeliveryFrame) {
-        if (frame.metadata) {
+    const checkFrame = Effect.fnUntraced(function* (frame: DeliveryFrame | LiveQueryBatch) {
+        if ("metadata" in frame && frame.metadata) {
             if (frame.metadata.sourceId !== description.sourceId)
                 return yield* new BackendError({
                     operation: "remote.definition",
@@ -1006,8 +1034,8 @@ const makeDefinitionClient = Effect.fnUntraced(function* (
                     ]);
                 if (RpcSchema.isStreamSchema(rpc.successSchema)) {
                     const stream =
-                        tag === "Subscribe"
-                            ? (invoke() as Stream.Stream<DeliveryFrame, BackendError>).pipe(
+                        tag === "LiveQuery"
+                            ? (invoke() as Stream.Stream<DeliveryFrame | LiveQueryBatch, BackendError>).pipe(
                                   Stream.mapEffect(checkFrame)
                               )
                             : (invoke() as Stream.Stream<unknown, BackendError>);
@@ -1195,20 +1223,6 @@ const openProtocolClient = Effect.fnUntraced(function* (
         read: (session, view, consistency) =>
             client.Read({ session, view, consistency }).pipe(Effect.mapError(unavailable)),
         submit: (request) => client.Submit(request).pipe(Effect.mapError(unavailable)),
-        subscribe: description.speculative.subscribe
-            ? (session, view, _policy, resume) =>
-                  Effect.succeed({
-                      frames: client.Subscribe({ session, view, resume }).pipe(Stream.mapError(unavailable)),
-                      acknowledge: (position) =>
-                          client
-                              .AckDelivery({ kind: "speculative", position })
-                              .pipe(Effect.mapError(unavailable)),
-                  })
-            : undefined,
-        acknowledgeDelivery: description.speculative.subscribe
-            ? (position) =>
-                  client.AckDelivery({ kind: "speculative", position }).pipe(Effect.mapError(unavailable))
-            : undefined,
         updateView: description.speculative.updateView
             ? (session, view) => client.UpdateView({ session, view }).pipe(Effect.mapError(unavailable))
             : undefined,

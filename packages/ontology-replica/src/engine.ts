@@ -117,7 +117,7 @@ export type { ReplicaStatus, ReplicaUsage, ReplicaLoad, ReplicaMonitor } from ".
 import { objectTypesWithAttachments } from "./attachmentCapability.js";
 import { makeDemandCache, type DemandPolicy } from "./demandCache.js";
 import { putIncomingRow, putIncomingBaseRows } from "./incoming.js";
-import { connectReplicaDelivery } from "./parent.js";
+import { connectReplicaDelivery, bindParent, type DeliverySource } from "./parent.js";
 import { missingPosition, replicaPositions, type Position } from "./position.js";
 import { deliveryRecovery } from "./recovery.js";
 import {
@@ -161,7 +161,6 @@ import type { Cursor, Filter, Index, Key, Query, Row, Scalar } from "@party-stac
 import type { Overlay, Override } from "@party-stack/ontology-storage/overlay";
 import type { ReadTransaction, TablesService, Transaction } from "@party-stack/ontology-storage/tables";
 
-export { replicaStateSource } from "./parent.js";
 export type { ParentConnection } from "./parent.js";
 export type {
     ClientState,
@@ -348,7 +347,7 @@ export interface ReplicaService extends OwnedReadTransaction {
         BackendError
     >;
     readonly openParentDelivery: (
-        source?: BoundParent
+        backend?: DeliverySource
     ) => Effect.Effect<
         { subscription: DeliverySubscription; generation: number; session?: ClientLease },
         BackendError,
@@ -593,24 +592,18 @@ export const makeReplicaDeliveries = Effect.fnUntraced(function* (options: {
 });
 export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: ReplicaOptions) {
     const adapter = guardBackend(options.backend);
-    const { sourceId, speculative } = adapter;
-    // The lease deduplicates ordered handoffs independently of provider retries.
-    // Forward property reads instead of copying methods. A followed replica
-    // can replace the engine behind a live session when its definition changes.
-    const parentSession: BoundParent | undefined =
-        speculative &&
-        Object.create(speculative, {
-            sourceId: { value: sourceId },
-            supportsIdempotency: { value: true },
-        });
-    if (options.startSync !== false && parentSession && !parentSession.subscribe)
+    const { sourceId } = adapter;
+    const parentSession = bindParent(adapter);
+    const hasDelivery =
+        !!adapter.liveQuery && !!adapter.acknowledgeDelivery?.[parentSession ? "speculative" : "committed"];
+    if (options.startSync !== false && parentSession && !hasDelivery)
         return yield* fault(
             "InvalidConfiguration",
-            "A live replica requires a parent subscription. Supply subscribe (full snapshots are supported) or use live: false."
+            "A live replica requires a parent subscription. Supply retained liveQuery delivery (full snapshots are supported) or use live: false."
         );
     // An authorized projection coalesces commits. Its cursor cannot be
     // compared to a snapshot barrier or settle an outbox receipt.
-    const commitFeed = adapter.changes?.mode === "projection" ? undefined : adapter.changes;
+    const commitFeed = adapter.changes?.mode === "journal" ? adapter.changes : undefined;
     const scopeTypes = commitFeed?.objectTypes;
     const changeScope =
         !parentSession && scopeTypes ? JSON.stringify([...new Set(scopeTypes)].sort()) : undefined;
@@ -1072,11 +1065,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const schemaHash = yield* boundary(ontologyDefinitionContractHash(options.ir)).pipe(
         Effect.withSpan("Replica.make.contractHash")
     );
-    const deliveryActive =
-        options.startSync !== false && Boolean(parentSession ? parentSession.subscribe : adapter.subscribe);
+    const deliveryActive = options.startSync !== false && hasDelivery;
     // Where committed state comes from, for status: a demand waits on a different thing in each.
     const syncPath = parentSession
-        ? parentSession.subscribe
+        ? hasDelivery
             ? ("parent-delivery" as const)
             : ("parent" as const)
         : deliveryActive
@@ -6453,8 +6445,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 return selected.generation;
             }),
         parentDeliveryGeneration: requestedView().pipe(Effect.map((selected) => selected.generation)),
-        openParentDelivery: (source) =>
+        openParentDelivery: (backend = adapter) =>
             Effect.gen(function* () {
+                const source = bindParent(backend);
                 yield* awaitAuthentication;
                 const selected = clientView(yield* requestedView());
                 const current = yield* access(tables.read(position));
@@ -6462,9 +6455,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     yield* receiver.forget;
                 const resume = yield* receiver.resume;
                 const session = source ? yield* sessionFor(source) : undefined;
-                const subscription = source?.subscribe
-                    ? yield* source.subscribe(session!, selected, undefined, resume)
-                    : yield* adapter.subscribe!(selected.query, undefined, resume);
+                const subscription = yield* backend.liveQuery!(selected.query, {
+                    delivery: { resume, client: session && { session, generation: selected.generation } },
+                });
                 parentDeliveryFloor = source?.updateView ? selected.generation : undefined;
                 deliveryProgress.subscriptions++;
                 deliveryProgress.subscribed = {
@@ -7816,7 +7809,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     if (deliveryActive)
         for (const subset of previousDemand)
             yield* Effect.scoped(service.demand(subset)).pipe(Effect.catch(() => Effect.void));
-    if (deliveryActive) yield* connectReplicaDelivery(service, parentSession, { authentication });
+    if (deliveryActive) yield* connectReplicaDelivery(service, adapter, { authentication });
     if (options.startSync !== false && !parentSession) {
         const dataPollIntervalMs = options.pollIntervalMs ?? 5000;
         if (!Number.isFinite(dataPollIntervalMs) || dataPollIntervalMs < 100)

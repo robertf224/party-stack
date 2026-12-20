@@ -150,6 +150,7 @@ test("LiveOntology persists and restores offline projections, exposes local-only
                     return backend.applyAction(action);
                 }),
             changes: {
+                mode: "journal",
                 pull: (query) =>
                     Effect.suspend(() => {
                         requests();

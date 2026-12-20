@@ -12,7 +12,6 @@ import type { CompiledSubset } from "./subset.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { Row } from "@party-stack/ontology-storage";
 import type { Override } from "@party-stack/ontology-storage/overlay";
-import type { Scope } from "effect";
 
 /** Logical action state shared by owned sources, intermediate replicas and clients. */
 export interface PendingAction {
@@ -132,17 +131,6 @@ export interface SpeculativeReplication {
         view?: ClientView,
         consistency?: "local" | "replica"
     ) => Effect.Effect<ClientState, BackendError>;
-    /** Required for live children. The selection owns upstream interest until the
-     * stream closes. Parents may send a full replacement for every change. */
-    readonly subscribe?: (
-        session: ClientSession,
-        view: ClientView,
-        policy?: import("./delivery.js").DeliveryPolicy,
-        resume?: import("./delivery.js").DeliveryPosition
-    ) => Effect.Effect<import("./delivery.js").DeliverySubscription, BackendError, Scope.Scope>;
-    readonly acknowledgeDelivery?: (
-        position: import("./delivery.js").DeliveryPosition
-    ) => Effect.Effect<void, BackendError>;
     /** Change the view of this client's open state subscription in place. The source
      * acquires the added subsets before releasing removed ones and delivers the change
      * on the same stream. A source that cannot fails `ViewReplaced`, and the client
@@ -184,6 +172,32 @@ const Counter = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.
 const PositiveCounter = Counter.check(Schema.isGreaterThan(0));
 const KeySchema = Schema.Union([Schema.String, Schema.Finite]);
 const ValueSchema = Schema.Record(Schema.String, Schema.Unknown);
+const resultBatch = {
+    revision: Schema.optional(Counter),
+    reset: Schema.Boolean,
+    roots: Schema.Record(
+        Schema.String,
+        Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("value"), value: Schema.Unknown }),
+            Schema.Struct({
+                kind: Schema.Literal("rows"),
+                removed: Schema.Array(KeySchema),
+                rows: Schema.Array(
+                    Schema.Struct({
+                        key: KeySchema,
+                        after: Schema.NullOr(KeySchema),
+                        value: ValueSchema,
+                    })
+                ),
+            }),
+        ])
+    ),
+};
+export const LiveQueryBatchSchema = Schema.Union([
+    Schema.Struct({ ...resultBatch, completeness: Schema.Literal("local") }),
+    Schema.Struct({ ...resultBatch, completeness: Schema.Literal("complete") }),
+    Schema.Struct({ ...resultBatch, completeness: Schema.Literal("prefix"), prefixLength: Counter }),
+]);
 export const ActionRequestSchema = Schema.Struct({
     id: Schema.NonEmptyString,
     name: Schema.NonEmptyString,

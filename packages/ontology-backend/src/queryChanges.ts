@@ -1,6 +1,8 @@
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
-import { Stream } from "effect";
-import { complete, sameProgress, type QueryProgress } from "./queryProgress.js";
+import { Effect, Stream } from "effect";
+import { BackendError } from "./errors.js";
+import { complete, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
+import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { Key } from "@party-stack/ontology-storage";
 import type { OrderedChanges, OrderedRow } from "@party-stack/ontology-storage/query";
 
@@ -114,6 +116,15 @@ function list() {
             if (changed) cached = undefined;
             return changed;
         },
+        reset(): LiveQueryChange {
+            const rows: OrderedRow<Value>[] = [];
+            for (let key = first; key !== null;) {
+                const entry = entries.get(key)!;
+                rows.push({ key, value: entry.value, after: entry.previous });
+                key = entry.next;
+            }
+            return { kind: "rows", removed: [], rows };
+        },
         read() {
             if (cached) return cached;
             const values: Value[] = [];
@@ -125,6 +136,111 @@ function list() {
             return (cached = values);
         },
     };
+}
+
+/** Hide incomplete initial batches without losing their changes. Only allocate
+ * a buffer if the first batch actually misses the requested proof. Once ready,
+ * hand the consumer one keyed baseline, then pass every subsequent change through. */
+export function waitForProgress(
+    changes: Stream.Stream<LiveQueryBatch, BackendError>,
+    waitFor: QueryProgress["completeness"] | undefined
+) {
+    if (!waitFor || waitFor === "local") return changes;
+    return Stream.suspend(() => {
+        let ready = false;
+        let pending:
+            | Map<string, ReturnType<typeof list> | Extract<LiveQueryChange, { kind: "value" }>>
+            | undefined;
+        return changes.pipe(
+            Stream.map((batch): LiveQueryBatch | undefined => {
+                if (ready) return batch;
+                ready = satisfies(batch, waitFor);
+                if (batch.reset) pending = undefined;
+                if (ready && !pending) return batch;
+                const roots = (pending ??= new Map());
+                for (const [name, change] of Object.entries(batch.roots)) {
+                    if (change.kind === "value") roots.set(name, change);
+                    else {
+                        const current = roots.get(name);
+                        const target = current && "apply" in current ? current : list();
+                        target.apply(change);
+                        roots.set(name, target);
+                    }
+                }
+                if (!ready) return undefined;
+                pending = undefined;
+                return {
+                    ...batch,
+                    reset: true,
+                    roots: Object.fromEntries(
+                        Array.from(roots, ([name, root]) => [name, "reset" in root ? root.reset() : root])
+                    ),
+                };
+            }),
+            Stream.filter((batch) => batch !== undefined)
+        );
+    });
+}
+
+/** Check provider output before forwarding it as a patch. Track only identities,
+ * never a second copy of values. A bad response ends this attempt, it cannot
+ * authorize a new plan or leave the consumer with a partial result. */
+export function checkedResults(document: QueryDocument, stream: Stream.Stream<LiveQueryBatch, BackendError>) {
+    const names = new Set<string>();
+    const required = new Set<string>();
+    function collect(select: QueryDocument["select"], conditional: boolean) {
+        for (const root of select) {
+            if (root.kind === "selectCase") {
+                for (const branch of root.value.branches) collect(branch.select, true);
+                if (root.value.else) collect(root.value.else, true);
+            } else {
+                names.add(root.value.name);
+                if (!conditional) required.add(root.value.name);
+            }
+        }
+    }
+    collect(document.select, false);
+    const invalid = (message: string) =>
+        Effect.fail(
+            new BackendError({
+                kind: "InvalidResponse",
+                operation: "liveQuery",
+                retryable: false,
+                message,
+            })
+        );
+    return Stream.suspend(() => {
+        const members = new Map<string, Set<Key>>();
+        let started = false;
+        return stream.pipe(
+            Stream.mapEffect((batch) => {
+                if (batch.reset) {
+                    members.clear();
+                    for (const name of required)
+                        if (!Object.hasOwn(batch.roots, name))
+                            return invalid("A live query reset omitted a result root.");
+                    started = true;
+                }
+                if (!started) return invalid("A live query must start with a reset.");
+                for (const [name, change] of Object.entries(batch.roots)) {
+                    if (!names.has(name)) return invalid("Unexpected live query result root.");
+                    if (change.kind === "value") {
+                        members.delete(name);
+                        continue;
+                    }
+                    const keys = members.get(name) ?? new Set<Key>();
+                    for (const key of change.removed) keys.delete(key);
+                    for (const row of change.rows) {
+                        if (row.after !== null && (row.after === row.key || !keys.has(row.after)))
+                            return invalid("Missing live query row predecessor.");
+                        keys.add(row.key);
+                    }
+                    members.set(name, keys);
+                }
+                return Effect.succeed(batch);
+            })
+        );
+    });
 }
 
 /** One materialization per consumer, not per replica. Applying an empty

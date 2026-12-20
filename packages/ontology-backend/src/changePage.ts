@@ -108,7 +108,7 @@ export const queryChanges = (
 ) =>
     Stream.unwrap(
         Effect.gen(function* () {
-            if (options.requireHistory && feed.mode === "projection")
+            if (options.requireHistory && feed.mode !== "journal")
                 return yield* new BackendError({
                     operation: "queryChanges",
                     kind: "NotImplemented",

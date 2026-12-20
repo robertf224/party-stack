@@ -135,7 +135,7 @@ test("overlapping delivery selections batch baseline reads and preserve speculat
                 yield* f.parent.enqueue({ id: "remove-c", name: "delete", parameters: { id: "c" } });
                 const source = replicaStateSource(f.parent);
                 const session = yield* source.openClient();
-                const subscription = yield* source.subscribe!(session, {
+                const subscription = yield* source.openDelivery!(session, {
                     generation: 1,
                     query: objectDocument([
                         objectSubset("Item"),
@@ -192,7 +192,7 @@ test("forwarding an unchanged query preserves its parent demand and coverage ide
                 const source = replicaStateSource(parent);
                 const session = yield* source.openClient();
                 const query = { where: eq(field("group"), "first") };
-                yield* source.subscribe!(session, {
+                yield* source.openDelivery!(session, {
                     generation: 1,
                     query: objectDocument([objectSubset("Item"), objectSubset("Item", query)]),
                 });
@@ -617,7 +617,7 @@ test("empty overlays capture each selected base page once and still publish nono
                 yield* f.parent.enqueue(deferred, { optimistic: false });
                 const source = replicaStateSource(f.parent);
                 const session = yield* source.openClient();
-                const subscription = yield* source.subscribe!(session, {
+                const subscription = yield* source.openDelivery!(session, {
                     generation: 1,
                     query: trackActions(
                         objectDocument([
@@ -687,7 +687,7 @@ test.each(["own-put", "own-delete", "inherited-put", "inherited-delete"] as cons
                     }
                     const source = replicaStateSource(producer);
                     const session = yield* source.openClient();
-                    const subscription = yield* source.subscribe!(session, {
+                    const subscription = yield* source.openDelivery!(session, {
                         generation: 1,
                         query: objectDocument(objectSubset("Item")),
                     });

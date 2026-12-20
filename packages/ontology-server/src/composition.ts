@@ -1,5 +1,5 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
-import { makeCachedProxy, replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
+import { BackendError, classifyBackendFailure, liveQueryHandler } from "@party-stack/ontology-backend";
+import { makeCachedProxy, replicaSessions } from "@party-stack/ontology-replica/infrastructure";
 import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect, Layer, Schema, Scope, Stream } from "effect";
 import { projectOntologyBackend } from "./authorization.js";
@@ -189,36 +189,50 @@ export const replicaServerBackend = (
     // Projected endpoints retain their existing upstream identity across upgrades.
     // Only peers with access to raw sessions bind to the replica's identity.
     if (ir.policy) return committed;
+    const sessions = replicaSessions(replica);
     return {
         ...committed,
         sourceId: replica.sourceId,
-        speculative: replicaStateSource(replica),
-        // Verify the upstream cursor's identity before publishing committed frames
-        // under the same endpoint identity as the replica's client sessions.
-        subscribe:
-            backend.subscribe &&
-            ((...args) =>
-                Effect.map(backend.subscribe!(...args), (delivery) => ({
-                    ...delivery,
-                    frames: delivery.frames.pipe(
-                        Stream.mapEffect((frame) => {
-                            if (!frame.metadata) return Effect.succeed(frame);
-                            if (frame.metadata.sourceId !== backend.sourceId)
-                                return Effect.fail(
-                                    new BackendError({
-                                        operation: "delivery",
-                                        kind: "SourceMismatch",
-                                        retryable: false,
-                                        message: "The committed delivery source changed.",
-                                    })
-                                );
-                            return Effect.succeed({
-                                ...frame,
-                                metadata: { ...frame.metadata, sourceId: replica.sourceId },
-                            });
-                        })
-                    ),
-                }))),
+        speculative: sessions.speculative,
+        acknowledgeDelivery: {
+            committed: backend.acknowledgeDelivery?.committed,
+            speculative: sessions.acknowledgeDelivery.speculative,
+        },
+        liveQuery: liveQueryHandler(backend.liveQuery, (query, settings) => {
+            if (settings.delivery.client) return sessions.liveQuery(query, settings);
+            if (!backend.liveQuery || !backend.acknowledgeDelivery?.committed)
+                return Effect.fail(
+                    new BackendError({
+                        operation: "liveQuery",
+                        kind: "NotImplemented",
+                        retryable: false,
+                        message: "This upstream cannot retain committed query results.",
+                    })
+                );
+            // Check the upstream identity before publishing committed frames
+            // under the same identity as the replica's client sessions.
+            return Effect.map(backend.liveQuery(query, settings), (delivery) => ({
+                ...delivery,
+                frames: delivery.frames.pipe(
+                    Stream.mapEffect((frame) => {
+                        if (!frame.metadata) return Effect.succeed(frame);
+                        if (frame.metadata.sourceId !== backend.sourceId)
+                            return Effect.fail(
+                                new BackendError({
+                                    operation: "delivery",
+                                    kind: "SourceMismatch",
+                                    retryable: false,
+                                    message: "The committed delivery source changed.",
+                                })
+                            );
+                        return Effect.succeed({
+                            ...frame,
+                            metadata: { ...frame.metadata, sourceId: replica.sourceId },
+                        });
+                    })
+                ),
+            }));
+        }),
     };
 };
 

@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { ClientViewCodec } from "@party-stack/ontology-backend/protocol";
+import { QueryDocumentCodec } from "@party-stack/ontology-backend/protocol";
 import { Schema } from "effect";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
@@ -89,7 +89,13 @@ await page.addInitScript(
                         at: performance.now(),
                         id: String(data.id),
                         tag: data.tag,
-                        view: data.tag === "SubscribeState" ? data.payload?.view : undefined,
+                        view:
+                            data.tag === "LiveQuery" && data.payload?.kind === "retained"
+                                ? {
+                                      document: data.payload.document,
+                                      generation: data.payload.client?.generation,
+                                  }
+                                : undefined,
                     });
                 else if (data._tag)
                     audit.messages.push({
@@ -185,12 +191,14 @@ try {
         }));
         report.rpc = report.rpc.map(({ view, ...request }) => {
             if (!view) return request;
-            const decoded = Schema.decodeUnknownSync(ClientViewCodec)(view);
+            const query = Schema.decodeUnknownSync(QueryDocumentCodec)(view.document);
             return {
                 ...request,
-                generation: decoded.generation,
-                types: decoded.query.select.map((root) => root.value.query.from.source.objectType),
-                query: decoded.query,
+                generation: view.generation,
+                types: query.select.flatMap((root) =>
+                    root.kind === "sub" ? [root.value.query.from.source.objectType] : []
+                ),
+                query,
             };
         });
         const checkpoints = Object.fromEntries(

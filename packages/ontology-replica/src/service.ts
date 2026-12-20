@@ -185,7 +185,7 @@ export interface ReplicaOutbox {
     readonly liveQuery: (
         document: import("@party-stack/ontology-spec").QueryDocument,
         options?: Pick<LiveQueryOptions, "inputs">
-    ) => Stream.Stream<import("./queryChanges.js").LiveQueryBatch, BackendError>;
+    ) => Stream.Stream<import("@party-stack/ontology-backend/query").LiveQueryBatch, BackendError>;
     readonly enqueue: (
         request: ActionRequest,
         options?: { readonly optimistic?: boolean }
@@ -232,7 +232,7 @@ export interface ReplicaService extends ReplicaReads {
     readonly liveQuery: (
         document: import("@party-stack/ontology-spec").QueryDocument,
         settings?: LiveQueryOptions
-    ) => Stream.Stream<import("./queryChanges.js").LiveQueryBatch, BackendError>;
+    ) => Stream.Stream<import("@party-stack/ontology-backend/query").LiveQueryBatch, BackendError>;
     readonly actions: {
         readonly resolveParameters: (
             name: string,

@@ -360,8 +360,9 @@ test.each(["predicate", "flag"] as const)(
                             { key: "new-alice", value: { id: "new-alice", owner: "alice" } },
                         ]);
                         expect(client.backend.changes?.mode).toBe("projection");
-                        const selected = yield* client.backend.subscribe!(
-                            objectDocument(objectSubset("Note"))
+                        const selected = yield* client.backend.liveQuery!(
+                            objectDocument(objectSubset("Note")),
+                            { delivery: {} }
                         );
                         const frames = yield* Stream.runCollect(
                             Stream.takeUntil(selected.frames, (frame) => frame.end)

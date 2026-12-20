@@ -5,7 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
 import { makeReplica } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
 const ir: OntologyIR = {
@@ -90,7 +90,7 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                         Effect.flatMap(currentParent, (owner) => owner.openClient(resume)),
                     read: (session, view) =>
                         Effect.flatMap(currentParent, (owner) => owner.readClient(session, view)),
-                    subscribe: (session, view, policy, resume) =>
+                    openDelivery: (session, view, policy, resume) =>
                         Effect.gen(function* () {
                             const producer = yield* currentParent;
                             const subscription = yield* producer

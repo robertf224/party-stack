@@ -76,7 +76,7 @@ const benchmark = Effect.gen(function* () {
     yield* finite("firstQuery", 1);
     yield* finite("repeatQuery", samples);
     const start = performance.now();
-    const opened = yield* backend.subscribe!(objectDocument(selection));
+    const opened = yield* backend.liveQuery!(objectDocument(selection), { delivery: {} });
     const pull = yield* Stream.toPull(opened.frames);
     const installed = new Set<string | number>();
     const batches: number[] = [];

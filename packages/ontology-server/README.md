@@ -140,8 +140,9 @@ for its affected types; incomplete targets invalidate all types. The next read r
 coverage. An invalidation IO failure cannot turn a committed action into a failed one.
 Use a dedicated read-cache replica, bound to the same trusted upstream identity.
 
-`kind: "replica"` publishes composed state through its speculative extension. Its
-ordinary backend facet still serves committed upstream rows and journal. Protocol
+A `kind: "replica"` endpoint can include predictions and action state in a
+retained live query for a trusted client session. Its ordinary queries still
+serve committed upstream rows and its change feed keeps the upstream semantics. Protocol
 `Submit` confirms durable parent acceptance. A child consumes the resulting state through its
 subscription or a separate snapshot read. A failed read cannot undo acceptance. Stateless
 `ApplyAction` waits for upstream confirmation.
@@ -149,8 +150,8 @@ The replica's surrounding scope must own its synchronization loop.
 
 ## Client synchronization
 
-Finite queries and actions work by default. Opt into downstream watches, change-feed
-reads, and replication sessions with `enableRealtime: true` on `makeOntologyServer`.
+Finite queries and actions work by default. Opt into live queries, watches, change-feed
+reads and replication sessions with `enableRealtime: true` on `makeOntologyServer`.
 A routed server uses this as its default; an individual route can override it with
 `enableRealtime: false`. Capabilities are advertised only when the backend and policy
 support them, and no subscription is acquired until a client requests it. Disabled
@@ -199,8 +200,8 @@ handler is required. Owned queries share one storage read transaction. Other rol
 use their final backend read path, including cache hits; multiple provider calls
 do not imply a provider-wide atomic snapshot. Incomplete source subsets are rejected.
 Policy-projected servers use the authorized query executor. The low-level RPC
-binding still permits endpoints without schema/query execution, and Describe
-advertises whether finite queries are available.
+binding still permits endpoints without schema/query execution, and returns
+`NotImplemented` for a direct read on a session-only endpoint.
 
 Source identity is supplied by the server's backend/source in Describe. An owned
 backend generates and persists a namespace-scoped identity on initialization; deleting
@@ -209,7 +210,8 @@ that state creates a new source. Adapter backends supply stable provider identit
 its upstream identity, while an intermediate replica has its own persisted identity.
 Clients learn it from Describe; it is independent from schema revisions and login/session IDs.
 
-`changes.watch` acquires wake-up hints for `changes.pull(cursor)`, not row payloads.
+`changes.watch` acquires wake-up hints for `changes.pull({ cursor })`. A feed declares
+`mode: "journal"` for ordered commits or `mode: "projection"` for coalesced catch-up.
 `watch` acquires subset invalidations independently of a journal. Both return
 scoped Effects that establish and buffer the real subscription before returning its
 stream. Policy composition establishes every dependency feed before it reports ready.
@@ -360,8 +362,9 @@ re-find the exact attachment ID/ciphertext in that row. Checks happen before byt
 decryption providers are called. Standalone staging/eager-upload access is not granted;
 action-associated HTTP uploads use the normal authorized action path.
 
-Projected views omit raw journals, selected delivery and speculative state. Correct
-visibility transitions for deletions/moves require a scoped delivery implementation.
+Owned policy bindings can serve selected objects and coalesced changes. Each read
+projects the current grants. A grant change alone can remove a previously visible
+row. A projected client has no access to the raw journal or speculative sessions.
 Ordinary subset invalidation hints are available with `enableRealtime: true`, without row payloads.
 
 Policy-bound routes project errors to safe normalized messages, exposed parameter
@@ -382,39 +385,34 @@ This projects stateless operations. Privileged replica-state access also exposes
 outbox parameters and confirmed base, so it requires an explicitly trusted,
 principal-bound source; this wrapper does not automatically secure that protocol.
 
-## Replica-state Effect RPC
+## Live queries and replica sessions over RPC
 
-The separate `./rpc` export defines typed client sessions, selected state reads,
-ordered actions, applied acknowledgments, demand leases and invalidation streams.
-It accepts `replicaStateSource(replica)` from an intermediate Replica. Authoritative
-servers use the ordinary committed backend contract instead of speculative state.
-
-`./rpc/http` composes the same contract with Fetch handlers and streaming NDJSON:
+The HTTP and worker transports share one `LiveQuery` RPC. A result request
+requires both `Query` and `Watch` authorization. A retained request authorizes
+`LiveQuery` with the document and optional client lease. A selected system
+root also requires `System`. The server controls delivery limits.
 
 ```ts
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
+import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { Effect } from "effect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ReplicaService } from "@party-stack/ontology-replica";
-import type { OntologyRpcServerOptions } from "@party-stack/ontology-server/rpc";
-import type { OntologyIR } from "@party-stack/ontology-spec";
 
-// Runs in the server's Scope; mount the returned handler at a dedicated HTTP route.
-export const openReplicaHandler = Effect.fn("App.openReplicaHandler")(function* (options: {
-    readonly upstream: OntologyBackendService;
-    readonly replica: ReplicaService;
-    readonly ir: OntologyIR;
-    readonly authorizeRequest: OntologyRpcServerOptions["authorize"];
-}) {
-    const { upstream, replica, ir, authorizeRequest } = options;
-    const handleRequest = yield* makeOntologyHttpHandler({
+// Run in the owner's Scope on a private, principal-bound transport.
+// Only grant raw session access to peers trusted to read action parameters.
+export const openReplicaHandler = Effect.fn("App.openReplicaHandler")(function* (
+    upstream: OntologyBackendService,
+    replica: ReplicaService
+) {
+    const server = yield* makeOntologyServer({
+        kind: "replica",
         backend: upstream,
-        source: replicaStateSource(replica),
-        ir,
-        authorize: authorizeRequest,
+        replica,
+        enableRealtime: true,
+        dangerouslyAllowInternalAccess: true,
     });
-    return handleRequest;
+    return yield* makeOntologyHttpHandler(server);
 });
 ```
 
@@ -434,24 +432,22 @@ export const openClient = Effect.gen(function* () {
 });
 ```
 
-The HttpClient service supplies authentication/fetch behavior; its Layer constructs
-that service. The surrounding Scope owns client/server fibers and subscription
-leases. Cancelling a demand releases it; reconnecting a change stream invalidates
-the view so missed hints are repaired. Protocol v3 uses `Subscribe` for both committed and parent views.
-Both paths use one multi-root `QueryDocument` for entity membership. Each root selects a whole
-object and the subscription holds its own demand. Parents can select pending actions through
-the privileged `system` binding alongside domain rows in a single revision. The first request
-uses the same stream as subsequent frames. The snapshot strategy uses separate demand
-leases with finite state reads. Rich storage values retain their representation
-through the shared codec.
+The HttpClient service supplies authentication and fetch behavior. The surrounding
+Scope owns transport fibers and leases. Protocol v3 uses the following two requests.
 
-Snapshot demand leases are streams: the first element confirms acquisition and later
-failures remain observable. The protocol client performs one attempt; Replica's
-shared watch supervisor owns retry/backoff, retry-after deadlines and credential
-reactivation. Demand failures appear in `status.get.demands[].watchError`; failures
-of the shared change-hint stream appear in `status.get.watchError`. Terminal failures
-stop retrying, and closing the consumer closes its lease. A local parent remains
-reachable independently of the device's upstream network status.
+- `kind: "result"` accepts a document with optional inputs and read limits. The
+  source may send keyed deltas directly. Otherwise the server registers all
+  dependencies before reading and sends changed roots after invalidations.
+  A projection or aggregate supplies no reusable object coverage.
+- `kind: "retained"` accepts a whole-object document, a resume position and an
+  optional client session and generation. Parents can include selected system
+  state alongside domain objects. The first frame and updates share a stream.
+  A snapshot strategy sends full replacements on that stream. A one-shot child
+  uses `Read` to hold demand only through capture.
+
+Closing the consumer releases its lease. The protocol client performs one attempt.
+The replica owns retry timing, credential reactivation and recovery from an expired
+position. A local parent can remain reachable while its upstream connection is down.
 
 Authorization is mandatory per operation. Sources must belong to the authenticated
 principal's partition. Ordinary owned/cached-proxy delivery sends selected committed
@@ -486,11 +482,11 @@ import type { OntologyRpcServerOptions } from "@party-stack/ontology-server/rpc"
 
 // Runs in the owning worker's Scope.
 export const serveWorker = Effect.fn("Worker.serve")(function* (options: {
-    readonly source: OntologyRpcServerOptions["source"];
+    readonly backend: NonNullable<OntologyRpcServerOptions["backend"]>;
     readonly authorize: OntologyRpcServerOptions["authorize"];
 }) {
-    const { source, authorize } = options;
-    const server = yield* serveOntologyWorker({ source, authorize, enableRealtime: true }).pipe(
+    const { backend, authorize } = options;
+    const server = yield* serveOntologyWorker({ backend, authorize, enableRealtime: true }).pipe(
         Effect.provide(BrowserWorkerRunner.layer)
     );
     yield* Fiber.join(server);

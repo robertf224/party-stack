@@ -39,6 +39,15 @@ it("searches canonical profiles and projects snapshots and journal changes befor
                 mutators: {},
             });
             const backend = publicBackend(owned, visible);
+            expect(backend.changes?.mode).toBe("journal");
+            const scoped = publicBackend(
+                {
+                    ...owned,
+                    changes: { ...owned.changes!, mode: "projection", objectTypes: ["User", "Session"] },
+                },
+                visible
+            );
+            expect(scoped.changes).toMatchObject({ mode: "projection", objectTypes: ["User"] });
             const before = yield* backend.query(objectSubset("User"));
             yield* owned.storage.transaction((tx) =>
                 Effect.gen(function* () {

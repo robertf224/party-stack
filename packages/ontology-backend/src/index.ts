@@ -43,6 +43,13 @@ export {
     objectRead,
     structuralQueryKey,
     type QueryAdapter,
+    liveQueryHandler,
+    type BackendLiveQuery,
+    type OpenDelivery,
+    type RetainQuery,
+    type MaintainQuery,
+    type LiveQueryBatch,
+    type LiveQueryChange,
     type BackendQuery,
     type DocumentQuery,
     type Scan,
@@ -343,15 +350,16 @@ export interface OntologyBackendService {
     /** Query IR produces a projection. An object selection asks the same planner
      * for complete keyed rows and the position observed with them. */
     readonly query: import("./query.js").BackendQuery;
-    /** Maintain the union of full-object query roots at one committed position. Closing the Scope releases demand; delivery state expires by policy. */
-    readonly subscribe?: (
-        document: import("@party-stack/ontology-spec").QueryDocument,
-        policy?: import("./delivery.js").DeliveryPolicy,
-        resume?: import("./delivery.js").DeliveryPosition
-    ) => Effect.Effect<import("./delivery.js").DeliverySubscription, BackendError, Scope.Scope>;
-    readonly acknowledgeDelivery?: (
-        position: import("./delivery.js").DeliveryPosition
-    ) => Effect.Effect<void, BackendError>;
+    /** A native result stream can answer projections without retaining objects.
+     * With a delivery request, atomically maintain a set of complete objects
+     * and (for an authorized session) its selected prediction and action rows. */
+    readonly liveQuery?: import("./query.js").BackendLiveQuery;
+    /** A durable receiver can acknowledge a position after reconnecting.
+     * Only these modes accept retained live queries. */
+    readonly acknowledgeDelivery?: {
+        readonly committed?: import("./delivery.js").DeliverySubscription["acknowledge"];
+        readonly speculative?: import("./delivery.js").DeliverySubscription["acknowledge"];
+    };
     /** Read-only defaults and edit prefills; never invokes the action. */
     readonly resolveActionParameters?: (
         name: string,
@@ -397,11 +405,11 @@ export interface OntologyBackendService {
         attachmentUploads?: readonly AttachmentUpload[]
     ) => Effect.Effect<unknown, BackendError>;
     readonly changes?: {
-        /** A journal (default) replays commits. A projection catches up to
+        /** A journal replays commits in order up to its retention bound. A projection catches up to
          * today's authorized state in one coalesced batch. Its opaque cursor
          * never names an upstream commit or proves action completion. */
-        readonly mode?: "journal" | "projection";
-        /** A single ordered feed. Omission covers every type (legacy journals).
+        readonly mode: "journal" | "projection";
+        /** A single ordered feed. Omission covers every type.
          * Scoped snapshots must carry a coordinated cursor for each covered type. */
         readonly objectTypes?: readonly string[];
         readonly pull: (options: {

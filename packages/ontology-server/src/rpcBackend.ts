@@ -1,4 +1,4 @@
-import { queryHandler } from "@party-stack/ontology-backend";
+import { queryHandler, liveQueryHandler } from "@party-stack/ontology-backend";
 import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
 import { sliceByteSource } from "@party-stack/ontology-storage/blobs";
 import { Effect, Stream } from "effect";
@@ -13,6 +13,23 @@ export function makeRpcBackend(
     description: OntologyDescription,
     operations: OntologyOperationsClient
 ): OntologyBackendService {
+    const acknowledge =
+        (kind: "committed" | "speculative") =>
+        (position: import("@party-stack/ontology-backend/delivery").DeliveryPosition) =>
+            client
+                .AckDelivery({ kind, position })
+                .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)));
+    const acknowledgeDelivery = {
+        committed: description.delivery ? acknowledge("committed") : undefined,
+        speculative: description.speculative?.delivery ? acknowledge("speculative") : undefined,
+    };
+    const unexpected = () =>
+        new BackendError({
+            operation: "LiveQuery",
+            kind: "InvalidResponse",
+            retryable: false,
+            message: "The source answered a different live query mode.",
+        });
     // One stream represents one attempt, like every other adapter. Replica watch
     // supervision must see EOF/errors to invalidate coverage and apply retry policy.
     return {
@@ -103,26 +120,46 @@ export function makeRpcBackend(
                       )
                   )
             : undefined,
-        subscribe: description.subscribe
-            ? (query, _policy, resume) =>
-                  Effect.succeed({
-                      frames: client
-                          .Subscribe({ query, resume })
-                          .pipe(Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause))),
-                      acknowledge: (position) =>
-                          client
-                              .AckDelivery({ kind: "committed", position })
-                              .pipe(
-                                  Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause))
-                              ),
-                  })
-            : undefined,
-        acknowledgeDelivery: description.subscribe
-            ? (position) =>
-                  client
-                      .AckDelivery({ kind: "committed", position })
-                      .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
-            : undefined,
+        // Native plans and invalidation-backed plans both run at the server.
+        // Never infer that a result batch can be installed as object coverage.
+        liveQuery: liveQueryHandler(
+            (document, settings) =>
+                client
+                    .LiveQuery({
+                        kind: "result",
+                        document,
+                        inputs: settings?.inputs,
+                        readLimits: settings?.readLimits,
+                    })
+                    .pipe(
+                        Stream.mapError((cause) => classifyBackendFailure("remote.liveQuery", cause)),
+                        Stream.mapEffect((batch) =>
+                            "roots" in batch ? Effect.succeed(batch) : Effect.fail(unexpected())
+                        )
+                    ),
+            (document, { delivery: { client: session, resume } }) => {
+                const ack = session ? acknowledgeDelivery.speculative : acknowledgeDelivery.committed;
+                if (!ack)
+                    return Effect.fail(
+                        new BackendError({
+                            operation: "LiveQuery",
+                            kind: "NotImplemented",
+                            retryable: false,
+                            message: "Retained delivery is not available on this endpoint.",
+                        })
+                    );
+                return Effect.succeed({
+                    frames: client.LiveQuery({ kind: "retained", document, client: session, resume }).pipe(
+                        Stream.mapError((cause) => classifyBackendFailure("remote.delivery", cause)),
+                        Stream.mapEffect((frame) =>
+                            "streamId" in frame ? Effect.succeed(frame) : Effect.fail(unexpected())
+                        )
+                    ),
+                    acknowledge: ack,
+                });
+            }
+        ),
+        acknowledgeDelivery,
         query: queryHandler(
             (document, settings) => operations.query(document, settings?.inputs, settings?.readLimits),
             (subset, settings) =>

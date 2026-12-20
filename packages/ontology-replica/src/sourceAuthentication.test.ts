@@ -6,7 +6,7 @@ import { Clock, Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "eff
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { ConnectionState } from "@party-stack/connect";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -57,7 +57,7 @@ for (const mode of ["delivery", "snapshot"] as const)
                 yield* parent.syncOnce;
                 const original = replicaStateSource(parent);
                 const accepted = yield* Deferred.make<void>();
-                const calls = { open: 0, subscribe: 0, read: 0, submit: 0 };
+                const calls = { open: 0, openDelivery: 0, read: 0, submit: 0 };
                 const count = <A, E, R>(key: keyof typeof calls, effect: Effect.Effect<A, E, R>) =>
                     Effect.sync(() => {
                         calls[key]++;
@@ -66,10 +66,10 @@ for (const mode of ["delivery", "snapshot"] as const)
                     ...original,
                     openClient: (...args) => count("open", original.openClient(...args)),
                     read: (...args) => count("read", original.read(...args)),
-                    subscribe: (session, view, policy, resume) =>
+                    openDelivery: (session, view, policy, resume) =>
                         count(
-                            "subscribe",
-                            original.subscribe!(
+                            "openDelivery",
+                            original.openDelivery!(
                                 session,
                                 view,
                                 { ...policy, snapshotOnly: mode === "snapshot" },
@@ -134,7 +134,7 @@ for (const mode of ["delivery", "snapshot"] as const)
                 yield* TestClock.adjust(60_000);
                 expect(calls).toEqual({
                     open: 0,
-                    subscribe: 0,
+                    openDelivery: 0,
                     read: 0,
                     submit: 0,
                 });
@@ -150,7 +150,7 @@ for (const mode of ["delivery", "snapshot"] as const)
                     true
                 );
                 expect(calls.open).toBeGreaterThan(0);
-                expect(calls.subscribe).toBeGreaterThan(0);
+                expect(calls.openDelivery).toBeGreaterThan(0);
                 expect(calls.submit).toBeGreaterThan(0);
             })
         )

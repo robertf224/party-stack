@@ -8,8 +8,8 @@ import { Effect, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeReplica } from "./make.js";
 import { editableMetadata } from "./testing.js";
-import type { LiveQueryBatch } from "./queryChanges.js";
 import type { ReplicaStatus } from "./status.js";
+import type { LiveQueryBatch } from "@party-stack/ontology-backend/query";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({

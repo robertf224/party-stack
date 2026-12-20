@@ -10,9 +10,9 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
-import { connectReplicaDelivery } from "./parent.js";
+import { connectReplicaDelivery } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { DeliverySubscription } from "@party-stack/ontology-backend/delivery";
 
 const ir: OntologyIR = {
@@ -48,7 +48,7 @@ const lazySubscriptions = (source: BoundParent, inPlace: boolean, subscribed?: (
     ...source,
     // Without in-place updates the child replaces its subscription on every view change.
     updateView: inPlace ? source.updateView : undefined,
-    subscribe: (session, view, policy, resume) =>
+    openDelivery: (session, view, policy, resume) =>
         Effect.sync(() => {
             subscribed?.();
             let opened: DeliverySubscription | undefined;
@@ -58,7 +58,7 @@ const lazySubscriptions = (source: BoundParent, inPlace: boolean, subscribed?: (
                     Effect.map(
                         Effect.andThen(
                             Effect.sleep("30 millis"),
-                            source.subscribe!(session, view, policy, resume)
+                            source.openDelivery!(session, view, policy, resume)
                         ),
                         (subscription) => {
                             opened = subscription;
@@ -439,8 +439,8 @@ const ackDuringUpdate = (stalled: boolean) =>
             const events: string[] = [];
             const source: BoundParent = {
                 ...direct,
-                subscribe: (session, view, policy, resume) =>
-                    Effect.map(direct.subscribe!(session, view, policy, resume), (delivery) => ({
+                openDelivery: (session, view, policy, resume) =>
+                    Effect.map(direct.openDelivery!(session, view, policy, resume), (delivery) => ({
                         ...delivery,
                         frames: delivery.frames.pipe(
                             Stream.tap(() =>
@@ -536,8 +536,8 @@ it.effect("releasing an unfinished subset advances the child view while the pare
             const published: number[] = [];
             const source: BoundParent = {
                 ...direct,
-                subscribe: (session, view, policy, resumeFrom) =>
-                    Effect.map(direct.subscribe!(session, view, policy, resumeFrom), (delivery) => ({
+                openDelivery: (session, view, policy, resumeFrom) =>
+                    Effect.map(direct.openDelivery!(session, view, policy, resumeFrom), (delivery) => ({
                         ...delivery,
                         frames: delivery.frames.pipe(
                             Stream.tap((frame) =>

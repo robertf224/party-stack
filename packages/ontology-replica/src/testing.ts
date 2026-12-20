@@ -5,10 +5,33 @@ import type { OntologyBackendService } from "@party-stack/ontology-backend";
 // Private fault-injection seam. Not exported from the package.
 export * from "./engine.js";
 import { makeReplicaKernel, type ReplicaOptions as KernelOptions } from "./engine.js";
-import type { BoundParent } from "./parent.js";
+import { replicaController } from "./internal.js";
+import { bindSession, sessionControls, sessionDelivery, type BoundParent } from "./parent.js";
+import type { ReplicaService as Kernel } from "./engine.js";
+/** Direct hooks for tests which deliberately pause, replace or corrupt a client stream. */
+export const sessionFixture = (replica: import("./service.js").ReplicaService) =>
+    replicaStateSource(replicaController(replica));
+
+export type TestParent = BoundParent & {
+    readonly openDelivery?: Kernel["subscribeClient"];
+    readonly acknowledgeDelivery?: Kernel["acknowledgeDelivery"];
+};
+export const replicaStateSource = (kernel: Kernel): TestParent => ({
+    ...sessionControls(kernel),
+    sourceId: kernel.sourceId,
+    supportsIdempotency: true,
+    openDelivery: sessionDelivery(kernel),
+    acknowledgeDelivery: kernel.acknowledgeDelivery,
+});
+
+export const testSessions = (source: TestParent) => ({
+    sourceId: source.sourceId,
+    ...bindSession(source, source.openDelivery, source.acknowledgeDelivery ?? (() => Effect.void)),
+});
+
 // Some fault fixtures deliberately implement only a parent session. Any
 // accidental ordinary provider read or duplicate submission must fail the test.
-export type ReplicaOptions = KernelOptions | (Omit<KernelOptions, "backend"> & { source: BoundParent });
+export type ReplicaOptions = KernelOptions | (Omit<KernelOptions, "backend"> & { source: TestParent });
 export const makeReplica = (options: ReplicaOptions) => {
     if ("backend" in options) return makeReplicaKernel(options);
     const { source, ...settings } = options;
@@ -16,10 +39,9 @@ export const makeReplica = (options: ReplicaOptions) => {
     return makeReplicaKernel({
         ...settings,
         backend: {
-            sourceId: source.sourceId,
             name: "session fixture",
             supportsIdempotency: false,
-            speculative: source,
+            ...testSessions(source),
             executeFunction: unexpected,
             applyAction: unexpected,
             query: unexpected,
@@ -27,7 +49,12 @@ export const makeReplica = (options: ReplicaOptions) => {
     });
 };
 export { makeCachedProxy } from "./proxy.js";
-export { connectReplicaDelivery, replicaStateSource } from "./parent.js";
+import { connectReplicaDelivery as connect } from "./parent.js";
+export const connectReplicaDelivery = (
+    child: Kernel,
+    source: TestParent,
+    options?: Parameters<typeof connect>[2]
+) => connect(child, testSessions(source), options);
 
 /** Metadata serving an editable definition, for tests of dynamic definitions. Watches report
  * each edit. */

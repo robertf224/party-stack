@@ -145,13 +145,9 @@ test("framework composition retains platform/transport after acquisition, confir
         expect(live.diagnostics?.parent?.label).toBe("Authority");
         expect(live.diagnostics?.parent?.replica).toBe(parent!.operations.replicaMonitor);
         expect(live.diagnostics?.parent?.traces).toBe(parent!.operations.traces);
-        expect(requests).toEqual(
-            expect.arrayContaining(["SubscribeSelection", "AckDelivery", "ApplyAction"])
-        );
+        expect(requests).toEqual(expect.arrayContaining(["LiveQuery", "AckDelivery", "ApplyAction"]));
         expect(
-            requests.some((operation) =>
-                ["OpenClient", "Read", "Submit", "Acknowledge", "SubscribeState"].includes(operation)
-            )
+            requests.some((operation) => ["OpenClient", "Read", "Submit", "Acknowledge"].includes(operation))
         ).toBe(false);
         expect(live.traces?.getSnapshot().length).toBeGreaterThan(0);
     } finally {

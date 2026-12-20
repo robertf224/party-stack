@@ -21,6 +21,7 @@ import {
 import { Effect, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
 import { acquirePoll } from "./poll.js";
+import { checkedResults, waitForProgress, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
 import {
     intersectReadLimits,
     requestedRows,
@@ -42,6 +43,21 @@ import type {
 } from "@party-stack/ontology-storage/query";
 
 export { referenceKeyHints };
+export {
+    type QueryProgress,
+    complete as completeProgress,
+    local as localProgress,
+    sameProgress,
+    satisfies as satisfiesQuery,
+} from "./queryProgress.js";
+export {
+    type LiveQueryBatch,
+    type LiveQueryChange,
+    materializeQuery,
+    queryMaterializer,
+    querySnapshots,
+    resultChanges,
+} from "./queryChanges.js";
 export type { QueryEntity } from "@party-stack/ontology-storage/query";
 export type QueryReader = Reader<BackendError>;
 export type QueryExecutionOptions = Omit<ExecutionOptions<BackendError>, "error">;
@@ -259,6 +275,51 @@ export type DocumentQuery = (
     document: QueryDocument,
     options?: Settings
 ) => Effect.Effect<Record<string, unknown>, BackendError>;
+/** A provider may directly maintain the whole, committed answer, independently
+ * of finite pushdown, watches or replication. Decline before acquiring demand.
+ * Each reader starts with a reset. No batch grants offline entity coverage. */
+export type MaintainQuery = (
+    document: QueryDocument,
+    options?: Settings
+) => Stream.Stream<LiveQueryBatch, BackendError> | undefined;
+
+/** Retained views have a scoped cursor and whole-object coverage. Supply
+ * a client lease only to include that client's speculative system state. */
+export interface RetainQuery {
+    readonly delivery: {
+        readonly resume?: import("./delivery.js").DeliveryPosition;
+        readonly policy?: import("./delivery.js").DeliveryPolicy;
+        readonly client?: {
+            readonly session: import("./clients.js").ClientSession;
+            readonly generation: number;
+        };
+    };
+}
+export type OpenDelivery = (
+    document: QueryDocument,
+    options: RetainQuery
+) => Effect.Effect<import("./delivery.js").DeliverySubscription, BackendError, import("effect").Scope.Scope>;
+
+export interface BackendLiveQuery {
+    (document: QueryDocument, settings?: Settings): ReturnType<MaintainQuery>;
+    (document: QueryDocument, settings: RetainQuery): ReturnType<OpenDelivery>;
+}
+
+/** Keep the return type honest. Rendering a query result must never produce
+ * evidence of a retained set, even if the result happens to contain entities. */
+export function liveQueryHandler(maintain?: MaintainQuery, open?: OpenDelivery): BackendLiveQuery {
+    function run(document: QueryDocument, settings?: Settings): ReturnType<MaintainQuery>;
+    function run(document: QueryDocument, settings: RetainQuery): ReturnType<OpenDelivery>;
+    function run(document: QueryDocument, settings?: Settings | RetainQuery) {
+        if (settings && "delivery" in settings)
+            return open
+                ? open(document, settings)
+                : Effect.fail(unsupported("This query cannot be retained."));
+        return maintain?.(document, settings);
+    }
+    return run;
+}
+
 export type Scan = (
     selection: ObjectSubset,
     select?: readonly string[],
@@ -356,6 +417,9 @@ export interface QueryAdapter {
      * the planner a small cardinality estimate without querying statistics. */
     readonly indexes?: (objectType: string) => readonly Index[];
     readonly execute?: DocumentQuery;
+    readonly liveQuery?: MaintainQuery;
+    /** Optional retained whole-object delivery for replica caches. */
+    readonly openDelivery?: OpenDelivery;
     /** Leaf access for adapters that cannot return general projections. */
     readonly scan?: Scan;
     readonly group?: (query: AggregateSubset) => Effect.Effect<AggregateSnapshot, BackendError>;
@@ -426,7 +490,7 @@ export const watchObjects =
 /** Dependencies of a grouped or correlated projection. Watch each distinct
  * local source, including relations and EXISTS. A dynamic lookup or another
  * binding needs its own plan. A partial set must never establish freshness. */
-function dependencies(ir: OntologyIR, document: QueryDocument): string[] | undefined {
+export function queryObjectTypes(ir: OntologyIR, document: QueryDocument): string[] | undefined {
     const types = new Set<string>();
     const visit = (node: unknown): boolean => {
         if (Array.isArray(node)) return node.every(visit);
@@ -515,7 +579,7 @@ export function planQueryWatch(
     const journal = backend.changes;
     const covered = (type: string) =>
         journal?.watch && (!journal.objectTypes || journal.objectTypes.includes(type));
-    const types = ir && dependencies(ir, document);
+    const types = ir && queryObjectTypes(ir, document);
     if (types?.every(covered)) return journal?.watch;
     if (bound) {
         const poll = planQueryPoll(backend, document);
@@ -532,36 +596,53 @@ export function planQueryWatch(
     return together(parts);
 }
 
-/** Observe committed results without installing entity coverage. Acquire all
- * wakeups before the first read so writes during that read are buffered.
- * One wake re-evaluates the entire document, including its correlated roots. */
-export function observeQuery(
+/** Select one plan for the entire answer. A native view can maintain a
+ * correlation even when the provider can't execute it as a finite read.
+ * Independent streams for each root would splice different snapshots. */
+export function liveQuery(
     backend: OntologyBackendService,
-    ir: OntologyIR,
+    ir: OntologyIR | undefined,
     document: QueryDocument,
-    settings?: Settings
-): Stream.Stream<Record<string, unknown>, BackendError> {
-    const invalidations = Stream.unwrap(
-        Effect.gen(function* () {
-            const registration = planQueryWatch(ir, document, backend);
-            if (!registration)
-                return yield* Effect.fail(unsupported("Cannot observe all query dependencies."));
-            return Stream.concat(Stream.make(undefined), yield* registration);
-        })
-    );
-    return invalidations.pipe(
-        Stream.mapEffect(() => backend.query(document, settings)),
-        Stream.changesWith((previous, next) => equalValues(previous, next)),
-        Stream.concat(
+    settings?: Settings & { readonly waitFor?: LiveQueryBatch["completeness"] }
+): Stream.Stream<LiveQueryBatch, BackendError> {
+    return Stream.suspend(() => {
+        const native = backend.liveQuery?.(document, settings);
+        const updates = native
+            ? waitForProgress(checkedResults(document, native), settings?.waitFor)
+            : invalidatedReads(backend, ir, document, settings);
+        // Only the consumer can complete an observation. A provider closing
+        // normally may otherwise strand a listener waiting for its first proof.
+        return Stream.concat(
+            updates,
             Stream.fail(
                 new BackendError({
                     kind: "Unavailable",
-                    operation: "query",
+                    operation: "liveQuery",
                     retryable: true,
-                    message: "Query watch ended. Reopen the observation to refresh.",
+                    message: "Live query ended. Reopen the observation to refresh.",
                 })
             )
-        )
+        );
+    });
+}
+
+/** Acquire all wakeups before the first read so writes during that read
+ * are buffered. A wake re-evaluates every root in one snapshot. */
+function invalidatedReads(
+    backend: OntologyBackendService,
+    ir: OntologyIR | undefined,
+    document: QueryDocument,
+    settings?: Settings
+): Stream.Stream<LiveQueryBatch, BackendError> {
+    const registration = planQueryWatch(ir, document, backend);
+    if (!registration) return Stream.fail(unsupported("Cannot observe all query dependencies."));
+    const diff = resultChanges();
+    return Stream.unwrap(
+        Effect.map(registration, (events) => Stream.concat(Stream.make(undefined), events))
+    ).pipe(
+        Stream.mapEffect(() => backend.query(document, settings)),
+        Stream.map((result) => diff(result)),
+        Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0)
     );
 }
 
@@ -623,7 +704,7 @@ function planningReader(
 /** Native fragments are attempted before the common evaluator lowers a
  * selection into independent roots, correlated reads and residual work. */
 export function makeOntologyBackend(
-    options: Omit<OntologyBackendService, "query" | "watch" | keyof ActionMethods> &
+    options: Omit<OntologyBackendService, "query" | "liveQuery" | "watch" | keyof ActionMethods> &
         ActionAdapter &
         QueryAdapter & {
             readonly ir: OntologyIR;
@@ -643,6 +724,8 @@ export function makeOntologyBackend(
         estimateRows,
         indexes,
         watch,
+        liveQuery: maintain,
+        openDelivery,
         ...provider
     } = options.action ? { ...options, ...bindActions(options.ir, options.action) } : options;
     const decisions = new Map<string, QuerySupport>();
@@ -824,7 +907,7 @@ export function makeOntologyBackend(
             return together(document.select.map((item) => planWatch({ ...document, select: [item] })));
         const leaf = objectRead(document);
         if (!leaf) {
-            const types = dependencies(ir, document);
+            const types = queryObjectTypes(ir, document);
             return types && together(types.map((type) => planWatch(objectDocument(objectSubset(type)))));
         }
         for (const part of candidates(leaf.subset)) {
@@ -860,6 +943,29 @@ export function makeOntologyBackend(
     };
     return {
         ...provider,
+        liveQuery:
+            (openDelivery || maintain) &&
+            liveQueryHandler(
+                maintain &&
+                    ((document, settings) => {
+                        const issues = validateQueryDocument(ir, document);
+                        if (issues.length)
+                            return Stream.fail(
+                                new BackendError({
+                                    operation: "liveQuery",
+                                    kind: "InvalidRequest",
+                                    message: "Invalid query definition.",
+                                    retryable: false,
+                                    issues,
+                                })
+                            );
+                        return maintain(document, {
+                            inputs: settings?.inputs,
+                            readLimits: intersectReadLimits(provider.readLimits, settings?.readLimits),
+                        });
+                    }),
+                openDelivery
+            ),
         watch: watch && planWatch,
         query: queryHandler(run, (subset, settings) => read(subset, undefined, settings?.readLimits)),
     };

@@ -6,8 +6,9 @@ import { eq, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Stream, Scope, Exit } from "effect";
 import { expect } from "vitest";
+import { testSessions } from "./testing.js";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
@@ -73,10 +74,10 @@ it.effect("action-only replacement preserves an in-flight receipt and delivers a
                     yield* actual.acknowledge(session, revision, through, generation);
                     if (through >= 2) yield* Deferred.succeed(acknowledged, undefined);
                 }),
-            subscribe: (session, view, policy, resume) =>
+            openDelivery: (session, view, policy, resume) =>
                 Effect.gen(function* () {
                     latestGeneration = view.generation;
-                    const subscription = yield* actual.subscribe!(
+                    const subscription = yield* actual.openDelivery!(
                         session,
                         view,
                         { ...policy, frameRecords: 1 },
@@ -183,7 +184,7 @@ it.effect.each(["changed row selection", "newer imported state"] as const)(
             });
             const oldScope = yield* Scope.fork(yield* Effect.scope);
             yield* Scope.provide(child.demand({ objectType: "Counter" }), oldScope);
-            const opened = yield* child.openParentDelivery(source);
+            const opened = yield* child.openParentDelivery(testSessions(source));
             const old = yield* opened.subscription.frames.pipe(
                 Stream.takeUntil((frame) => frame.end),
                 Stream.runCollect

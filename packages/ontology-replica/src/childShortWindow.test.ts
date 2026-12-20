@@ -7,7 +7,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { expect } from "vitest";
 import { makeReplica, replicaStateSource } from "./testing.js";
-import type { BoundParent } from "./parent.js";
+import type { TestParent as BoundParent } from "./testing.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { Query } from "@party-stack/ontology-storage";
 
@@ -88,8 +88,8 @@ const fixture = (initial: readonly Item[]) =>
             ...parent,
             updateView: (session, view) =>
                 held ? Deferred.await(stalled) : parent.updateView!(session, view),
-            subscribe: (session, view, policy, resume) =>
-                held ? Deferred.await(stalled) : parent.subscribe!(session, view, policy, resume),
+            openDelivery: (session, view, policy, resume) =>
+                held ? Deferred.await(stalled) : parent.openDelivery!(session, view, policy, resume),
         };
         const local = yield* Memory.make();
         const recounts: number[] = [];

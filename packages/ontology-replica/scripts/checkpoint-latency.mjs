@@ -3,6 +3,7 @@
 // predicate directly. Time the query separately from seeding and writes.
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { objectDocument } from "@party-stack/ontology-backend/query";
+import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
@@ -10,7 +11,6 @@ import { make as memoryTables } from "@party-stack/ontology-storage/memory/table
 import { Table, field, like } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream } from "effect";
 import { replicaController } from "../lib/internal.js";
-import { materializeQuery } from "../lib/queryChanges.js";
 import { makeReplica } from "../lib/service.js";
 
 const [size = 100_000, iterations = 5] = process.argv.slice(2).map(Number);

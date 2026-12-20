@@ -1,6 +1,7 @@
 import {
     intersectReadLimits,
     queryHandler,
+    liveQueryHandler,
     watchObjects,
     type ReadLimits,
 } from "@party-stack/ontology-backend";
@@ -659,22 +660,27 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                     )
                 ),
         },
-        subscribe:
+        // Never forward the provider's raw result stream. Ordinary views are
+        // planned over the same authorized reads and watches as finite queries.
+        liveQuery:
             replication &&
-            ((query, policy, resume) =>
+            liveQueryHandler(undefined, (document, settings) =>
                 expose(
-                    "subscribe",
-                    replication.subscribe(query, policy, resume).pipe(
+                    "liveQuery",
+                    replication.liveQuery(document, settings).pipe(
                         Effect.map((opened) => ({
                             frames: opened.frames.pipe(
-                                Stream.mapError((error) => projectFailure("subscribe", error))
+                                Stream.mapError((error) => projectFailure("liveQuery", error))
                             ),
                             acknowledge: (position) => expose("acknowledge", opened.acknowledge(position)),
                         }))
                     )
-                )),
-        acknowledgeDelivery:
-            replication && ((position) => expose("acknowledge", replication.acknowledgeDelivery(position))),
+                )
+            ),
+        acknowledgeDelivery: replication && {
+            committed: (position) =>
+                expose("acknowledge", replication.acknowledgeDelivery.committed(position)),
+        },
     };
     return {
         backend: visibleBackend,
@@ -686,7 +692,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
             (replication &&
                 (request.operation === "PullChanges" ||
                     request.operation === "WatchChanges" ||
-                    request.operation === "SubscribeSelection" ||
+                    (request.operation === "LiveQuery" && !request.client) ||
                     (request.operation === "AckDelivery" && request.kind === "committed"))) ||
             [
                 "Describe",

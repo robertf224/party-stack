@@ -35,7 +35,7 @@ import {
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
-import { boundedReader, queryHandler } from "./query.js";
+import { boundedReader, queryHandler, liveQueryHandler } from "./query.js";
 import { executeQuery } from "./query.js";
 import { actionReferenceIssues } from "./references.js";
 import { compileObjectSubset, compileSubscription } from "./subset.js";
@@ -104,7 +104,11 @@ interface Projection {
     readonly visible: OntologyIR;
     readonly visibleContext?: Record<string, unknown>;
 }
-type SelectedDelivery = Required<Pick<OntologyBackendService, "subscribe" | "acknowledgeDelivery">>;
+type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">> & {
+    readonly acknowledgeDelivery: {
+        readonly committed: import("./delivery.js").DeliverySubscription["acknowledge"];
+    };
+};
 /** Trusted persistence access, never exposed by the public backend/RPC contract. */
 export interface OwnedStorageTransaction extends OwnedTransaction {
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
@@ -829,66 +833,76 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     );
     function selectedDelivery(binding: string, contract: string, projection?: Projection): SelectedDelivery {
         return {
-            acknowledgeDelivery: (position) => deliveries.acknowledge(position, binding),
-            subscribe: Effect.fnUntraced(function* (document, policy, resume) {
-                const { subsets } = yield* compileSubscription(
-                    projection?.visible ?? options.ir,
-                    document,
-                    projection ? projection.visibleContext : yield* CurrentExecutionContext
-                );
-                yield* prepareSubsets(subsets);
-                return yield* deliveries.open({
-                    policy: { ...options.delivery, ...policy },
-                    resume,
-                    binding,
-                    revalidateOnResume: !!projection,
-                    identity: selectionIdentity.encode(subsets),
-                    changes: changesWatch,
-                    capture: (_tx, emit) =>
-                        boundary(
-                            Effect.gen(function* () {
-                                // All roots share one read transaction. Diff only authorized
-                                // rows so a policy dependency can add, redact or remove an
-                                // unchanged object. Never send private journal positions.
-                                const view =
-                                    projection &&
-                                    (yield* policyView(
-                                        { ir: projection.ir, ...read(storage) },
-                                        projection.context
-                                    ));
-                                for (const subset of subsets) {
-                                    const store = yield* object(subset.objectType);
-                                    const publish = (row: { key: Key; value: Record<string, unknown> }) =>
-                                        emit({ kind: "base", objectType: subset.objectType, ...row });
-                                    if (view) {
-                                        // One grant evaluation per root. Paged evaluation of a
-                                        // residual policy would repeat all grants for every page.
-                                        for (const row of yield* view.tx.loadSubset(
-                                            subset.objectType,
-                                            subset.query
-                                        ))
-                                            yield* publish(row);
-                                    } else
-                                        yield* scanSelectedRows(
-                                            (query) => boundary(storage.query(store, query)),
-                                            subset.query,
-                                            publish
-                                        );
-                                }
-                                const revision = projection ? undefined : yield* current;
-                                return {
-                                    sourceId: source,
-                                    schemaHash: contract,
-                                    generation: 1,
-                                    ...(revision === undefined
-                                        ? { retention: "selection" as const, revision: 0 }
-                                        : { revision: revision + 1, cursor: cursor(revision) }),
-                                    coverage: subsets.map((subset) => ({ subset, complete: true })),
-                                };
-                            })
-                        ),
-                });
-            }),
+            acknowledgeDelivery: { committed: (position) => deliveries.acknowledge(position, binding) },
+            liveQuery: liveQueryHandler(
+                undefined,
+                Effect.fnUntraced(function* (document, { delivery: { client, policy, resume } }) {
+                    if (client)
+                        return yield* new BackendError({
+                            operation: "liveQuery",
+                            kind: "NotImplemented",
+                            message: "This source has no speculative clients.",
+                            retryable: false,
+                        });
+                    const { subsets } = yield* compileSubscription(
+                        projection?.visible ?? options.ir,
+                        document,
+                        projection ? projection.visibleContext : yield* CurrentExecutionContext
+                    );
+                    yield* prepareSubsets(subsets);
+                    return yield* deliveries.open({
+                        policy: { ...options.delivery, ...policy },
+                        resume,
+                        binding,
+                        revalidateOnResume: !!projection,
+                        identity: selectionIdentity.encode(subsets),
+                        changes: changesWatch,
+                        capture: (_tx, emit) =>
+                            boundary(
+                                Effect.gen(function* () {
+                                    // All roots share one read transaction. Diff only authorized
+                                    // rows so a policy dependency can add, redact or remove an
+                                    // unchanged object. Never send private journal positions.
+                                    const view =
+                                        projection &&
+                                        (yield* policyView(
+                                            { ir: projection.ir, ...read(storage) },
+                                            projection.context
+                                        ));
+                                    for (const subset of subsets) {
+                                        const store = yield* object(subset.objectType);
+                                        const publish = (row: { key: Key; value: Record<string, unknown> }) =>
+                                            emit({ kind: "base", objectType: subset.objectType, ...row });
+                                        if (view) {
+                                            // One grant evaluation per root. Paged evaluation of a
+                                            // residual policy would repeat all grants for every page.
+                                            for (const row of yield* view.tx.loadSubset(
+                                                subset.objectType,
+                                                subset.query
+                                            ))
+                                                yield* publish(row);
+                                        } else
+                                            yield* scanSelectedRows(
+                                                (query) => boundary(storage.query(store, query)),
+                                                subset.query,
+                                                publish
+                                            );
+                                    }
+                                    const revision = projection ? undefined : yield* current;
+                                    return {
+                                        sourceId: source,
+                                        schemaHash: contract,
+                                        generation: 1,
+                                        ...(revision === undefined
+                                            ? { retention: "selection" as const, revision: 0 }
+                                            : { revision: revision + 1, cursor: cursor(revision) }),
+                                        coverage: subsets.map((subset) => ({ subset, complete: true })),
+                                    };
+                                })
+                            ),
+                    });
+                })
+            ),
         };
     }
     const maintenance = collectGarbage.pipe(
@@ -1071,6 +1085,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 )
             ),
         changes: {
+            mode: "journal",
             pull: (request) =>
                 boundary(
                     storage.read(() =>

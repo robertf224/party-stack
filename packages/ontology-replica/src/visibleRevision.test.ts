@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
+import { materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
@@ -11,7 +12,6 @@ import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect } from "vitest";
 import { replicaController } from "./internal.js";
 import { replicaPositions } from "./position.js";
-import { materializeQuery } from "./queryChanges.js";
 import { makeReplica } from "./service.js";
 import { observeRows } from "./visible.js";
 import type { VisibleCommit } from "./visible.js";

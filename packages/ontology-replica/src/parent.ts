@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, liveQueryHandler } from "@party-stack/ontology-backend";
 import { Clock, Effect, Queue, Random, Ref, Stream } from "effect";
 import { deliveryRecovery } from "./recovery.js";
 import type { ReplicaService } from "./engine.js";
@@ -7,6 +7,21 @@ import type { OntologyBackendService, SpeculativeReplication } from "@party-stac
 /** The kernel needs only the bound session operations while forwarding a child write. */
 export type BoundParent = Pick<OntologyBackendService, "sourceId" | "supportsIdempotency"> &
     SpeculativeReplication;
+
+/** Both an authority and a parent can be a delivery source. A lease only adds
+ * ordered submissions and action interest to the existing live query. */
+export type DeliverySource = Pick<OntologyBackendService, "sourceId" | "liveQuery" | "speculative">;
+export const bindParent = (backend: DeliverySource): BoundParent | undefined => {
+    const { speculative, sourceId } = backend;
+    // Keep dynamic method lookup when a followed definition reopens its engine.
+    return (
+        speculative &&
+        Object.create(speculative, {
+            sourceId: { value: sourceId },
+            supportsIdempotency: { value: true },
+        })
+    );
+};
 
 interface ParentAuthentication {
     readonly awaitActive?: Effect.Effect<void>;
@@ -47,34 +62,52 @@ const runParentActions = Effect.fnUntraced(function* (options: {
     }
 });
 
-/** The parent's storage determines whether acceptance survives process exit.
- * A memory parent's acceptance is not a persistent durability guarantee.
- */
-export const replicaStateSource = (parent: ReplicaService): BoundParent => ({
-    sourceId: parent.sourceId,
-    supportsIdempotency: true,
-    ...speculativeReplication(parent),
+/** Retained delivery uses the same query entry point with or without a
+ * parent lease. Session controls never have an independent data stream. */
+export function bindSession(
+    speculative: SpeculativeReplication,
+    open: ReplicaService["subscribeClient"] | undefined,
+    acknowledge: ReplicaService["acknowledgeDelivery"]
+) {
+    return {
+        speculative,
+        liveQuery: liveQueryHandler(undefined, (query, { delivery: { client, policy, resume } }) =>
+            client && open
+                ? open(client.session, { query, generation: client.generation }, policy, resume)
+                : Effect.fail(
+                      new BackendError({
+                          operation: "liveQuery",
+                          kind: "NotImplemented",
+                          message: "Client delivery requires a live parent session.",
+                          retryable: false,
+                      })
+                  )
+        ),
+        acknowledgeDelivery: { speculative: open && acknowledge },
+    };
+}
+
+export const sessionControls = (parent: ReplicaService): SpeculativeReplication => ({
+    outbox: { remove: parent.remove, retry: parent.retry, edit: parent.edit },
+    openClient: parent.openClient,
+    read: parent.readClient,
+    updateView: parent.updateClientView,
+    submit: parent.submitClient,
+    acknowledge: parent.acknowledgeClient,
 });
 
-export const speculativeReplication = (parent: ReplicaService): SpeculativeReplication => {
-    // A retired engine (a followed replica reopening) ends its streams, so children resubscribe
-    // to the engine that replaces it.
-    const end = <A>(stream: Stream.Stream<A, BackendError>) => Stream.interruptWhen(stream, parent.retired);
-    return {
-        outbox: { remove: parent.remove, retry: parent.retry, edit: parent.edit },
-        openClient: parent.openClient,
-        read: parent.readClient,
-        subscribe: (session, view, policy, resume) =>
-            Effect.map(parent.subscribeClient(session, view, policy, resume), (subscription) => ({
-                ...subscription,
-                frames: end(subscription.frames),
-            })),
-        acknowledgeDelivery: parent.acknowledgeDelivery,
-        updateView: parent.updateClientView,
-        submit: parent.submitClient,
-        acknowledge: parent.acknowledgeClient,
-    };
-};
+// A followed definition can replace a running engine. Stop its old
+// readers so that clients resume against the new engine and contract.
+export const sessionDelivery =
+    (parent: ReplicaService): ReplicaService["subscribeClient"] =>
+    (...args) =>
+        Effect.map(parent.subscribeClient(...args), (opened) => ({
+            ...opened,
+            frames: Stream.interruptWhen(opened.frames, parent.retired),
+        }));
+
+export const kernelSessions = (parent: ReplicaService) =>
+    bindSession(sessionControls(parent), sessionDelivery(parent), parent.acknowledgeDelivery);
 
 /** Selected delivery has one installer. Local selection changes reacquire its
  * scoped producer; installed row witnesses survive action-only interest changes.
@@ -83,7 +116,7 @@ export const speculativeReplication = (parent: ReplicaService): SpeculativeRepli
  */
 export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(function* (
     child: ReplicaService,
-    source?: BoundParent,
+    backend: DeliverySource,
     options?: {
         /** Upper bound on the wait before reconnecting; each wait is jittered between half of it
          * and all of it. Default one second. */
@@ -91,6 +124,7 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
         readonly authentication?: ParentAuthentication;
     }
 ) {
+    const source = bindParent(backend);
     const retry = options?.retryIntervalMs ?? 1_000;
     const error = yield* Ref.make<BackendError | undefined>(undefined);
     const selectionWake = yield* Queue.sliding<void>(1);
@@ -108,7 +142,7 @@ export const connectReplicaDelivery = Effect.fn("Replica.connectDelivery")(funct
                 const result = yield* Effect.result(
                     Effect.scoped(
                         Effect.gen(function* () {
-                            const opened = yield* child.openParentDelivery(source);
+                            const opened = yield* child.openParentDelivery(backend);
                             span.event("replica.subscribed", yield* Clock.currentTimeNanos, {
                                 diagnostic: true,
                                 generation: opened.generation,

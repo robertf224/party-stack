@@ -1,6 +1,7 @@
 import { BackendError } from "@party-stack/ontology-backend";
+import { liveQueryHandler } from "@party-stack/ontology-backend";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
+import { replicaSessions } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Runtime } from "@party-stack/runtime";
@@ -150,7 +151,7 @@ test.each(["incremental", "snapshot"] as const)(
                         parameters: { title: "old" },
                     });
                     yield* Effect.result(owner.syncOnce);
-                    const parent = replicaStateSource(owner);
+                    const parent = replicaSessions(owner);
                     const child = yield* makeReplica({
                         namespace: "controls-child",
                         ir,
@@ -158,16 +159,15 @@ test.each(["incremental", "snapshot"] as const)(
                         backend: {
                             ...owned,
                             sourceId: owner.sourceId,
-                            speculative: {
-                                ...parent,
-                                subscribe: (session, view, policy, resume) =>
-                                    parent.subscribe!(
-                                        session,
-                                        view,
-                                        { ...policy, snapshotOnly: delivery === "snapshot" },
-                                        resume
-                                    ),
-                            },
+                            ...parent,
+                            liveQuery: liveQueryHandler(parent.liveQuery, (document, { delivery: request }) =>
+                                parent.liveQuery(document, {
+                                    delivery: {
+                                        ...request,
+                                        policy: { ...request.policy, snapshotOnly: delivery === "snapshot" },
+                                    },
+                                })
+                            ),
                         },
                         mutators: { rename },
                         cache: { objects: false },
@@ -283,7 +283,7 @@ test.each(["pause", "discard-all"] as const)(
                         backend: {
                             ...owned,
                             sourceId: owner.sourceId,
-                            speculative: replicaStateSource(owner),
+                            ...replicaSessions(owner),
                         },
                         mutators: { rename },
                         live: false,
@@ -412,13 +412,13 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                     live: false,
                     cache: { objects: false },
                 });
-                const parent = replicaStateSource(owner);
+                const parent = replicaSessions(owner);
                 const source = {
-                    ...parent,
-                    submit: (request: Parameters<typeof parent.submit>[0]) =>
+                    ...parent.speculative,
+                    submit: (request: Parameters<typeof parent.speculative.submit>[0]) =>
                         Deferred.succeed(forwarding, undefined).pipe(
                             Effect.andThen(Deferred.await(allowForward)),
-                            Effect.andThen(parent.submit(request))
+                            Effect.andThen(parent.speculative.submit(request))
                         ),
                 };
                 const open = Effect.fnUntraced(function* (name: string) {
@@ -436,7 +436,12 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                                 namespace: name,
                                 ir,
                                 tables: runtime.tables,
-                                backend: { ...backend, sourceId: owner.sourceId, speculative: source },
+                                backend: {
+                                    ...backend,
+                                    sourceId: owner.sourceId,
+                                    ...parent,
+                                    speculative: source,
+                                },
                                 mutators: { rename },
                                 live: false,
                                 cache: { objects: false },

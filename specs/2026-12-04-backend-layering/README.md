@@ -259,18 +259,17 @@ carrying the operation ID, which arrives in the same batch as the rows.
 
 ### Delivery
 
-The owned backend implements the same contract as Foundry. It also implements two optional
-methods only it can serve today, `subscribe` and `acknowledgeDelivery`. Those are
-backed by a delivery manager (`makeDeliveryManager` in `ontology-backend/src/delivery.ts`)
-that reads the owned journal and the owned tables. So selected delivery to a child replica
-works only when the server's backend is owned. For anything else, ontology-server runs a
-replica over the backend (role `replica`) and serves that replica's state.
+The owned backend serves retained query results from its journal and tables.
+A replica can also serve them from its visible state. A provider such as Foundry
+can sit behind that replica. The replica owns demand, retention and handoff.
+An adapter can supply a native live query without retaining a single object
+for a child. See [the current interface](#querying-changes-and-system-state).
 
 The target moves the delivery manager into ontology-server, as a component over any backend
 that offers:
 
 - **a feed** for the selected types;
-- **snapshots consistent with a feed position**: `loadSubset` returns the position its rows
+- **snapshots consistent with a feed position**. `backend.query(subset)` returns the position its rows
   are consistent with. `BackendSnapshot.cursor` is already that field for the single journal;
   with several feeds it becomes a position per feed. Owned stores read the journal head in the same transaction. Postgres
   reads in a snapshot and records the LSN. DuckLake reads at a snapshot ID.
@@ -387,8 +386,10 @@ Around it are:
 - **Views** carry the child's multi-root query and a generation number. The replica adds a
   private query root for the action outcomes it needs. `updateView` changes the selection in place.
 - **Submission** via `submit` confirms durable parent acceptance. The child marks the action
-  acknowledged before consuming its next update. Parents without selected delivery need a separate read. A failed
-  read after acceptance requires state repair and never requeues a successful submission.
+  acknowledged and stops submitting it. Until the parent's prediction arrives the child
+  keeps applying its own. Installing the parent override and matching action together
+  sets `includedInBase`. The child then uses only the inherited prediction. A lost
+  connection after acceptance requires state repair and never requeues the submission.
 - **Acknowledgements:** let the parent collect delivery state.
 
 For example, a browser tab is a child of a SharedWorker replica, which is a child of a Foundry
@@ -434,7 +435,10 @@ The [backend contract](../../packages/ontology-backend/src/index.ts) has one fin
 operation. `backend.query(document, { inputs })` returns a projection.
 `backend.query(objectSubset("Issue"))` asks for complete objects with keys, coverage and
 any coordinated cursor. The second form is for replication. Projected columns never prove
-offline coverage. `backend.watch(document)` acquires a scoped subscription.
+offline coverage. `backend.watch(document)` registers invalidations.
+`backend.liveQuery(document)` provides maintained results when the provider can
+compute them directly. It can handle a different set of documents from either finite
+execution or invalidation.
 
 A provider with a native [query planner](../../packages/ontology-backend/src/query.ts)
 can accept a whole document or just some of its roots.
@@ -448,6 +452,7 @@ const backend = makeOntologyBackend({
     }),
     execute: (document, settings) => runNative(document, settings?.inputs),
     watch: document => registerNative(document),
+    liveQuery: (document, settings) => maintainNative(document, settings),
     action: name => bindings.get(name),
     executeFunction,
 })
@@ -536,26 +541,35 @@ The system resource presents the local and inherited outbox as `PendingAction` r
 only the invocation ID, action type, state, attempt count and two flags. The edit, remove and
 retry actions call the owner directly so a blocked outbox cannot block its own controls.
 Remote calls still require the existing control permission in addition to system access.
-A subscription to PendingAction acquires interest in the parent queue for its lifetime.
-Pin and Replica subscriptions leave that interest alone. The local outbox editor still needs
-arguments, failure details and replay information. Its privileged feed stays behind the SDK
-collection adapter. A change to an argument can leave all summary fields unchanged.
+A subscription that reads `PendingAction`, even in a nested selection, retains
+interest in the parent queue until release. Pin and Replica queries leave that
+interest alone. The local outbox editor uses `replica.outbox.liveQuery` to
+inspect arguments, failures and replay information. An argument can change
+without changing any public summary column. A client cannot use the public
+system resource to fetch these details.
 
-Both delivery modes accept an ordinary multi-root `QueryDocument`. Entity delivery
-retains the union of full objects keyed by type and primary key. Each root must select
-its whole bound row. Inputs must already be bound. A projection such as a list of titles or a count
-cannot populate the object cache. An entity subscription rejects these roots
-before acquiring a lease.
+One `LiveQuery` RPC carries both kinds of maintained query.
 
-Use `ontology.liveQuery` for maintained results. Projections and correlations
-read visible replica rows and react to optimistic edits. A document containing
-groups runs as one committed source query. `observeQuery` acquires a complete
-watch or combines journal and type watches before the first read, then
-re-evaluates on invalidation and suppresses identical results. A missing
-dependency fails the observation. `{ consistency: "local" }` evaluates the whole
-document over available local rows, including optimistic edits. Neither
-a count nor a projected row claims coverage. This mechanism does not persist
-result deltas or promise delivery of every intermediate value.
+- **Results.** The adapter can return a stream of `LiveQueryBatch` updates
+  for a whole document. If it declines before acquisition, the serving planner
+  can register watches, checks or polling, then evaluate the query on each
+  invalidation. An accepted stream starts with a reset. A batch can replace
+  a root or carry ordered row edits. A multi-root batch advances as a unit.
+  The planner reports a disconnected stream as retryable even if it ended
+  before the first answer. A consumer may unsubscribe at any time.
+- **Retained objects.** The replica calls `backend.liveQuery(document, { delivery })`
+  with a resume position and optionally a client lease. The scoped
+  `DeliverySubscription` supplies frames and acknowledgments. Each bound root
+  must select a whole row. The receiver installs the union keyed by type and
+  primary key. A title or count cannot populate this cache. The two
+  `acknowledgeDelivery` channels preserve the distinction between a committed
+  position and a session position across reconnects.
+
+`replica.liveQuery` yields deltas. `ontology.liveQuery` materializes results for
+listeners. `readFrom` chooses the data source. `waitFor` sets the minimum evidence
+for the first answer. An observer waiting for a complete window receives one
+baseline including all earlier changes. A later loss of coverage is visible
+on the next update. A live result has no replay guarantee.
 
 Application code supplies one query. The replica derives the rest.
 
@@ -599,8 +613,10 @@ A session-only port returns `NotImplemented` for direct queries. A replica can s
 run finite pull-through queries over that session. Discovery
 describes optional methods that change the client's strategy before the first read.
 
-- `subscribe` delivers a complete selected view followed by replacements or patches.
-- `changes` lets the client pull a retained journal for covered types. Its `watch` wakes the puller.
+- `delivery` lets a client retain committed entities. `speculative.delivery` also carries predictions.
+- `changes.mode` distinguishes `journal` (ordered commits within retention) from
+  `projection` (coalesced catch-up to authorized rows). Both use `changes.pull`.
+  `changes.watch` wakes the puller. A projection cursor cannot prove an action's outcome.
 - `speculative` selects the parent session protocol for predictions and write handoff.
 - `watch` registers a document for invalidations while the client obtains the rows separately.
 
@@ -837,26 +853,22 @@ A headless consumer can use `replica.liveQuery(document)` directly as an Effect 
 The replica chooses a strategy for the whole document.
 
 1. **Sync and evaluate locally.** A projection or correlation holds the subsets
-   its plan reads. The observer re-evaluates on visible changes and drops
-   dependencies the new plan no longer reads. With `consistency: "local"`, it works on
-   whatever rows are already available, even for groups.
-2. **Execute remotely.** A grouped document or a query with `consistency: "committed"`
-   establishes watches, then runs at the source on each invalidation. The backend
-   must support the query and watch all dependencies. Source results have no entity coverage.
+   its plan reads. Plans can update affected rows and correlated keys incrementally
+   or recompute. The observer releases dependencies it no longer needs.
+   `readFrom: "local"` works with resident rows only, including for groups.
+2. **Execute remotely.** A grouped document defaults to a committed read.
+   Any query with `readFrom: "committed"` requests a native result stream or a
+   maintained query planned at the source. Source results have no entity coverage.
 
 One-shot `ontology.query` defaults to a committed direct read without demand.
-With `consistency: "replica"` it consumes the first live result and releases demand.
-Cached data may already satisfy it. With `consistency: "local"` it only inspects resident
-rows, even when coverage is incomplete. Groups require committed or local consistency.
+With `readFrom: "replica"` it consumes the first admissible live result and releases
+demand. Cached data may already satisfy it. A group requires committed or local reads
+until a replica can prove coverage of all the inputs to the group.
 
-The Salesforce task manager uses [one typed query](../../apps/salesforce-task-manager/src/app/queries.ts)
-with React's `useSyncExternalStore`. The Pin and Replica collections consume live results too.
-The TanStack object mirror has a different responsibility. It copies every visible row once per
-type and acquires remote demand separately for each query. Marking a window ready requires proof
-of coverage and a local revision showing the mirror applied all changes through that point.
-It consumes keyed deltas directly, including revisions where its own rows did not change.
-Replacing that feed with result snapshots would require diffing a whole type and would lose the
-revision needed for readiness.
+The native [React hooks](../../packages/ontology-react/README.md) consume these
+views. [The optional TanStack DB adapter](../../packages/ontology-tanstack-db/README.md)
+uses the same public query machinery. Its mirror needs keyed edits and revisions
+to show that the local collection has applied all changes through a coverage proof.
 
 ### Negotiation
 
@@ -1030,9 +1042,11 @@ Two follow-ups depend on those contracts.
 ### Remaining work
 
 The current adapter surface in section 5 supersedes the earlier rollout sketch.
-Multiple independently positioned feeds, incremental result diffs, and choosing
-a committed feed independently of a parent session remain open. In particular,
-a join over two feeds needs a consistent position for each source.
+The current implementation maintains result deltas and uses one delivery receiver.
+A live parent owns the coherent domain and speculative view. Choosing multiple
+independently positioned feeds remains open. A join over two feeds needs a
+consistent position for each source. Replaying every intermediate result would
+also require durable history beyond a rebuildable checkpoint.
 
 ## Sequencing
 

@@ -610,9 +610,9 @@ test("an offline initial read preserves cached state and retries the connection"
                     child,
                     {
                         ...source,
-                        subscribe: (...args) =>
+                        openDelivery: (...args) =>
                             online
-                                ? source.subscribe!(...args)
+                                ? source.openDelivery!(...args)
                                 : Effect.fail(
                                       new BackendError({
                                           operation: "test.read",
@@ -649,8 +649,8 @@ test("a failed change stream reacquires its subscription and refreshes missed ch
                     child,
                     {
                         ...source,
-                        subscribe: Effect.fnUntraced(function* (
-                            ...args: Parameters<NonNullable<typeof source.subscribe>>
+                        openDelivery: Effect.fnUntraced(function* (
+                            ...args: Parameters<NonNullable<typeof source.openDelivery>>
                         ) {
                             subscriptions++;
                             if (subscriptions === 1)
@@ -663,7 +663,7 @@ test("a failed change stream reacquires its subscription and refreshes missed ch
                                     })
                                 );
                             yield* f.parent.enqueue(invocation("missed", 1));
-                            return yield* source.subscribe!(...args);
+                            return yield* source.openDelivery!(...args);
                         }),
                     },
                     { retryIntervalMs: 5 }

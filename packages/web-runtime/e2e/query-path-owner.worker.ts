@@ -10,7 +10,7 @@ import { eq, field } from "@party-stack/ontology-storage/tables";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
 import { Cause, Effect, Exit, Fiber, Scope, Tracer } from "effect";
 import { makeReplicaKernel } from "../../ontology-replica/lib/engine.js";
-import { replicaStateSource } from "../../ontology-replica/lib/parent.js";
+import { kernelSessions } from "../../ontology-replica/lib/parent.js";
 import { execute, ir, count, subsets, targetId } from "./query-path-fixture.js";
 
 const control = await new Promise<MessagePort>((resolve) => {
@@ -100,7 +100,7 @@ Effect.runFork(
                     ...visibleReader,
                     sourceId: parent.sourceId,
                     supportsIdempotency: true,
-                    speculative: replicaStateSource(parent),
+                    ...kernelSessions(parent),
                 },
                 ir,
                 authorize: () => Effect.void,

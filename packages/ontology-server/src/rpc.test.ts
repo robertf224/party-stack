@@ -1,12 +1,13 @@
 import { queryHandler, makeQueryCheck } from "@party-stack/ontology-backend";
 import { makeOntologyBackend, supportsActionRetry } from "@party-stack/ontology-backend";
 import { BackendError } from "@party-stack/ontology-backend";
+import { liveQueryHandler } from "@party-stack/ontology-backend";
 import { trackActions } from "@party-stack/ontology-backend/protocol";
 import { objectDocument } from "@party-stack/ontology-backend/query";
-import { observeQuery } from "@party-stack/ontology-backend/query";
+import { liveQuery, materializeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { replicaStateSource } from "@party-stack/ontology-replica/infrastructure";
+import { replicaSessions } from "@party-stack/ontology-replica/infrastructure";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
@@ -24,7 +25,6 @@ import { makeOntologyServer, ontologyServerDispatch, selectOntology } from "./ro
 import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs } from "./rpc.js";
 import { makeOntologyHttpBackend, makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import type { OntologyClient } from "./rpc.js";
-import type { SpeculativeReplication } from "@party-stack/ontology-backend/protocol";
 
 const speculativeSource = (connection: OntologyClient) => {
     if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
@@ -82,7 +82,7 @@ const openParent = Effect.fnUntraced(function* (backend: Effect.Success<ReturnTy
     yield* parent.demand.acquire({ from: { source: { objectType: "Counter" }, binding: "row" } });
     return {
         parent,
-        source: { ...backend, sourceId: parent.sourceId, speculative: replicaStateSource(parent) },
+        source: { ...backend, sourceId: parent.sourceId, ...replicaSessions(parent) },
     };
 });
 
@@ -223,6 +223,7 @@ test("RPC preserves scoped journals and mixed per-action retry guarantees", asyn
                         apply: ({ id }) => Effect.succeed({ operationId: id, outcome: "committed" }),
                     }),
                     changes: {
+                        mode: "journal",
                         objectTypes: ["Counter"],
                         pull: () => Effect.succeed({ cursor: "start", hasMore: false, commits: [] }),
                     },
@@ -238,7 +239,11 @@ test("RPC preserves scoped journals and mixed per-action retry guarantees", asyn
                     )
                 );
                 const remote = yield* makeOntologyProtocolClient(client);
-                expect(remote.description.changes).toEqual({ objectTypes: ["Counter"], watch: false });
+                expect(remote.description.changes).toEqual({
+                    mode: "journal",
+                    objectTypes: ["Counter"],
+                    watch: false,
+                });
                 expect(remote.backend.changes?.watch).toBeUndefined();
                 expect(remote.backend.changes?.objectTypes).toEqual(["Counter"]);
                 expect((yield* remote.backend.changes!.pull({})).cursor).toBe("start");
@@ -370,7 +375,8 @@ test("system roots in a mixed query require inspection access before subscribing
                         })
                     )
                 );
-                const parent = speculativeSource(yield* makeOntologyProtocolClient(rpc));
+                const remote = yield* makeOntologyProtocolClient(rpc);
+                const parent = speculativeSource(remote);
                 const session = yield* parent.openClient();
                 const view = {
                     generation: 1,
@@ -388,7 +394,13 @@ test("system roots in a mixed query require inspection access before subscribing
                 expect(yield* Effect.result(parent.read(session, view))).toMatchObject(blocked);
                 expect(yield* Effect.result(parent.updateView!(session, view))).toMatchObject(blocked);
                 expect(
-                    yield* Effect.result(Stream.runHead((yield* parent.subscribe!(session, view)).frames))
+                    yield* Effect.result(
+                        Stream.runHead(
+                            (yield* remote.backend.liveQuery!(view.query, {
+                                delivery: { client: { session, generation: view.generation } },
+                            })).frames
+                        )
+                    )
                 ).toMatchObject(blocked);
                 allowed = true;
                 const unsupported = objectDocument({
@@ -488,17 +500,15 @@ test("speculative delivery checks its client session before acquiring upstream d
                     backend: owned,
                     live: false,
                 });
-                const source = replicaStateSource(parent);
-                const session = yield* source.openClient();
+                const source = replicaSessions(parent);
+                const session = yield* source.speculative.openClient();
                 const result = yield* Effect.result(
                     Effect.scoped(
-                        source.subscribe!(
-                            { ...session, connectionId: "stale" },
-                            {
-                                generation: 1,
-                                query: objectDocument(objectSubset("Counter")),
-                            }
-                        )
+                        source.liveQuery(objectDocument(objectSubset("Counter")), {
+                            delivery: {
+                                client: { generation: 1, session: { ...session, connectionId: "stale" } },
+                            },
+                        })
                     )
                 );
                 expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "SessionReplaced" } });
@@ -514,6 +524,15 @@ test.each(["journal", "object"])("live grouped results over RPC with %s wakeups"
             Effect.gen(function* () {
                 const owned = yield* setup();
                 const registrations: string[] = [];
+                const authorized: string[] = [];
+                const register = (mode: string) =>
+                    owned.changes!.watch!.pipe(
+                        Effect.tap(() =>
+                            Effect.sync(() => {
+                                registrations.push(mode);
+                            })
+                        )
+                    );
                 yield* owned.applyAction({ id: "seed", name: "increment", parameters: {} });
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
@@ -521,7 +540,7 @@ test.each(["journal", "object"])("live grouped results over RPC with %s wakeups"
                             enableRealtime: true,
                             backend:
                                 mode === "journal"
-                                    ? owned
+                                    ? { ...owned, changes: { ...owned.changes!, watch: register("journal") } }
                                     : {
                                           ...owned,
                                           changes: undefined,
@@ -530,13 +549,12 @@ test.each(["journal", "object"])("live grouped results over RPC with %s wakeups"
                                                   (item) => item.kind === "sub" && item.value.query.groupBy
                                               )
                                                   ? undefined
-                                                  : owned.changes!.watch,
+                                                  : register("object"),
                                       },
                             ir,
                             authorize: (request) =>
                                 Effect.sync(() => {
-                                    if (request.operation === "Watch" || request.operation === "WatchChanges")
-                                        registrations.push(request.operation);
+                                    if (request.operation !== "Describe") authorized.push(request.operation);
                                 }),
                         })
                     )
@@ -551,11 +569,14 @@ test.each(["journal", "object"])("live grouped results over RPC with %s wakeups"
                         }),
                     ],
                 };
-                const pull = yield* Stream.toPull(observeQuery(remote.backend, ir, document));
+                const reads = vi.spyOn(remote.backend, "query");
+                const pull = yield* Stream.toPull(materializeQuery(liveQuery(remote.backend, ir, document)));
                 expect(yield* pull).toEqual([{ totals: [{ sum: 1 }] }]);
                 yield* owned.applyAction({ id: "update", name: "increment", parameters: {} });
                 expect(yield* pull).toEqual([{ totals: [{ sum: 2 }] }]);
-                expect(registrations).toEqual([mode === "journal" ? "WatchChanges" : "Watch"]);
+                expect(authorized).toEqual(["Query", "Watch"]);
+                expect(registrations).toEqual([mode]);
+                expect(reads).not.toHaveBeenCalled();
             })
         )
     );
@@ -626,7 +647,7 @@ test.each(["incremental", "snapshot"] as const)(
 );
 
 test.each(["Unavailable", "Forbidden"] as const)(
-    "Subscribe RPC exposes %s after a snapshot without transport retries",
+    "Retained LiveQuery RPC exposes %s after a snapshot without transport retries",
     async (kind) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -641,30 +662,26 @@ test.each(["Unavailable", "Forbidden"] as const)(
                                 enableRealtime: true,
                                 backend: {
                                     ...source,
-                                    speculative: {
-                                        ...source.speculative,
-                                        subscribe: (...args) =>
-                                            Effect.gen(function* () {
-                                                attempts++;
-                                                const subscription = yield* source.speculative.subscribe!(
-                                                    ...args
-                                                );
-                                                return {
-                                                    ...subscription,
-                                                    frames: Stream.concat(
-                                                        subscription.frames.pipe(Stream.take(1)),
-                                                        Stream.fail(
-                                                            new BackendError({
-                                                                operation: "Subscribe",
-                                                                kind,
-                                                                retryable: kind === "Unavailable",
-                                                                message: "Disconnected.",
-                                                            })
-                                                        )
-                                                    ),
-                                                };
-                                            }),
-                                    },
+                                    liveQuery: liveQueryHandler(source.liveQuery, (...args) =>
+                                        Effect.gen(function* () {
+                                            attempts++;
+                                            const subscription = yield* source.liveQuery(...args);
+                                            return {
+                                                ...subscription,
+                                                frames: Stream.concat(
+                                                    subscription.frames.pipe(Stream.take(1)),
+                                                    Stream.fail(
+                                                        new BackendError({
+                                                            operation: "LiveQuery",
+                                                            kind,
+                                                            retryable: kind === "Unavailable",
+                                                            message: "Disconnected.",
+                                                        })
+                                                    )
+                                                ),
+                                            };
+                                        })
+                                    ),
                                 },
                                 authorize: () => Effect.void,
                             })
@@ -672,7 +689,9 @@ test.each(["Unavailable", "Forbidden"] as const)(
                     );
                     const connection = yield* makeOntologyProtocolClient(client);
                     const parent = speculativeSource(connection);
-                    const selected = yield* parent.subscribe!(yield* parent.openClient(), selectedView());
+                    const selected = yield* connection.backend.liveQuery!(selectedView().query, {
+                        delivery: { client: { session: yield* parent.openClient(), generation: 1 } },
+                    });
                     const result = yield* Effect.result(
                         Stream.runForEach(selected.frames, () =>
                             Effect.sync(() => {
@@ -736,27 +755,25 @@ test("RPC selected delivery releases upstream interest with the client scope", a
                 const owned = yield* setup();
                 const { source: parentSource } = yield* openParent(owned);
                 let leases = 0;
-                const source: SpeculativeReplication = {
-                    ...parentSource.speculative,
-                    subscribe: (...args) =>
-                        Effect.gen(function* () {
-                            yield* Effect.acquireRelease(
-                                Effect.sync(() => leases++),
-                                () =>
-                                    Effect.sync(() => {
-                                        leases--;
-                                    })
-                            );
-                            return yield* parentSource.speculative.subscribe!(...args);
-                        }),
-                };
+                const liveQuery = liveQueryHandler(parentSource.liveQuery, (...args) =>
+                    Effect.gen(function* () {
+                        yield* Effect.acquireRelease(
+                            Effect.sync(() => leases++),
+                            () =>
+                                Effect.sync(() => {
+                                    leases--;
+                                })
+                        );
+                        return yield* parentSource.liveQuery(...args);
+                    })
+                );
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
                             backend: {
                                 ...parentSource,
-                                speculative: source,
+                                liveQuery,
                             },
                             authorize: () => Effect.void,
                         })
@@ -769,7 +786,9 @@ test("RPC selected delivery releases upstream interest with the client scope", a
                 let messages = 0;
                 yield* Scope.provide(
                     Effect.gen(function* () {
-                        const selected = yield* speculativeSource(remote).subscribe!(session, selectedView());
+                        const selected = yield* remote.backend.liveQuery!(selectedView().query, {
+                            delivery: { client: { session, generation: 1 } },
+                        });
                         yield* Effect.forkScoped(
                             Stream.runForEach(selected.frames, (frame) =>
                                 Effect.gen(function* () {
@@ -837,21 +856,22 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                                         },
                                     }))
                                 ),
-                            subscribe: (...args) =>
-                                Effect.gen(function* () {
-                                    yield* Effect.acquireRelease(
-                                        Effect.sync(() => {
-                                            acquisitions++;
-                                            leases++;
-                                        }),
-                                        () =>
-                                            Effect.sync(() => {
-                                                leases--;
-                                            })
-                                    );
-                                    return yield* parentSource.speculative.subscribe!(...args);
-                                }),
                         },
+                        liveQuery: liveQueryHandler(parentSource.liveQuery, (...args) =>
+                            Effect.gen(function* () {
+                                yield* Effect.acquireRelease(
+                                    Effect.sync(() => {
+                                        acquisitions++;
+                                        leases++;
+                                    }),
+                                    () =>
+                                        Effect.sync(() => {
+                                            leases--;
+                                        })
+                                );
+                                return yield* parentSource.liveQuery(...args);
+                            })
+                        ),
                     },
                     authorize: (_request, headers) =>
                         headers.authorization === "Bearer test"
@@ -929,7 +949,7 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                         const request = new Request(input, init);
                         const message = JSON.parse(await request.clone().text());
                         const response = await handler(request);
-                        if (!interruptDelivery || message.tag !== "Subscribe") return response;
+                        if (!interruptDelivery || message.tag !== "LiveQuery") return response;
                         interruptDelivery = false;
                         // Deliver readiness, then cut the body without a terminal RPC frame.
                         return new Response(
@@ -958,14 +978,14 @@ test("RPC authorization runs before source operations, including selected stream
                 const { source: parentSource } = yield* openParent(owned);
                 const read = vi.fn(parentSource.speculative.read);
                 const submit = vi.fn(parentSource.speculative.submit);
-                const subscribe = vi.fn(parentSource.speculative.subscribe!);
+                const liveQuery = vi.spyOn(parentSource, "liveQuery");
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
                             backend: {
                                 ...parentSource,
-                                speculative: { ...parentSource.speculative, read, submit, subscribe },
+                                speculative: { ...parentSource.speculative, read, submit },
                             },
                             authorize: (request) =>
                                 request.operation === "Describe" || request.operation === "OpenClient"
@@ -1000,7 +1020,9 @@ test("RPC authorization runs before source operations, including selected stream
                 expect(
                     yield* Effect.result(
                         Stream.runHead(
-                            (yield* speculativeSource(remote).subscribe!(session, selectedView())).frames
+                            (yield* remote.backend.liveQuery!(selectedView().query, {
+                                delivery: { client: { session, generation: 1 } },
+                            })).frames
                         )
                     )
                 ).toMatchObject({
@@ -1009,7 +1031,7 @@ test("RPC authorization runs before source operations, including selected stream
                 });
                 expect(read).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
-                expect(subscribe).not.toHaveBeenCalled();
+                expect(liveQuery).not.toHaveBeenCalled();
             })
         )
     );
@@ -1097,6 +1119,8 @@ test("helper RPCs authorize independently, preserve values and bytes, and stream
                         ...backend,
                         sourceId: parentSource.sourceId,
                         speculative: parentSource.speculative,
+                        liveQuery: parentSource.liveQuery,
+                        acknowledgeDelivery: parentSource.acknowledgeDelivery,
                     },
                     traces,
                     authorize: (request) =>
@@ -1381,26 +1405,26 @@ test.each(["owned", "replica"] as const)(
                             expect(!!backend.speculative).toBe(kind === "replica");
                             const query = vi.spyOn(backend, "query");
                             const pull = vi.spyOn(backend.changes!, "pull");
-                            const committed = vi.spyOn(backend, "subscribe");
                             const apply = vi.spyOn(backend, "applyAction");
                             let holdView = false;
                             const resumeView = yield* Deferred.make<void>();
-                            const subscribe = backend.speculative?.subscribe;
-                            const speculative =
-                                backend.speculative &&
-                                subscribe &&
-                                vi.spyOn(backend.speculative, "subscribe").mockImplementation((...args) =>
-                                    subscribe(...args).pipe(
+                            const open = backend.liveQuery!;
+                            const delivery = vi.spyOn(backend, "liveQuery").mockImplementation(
+                                liveQueryHandler(open, (...args) =>
+                                    open(...args).pipe(
                                         Effect.map((stream) => ({
                                             ...stream,
                                             frames: stream.frames.pipe(
                                                 Stream.tap(() =>
-                                                    holdView ? Deferred.await(resumeView) : Effect.void
+                                                    holdView && kind === "replica"
+                                                        ? Deferred.await(resumeView)
+                                                        : Effect.void
                                                 )
                                             ),
                                         }))
                                     )
-                                );
+                                )
+                            );
                             const submit = backend.speculative && vi.spyOn(backend.speculative, "submit");
                             const child = yield* makeReplica({
                                 namespace: "child-" + kind,
@@ -1486,13 +1510,13 @@ test.each(["owned", "replica"] as const)(
                                 { id: "one", count: 2 },
                             ]);
                             expect(pull).not.toHaveBeenCalled();
+                            expect(delivery).toHaveBeenCalled();
+                            for (const [, settings] of delivery.mock.calls)
+                                expect(!!settings.delivery.client).toBe(kind === "replica");
                             if (kind === "replica") {
-                                expect(speculative).toHaveBeenCalled();
                                 expect(submit).toHaveBeenCalledTimes(1);
-                                expect(committed).not.toHaveBeenCalled();
                                 expect(apply).not.toHaveBeenCalled();
                             } else {
-                                expect(committed).toHaveBeenCalled();
                                 expect(apply).toHaveBeenCalledTimes(1);
                             }
                         })
@@ -1623,7 +1647,7 @@ test("only replica servers advertise speculative state; owned and proxy roles ex
                 const upstream = {
                     ...owned,
                     sourceId: replica.sourceId,
-                    speculative: replicaStateSource(replica),
+                    ...replicaSessions(replica),
                 };
                 const roles: readonly import("./composition.js").OntologyBindingOptions[] = [
                     { kind: "owned", backend: owned, dangerouslyAllowInternalAccess: true },
@@ -1750,7 +1774,7 @@ test("HTTP Watch runs version checks on the server and observes a write during t
                     backend: {
                         ...owned,
                         changes: undefined,
-                        subscribe: undefined,
+                        liveQuery: undefined,
                         watch: undefined,
                         check: () => check,
                         query: queryHandler(
@@ -1792,7 +1816,7 @@ test("HTTP Watch runs version checks on the server and observes a write during t
                             }),
                         ],
                     };
-                    const result = yield* observeQuery(remote.backend, ir, doc).pipe(
+                    const result = yield* materializeQuery(liveQuery(remote.backend, ir, doc)).pipe(
                         Stream.take(2),
                         Stream.runCollect,
                         Effect.timeout("4 seconds")
@@ -2013,8 +2037,9 @@ test.each(
                             // Its ordinary committed facet must use the endpoint's advertised identity too.
                             yield* Effect.scoped(
                                 Effect.gen(function* () {
-                                    const subscription = yield* connection.backend.subscribe!(
-                                        objectDocument(objectSubset("Counter"))
+                                    const subscription = yield* connection.backend.liveQuery!(
+                                        objectDocument(objectSubset("Counter")),
+                                        { delivery: {} }
                                     );
                                     const pull = yield* Stream.toPull(subscription.frames);
                                     for (;;) {
@@ -2094,11 +2119,11 @@ test.each(
                         expect(child.upstreamKind).toBe(
                             connection.description.speculative ? "speculative" : "committed"
                         );
-                        expect(connection.backend.subscribe).toBeDefined();
+                        expect(connection.backend.acknowledgeDelivery?.committed).toBeDefined();
                         if (deliveryStrategy === "snapshot")
                             expect(connection.backend.changes).toBeUndefined();
                         if (connection.backend.speculative)
-                            expect(connection.backend.speculative.subscribe).toBeDefined();
+                            expect(connection.backend.acknowledgeDelivery?.speculative).toBeDefined();
                     }).pipe(
                         Effect.provide(FetchHttpClient.layer),
                         Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
@@ -2128,13 +2153,14 @@ test("snapshot endpoints deliver successive full replacements on one subscriptio
                     )
                 );
                 expect(yield* client.Describe()).toMatchObject({
-                    subscribe: true,
+                    delivery: true,
                     watch: true,
                 });
                 const pull = yield* Stream.toPull(
-                    client.Subscribe({ query: objectDocument(objectSubset("Counter")) })
+                    client.LiveQuery({ kind: "retained", document: objectDocument(objectSubset("Counter")) })
                 );
                 const [first] = yield* pull;
+                if (!("streamId" in first)) throw new Error("Expected a delivery frame");
                 expect(first).toMatchObject({ kind: "snapshot", sequence: 1, end: true, changes: [] });
                 yield* client.AckDelivery({
                     kind: "committed",
@@ -2174,7 +2200,7 @@ test("explicit incremental configuration rejects a source without native deliver
                             enableRealtime: true,
                             backend: {
                                 ...backend,
-                                subscribe: undefined,
+                                liveQuery: undefined,
                                 acknowledgeDelivery: undefined,
                             },
                             ir,
@@ -2250,7 +2276,7 @@ test.each([undefined, false, true])(
                     const owned = yield* setup();
                     const watched = vi.fn(() => Effect.succeed(Stream.never));
                     const backend = { ...owned, watch: watched };
-                    const selected = vi.spyOn(backend, "subscribe");
+                    const selected = vi.spyOn(backend, "liveQuery");
                     const server = yield* makeOntologyServer({
                         enableRealtime,
                         routes: {
@@ -2280,7 +2306,7 @@ test.each([undefined, false, true])(
                         const route = selectOntology(rpc, name);
                         const description = yield* route.Describe();
                         expect(description.watch).toBe(enabled);
-                        expect(description.subscribe).toBe(enabled);
+                        expect(description.delivery).toBe(enabled);
                         expect(Boolean(description.changes)).toBe(enabled);
                         yield* route.ApplyAction({ id: `action-${name}`, name: "increment", parameters: {} });
                         expect(yield* route.Query({ selection: objectSubset("Counter") })).toMatchObject({
@@ -2292,8 +2318,15 @@ test.each([undefined, false, true])(
                                 Stream.runDrain(route.WatchChanges()),
                                 route.PullChanges({}),
                                 Stream.runDrain(
-                                    route.Subscribe({
-                                        query: objectDocument(objectSubset("Counter")),
+                                    route.LiveQuery({
+                                        kind: "retained",
+                                        document: objectDocument(objectSubset("Counter")),
+                                    })
+                                ),
+                                Stream.runDrain(
+                                    route.LiveQuery({
+                                        kind: "result",
+                                        document: objectDocument(objectSubset("Counter")),
                                     })
                                 ),
                                 route.OpenClient({}),

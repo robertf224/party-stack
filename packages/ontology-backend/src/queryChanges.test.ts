@@ -1,9 +1,16 @@
 import { it } from "@effect/vitest";
+import { sub, selectField, field as ref } from "@party-stack/ontology-spec/query/ir";
 import { eq, evaluateQuery, field, type Key, type Query, type Row } from "@party-stack/ontology-storage";
 import { orderedChanges, windowChanges } from "@party-stack/ontology-storage/query";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { expect, test } from "vitest";
-import { queryMaterializer, resultChanges } from "./queryChanges.js";
+import {
+    queryMaterializer,
+    resultChanges,
+    waitForProgress,
+    checkedResults,
+    type LiveQueryBatch,
+} from "./queryChanges.js";
 
 const rank = Schema.Int.check(Schema.isBetween({ minimum: -4, maximum: 4 }));
 const mutation = Schema.Struct({
@@ -229,5 +236,124 @@ it.effect.prop(
             change([], keys);
             change(keys, []);
             change([3], [0]);
+        })
+);
+
+it.effect.prop(
+    "a completeness barrier preserves every row and makes progress before edits stop",
+    [
+        Schema.Struct({
+            waitFor: Schema.Literals(["prefix", "complete"]),
+            reset: Schema.Boolean,
+            writes: Schema.Array(mutation).check(Schema.isMinLength(10), Schema.isMaxLength(32)),
+        }),
+    ],
+    ([{ waitFor, reset, writes }]) =>
+        Effect.gen(function* () {
+            const state = start(16);
+            const query: Query = { orderBy: [{ field: field("rank") }] };
+            let plan = orderedChanges(query, project);
+            const batches: LiveQueryBatch[] = [];
+            const expected: unknown[] = [];
+            const first = waitFor === "prefix" ? 4 : 7;
+            for (const [i, task] of writes.entries()) {
+                if (task.remove) state.delete(task.key);
+                else state.set(task.key, task);
+                const replace = i === 0 || (reset && (i === 2 || i === 9));
+                const rows = snapshot(state, query);
+                if (replace) plan = orderedChanges(query, project);
+                const patch = replace
+                    ? plan.start(rows)
+                    : plan.update(
+                          task.remove ? [] : [{ key: task.key, value: task }],
+                          task.remove ? [task.key] : []
+                      );
+                const proof =
+                    i === 4
+                        ? { completeness: "prefix" as const, prefixLength: 2 }
+                        : i === 7
+                          ? { completeness: "complete" as const }
+                          : { completeness: "local" as const };
+                batches.push({
+                    ...proof,
+                    revision: i + 1,
+                    reset: replace,
+                    roots: {
+                        tasks: { kind: "rows", ...patch },
+                        ...(replace || i % 2 === 0 ? { total: { kind: "value" as const, value: i } } : {}),
+                    },
+                });
+                if (i >= first) expected.push({ tasks: rows.map(project), total: replace ? i : i - (i % 2) });
+            }
+            const input = Stream.concat(Stream.fromIterable(batches), Stream.never);
+            const output = waitForProgress(input, waitFor);
+            const updates = yield* output.pipe(
+                Stream.take(expected.length),
+                Stream.runCollect,
+                Effect.timeout("1 second")
+            );
+            expect(updates[0]).toMatchObject({ reset: true, revision: first + 1, completeness: waitFor });
+            expect(updates.slice(1)).toEqual(batches.slice(first + 1));
+            const view = queryMaterializer();
+            expect(updates.map((batch) => view.update(batch).data)).toEqual(expected);
+        }),
+    { arbitrary: { runs: 200, seed: "query-proof-handoff-v1" } }
+);
+
+it.effect(
+    "a native view must start at a complete baseline of its selected roots and use known predecessors",
+    () =>
+        Effect.gen(function* () {
+            const doc = {
+                select: [
+                    sub("tasks", {
+                        from: { source: { objectType: "Task" }, binding: "t" },
+                        select: [selectField("color", ref("t", "color"))],
+                    }),
+                ],
+            };
+            const reset: LiveQueryBatch = {
+                completeness: "complete",
+                reset: true,
+                roots: {
+                    tasks: {
+                        kind: "rows",
+                        removed: [],
+                        rows: [{ key: 1, value: { color: "red" }, after: null }],
+                    },
+                },
+            };
+            const invalid: LiveQueryBatch[][] = [
+                [{ ...reset, reset: false }],
+                [{ ...reset, roots: {} }],
+                [{ ...reset, roots: { ...reset.roots, other: { kind: "value", value: 3 } } }],
+                [
+                    reset,
+                    {
+                        ...reset,
+                        reset: false,
+                        roots: {
+                            tasks: { kind: "rows", removed: [1], rows: [{ key: 2, value: {}, after: 1 }] },
+                        },
+                    },
+                ],
+                [
+                    reset,
+                    {
+                        ...reset,
+                        reset: false,
+                        roots: {
+                            tasks: { kind: "rows", removed: [], rows: [{ key: 1, value: {}, after: 1 }] },
+                        },
+                    },
+                ],
+            ];
+            for (const input of invalid) {
+                const result = yield* checkedResults(doc, Stream.fromIterable(input)).pipe(
+                    Stream.runDrain,
+                    Effect.result
+                );
+                expect(result).toMatchObject({ _tag: "Failure", failure: { kind: "InvalidResponse" } });
+            }
         })
 );
