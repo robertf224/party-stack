@@ -13,7 +13,7 @@ import { ontologyDefinitionSignature } from "@party-stack/ontology-storage";
 import { eq, field } from "@party-stack/ontology-storage";
 import { collectByteBlob, digestBytes, type ByteInput } from "@party-stack/ontology-storage/blobs";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Exit, Schedule, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Schedule, Scope, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { RpcTest } from "effect/rpc";
 import { Temporal } from "temporal-polyfill";
@@ -1353,10 +1353,21 @@ test.each(["owned", "replica"] as const)(
                 Effect.gen(function* () {
                     const owned = yield* setup();
                     yield* owned.applyAction({ id: "seed", name: "increment", parameters: {} });
+                    const started = yield* Deferred.make<void>();
+                    const release = yield* Deferred.make<void>();
+                    const authority: typeof owned = {
+                        ...owned,
+                        applyAction: (request) =>
+                            Effect.gen(function* () {
+                                yield* Deferred.succeed(started, undefined);
+                                yield* Deferred.await(release);
+                                return yield* owned.applyAction(request);
+                            }),
+                    };
                     const role =
                         kind === "owned"
-                            ? { kind, backend: owned }
-                            : { kind, backend: owned, replica: (yield* openParent(owned)).parent };
+                            ? { kind, backend: authority }
+                            : { kind, backend: authority, replica: (yield* openParent(authority)).parent };
                     const handleRequest = yield* makeOntologyServer({
                         ...role,
                         enableRealtime: true,
@@ -1372,8 +1383,24 @@ test.each(["owned", "replica"] as const)(
                             const pull = vi.spyOn(backend.changes!, "pull");
                             const committed = vi.spyOn(backend, "subscribe");
                             const apply = vi.spyOn(backend, "applyAction");
+                            let holdView = false;
+                            const resumeView = yield* Deferred.make<void>();
+                            const subscribe = backend.speculative?.subscribe;
                             const speculative =
-                                backend.speculative && vi.spyOn(backend.speculative, "subscribe");
+                                backend.speculative &&
+                                subscribe &&
+                                vi.spyOn(backend.speculative, "subscribe").mockImplementation((...args) =>
+                                    subscribe(...args).pipe(
+                                        Effect.map((stream) => ({
+                                            ...stream,
+                                            frames: stream.frames.pipe(
+                                                Stream.tap(() =>
+                                                    holdView ? Deferred.await(resumeView) : Effect.void
+                                                )
+                                            ),
+                                        }))
+                                    )
+                                );
                             const submit = backend.speculative && vi.spyOn(backend.speculative, "submit");
                             const child = yield* makeReplica({
                                 namespace: "child-" + kind,
@@ -1398,10 +1425,61 @@ test.each(["owned", "replica"] as const)(
                                 yield* child.query(document, { readFrom: "committed" })
                             );
                             expect(query).toHaveBeenCalledTimes(1);
-                            yield* child.actions.apply(
-                                { id: "from-child", name: "increment", parameters: {} },
-                                { optimistic: true }
-                            );
+                            const id = "from-child";
+                            holdView = true;
+                            const confirmed = yield* child.actions
+                                .apply({ id, name: "increment", parameters: {} }, { optimistic: true })
+                                .pipe(Effect.forkScoped);
+                            yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+                            yield* Effect.addFinalizer(() => Deferred.succeed(resumeView, undefined));
+                            yield* Deferred.await(started);
+                            expect(yield* child.outbox.wait(id, { until: "accepted" })).toBeUndefined();
+                            if (kind === "replica") {
+                                // Submit has returned, but no parent frame can have arrived.
+                                // The child still owns its prediction until the handoff.
+                                const accepted = yield* child.outbox.get(id);
+                                expect(accepted.parentAcceptance).toBeDefined();
+                                expect(accepted.pending?.state).toBe("acknowledged");
+                                expect(accepted.receipt).toBeUndefined();
+                                expect(yield* child.outbox.entries).toMatchObject([{ forwarding: true }]);
+                                expect(yield* child.confirmed.get("Counter", "one")).toEqual({
+                                    id: "one",
+                                    count: 1,
+                                });
+                                expect(yield* child.query(document, { readFrom: "local" })).toEqual({
+                                    rows: [{ value: { id: "one", count: 2 } }],
+                                });
+                                yield* Deferred.succeed(resumeView, undefined);
+                                // Wait for the action and inherited row to arrive together,
+                                // independently of the response to Submit.
+                                yield* child.outbox.entries.pipe(
+                                    Effect.repeat({
+                                        until: (entries) =>
+                                            entries.some(
+                                                (entry) => entry.invocation.id === id && !entry.forwarding
+                                            ),
+                                        schedule: Schedule.spaced("5 millis"),
+                                    })
+                                );
+                            }
+                            const pending = yield* child.outbox.get(id);
+                            expect(!!pending.parentAcceptance).toBe(kind === "replica");
+                            expect(pending.receipt).toBeUndefined();
+                            expect(yield* child.outbox.entries).toHaveLength(1);
+                            expect(yield* child.confirmed.get("Counter", "one")).toEqual({
+                                id: "one",
+                                count: 1,
+                            });
+                            expect(yield* child.query(document, { readFrom: "local" })).toEqual({
+                                rows: [{ value: { id: "one", count: 2 } }],
+                            });
+                            yield* Deferred.succeed(release, undefined);
+                            expect((yield* Fiber.join(confirmed)).outcome).toBe("committed");
+                            expect(yield* child.outbox.entries).toHaveLength(0);
+                            expect(yield* child.confirmed.get("Counter", "one")).toEqual({
+                                id: "one",
+                                count: 2,
+                            });
                             const current = yield* child.query(document, { readFrom: "local" });
                             expect(current).toEqual(yield* child.query(document, { readFrom: "committed" }));
                             expect((yield* owned.query(counters)).rows.map((row) => row.value)).toEqual([
