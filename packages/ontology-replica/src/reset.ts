@@ -8,6 +8,7 @@ import { makeBlobStorage, type BlobStorageService } from "@party-stack/ontology-
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 import { replicaPositions, type Position } from "./position.js";
+import type { PinState } from "./pins.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { Transaction } from "@party-stack/ontology-storage/tables";
 import type { RuntimeService } from "@party-stack/runtime";
@@ -252,7 +253,7 @@ export const resetObjectTypes = (
         for (const part of ["retention", "action-rows", "pins"])
             yield* removeWhere(name(part), (value) => value.objectType);
         yield* tx.clear(Table.make({ name: name("sweep") }));
-        const pins = Table.make<{ desired: unknown; removed?: boolean }>({ name: name("query-pin") });
+        const pins = Table.make<PinState>({ name: name("query-pin") });
         for (const { key, value } of yield* tx.query(pins)) {
             const id = String(key);
             const members = Table.make<{ objectType: string }>({
@@ -264,7 +265,12 @@ export const resetObjectTypes = (
                     touched = true;
                     yield* tx.delete(members, member.key);
                 }
-            if (touched && !value.removed) yield* tx.put(pins, id, { desired: value.desired });
+            if (touched && !value.removed)
+                yield* tx.put(pins, id, {
+                    ...value,
+                    installed: undefined,
+                    error: value.incompatibleRevision ? value.error : undefined,
+                });
         }
     });
 
@@ -293,6 +299,9 @@ export const resetReplicaHead = (
         /** Object types of the definition being replaced; their tables are cleared too. */
         readonly previousObjectTypes: Iterable<string>;
         readonly ir: OntologyIR;
+        /** During a migration these physical base tables stay in place. The
+         * migration also owns retention and named pin membership. */
+        readonly keepBase?: ReadonlySet<string>;
     }
 ) =>
     Effect.gen(function* () {
@@ -303,19 +312,24 @@ export const resetReplicaHead = (
             ...options.ir.objectTypes.map((type) => type.name),
         ]);
         for (const type of types) {
-            for (const layer of ["base", "parent-base", "parent-overlay", "overlay"])
-                yield* clearTable(tx, name(`${layer}:${type}`));
-            for (const layer of ["base", "overlay"])
+            if (!options.keepBase?.has(type)) {
+                for (const layer of ["base", "parent-base", "parent-overlay"])
+                    yield* clearTable(tx, name(`${layer}:${type}`));
                 if (blobs)
-                    yield* blobs.in(tx).releaseGroup(JSON.stringify(["replica-row", namespace, layer, type]));
+                    yield* blobs
+                        .in(tx)
+                        .releaseGroup(JSON.stringify(["replica-row", namespace, "base", type]));
+            }
+            yield* clearTable(tx, name(`overlay:${type}`));
+            if (blobs)
+                yield* blobs.in(tx).releaseGroup(JSON.stringify(["replica-row", namespace, "overlay", type]));
         }
         for (const part of [
             "coverage",
-            "retention",
+            ...(options.keepBase ? [] : ["retention", "pins"]),
             "roots",
             "action-rows",
             "action-queries",
-            "pins",
             "sweep",
             "delivery-seen",
             "parent-head",
@@ -325,14 +339,20 @@ export const resetReplicaHead = (
             yield* tx.clear(
                 Table.make({ name: JSON.stringify([name("upstream"), "incoming-delivery", part]) })
             );
+        if (options.keepBase) return;
         // Each named pin has its own member table and byte owners. Clear them and keep only the
         // desired query (with its generation), so every pin installs again against the new data.
-        const pins = Table.make<{ desired: unknown; removed?: boolean }>({ name: name("query-pin") });
+        const pins = Table.make<PinState>({ name: name("query-pin") });
         for (const { key, value } of yield* tx.query(pins)) {
             const id = String(key);
             yield* tx.clear(Table.make({ name: JSON.stringify(["replica", namespace, "pin-members", id]) }));
             if (value.removed) yield* tx.delete(pins, id);
-            else yield* tx.put(pins, id, { desired: value.desired });
+            else
+                yield* tx.put(pins, id, {
+                    ...value,
+                    installed: undefined,
+                    error: value.incompatibleRevision ? value.error : undefined,
+                });
             if (blobs && id !== "head") {
                 yield* blobs.in(tx).release(name(`query-pin-bytes:${id}`));
                 yield* blobs.in(tx).release(name(`query-pin-pending-bytes:${id}`));

@@ -1,4 +1,5 @@
 import { defineModule, inputPath, o } from "@party-stack/ontology-spec";
+import { eq, field, selectField, sub, local } from "@party-stack/ontology-spec/query/ir";
 import { expect, test } from "vitest";
 import { contentAndPins, notes, v1, v2 } from "../testing/notes.js";
 import { planUpgrade } from "./plan.js";
@@ -161,4 +162,41 @@ test("invalid defaults, unknown inputs and a rekey fail at planning time even on
     const target = notes("2", "content");
     target.ontology.objectTypes[0]!.primaryKey = "content";
     expect(() => planUpgrade({ ...target, transitions: [edge] }, v1)).toThrow("primary key");
+});
+
+test("rewrites nested entity demand lexically while preserving output aliases and page boundaries", () => {
+    const plan = planUpgrade(contentAndPins, v1);
+    const page = { limit: 3, after: { values: ["9"], key: "z" } };
+    const select = [
+        sub("old", {
+            from: { source: { objectType: "Note" }, binding: "n" },
+            orderBy: [{ expression: field("n", "body") }],
+            page,
+            select: [
+                selectField("body", field("n", "body")),
+                sub("matches", {
+                    from: { source: { objectType: "Note" }, binding: "s" },
+                    where: eq(field("n", "body"), field("s", "body")),
+                    select: [selectField("value", local("s"))],
+                }),
+            ],
+        }),
+    ];
+    const next = plan.demand({ select });
+    expect(next.select).toMatchObject([
+        {
+            value: {
+                name: "old",
+                query: {
+                    orderBy: [{ expression: field("n", "content") }],
+                    page,
+                    select: [
+                        { value: { name: "body", expression: field("n", "content") } },
+                        { value: { query: { where: eq(field("n", "content"), field("s", "content")) } } },
+                    ],
+                },
+            },
+        },
+    ]);
+    expect(select).toMatchObject([{ value: { query: { orderBy: [{ expression: field("n", "body") }] } } }]);
 });

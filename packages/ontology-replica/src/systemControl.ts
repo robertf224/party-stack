@@ -8,13 +8,15 @@ import {
 } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
-import { Table } from "@party-stack/ontology-storage/tables";
+import { Table, eq, field } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import { Schema } from "effect";
 import { makeQueryPin } from "./pins.js";
 import {
     pendingActionCommand,
     type pendingActionRecord,
+    pinDefinitionKey,
+    pinRecordKey,
     pinMutators,
     pinOntology,
     PinRecordSchema,
@@ -51,6 +53,19 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
     const state = Table.make<PinState>({ name: JSON.stringify(["replica", options.namespace, "query-pin"]) });
     const boundary = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         work.pipe(Effect.mapError((cause) => classifyBackendFailure("replica.pins", cause)));
+    // A field rename changes a pin's public digest. Keep graph and byte roots on
+    // their stable physical key, even when a different pin later uses that digest.
+    const lookup = Effect.fnUntraced(function* (recordId: string) {
+        const direct = yield* boundary(tables.get(state, recordId));
+        if (direct && (direct.recordId ?? recordId) === recordId) return { key: recordId, previous: direct };
+        const [remapped] = yield* boundary(
+            tables.query(state, { where: eq(field("recordId"), recordId), limit: 1 })
+        );
+        return {
+            key: remapped ? String(remapped.key) : direct ? crypto.randomUUID() : recordId,
+            previous: remapped?.value,
+        };
+    });
     const backend = yield* makeOwnedBackend({
         ir: systemOntology,
         namespace: JSON.stringify(["replica", options.namespace, "system-control"]),
@@ -75,10 +90,11 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                                     context: options.context,
                                     mode: "entity",
                                 });
-                                const previous = yield* boundary(tables.get(state, record.id));
+                                const { key, previous } = yield* lookup(record.id);
                                 yield* tx.put(type, value);
                                 yield* boundary(
-                                    tables.put(state, record.id, {
+                                    tables.put(state, key, {
+                                        recordId: record.id,
                                         desired: {
                                             query: record.query,
                                             inputs: record.inputs,
@@ -91,11 +107,11 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
                             }),
                         delete: (type, id) =>
                             Effect.gen(function* () {
-                                const previous = yield* boundary(tables.get(state, id));
+                                const { key, previous } = yield* lookup(String(id));
                                 yield* tx.delete(type, id);
                                 if (previous)
                                     yield* boundary(
-                                        tables.put(state, id, {
+                                        tables.put(state, key, {
                                             ...previous,
                                             removed: true,
                                             desired: { ...previous.desired, generation: invocation.id },
@@ -137,6 +153,65 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             })
         );
     }
+    // The startup transaction has migrated local intent. Reconcile its public
+    // projection through ordinary journaled writes. A crash before this commit
+    // leaves the marker for the next open. Read every source before deleting
+    // anything, so two renamed columns can swap their public digests.
+    yield* boundary(tables.ensureIndex(state, { name: "recordId", field: field("recordId") }));
+    if (
+        (yield* boundary(tables.query(state, { where: eq(field("publishMigration"), true), limit: 1 })))
+            .length
+    )
+        yield* backend.storage.transaction((tx) =>
+            Effect.gen(function* () {
+                const changes = [];
+                for (const { key, value } of yield* boundary(tables.query(state))) {
+                    if (!value.publishMigration) continue;
+                    const previous = value.recordId ?? String(key);
+                    const row = yield* tx.get("Pin", previous);
+                    if (!row)
+                        return yield* new BackendError({
+                            kind: "SchemaMismatch",
+                            operation: "replica.pins",
+                            retryable: false,
+                            message: "Missing pin inventory during migration.",
+                        });
+                    const record = yield* boundary(Schema.decodeUnknownEffect(PinRecordSchema)(row));
+                    const next = { ...record, query: value.desired.query };
+                    const id = pinRecordKey(next);
+                    changes.push({
+                        key,
+                        previous,
+                        value,
+                        record: {
+                            ...next,
+                            id,
+                            definition: pinDefinitionKey(next),
+                            ready: false,
+                            error: value.error,
+                        },
+                    });
+                }
+                for (const change of changes)
+                    if (change.previous !== change.record.id) yield* tx.delete("Pin", change.previous);
+                const published = new Set<string>();
+                for (const { key, value, record } of changes) {
+                    // Normalization can make equivalent documents identical. Release
+                    // duplicate roots through the usual resumable cancellation path.
+                    const removed = published.has(record.id);
+                    if (!removed) yield* tx.put("Pin", record);
+                    published.add(record.id);
+                    yield* boundary(
+                        tables.put(state, key, {
+                            ...value,
+                            recordId: removed ? String(key) : record.id,
+                            publishMigration: undefined,
+                            ...(removed && { removed: true }),
+                        })
+                    );
+                }
+            })
+        );
     const owner = yield* Effect.scope;
     const queue = yield* Queue.sliding<void>(1);
     yield* Effect.addFinalizer(() => Queue.shutdown(queue));
@@ -154,7 +229,7 @@ export const makeSystemControl = Effect.fn("Replica.systemControl")(function* (
             .transaction((tx) =>
                 Effect.gen(function* () {
                     const current = yield* boundary(tables.get(state, id));
-                    const row = yield* tx.get("Pin", id);
+                    const row = yield* tx.get("Pin", current?.recordId ?? id);
                     if (!row || !current || current.removed || row.generation !== current.desired.generation)
                         return;
                     const ready =

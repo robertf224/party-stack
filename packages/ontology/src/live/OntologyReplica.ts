@@ -257,7 +257,7 @@ interface OntologyReplicaSettings<Context extends Record<string, unknown>> {
      * definition (see `makeReplica`). Defaults to `"reset"` for a view fed by a client, so a
      * reopened view clears only the types that changed, and `"error"` otherwise.
      */
-    onDefinitionChange?: "reset" | "error";
+    onDefinitionChange?: ReplicaOptions["onDefinitionChange"];
     /**
      * How many rows a pull-through query may load to answer itself, as a multiple of its own
      * `offset + limit`, when the source cannot apply its sort or filter. At least 1; never more

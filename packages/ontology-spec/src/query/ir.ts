@@ -176,4 +176,4 @@ export { escapeLike, likePrefix, likeTokens, type LikeToken } from "./like.js";
 
 export { validatePolicy } from "./policy.js";
 
-export { resolveQuerySource, resolveQuerySources } from "./sources.js";
+export { resolveQuerySource, resolveQuerySources, type QuerySourceMapping } from "./sources.js";

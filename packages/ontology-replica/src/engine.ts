@@ -39,7 +39,6 @@ import {
 } from "@party-stack/ontology-backend/delivery";
 import { stateIdentity, trackActions } from "@party-stack/ontology-backend/protocol";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
-import { resolveType } from "@party-stack/ontology-spec/utils";
 import { setAtPath } from "@party-stack/ontology-spec/utils";
 import {
     evaluateQuery,
@@ -68,7 +67,6 @@ import {
     type BlobStorageService,
 } from "@party-stack/ontology-storage/blobs";
 import {
-    overlay,
     getVisible,
     getBaseline,
     loadVisible,
@@ -94,9 +92,17 @@ import {
     Tracer,
 } from "effect";
 import { hasWindow, isWholeCollection, primaryKeyLookup, shortWindowFilter } from "./coverage.js";
-import { cachedCopy, withCachedCopy, encryptedCacheCodec, preserveCachedCopies } from "./encryptedCache.js";
+import { cachedCopy, withCachedCopy, preserveCachedCopies } from "./encryptedCache.js";
 import { guardBackend } from "./guardBackend.js";
 import { makeReplicaDiagnostics } from "./status.js";
+import {
+    cacheView,
+    resolveUpgrade,
+    upgradeReplica,
+    type DefinitionChange,
+    type LocalAction,
+    type SavedSubmission,
+} from "./upgrade.js";
 import type { ReplicaLoad, ReplicaStatus, ReplicaUsage } from "./status.js";
 
 // Local selection fencing is execution context, never part of the provider's
@@ -470,7 +476,8 @@ interface ReplicaCommonOptions {
      * children resume and receive only the object types that changed. */
     readonly deliveries?: ReplicaDeliveries;
     /** See `ReplicaConfiguration.onDefinitionChange`. Applied once, when the replica opens. */
-    readonly onDefinitionChange?: "reset" | "error";
+    readonly onDefinitionChange?: DefinitionChange;
+    readonly customActions?: ReadonlySet<string>;
     readonly context?: Record<string, unknown>;
     readonly tables: TablesService;
     readonly blobs?: BlobStorageService;
@@ -864,28 +871,9 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const encryptedProperties = new Map<string, readonly string[]>();
     yield* Effect.sync(() => {
         for (const type of options.ir.objectTypes) {
-            const properties = type.properties
-                .filter((property) => {
-                    let resolved = resolveType(options.ir, property.type);
-                    while (resolved.kind === "optional")
-                        resolved = resolveType(options.ir, resolved.value.type);
-                    return resolved.kind === "encrypted";
-                })
-                .map((property) => property.name);
-            encryptedProperties.set(type.name, properties);
-            const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
-            const base = Table.make<ObjectValue>({
-                name: name(`${parentSession ? "parent-base" : "base"}:${type.name}`),
-                keyField: type.primaryKey,
-                codec: encryptedCacheCodec(
-                    { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
-                    properties
-                ),
-            });
-            const inherited = parentSession
-                ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
-                : undefined;
-            views.set(type.name, overlay(base, { name: name(`overlay:${type.name}`), inherited }));
+            const cached = cacheView(options.ir, type, schemas, name, !!parentSession);
+            encryptedProperties.set(type.name, cached.encrypted);
+            views.set(type.name, cached.view);
         }
     }).pipe(Effect.withSpan("Replica.make.setupTypes"));
     // Object types whose overlay may hold predictions, so a rebase clears only those instead of
@@ -958,9 +946,27 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const clearRowBlobs = (tx: Transaction, type: string, kind: "base" | "overlay") =>
         options.blobs?.in(tx).releaseGroup(blobGroup(type, kind)) ?? Effect.void;
     // Acceptance moves the action into the received baseline, not another queue.
-    type LocalAction = PendingAction & { includedInBase?: true };
-    const publicAction = ({ includedInBase: _included, ...entry }: LocalAction): PendingAction => entry;
+    const publicAction = ({
+        includedInBase: _included,
+        incompatibleRevision: _revision,
+        ...entry
+    }: LocalAction): PendingAction => entry;
     const outbox = Table.make<LocalAction>({ name: name("outbox") });
+    const submissions = Table.make<SavedSubmission>({ name: name("outbox-submission") });
+    let hasSubmissions = false;
+    const rememberCustom = Effect.fnUntraced(function* (tx: Transaction, entry: PendingAction) {
+        if (!options.customActions?.has(entry.invocation.name)) return;
+        hasSubmissions = true;
+        yield* tx.put(submissions, entry.invocation.id, {
+            invocation: entry.invocation,
+            requestIdentity: entry.requestIdentity,
+            custom: true,
+            revision:
+                typeof options.onDefinitionChange === "object"
+                    ? options.onDefinitionChange.migrate.revision
+                    : undefined,
+        });
+    });
     const acceptedIn = (tx: ReadTransaction) =>
         tx.query(outbox, {
             where: eq(field("includedInBase"), true),
@@ -1685,9 +1691,50 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ...(changeScope ? { changeScope } : {}),
             ...(parentSession ? { mode: "parent" } : {}),
         };
+        const change = options.onDefinitionChange;
+        const upgrade =
+            typeof change === "object"
+                ? yield* Effect.try({
+                      try: () => resolveUpgrade(change.migrate, options.ir, stored),
+                      catch: (cause) =>
+                          fault(
+                              "SchemaMismatch",
+                              "The stored definition does not match the module's revision history.",
+                              cause
+                          ),
+                  })
+                : undefined;
+        const migrating = !!upgrade?.steps.length;
+        if (migrating && current.changeScope !== changeScope && current.changeScope && changeScope) {
+            const scope = yield* Effect.try({
+                try: () =>
+                    JSON.stringify(
+                        (JSON.parse(current.changeScope!) as string[])
+                            .map((t) => upgrade!.selection(t)?.objectType)
+                            .sort()
+                    ),
+                catch: () => fault("SourceMismatch", "The replica's journal scope changed."),
+            });
+            if (scope === changeScope) current = { ...current, changeScope };
+        }
         yield* checkSource(current);
         let plan: DefinitionResetPlan | undefined;
-        if (stored && !sameDefinitionContract(stored.signature)) {
+        if (upgrade && migrating) {
+            (tx as Transaction & { readonly resetVisible?: () => void }).resetVisible?.();
+            yield* upgradeReplica(tx, {
+                namespace: options.namespace,
+                name,
+                plan: upgrade,
+                views,
+                parent: !!parentSession,
+                context: options.context,
+                backend: adapter,
+                blobs: options.blobs,
+                custom: options.customActions ?? new Set(),
+                retain: retainBaseBlobs,
+            });
+            current = resetPosition(current);
+        } else if (stored && !sameDefinitionContract(stored.signature)) {
             if (options.onDefinitionChange !== "reset")
                 return yield* fault(
                     "SchemaMismatch",
@@ -1720,7 +1767,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             if (parent && parent.definition === undefined)
                 yield* tx.put(imported, "head", { ...parent, definition: stored.signature });
         }
-        progressKey = yield* positions.install(tx, stored, signature, current, plan !== undefined);
+        progressKey = yield* positions.install(
+            tx,
+            stored,
+            signature,
+            current,
+            plan !== undefined || migrating,
+            upgrade?.module.revision
+        );
         return plan && { plan };
     });
     const reader = (tx: ReadTransaction, confirmed: boolean): OwnedReadTransaction => ({
@@ -1752,6 +1806,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         );
     const deletePending = Effect.fnUntraced(function* (tx: Transaction, id: string) {
         yield* tx.delete(outbox, id);
+        if (hasSubmissions) yield* tx.delete(submissions, id);
         yield* clearActionRoots(tx, id);
         if (options.blobs) yield* options.blobs.in(tx).release(blobOwner(id));
     });
@@ -2009,7 +2064,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 }
                 continue;
             }
-            if (sourcePredicts) continue;
+            if (
+                sourcePredicts ||
+                (entry.receipt &&
+                    entry.prediction === "dropped" &&
+                    entry.predictionFailure === "SchemaMismatch")
+            )
+                continue;
             const result = yield* Effect.result(boundary(replay(tx, entry)));
             if (result._tag === "Success") {
                 yield* tx.put(outbox, entry.invocation.id, result.success);
@@ -2093,6 +2154,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 // none needs clearing now or by the next rebase.
                 if ((yield* pendingIn(tx)).length) yield* rebase(tx);
                 else overlaysInUse.clear();
+                hasSubmissions = !!(yield* tx.keys(submissions, { limit: 1 })).length;
             })
         )
     );
@@ -4516,6 +4578,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         };
         const resolved = sourcePredicts ? yield* forwardOnly(tx, proposed) : yield* replay(tx, proposed);
         yield* tx.put(outbox, invocation.id, resolved);
+        yield* rememberCustom(tx, resolved);
         yield* tx.put(positions.progress, progressKey, { ...state, sequence: resolved.sequence });
         return resolved;
     });
@@ -7460,6 +7523,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                     ]);
                             yield* tx.put(outbox, id, {
                                 ...entry,
+                                incompatibleRevision: undefined,
                                 invocation: { ...invocation, replay: entry.invocation.replay },
                                 requestIdentity: Table.make<ActionRequest>({
                                     name: "identity",
@@ -7477,7 +7541,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 nextAttemptAt: undefined,
                                 retryFromAttempt: entry.attempts,
                             });
+                            if (hasSubmissions) yield* tx.delete(submissions, id);
                             yield* rebase(tx);
+                            if (options.customActions?.has(invocation.name))
+                                yield* rememberCustom(tx, (yield* tx.get(outbox, id))!);
                         })
                     )
                 )
@@ -7494,6 +7561,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             if (!entry) return;
                             if (entry.includedInBase || entry.receipt || entry.state === "acknowledged")
                                 return;
+                            if (entry.incompatibleRevision)
+                                return yield* fault(
+                                    "SchemaMismatch",
+                                    "Review and edit the old request before retrying."
+                                );
                             if (entry.state === "sending")
                                 return yield* fault("Conflict", "An action is currently being dispatched.");
                             yield* tx.put(outbox, id, {

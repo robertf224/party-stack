@@ -24,6 +24,13 @@ export interface PinDefinition extends PinOptions {
 }
 export interface PinState {
     readonly desired: PinDefinition;
+    /** The public key is a digest of the current document. The physical key stays
+     * stable across renames so retained rows and bytes need no change of owner. */
+    readonly recordId?: string;
+    /** A changed desired graph must be published before serving the system ontology. */
+    readonly publishMigration?: true;
+    /** Preserve an obsolete query for inspection, but never bind a recycled name. */
+    readonly incompatibleRevision?: string;
     /** Durable cancellation work survives process exit before roots are released. */
     readonly removed?: boolean;
     readonly installed?: PinDefinition;
@@ -189,13 +196,14 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                 );
                 if (snapshot.unchanged) return;
                 let current = snapshot.current;
+                if (current?.incompatibleRevision && !current.removed) return;
                 if (current?.error && !current.removed) {
                     current = yield* boundary(
                         tables.transaction((tx) =>
                             Effect.gen(function* () {
                                 const latest = yield* tx.get(state, id);
                                 if (!latest?.error || latest.removed) return latest;
-                                const next = { desired: latest.desired, installed: latest.installed };
+                                const next = { ...latest, error: undefined };
                                 yield* tx.put(state, id, next);
                                 return next;
                             })
@@ -417,7 +425,11 @@ export const makeQueryPin = Effect.fn("Replica.queryPin")(function* (options: {
                                                         }
                                                     )
                                             );
-                                        yield* tx.put(state, id, { desired, installed: desired });
+                                        yield* tx.put(state, id, {
+                                            recordId: current.recordId,
+                                            desired,
+                                            installed: desired,
+                                        });
                                         return yield* engine.visibleRevision(tx);
                                     })
                                 )

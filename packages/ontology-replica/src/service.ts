@@ -102,8 +102,13 @@ export interface ReplicaConfiguration {
      * longer applies is dropped (the action is still sent), and failures follow the outbox's
      * `failureStrategy`. A cleared type's indexes are dropped and ensured again for the new
      * definition, so a changed primary key also opens.
+     *
+     * `{migrate: module}` requires the target and stored definitions to match the module's history.
+     * It upgrades confirmed rows and pending inputs, preserves compatible pin demand, replays
+     * predictions and invalidates old coverage in one startup transaction. Incompatible inputs
+     * remain blocked for inspection. An unknown source revision fails without altering the cache.
      */
-    readonly onDefinitionChange?: "reset" | "error";
+    readonly onDefinitionChange?: import("./upgrade.js").DefinitionChange;
     readonly context?: Record<string, unknown>;
     readonly mutators?: ActionMutatorRegistry;
     /** False acquires one-shot demand without background workers or new application outbox submissions. */
@@ -478,6 +483,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             }).pipe(Effect.scoped);
     const engine = yield* makeReplicaKernel({
         ...options,
+        customActions: new Set(Object.keys(options.mutators ?? {})),
         backend: {
             ...backend,
             speculative: speculative && {

@@ -18,6 +18,7 @@ export { type QueryProgress, satisfiesQuery } from "@party-stack/ontology-backen
 export { QueryDemandObserver } from "./queryRows.js";
 export type { LiveQueryOptions as ReplicaLiveQueryOptions } from "./liveQuery.js";
 export { makeReplica } from "./make.js";
+export type { DefinitionChange } from "./upgrade.js";
 export type { ReplicaOptions, ReplicaBackendFactory } from "./make.js";
 export type {
     ReplicaService,

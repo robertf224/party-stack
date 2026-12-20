@@ -1,5 +1,10 @@
 import { defineModule, objectTypeId, validate } from "@party-stack/ontology-spec";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import {
+    resolveQuerySources,
+    selectedProperty,
+    validateQueryDocument,
+} from "@party-stack/ontology-spec/query/ir";
 import { Schema } from "effect";
 import { ontologyDefinitionSignature } from "../definition.js";
 import { field, type Query } from "../model.js";
@@ -13,6 +18,7 @@ import type {
     OntologyIR,
     OntologyModule,
     OntologyRevision,
+    QueryDocument,
     OntologyTransition,
     ObjectTypeDef,
 } from "@party-stack/ontology-spec";
@@ -176,6 +182,9 @@ export interface UpgradePlan {
         objectType: string,
         query?: Query
     ) => { objectType: string; query: Query } | undefined;
+    /** Translate demand and every nested window. Entity grants follow renamed
+     * fields while ordinary projections retain their output aliases. */
+    readonly demand: (document: QueryDocument, mode?: "projection" | "entity") => QueryDocument;
     readonly property: (
         objectType: string,
         path: readonly string[]
@@ -268,6 +277,30 @@ export function planUpgrade(request: OntologyModule, installed: OntologyRevision
                 }),
             };
             if (valid) return { objectType: result.name, query: translated };
+        },
+        demand(document, mode = "projection") {
+            const issues = validateQueryDocument(from.ontology, document, { mode });
+            if (issues.length) throw new TypeError(issues[0]!.message);
+            const adapted = resolveQuerySources(from.ontology, document, undefined, {
+                target: module.ontology,
+                selection: (name, mapped) =>
+                    mode === "entity" ? (selectedProperty(mapped)?.property ?? name) : name,
+                source(source) {
+                    const target = pathFor(source.objectType);
+                    if (!target || source.ontology)
+                        throw new Error("A demand source was retired or is external.");
+                    return { ...source, objectType: target.name };
+                },
+                path(source, path) {
+                    const target = property(source.objectType, path);
+                    if (!target || source.ontology)
+                        throw new Error("An old filter or ordering has no compatible field.");
+                    return target.path;
+                },
+            });
+            const errors = validateQueryDocument(module.ontology, adapted, { mode });
+            if (errors.length) throw new TypeError(errors[0]!.message);
+            return adapted;
         },
         property,
         action(actionType, parameters) {

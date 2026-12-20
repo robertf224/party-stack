@@ -1,14 +1,19 @@
 import { it } from "@effect/vitest";
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { executeAction } from "@party-stack/ontology-backend/actions";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { eq, evaluateQuery, field } from "@party-stack/ontology-storage";
+import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
+import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Cause, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
+import { expect } from "vite-plus/test";
 import { makeReplicaPartitionCatalog } from "./registry.js";
+import { makeReplica } from "./testing.js";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
@@ -583,4 +588,165 @@ it.effect.prop(
     [ChurnScenario],
     ([scenario]) => run(scenario as typeof Scenario.Type),
     { arbitrary: { runs: 100, size: 24, seed: "definition-churn-v1" }, timeout: 120_000 }
+);
+
+// An independent model for explicit transitions. The source, confirmed cache
+// and offline queue store text, never a field name. Each app release gives the
+// same field and action input a fresh name or swaps back to an earlier spelling.
+const Releases = Schema.Array(
+    Schema.Struct({
+        flush: Schema.Boolean,
+        repeat: Schema.Boolean,
+        edit: Schema.Boolean,
+        value: Schema.Literals(["", "0", "later", "é", "👩🏽‍💻"]),
+    })
+).check(Schema.isMinLength(2), Schema.isMaxLength(6));
+const upgrades = (releases: typeof Releases.Type, scheduling?: "serial", timed = false) =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            let source = "start";
+            let confirmed = source;
+            const pending = new Map<string, string>();
+            const submitted: string[] = [];
+            let prior = notesUpgradeFixture.notes("v0", "text");
+            for (let i = 0; i <= releases.length; i++) {
+                const release = i === 0 ? undefined : releases[i - 1]!;
+                const field = release && !release.repeat ? `name${i}` : "text";
+                const module = release
+                    ? {
+                          ...notesUpgradeFixture.notes(`v${i}`, field),
+                          transitions: [{ id: `move-${i}`, from: prior }],
+                      }
+                    : prior;
+                prior = module;
+                const ir = module.ontology;
+                const project = (value: string) => ({ id: "a", pinned: false, [field]: value });
+                if (release?.edit) source = `source-${i}`;
+                const backend = makeOntologyBackend({
+                    ir,
+                    name: "revision-oracle",
+                    sourceId: "revision-oracle",
+                    supportsIdempotency: true,
+                    executeFunction: () => Effect.void,
+                    scan: (req) =>
+                        Effect.gen(function* () {
+                            const subset = yield* compileObjectSubset(ir, req);
+                            const current = project(source);
+                            if (timed && i > 0) yield* Effect.sleep(25);
+                            return {
+                                complete: true,
+                                rows: evaluateQuery([{ key: "a", value: current }], subset.query ?? {}),
+                            };
+                        }),
+                    applyAction: (req) =>
+                        Effect.gen(function* () {
+                            if (timed) yield* Effect.sleep(50);
+                            expect(req.parameters).toEqual({ note: "a", [field]: pending.get(req.id) });
+                            expect(submitted).not.toContain(req.id);
+                            submitted.push(req.id);
+                            source = String(req.parameters[field]);
+                            return {
+                                operationId: req.id,
+                                outcome: "committed" as const,
+                                affected: [{ objectType: "Note", keys: ["a"] }],
+                            };
+                        }),
+                });
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const local = yield* makeReplica({
+                            ir,
+                            namespace: "releases",
+                            tables,
+                            backend,
+                            scheduling,
+                            startSync: false,
+                            onDefinitionChange: { migrate: module },
+                            execute: (tx, request) =>
+                                executeAction({ tx, request, ir }).pipe(Effect.map((r) => r.parameters)),
+                        });
+                        const demand = { objectType: "Note" };
+                        if (release) {
+                            // No remote reads yet: an upgrade must neither discard the offline
+                            // graph nor turn a prediction into a confirmed row.
+                            expect(yield* local.confirmed.get("Note", "a")).toEqual(project(confirmed));
+                            expect(yield* local.loadSubset("Note")).toEqual([
+                                { key: "a", value: project([...pending.values()].at(-1) ?? confirmed) },
+                            ]);
+                            expect(
+                                (yield* local.pending).map((e) => [
+                                    e.invocation.id,
+                                    e.invocation.parameters,
+                                    e.state,
+                                ])
+                            ).toEqual(
+                                [...pending].map(([id, value]) => [
+                                    id,
+                                    { note: "a", [field]: value },
+                                    "queued",
+                                ])
+                            );
+                        }
+                        yield* local.demand(demand);
+                        if (!release) {
+                            yield* local.syncSubset(demand);
+                            yield* local.pin("Note", "a", true);
+                        } else if (timed || release.flush || i === releases.length) {
+                            const settle = local.syncOnce.pipe(Effect.andThen(local.syncSubset(demand)));
+                            if (timed) {
+                                const checkpoint = yield* Effect.forkScoped(settle);
+                                // Fresh reads and unrelated invalidations keep arriving even
+                                // while a migrated edit is being sent or read back.
+                                const read = yield* Effect.forkScoped(local.syncSubset(demand));
+                                for (let tick = 0; tick < 20; tick++) {
+                                    yield* TestClock.adjust(25);
+                                    if (checkpoint.pollUnsafe() && read.pollUnsafe()) break;
+                                    if (tick % 3 === 0) yield* local.invalidate(["Note"]);
+                                }
+                                expect(
+                                    checkpoint.pollUnsafe(),
+                                    "checkpoint starved before next release"
+                                ).toBeDefined();
+                                expect(
+                                    read.pollUnsafe(),
+                                    "foreground read starved before next release"
+                                ).toBeDefined();
+                                yield* Fiber.join(checkpoint);
+                                yield* Fiber.join(read);
+                            } else yield* settle;
+                            expect(yield* local.pending).toEqual([]);
+                            expect(yield* local.confirmed.get("Note", "a")).toEqual(project(source));
+                            pending.clear();
+                            confirmed = source;
+                        }
+                        if (i < releases.length) {
+                            const id = `request-${i}`,
+                                value = releases[i]!.value;
+                            pending.set(id, value);
+                            yield* local.enqueue({
+                                id,
+                                name: "edit",
+                                parameters: { note: "a", [field]: value },
+                            });
+                        }
+                    })
+                );
+            }
+            expect(submitted).toEqual(releases.map((_, i) => `request-${i}`));
+            return true;
+        })
+    );
+for (const scheduling of ["serial", undefined] as const)
+    it.effect.prop(
+        `migrated edits preserve confirmed and predicted state across releases (${scheduling ?? "concurrent"})`,
+        [Releases],
+        ([releases]) => upgrades(releases, scheduling),
+        { arbitrary: { runs: 36, size: 12, seed: "upgrade-safety" }, timeout: 60000 }
+    );
+it.effect.prop(
+    "reads and migrated submissions settle before the next release despite ongoing invalidation",
+    [Releases],
+    ([releases]) => upgrades(releases, undefined, true),
+    { arbitrary: { runs: 24, size: 12, seed: "upgrade-progress" }, timeout: 60000 }
 );

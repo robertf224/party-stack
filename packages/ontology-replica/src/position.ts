@@ -25,6 +25,7 @@ export interface Position {
 interface DefinitionHead {
     readonly source: string;
     readonly signature: string;
+    readonly revision?: string;
     readonly progressKey: string;
     // Older engines accept only undefined or a serialized list of object types.
     // Fence downgrades so they cannot reuse sequence 0 or forget a pending submission.
@@ -33,6 +34,7 @@ interface DefinitionHead {
 
 interface OpenPosition {
     readonly signature: string;
+    readonly revision?: string;
     readonly progressKey?: string;
     readonly position: Position;
 }
@@ -56,13 +58,13 @@ export const replicaPositions = (name: string) => {
             const { signature, ...position } = stored;
             return { signature, position };
         }
-        const { signature, progressKey } = stored;
+        const { signature, revision, progressKey } = stored;
         if (typeof progressKey !== "string" || !progressKey.startsWith("progress:"))
             return yield* missingPosition();
         const position = yield* tx.get(progress, progressKey, { forUpdate: true });
         if (!position || position.source !== stored.source || !Number.isSafeInteger(position.sequence))
             return yield* missingPosition();
-        return { signature, progressKey, position };
+        return { signature, revision, progressKey, position };
     });
 
     // Installing a new generation removes the old cursor in the same transaction.
@@ -72,15 +74,25 @@ export const replicaPositions = (name: string) => {
         prior: OpenPosition | undefined,
         signature: string,
         position: Position,
-        reset: boolean
+        reset: boolean,
+        revision?: string
     ) {
         let progressKey = prior?.progressKey;
         if (!progressKey || reset) {
             if (progressKey) yield* tx.delete(progress, progressKey);
             progressKey = "progress:" + crypto.randomUUID();
             yield* tx.put(progress, progressKey, position);
-        } else if (signature === prior?.signature) return progressKey;
-        yield* tx.put(header, "head", { source: position.source, signature, progressKey, changeScope: null });
+        } else if (signature === prior?.signature) {
+            revision ??= prior.revision;
+            if (revision === prior.revision) return progressKey;
+        }
+        yield* tx.put(header, "head", {
+            source: position.source,
+            signature,
+            ...(revision && { revision }),
+            progressKey,
+            changeScope: null,
+        });
         return progressKey;
     });
     return { progress, open, install };

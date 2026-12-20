@@ -1,5 +1,6 @@
 import { o } from "../ir/generated/builders.js";
 import { isRelatedFromForeignKeySource, resolveRelatedLink } from "../utils/links.js";
+import { equalValues } from "./operators.js";
 import type {
     Expression,
     OntologyIR,
@@ -52,11 +53,24 @@ export function resolveQuerySource(
     };
 }
 
-/** Lower a validated document before planning; literals and result selections retain their semantics. */
+/** Optional rewrite of the canonical sources and the local references bound to
+ * them. Maps bind their own variables. Related sources lower to explicit joins
+ * before any names change, so their generated correlation is rewritten too. */
+export interface QuerySourceMapping {
+    /** Preserve a named traversal when it still lowers to exactly the same join. */
+    readonly target?: OntologyIR;
+    /** In entity mode field names are grants on source properties, not aliases. */
+    readonly selection?: (name: string, mapped: Expression) => string;
+    readonly source: (source: ObjectQuerySource) => ObjectQuerySource;
+    readonly path: (source: ObjectQuerySource, path: readonly string[]) => string[];
+}
+
+/** Lower a validated document before planning. Literals and, by default, output aliases are untouched. */
 export function resolveQuerySources(
     ir: OntologyIR,
     document: QueryDocument,
-    sources?: Readonly<Record<string, OntologyIR>>
+    sources?: Readonly<Record<string, OntologyIR>>,
+    mapping?: QuerySourceMapping
 ): QueryDocument {
     type Scope = ReadonlyMap<string, ObjectQuerySource>;
     function expression(e: Expression, scope: Scope): Expression {
@@ -69,7 +83,17 @@ export function resolveQuerySources(
             case "uuid":
             case "now":
                 return e;
-            case "getAt":
+            case "getAt": {
+                const source = e.value.source;
+                const bound = mapping && source.kind === "localReference" && scope.get(source.value.name);
+                return {
+                    ...e,
+                    value: {
+                        source: visit(source),
+                        path: bound && mapping ? mapping.path(bound, e.value.path) : e.value.path,
+                    },
+                };
+            }
             case "related":
                 return { ...e, value: { ...e.value, source: visit(e.value.source) } } as Expression;
             case "lookup":
@@ -118,8 +142,8 @@ export function resolveQuerySources(
                     ...e,
                     value: {
                         ...e.value,
-                        expression: e.value.expression && visit(e.value.expression),
-                        where: e.value.where && visit(e.value.where),
+                        ...(e.value.expression && { expression: visit(e.value.expression) }),
+                        ...(e.value.where && { where: visit(e.value.where) }),
                     },
                 };
             case "sum":
@@ -132,7 +156,7 @@ export function resolveQuerySources(
                     value: {
                         ...e.value,
                         expression: visit(e.value.expression),
-                        where: e.value.where && visit(e.value.where),
+                        ...(e.value.where && { where: visit(e.value.where) }),
                     },
                 } as Expression;
             case "timeBucket":
@@ -141,8 +165,8 @@ export function resolveQuerySources(
                     value: {
                         ...e.value,
                         expression: visit(e.value.expression),
-                        timeZone: e.value.timeZone && visit(e.value.timeZone),
-                        origin: e.value.origin && visit(e.value.origin),
+                        ...(e.value.timeZone && { timeZone: visit(e.value.timeZone) }),
+                        ...(e.value.origin && { origin: visit(e.value.origin) }),
                     },
                 };
             default:
@@ -153,11 +177,11 @@ export function resolveQuerySources(
         return items.map((item) => {
             if (item.kind === "sub")
                 return { ...item, value: { ...item.value, query: query(item.value.query, scope) } };
-            if (item.kind === "field")
-                return {
-                    ...item,
-                    value: { ...item.value, expression: expression(item.value.expression, scope) },
-                };
+            if (item.kind === "field") {
+                const mapped = expression(item.value.expression, scope);
+                const name = mapping?.selection?.(item.value.name, mapped) ?? item.value.name;
+                return { ...item, value: { ...item.value, name, expression: mapped } };
+            }
             return {
                 ...item,
                 value: {
@@ -165,27 +189,66 @@ export function resolveQuerySources(
                         condition: expression(b.condition, scope),
                         select: selections(b.select, scope),
                     })),
-                    else: item.value.else && selections(item.value.else, scope),
+                    ...("else" in item.value && {
+                        else: item.value.else && selections(item.value.else, scope),
+                    }),
                 },
             };
         });
     }
     function query(q: Query, parent: Scope): Query {
-        const { source, correlation } = resolveQuerySource(ir, q.from, parent, sources);
+        const { source, correlation: join } = resolveQuerySource(ir, q.from, parent, sources);
         const scope = new Map([...parent, [q.from.binding, source]]);
         const where = q.where && expression(q.where, scope);
+        let correlation = join && mapping ? expression(join, scope) : join;
+        // Retained demand is content-addressed. Do not introduce absent
+        // optional properties, including an explicit undefined ontology.
+        const named =
+            mapping && !join
+                ? {
+                      ...("ontology" in q.from.source && { ontology: source.ontology }),
+                      objectType: source.objectType,
+                  }
+                : source;
+        let from: QueryFrom = { ...q.from, source: mapping ? mapping.source(named) : source };
+        if (mapping?.target && join) {
+            const mappedParent = new Map(
+                Array.from(parent, ([key, source]) => [key, mapping.source(source)] as const)
+            );
+            let target;
+            try {
+                target = resolveQuerySource(mapping.target, q.from, mappedParent);
+            } catch {
+                /* The relation was retired. Keep its explicit equality. */
+            }
+            if (
+                target &&
+                equalValues(target.source, from.source) &&
+                equalValues(target.correlation, correlation)
+            ) {
+                from = q.from;
+                correlation = undefined;
+            }
+        }
+        const grouped = q.groupBy && mapping ? new Map(scope) : undefined;
+        if (q.groupBy && grouped) grouped.delete(q.groupBy.binding);
         return {
             ...q,
-            from: { ...q.from, source },
-            where: correlation
-                ? where
-                    ? o.Expression.and({ expressions: [correlation, where] })
-                    : correlation
-                : where,
-            orderBy: q.orderBy?.map((order) => ({
-                ...order,
-                expression: expression(order.expression, scope),
-            })),
+            from,
+            ...(correlation || where
+                ? {
+                      where:
+                          correlation && where
+                              ? o.Expression.and({ expressions: [correlation, where] })
+                              : (correlation ?? where),
+                  }
+                : {}),
+            ...(q.orderBy && {
+                orderBy: q.orderBy.map((order) => ({
+                    ...order,
+                    expression: expression(order.expression, grouped ?? scope),
+                })),
+            }),
             ...(q.groupBy
                 ? {
                       groupBy: {
@@ -197,7 +260,7 @@ export function resolveQuerySources(
                       },
                   }
                 : {}),
-            select: selections(q.select, scope),
+            select: selections(q.select, grouped ?? scope),
         };
     }
     return { ...document, select: selections(document.select, new Map()) };
