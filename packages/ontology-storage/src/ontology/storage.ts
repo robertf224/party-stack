@@ -11,6 +11,7 @@ import {
 import { executeQuery } from "../query/execute.js";
 import { Tables, type TablesService, type Transaction } from "../tables.js";
 import { useTransaction } from "../transactionContext.js";
+import { appendObjects, expireObjects, type StoreWrites, type Expiration } from "./batches.js";
 import { validateField, validateObjectQuery } from "./fields.js";
 import { compiledModel, type ObjectStore, type StorageModel } from "./model.js";
 import type { Field, Index, Key, Query, Row } from "../model.js";
@@ -43,6 +44,16 @@ export interface ReadStorageTransaction {
     ) => Effect.Effect<Row<A>[] | undefined, OntologyStorageError>;
 }
 export interface StorageTransaction extends ReadStorageTransaction {
+    /** Insert a batch of new objects. Return the canonical values for publication. */
+    readonly append: <A>(
+        object: ObjectStore<A>,
+        values: readonly NoInfer<A>[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[], OntologyStorageError>;
+    /** Expire by timestamp, returning the actual keys for change capture. */
+    readonly expire: <A>(
+        object: ObjectStore<A>,
+        request: Expiration
+    ) => Effect.Effect<readonly Key[], OntologyStorageError>;
     /** Derive the key from the ontology primary-key property. */
     readonly put: <A>(object: ObjectStore<A>, value: NoInfer<A>) => Effect.Effect<void, OntologyStorageError>;
     /** Explicit deletion; no cache policy or remote deletion is inferred. */
@@ -89,7 +100,7 @@ const checkQuery = (f: () => void) => Effect.try({ try: f, catch: (cause) => que
 export function makeOntologyStorage(
     model: StorageModel,
     tables: TablesService,
-    options?: { readonly blobs?: BlobStorageService }
+    options?: { readonly blobs?: BlobStorageService; readonly writes?: StoreWrites }
 ): OntologyStorageService {
     const compiled = compiledModel(model);
     const identity = Symbol();
@@ -205,7 +216,24 @@ export function makeOntologyStorage(
                 return result.value;
             });
         }
+        const binding = Effect.fnUntraced(function* (object: ObjectStore<unknown>) {
+            const definition = yield* store(object);
+            yield* guard;
+            return {
+                namespace: model.namespace,
+                ir: compiled.ir,
+                object,
+                store: definition,
+                tx,
+                blobs: options?.blobs,
+                writes: options?.writes,
+            };
+        });
         const api: StorageTransaction = {
+            append: (object, values) =>
+                mutation(Effect.flatMap(binding(object), (b) => appendObjects(b, values))),
+            expire: (object, request) =>
+                mutation(Effect.flatMap(binding(object), (b) => expireObjects(b, request))),
             get: Effect.fnUntraced(function* <A, K extends Key>(object: ObjectStore<A, K>, input: K) {
                 const definition = yield* store(object);
                 yield* guard;
@@ -320,6 +348,8 @@ export function makeOntologyStorage(
     return {
         get: (object, key) => operation(false, (tx) => tx.get(object, key)),
         query,
+        append: (object, values) => operation(true, (tx) => tx.append(object, values)),
+        expire: (object, request) => operation(true, (tx) => tx.expire(object, request)),
         put: (object, value) => operation(true, (tx) => tx.put(object, value)),
         delete: (object, key) => operation(true, (tx) => tx.delete(object, key)),
         ensureIndex: (object, index) => operation(true, (tx) => tx.ensureIndex(object, index)),

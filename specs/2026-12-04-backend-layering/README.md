@@ -1,6 +1,6 @@
 # Backends, stores and change feeds: future layering
 
-Section 5 describes the current replica binding and adapter capabilities. Other sections are design proposals.
+Section 5 describes the current replica binding. See [Owned store adapters](./owned-store.md) for the implemented storage hooks. Other sections include design proposals.
 For the proposed adapter surface and rollout, see [Target adapter API](#target-adapter-api).
 The design extends
 [ontology composition future work](../2026-10-19-effect-tables-replica/ontology-composition-future-work.md),

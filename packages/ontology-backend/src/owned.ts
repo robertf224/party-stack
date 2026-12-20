@@ -6,6 +6,9 @@ import {
     ontologyDefinitionContractHash,
 } from "@party-stack/ontology-storage";
 import {
+    checkRetention,
+    type StoreWrites,
+    type Expiration,
     makeOntologyStorage,
     OntologyStorageError,
     makeStorageModel,
@@ -26,6 +29,7 @@ import { installModule, type Installation, type ModuleRequest } from "@party-sta
 import { Table, gt, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
+import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
@@ -38,7 +42,8 @@ import {
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
 import { boundedReader, queryHandler, liveQueryHandler } from "./query.js";
-import { executeQuery } from "./query.js";
+import { executeQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
+import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import {
     revisionBinding,
     revisionHistory,
@@ -120,7 +125,13 @@ type SelectedDelivery = Required<Pick<OntologyBackendService, "liveQuery">> & {
     };
 };
 /** Trusted persistence access, never exposed by the public backend/RPC contract. */
-export interface OwnedStorageTransaction extends OwnedTransaction {
+export interface OwnedWriteTransaction extends OwnedTransaction {
+    /** Insert a batch atomically. An existing key or duplicate aborts the action. */
+    append(objectType: string, values: readonly Record<string, unknown>[]): Effect.Effect<void, BackendError>;
+}
+export interface OwnedStorageTransaction extends OwnedWriteTransaction {
+    /** Retention is privileged. Custom action code only receives append. */
+    expire(objectType: string, request: Expiration): Effect.Effect<readonly Key[], BackendError>;
     ensureIndex(objectType: string, index: Index): Effect.Effect<void, BackendError>;
 }
 export interface OwnedStorageService {
@@ -138,8 +149,36 @@ export interface OwnedStorageService {
         body: (tx: OwnedStorageTransaction) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | BackendError, R>;
 }
+/** Opt in independently. The store is trusted with private data. Authorized
+ * views always run their own grants and never receive private native results.
+ * A supported fragment must have the same result as evaluating it exactly. */
+export interface OwnedStoreAdapter
+    extends StoreWrites, Pick<QueryAdapter, "capabilityKey" | "estimateRows" | "indexes"> {
+    /** Optional cheap, synchronous planning hint. A superset cannot answer a projection. */
+    readonly supports?: (document: QueryDocument) => Pick<import("./query.js").QuerySupport, "execute">;
+    /** Invoked inside the same guarded read transaction as residual work. Bound
+     * Tables/SQL effects join this snapshot. Decline before doing I/O. A failure
+     * after accepting propagates to the caller and never starts a second plan. */
+    readonly execute?: (
+        document: QueryDocument,
+        settings: NonNullable<Parameters<DocumentQuery>[1]> & {
+            readonly tx: OwnedReadTransaction;
+            readonly context?: Record<string, unknown>;
+        }
+    ) => ReturnType<DocumentQuery> | undefined;
+    /** Committed results only. Accept the entire document or return undefined.
+     * Bind resources in stream scope. The normal retained delivery path still
+     * owns entity coverage, cursor leases, and acknowledgement. */
+    readonly liveQuery?: MaintainQuery;
+}
+
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    /** Optional storage engine capabilities for this binding. */
+    readonly store?: OwnedStoreAdapter;
+    /** Per-type row lifetime, independent of journal and receipt retention.
+     * Each maintenance pass expires up to 100 rows per configured type. */
+    readonly rowRetention?: Readonly<Record<string, { readonly by: string; readonly retainMs: number }>>;
     readonly revisions?: ReturnType<typeof revisionHistory>;
     readonly customActions: ReadonlySet<string>;
     readonly retention: { readonly maxCommits: number; readonly resultRetentionMs: number };
@@ -162,7 +201,7 @@ interface OwnedCoreOptions {
     readonly mutators: Readonly<
         Record<
             string,
-            (tx: OwnedTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
+            (tx: OwnedWriteTransaction, invocation: ActionRequest) => Effect.Effect<unknown, BackendError>
         >
     >;
     readonly functions?: Readonly<
@@ -220,6 +259,9 @@ const JournalSchema = Schema.Struct({
     committedAt: Schema.Finite,
 });
 interface ChangeTarget {
+    /** Bulk writes already returned canonical rows. A later write to this key
+     * replaces the entire entry, dropping the earlier value. */
+    readonly value?: Record<string, unknown>;
     readonly kind: "put" | "delete";
     readonly objectType: string;
     readonly key: Key;
@@ -254,8 +296,38 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                       : effect
               )
             : effect;
-    const storage = makeOntologyStorage(model, options.tables, { blobs: options.blobs });
+    const storage = makeOntologyStorage(model, options.tables, {
+        blobs: options.blobs,
+        writes: options.store,
+    });
     const tables = options.tables;
+    const store = options.store;
+    const planner = queryPlanner({
+        supports: store?.supports && ((document) => ({ ...store.supports!(document), watch: "unsupported" })),
+        capabilityKey: store?.capabilityKey,
+        estimateRows: store?.estimateRows,
+        indexes: store?.indexes,
+    });
+    const maintain = store?.liveQuery && validateMaintenance(options.ir, store.liveQuery);
+    // Guard the binding before acquiring the stream and on each emission.
+    // No SQL transaction is held open while the stream waits for a write.
+    const nativeLive: MaintainQuery | undefined =
+        maintain &&
+        ((document, settings) => {
+            const stream = maintain(document, settings);
+            if (!stream) return;
+            const check = boundary(storage.read(() => Effect.void));
+            return Stream.unwrap(
+                Effect.gen(function* () {
+                    yield* check;
+                    const context = (yield* CurrentExecutionContext) ?? options.context;
+                    return stream.pipe(
+                        Stream.provideService(CurrentExecutionContext, context),
+                        Stream.tap(() => check)
+                    );
+                })
+            );
+        });
     const deliveries = yield* makeDeliveryManager({ tables, namespace: options.namespace });
     yield* Effect.try({
         try: () => ontologyDefinitionContractSignature(options.ir),
@@ -419,6 +491,34 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 })
             );
         const tx: OwnedStorageTransaction = {
+            append: (name, values) =>
+                boundary(
+                    Effect.gen(function* () {
+                        const store = yield* object(name);
+                        const rows = yield* native.append(store, values);
+                        for (const { key, value } of rows)
+                            changes.set(JSON.stringify([name, key]), {
+                                kind: "put",
+                                objectType: name,
+                                key,
+                                value,
+                            });
+                    })
+                ).pipe(gate.withPermits(1)),
+            expire: (name, request) =>
+                boundary(
+                    Effect.gen(function* () {
+                        const store = yield* object(name);
+                        const keys = yield* native.expire(store, request);
+                        for (const key of keys)
+                            changes.set(JSON.stringify([name, key]), {
+                                kind: "delete",
+                                objectType: name,
+                                key,
+                            });
+                        return keys;
+                    })
+                ).pipe(gate.withPermits(1)),
             ensureIndex: (name, index) =>
                 boundary(Effect.flatMap(object(name), (store) => native.ensureIndex(store, index))),
             ...read(native),
@@ -476,7 +576,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         const published: ObjectChange[] = yield* Effect.forEach(changes.values(), (change) =>
             Effect.gen(function* () {
                 if (change.kind === "delete") return { ...change, kind: "delete" as const };
-                const value = yield* read(native).get(change.objectType, change.key);
+                const value = change.value ?? (yield* read(native).get(change.objectType, change.key));
                 if (value === undefined)
                     return yield* fault(
                         "commit",
@@ -760,7 +860,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             });
         const { tx, changes } = mutation(native);
         const returned = yield* withHandlerContext(
-            mutator({ ...tx, ...permittedRead }, { ...invocation, parameters })
+            mutator(
+                { ...permittedRead, put: tx.put, patch: tx.patch, delete: tx.delete, append: tx.append },
+                { ...invocation, parameters }
+            )
         );
         const resultSchema = schemas.actionReturnSchemas[invocation.name];
         const result = resultSchema
@@ -878,7 +981,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         return {
             acknowledgeDelivery: { committed: (position) => deliveries.acknowledge(position, binding) },
             liveQuery: liveQueryHandler(
-                undefined,
+                projection ? undefined : nativeLive,
                 Effect.fnUntraced(function* (document, { delivery: { client, policy, resume } }) {
                     if (client)
                         return yield* new BackendError({
@@ -948,7 +1051,31 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             ),
         };
     }
-    const maintenance = collectGarbage.pipe(
+    const policies = Object.entries(options.rowRetention ?? {});
+    if (policies.length)
+        yield* prepareSubsets(
+            policies.map(([objectType, { by }]) => ({
+                objectType,
+                query: { orderBy: [{ field: field(by) }] },
+            }))
+        );
+    const expireRows = Effect.gen(function* () {
+        if (!policies.length) return;
+        const now = yield* Clock.currentTimeMillis;
+        for (const [type, { by, retainMs }] of policies) {
+            const cutoff = now - retainMs;
+            if (cutoff < -8640000000000000) continue;
+            yield* trustedStorage.transaction((tx) =>
+                tx.expire(type, {
+                    by,
+                    before: Temporal.Instant.fromEpochMilliseconds(cutoff),
+                    limit: 100,
+                })
+            );
+        }
+    });
+    const maintenance = expireRows.pipe(
+        Effect.andThen(collectGarbage),
         Effect.andThen(deliveries.collectGarbage),
         Effect.andThen(projections.collectGarbage),
         Effect.asVoid
@@ -970,17 +1097,34 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 trustedStorage.read(
                     (tx) =>
                         Effect.gen(function* () {
-                            return (yield* executeQuery(document, {
-                                reader: boundedReader(
+                            const context = yield* CurrentExecutionContext;
+                            const reader = planner.reader(
+                                boundedReader(
                                     {
                                         ir: options.ir,
-                                        loadSubset: (type, scan) => tx.loadSubset(type, scan),
+                                        loadSubset: tx.loadSubset,
                                         loadGroupedSubset: tx.loadGroupedSubset,
                                     },
                                     settings?.readLimits
-                                ),
-                                context: yield* CurrentExecutionContext,
+                                )
+                            );
+                            const execute = store?.execute;
+                            return (yield* executeQuery(document, {
+                                reader,
+                                context,
                                 inputs: settings?.inputs,
+                                pushdown: planner.fragments(
+                                    execute &&
+                                        ((fragment, inputs) =>
+                                            execute(fragment, {
+                                                tx: settings?.readLimits
+                                                    ? { ...tx, loadSubset: reader.loadSubset }
+                                                    : tx,
+                                                context,
+                                                inputs,
+                                                readLimits: settings?.readLimits,
+                                            }))
+                                ),
                             })).value;
                         }),
                     { ir: options.ir, document }
@@ -1235,6 +1379,22 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
               })
             : undefined;
     const options: OwnedBackendOptions = "module" in request ? { ...request, ir: module!.ontology } : request;
+    const rowRetention = yield* Effect.try({
+        try: () =>
+            Object.fromEntries(
+                Object.entries(options.rowRetention ?? {}).map(([type, { by, retainMs }]) => {
+                    checkRetention(options.ir, type, by);
+                    if (!Number.isSafeInteger(retainMs) || retainMs < 1) throw new TypeError();
+                    return [type, { by, retainMs }] as const;
+                })
+            ),
+        catch: () =>
+            fault(
+                "retention",
+                "InvalidConfiguration",
+                "Row retention requires a non-optional timestamp and a positive integer duration in milliseconds."
+            ),
+    });
     const maxCommits = options.history?.maxCommits ?? 10_000;
     if ((maxCommits !== Infinity && !Number.isSafeInteger(maxCommits)) || maxCommits < 1)
         return yield* fault(
@@ -1404,6 +1564,8 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
     const customActions = new Set(Object.keys(options.mutators ?? {}));
     const revisions = installation && revisionHistory(installation, customActions);
     const core: OwnedCoreService = yield* makeOwnedCore({
+        store: options.store,
+        rowRetention,
         customActions,
         revisions,
         namespace,

@@ -1,7 +1,8 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
-import { objectDocument } from "@party-stack/ontology-backend/query";
+import { liveQuery, objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import {
     context,
@@ -16,6 +17,7 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { eq, field, evaluateQuery } from "@party-stack/ontology-storage";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
+import { make as memoryTables } from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { projectOntologyBackend } from "./authorization.js";
@@ -861,3 +863,80 @@ test("a projected backend keeps the read limits of its source", async () => {
         expect(view.backend.readLimits).toEqual(readLimits);
     }
 });
+
+test("private store projection and live hooks never supply a public result or authorized change feed", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const field = (name: string) => ({ name, displayName: name, type: o.string({}) });
+                const ir: OntologyIR = {
+                    types: [],
+                    functions: [],
+                    actionTypes: [],
+                    linkTypes: [],
+                    context: { type: o.struct({ fields: [field("user")] }) },
+                    objectTypes: [
+                        {
+                            name: "Item",
+                            displayName: "Item",
+                            pluralDisplayName: "Items",
+                            primaryKey: "id",
+                            properties: [field("id"), field("owner"), field("private")],
+                        },
+                    ],
+                    policy: {
+                        objects: {
+                            select: [
+                                sub("items", {
+                                    from: { source: { objectType: "Item" }, binding: "i" },
+                                    where: expressionEq(expressionField("i", "owner"), context("user")),
+                                    select: [selectField("id", expressionField("i", "id"))],
+                                }),
+                            ],
+                        },
+                    },
+                };
+                const native = vi.fn(() => Effect.die("Private document authorized by mistake"));
+                const maintain = vi.fn(() => Stream.die("Private stream authorized by mistake"));
+                const backend = yield* ownedFixture({
+                    namespace: "private-store",
+                    ir,
+                    tables: yield* memoryTables(),
+                    store: { execute: native, liveQuery: maintain },
+                });
+                yield* backend.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        yield* tx.put("Item", { id: "a", owner: "alice", private: "undisclosed" });
+                        yield* tx.put("Item", { id: "b", owner: "bob", private: "private" });
+                    })
+                );
+                const view = yield* projectOntologyBackend(
+                    { backend, ir, context: { user: "alice" } },
+                    "owned"
+                );
+                const doc = objectDocument(objectSubset("Item"));
+                expect(yield* view.backend.query(doc)).toEqual({ rows: [{ value: { id: "a" } }] });
+                const first = yield* Stream.runHead(liveQuery(view.backend, view.ir, doc));
+                expect(first).toMatchObject({
+                    _tag: "Some",
+                    value: { reset: true, roots: { rows: expect.anything() } },
+                });
+                expect(JSON.stringify(first)).not.toMatch(/bob|private|undisclosed/);
+                const baseline = yield* view.backend.changes!.pull({});
+                expect(JSON.stringify(baseline)).not.toMatch(/bob|private|undisclosed/);
+                yield* backend.storage.transaction((tx) =>
+                    tx.patch("Item", "a", [{ path: ["owner"], value: "bob" }])
+                );
+                const revoked = yield* view.backend.changes!.pull({ cursor: baseline.cursor });
+                expect(revoked.commits.flatMap((c) => c.changes)).toMatchObject([
+                    { kind: "delete", objectType: "Item", key: "a" },
+                ]);
+                expect((yield* view.backend.query(doc)).rows).toEqual([]);
+                // A projected journal removes the object from the principal's
+                // entire visible ontology. The private object still exists.
+                expect((yield* backend.storage.read((tx) => tx.get("Item", "a")))?.owner).toBe("bob");
+                expect(native).not.toHaveBeenCalled();
+                expect(maintain).not.toHaveBeenCalled();
+            })
+        )
+    ));
