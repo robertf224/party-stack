@@ -1,30 +1,20 @@
-import { defineFragment, type FragmentRef } from "@party-stack/db-fragments";
-import { useFragment } from "@party-stack/db-fragments/react";
-import { ontologyCollections } from "@party-stack/ontology/tanstack";
-import {
-    BasicIndex,
-    DbClient,
-    type Collection,
-    type CollectionConfig,
-    type NonSingleResult,
-} from "@tanstack/db";
+import { BasicIndex, DbClient, type Collection, collectionOptions, type NonSingleResult } from "@tanstack/db";
 import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
 import { Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { defineFragment, type FragmentRef } from "../src/index.js";
+import { useFragment } from "../src/react.js";
 
 type Item = { id: string; title: string };
-const { objects } = ontologyCollections<{
-    objectTypes: { Item: Item };
-    actionTypes: {};
-    functions: {};
-}>({ Item: "id" });
+
 const metrics = { starts: 0, loads: 0, releases: 0 };
 let reportError!: (error: unknown) => void;
 let reportHealthy!: () => void;
-const client = new DbClient({
-    "@party-stack/ontology/collectionOptions": (id: string): CollectionConfig<Item> => ({
-        id,
-        getKey: (row) => row.id,
+const client = new DbClient();
+const items = client.collection(
+    collectionOptions({
+        id: "items",
+        getKey: (row: Item) => row.id,
         autoIndex: "eager",
         defaultIndexType: BasicIndex,
         syncMode: "on-demand",
@@ -48,9 +38,9 @@ const client = new DbClient({
                 };
             },
         },
-    }),
-});
-const fragment = defineFragment(objects.Item, (item) => ({ title: item.title }));
+    })
+);
+const fragment = defineFragment(items, (item) => ({ title: item.title }), { key: (row) => row.id });
 function Health({ item }: { item: FragmentRef<typeof fragment> }) {
     const { health } = useLiveSuspenseQuery(
         item as unknown as Collection<{ title: string }> & NonSingleResult
@@ -68,7 +58,7 @@ function Card({ item, showHealth }: { item: FragmentRef<typeof fragment>; showHe
 }
 function Inventory({ showHealth }: { showHealth: boolean }) {
     const { data } = useLiveSuspenseQuery((q) =>
-        q.from({ item: objects.Item }).select(({ item }) => ({
+        q.from({ item: items }).select(({ item }) => ({
             id: item.id,
             detail: fragment.include(item),
         }))
@@ -92,7 +82,7 @@ const root = createRoot(document.getElementById("root")!);
 root.render(<App />);
 Reflect.set(window, "fragmentHealthFixture", {
     metrics,
-    sourceHealth: () => client.collection(objects.Item).health,
+    sourceHealth: () => items.health,
     close: async () => {
         root.unmount();
         await client.cleanup();

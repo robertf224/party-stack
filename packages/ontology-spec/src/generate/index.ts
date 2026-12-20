@@ -1,6 +1,6 @@
 export * from "./builders.js";
 export * from "./constants.js";
-export * from "./collections.js";
+export * from "./query.js";
 export * from "./live.js";
 export * from "./ontology.js";
 export * from "./types.js";

@@ -1,16 +1,17 @@
+import { createOntologyClient, createLiveOntology, type LiveOntologyOptions } from "@party-stack/ontology";
 import { BackendError, defaultReadLimits, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
+import { localClient } from "@party-stack/ontology/local";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { createLiveQueryCollection, eq, inArray, queryOnce, upper } from "@tanstack/db";
 import { Effect, Exit, Layer, Queue, Scope, Stream } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { createOntologyClient } from "../client.js";
-import { createLiveOntology, type LiveOntology, type LiveOntologyOptions } from "../live/LiveOntology.js";
-import { localClient } from "../local.js";
+import { createTanStackDb } from "./client.js";
 import { makeReplicatedCollection } from "./collections.js";
+import { ontologyCollections } from "./descriptors.js";
 import type { ReadLimits, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { InitialQueryBuilder, QueryBuilder } from "@tanstack/db";
@@ -108,12 +109,47 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefined));
+const { objects, cachedObjects } = ontologyCollections({ Task: "id", Person: "id" });
+test("collections share the borrowed replica and closing the adapter leaves native reads alive", async () => {
+    const s = source();
+    const view = await createLiveOntology({ ir, backend: s.backend });
+    const adapter = createTanStackDb(view);
+    cleanups.push(() => view.cleanup(), adapter.cleanup);
+    const cached = adapter.client.collection(cachedObjects.Task!);
+    const collection = adapter.client.collection(objects.Task!);
+    expect(adapter.client.collection(objects.Task!)).toBe(collection);
+    expect(await queryOnce((q) => q.from({ task: cached }))).toEqual([]);
+    expect(s.reads).toEqual([]);
+    const rows = await queryOnce((q) =>
+        q.from({ task: collection }).where(({ task }) => eq(task.id, "t0001"))
+    );
+    expect(rows).toMatchObject([{ id: "t0001" }]);
+    expect(await queryOnce((q) => q.from({ task: cached }))).toMatchObject([{ id: "t0001" }]);
+    expect(s.reads).toHaveLength(1);
+    await adapter.cleanup();
+    const { queryBuilder } = await import("@party-stack/ontology/query");
+    const item = queryBuilder().from({ task: "Task" });
+    expect(await view.query(item, { readFrom: "local" })).toMatchObject([{ id: "t0001" }]);
+    expect(await view.query(item.limit(3))).toHaveLength(3);
+});
+
+function bind(view: Awaited<ReturnType<typeof createLiveOntology>>) {
+    const adapter = createTanStackDb(view);
+    cleanups.push(() => view.cleanup(), adapter.cleanup);
+    return {
+        replica: view.replica,
+        objects: {
+            Task: adapter.client.collection(objects.Task!),
+            Person: adapter.client.collection(objects.Person!),
+        },
+    };
+}
+type LiveOntology = ReturnType<typeof bind>;
 type Limits = Pick<LiveOntologyOptions, "maxOverfetchFactor" | "maxUnboundedRows">;
 const open = async (options: Limits & { readonly source?: ReadLimits } = {}) => {
     const { source: declared, ...limits } = options;
     const s = source(declared);
-    const live = await createLiveOntology({ ir, backend: s.backend, ...limits });
-    cleanups.push(() => live.cleanup());
+    const live = bind(await createLiveOntology({ ir, backend: s.backend, ...limits }));
     return { ...s, live };
 };
 const failure = (load: Promise<unknown>) =>
@@ -456,8 +492,7 @@ test("a client keeps the limits its server's source holds reads to", async () =>
     });
     const client = await createOntologyClient(localClient(server));
     cleanups.push(() => client.cleanup());
-    const live = await createLiveOntology({ client, ontology: "tasks" });
-    cleanups.push(() => live.cleanup());
+    const live = bind(await createLiveOntology({ client, ontology: "tasks" }));
     // A factor of 1: five rows for a list of five.
     await expect(run(live, unsendable[0][1])).rejects.toThrow(
         "would fetch more than 5 rows (maxOverfetchFactor 1, maxUnboundedRows 100)"

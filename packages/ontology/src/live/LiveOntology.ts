@@ -8,7 +8,6 @@ import type {
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 import type { TraceStore, TraceRecordingMode } from "@party-stack/runtime/tracing";
-import type { DbClient } from "@tanstack/db";
 export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
@@ -16,7 +15,6 @@ import { makeOntologyResource } from "../runtime/resource.js";
 import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
 import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
-import type { OntologyCollection } from "./objects/types.js";
 import type { OntologyOutbox } from "./outbox/types.js";
 import type { OntologyPins, OntologySystem } from "./pins.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
@@ -29,7 +27,6 @@ import type { Runtime } from "@party-stack/runtime";
 
 export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
 export type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
-export type { OntologyCollection } from "./objects/types.js";
 
 export type LiveOntologyWriteVisibility = "confirmed" | "optimistic";
 
@@ -57,12 +54,6 @@ export type LiveOntologyFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
 > = (parameters: Parameters, options?: LiveOntologyCallOptions) => Promise<Return>;
-
-export type LiveOntologyObjects<
-    ObjectTypes extends OntologyDefinition["objectTypes"] = OntologyDefinition["objectTypes"],
-> = {
-    readonly [ObjectTypeName in keyof ObjectTypes]: OntologyCollection<ObjectTypes[ObjectTypeName]>;
-};
 
 type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call extends {
     inputParameters: infer Input extends Record<string, unknown>;
@@ -190,18 +181,10 @@ export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
 export type LiveOntologyDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
 export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefinition> {
-    /** Scoped source-collection and query-identity owner. Supply to React's DbProvider or query options.
-     * The current TanStack release does not register browser hook queries for client cleanup.
-     */
-    readonly dbClient: DbClient;
     readonly ir: OntologyIR;
     /** Whether the server still serves `ir`. Reopen the view when it becomes stale. */
     readonly definition: LiveOntologyDefinition;
     readonly context: OntologyContext<Ontology>;
-    /** Lazy typed collections. Consuming queries acquire upstream subset demand. */
-    readonly objects: LiveOntologyObjects<Ontology["objectTypes"]>;
-    /** Lazy cache inspection. These collections retain/observe local visible rows without upstream demand. */
-    readonly cachedObjects: LiveOntologyObjects<Ontology["objectTypes"]>;
     traces?: TraceStore;
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
@@ -273,14 +256,14 @@ interface LiveOntologySettings<Context extends Record<string, unknown>> {
      */
     onDefinitionChange?: "reset" | "error";
     /**
-     * How many rows a live query on `objects` may load to answer itself, as a multiple of its own
+     * How many rows a pull-through query may load to answer itself, as a multiple of its own
      * `offset + limit`, when the source cannot apply its sort or filter. At least 1; never more
      * than `maxUnboundedRows` unless the query asks for more. A query that needs more fails with
      * `NotImplemented`. Defaults to the source's own `readLimits` (over RPC too), else `Infinity`.
      */
     maxOverfetchFactor?: number;
     /**
-     * How many rows a live query on `objects` may load when it has no limit, or none the source
+     * How many rows a pull-through query may load when it has no limit, or none the source
      * can apply. A nonnegative integer, or `Infinity` to load every matching row. Defaults to the
      * source's own `readLimits` (over RPC too), such as a Foundry backend's 10,000, else
      * `Infinity`. Rows named by primary key and windows the source sorts and filters itself

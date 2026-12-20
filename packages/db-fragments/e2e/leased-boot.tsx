@@ -1,17 +1,10 @@
-import {
-    defineFragment,
-    type FragmentRef,
-    defineListFragment,
-    type ListFragmentRef,
-} from "@party-stack/db-fragments";
-import { useFragment, useListFragment } from "@party-stack/db-fragments/react";
 import { BasicIndex, collectionOptions, DbClient, eq, Query } from "@tanstack/db";
 import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
 import { StrictMode, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-// Use the built helper alongside the package's public db-fragments exports.
-// Mixing src and lib would create separate instances of the list metadata registry.
-import { prepareQuery, prepareListQuery } from "../../db-fragments/lib/prepare.js";
+import { defineFragment, type FragmentRef, defineListFragment, type ListFragmentRef } from "../src/index.js";
+import { prepareQuery, prepareListQuery } from "../src/prepare.js";
+import { useFragment, useListFragment } from "../src/react.js";
 
 type View = { dbClient: DbClient; cleanup(): Promise<void> };
 import type { CollectionConfig, InitialQueryBuilder, LoadSubsetOptions } from "@tanstack/db";
@@ -269,7 +262,7 @@ function Preview({ note }: { note: FragmentRef<typeof preview> }) {
     const { data } = useFragment(note);
     return <span data-testid="preview">{data?.title}</span>;
 }
-type ListRow = import("@party-stack/db-fragments").FragmentData<typeof list>;
+type ListRow = import("../src/index.js").FragmentData<typeof list>;
 function Rows({
     data,
     fetchNextPage,

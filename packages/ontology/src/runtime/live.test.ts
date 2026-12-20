@@ -2,11 +2,11 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore } from "@party-stack/runtime";
 import { asRuntimeLayer } from "@party-stack/runtime/testing";
 import { defineRuntimeFixture, runtimeFixtureContext } from "@party-stack/runtime/testing";
-import { createLiveQueryCollection, queryOnce } from "@tanstack/db";
 import { Effect, Exit, Scope, Layer, Deferred } from "effect";
 import { expect, test, vi, onTestFinished } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
@@ -14,6 +14,7 @@ import { createLiveOntology, makeLiveOntology } from "../live/LiveOntology.js";
 import { observe } from "../live/observe.test-support.js";
 import { makeReplicaHost } from "./host.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 
 const openOwnedBackend = (options: Parameters<typeof ownedFixture>[0]) => {
     const owner = Effect.runSync(Scope.make());
@@ -84,14 +85,16 @@ test.each([false, true])(
             }),
             writes: { defaultVisibility: "optimistic" },
         });
-        const query = createLiveQueryCollection({
-            query: (q) => q.from({ note: live.objects.Note! }).orderBy(({ note }) => note.title, "asc"),
-            gcTime: 0,
-        });
-        const subscription = query.subscribeChanges(() => {});
+        const notes = queryBuilder<{
+            objectTypes: { Note: { id: string; title: string } };
+            actionTypes: {};
+            functions: {};
+        }>()
+            .from({ note: "Note" })
+            .orderBy(({ note }) => note.title);
+        const query = await observe(live.liveQuery(notes));
         try {
-            await query.preload();
-            expect(query.toArray).toMatchObject([{ id: "one", title: "Before" }]);
+            expect(query()).toMatchObject([{ id: "one", title: "Before" }]);
             if (inspectOutbox) await observe(live.outbox.entries);
             let confirmed = false;
             const applying = live.actions.rename!({ note: "one", title: "Optimistic" }).then(() => {
@@ -99,15 +102,14 @@ test.each([false, true])(
             });
             void applying.catch(() => undefined);
             await Effect.runPromise(Deferred.await(entered).pipe(Effect.timeout("2 seconds")));
-            await vi.waitFor(() => expect(query.toArray).toMatchObject([{ id: "one", title: "Optimistic" }]));
+            await vi.waitFor(() => expect(query()).toMatchObject([{ id: "one", title: "Optimistic" }]));
             expect(confirmed).toBe(false);
             await Effect.runPromise(Deferred.succeed(release, undefined));
             await applying;
-            expect(query.toArray).toMatchObject([{ id: "one", title: "Optimistic" }]);
+            expect(query()).toMatchObject([{ id: "one", title: "Optimistic" }]);
         } finally {
             await Effect.runPromise(Deferred.succeed(release, undefined));
-            subscription.unsubscribe();
-            await query.cleanup();
+            query.stop();
             await live.cleanup();
         }
     }
@@ -185,7 +187,7 @@ test("LiveOntology persists and restores offline projections, exposes local-only
     };
     const first = await createLiveOntology(settings);
     try {
-        await queryOnce((q) => q.from({ note: first.objects.Note! }));
+        await first.query(queryBuilder<OntologyDefinition>().from({ note: "Note" }), { readFrom: "replica" });
         await vi.waitFor(async () =>
             expect((await Effect.runPromise(first.replica!.get("Note", "one")))?.title).toBe("Before")
         );
@@ -251,9 +253,12 @@ test("closing the owning Effect scope closes DbClient collections and replica fi
         )
     );
     await observe(ontology.outbox.entries);
-    const collections = Object.values(ontology.objects);
+    const notes = ontology.liveQuery(queryBuilder<OntologyDefinition>().from({ note: "Note" }), {
+        readFrom: "local",
+    });
+    await observe(notes);
     await Effect.runPromise(Scope.close(scope, Exit.void));
-    expect(collections.every((collection) => collection.status === "cleaned-up")).toBe(true);
+    expect(notes.getSnapshot().status).toBe("loading");
     expect(ontology.outbox.entries.getSnapshot().status).toBe("loading");
     await expect(Effect.runPromise(replicaController(ontology.replica!).pending)).rejects.toMatchObject({
         kind: "InvalidRequest",

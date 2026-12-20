@@ -13,7 +13,7 @@
  * - a UI view: a memory child of it through `localClient` and `makeLiveOntology`;
  * - a status subscriber on the view's system ontology (`system.liveQuery`), as a sync
  *   indicator has (`--monitor` also follows the full diagnostic status, as devtools do);
- * - a TanStack live query sorted by title, limit 100, plus a count over the whole type;
+ * - a native live query sorted by title, limit 100, plus a count over the whole type;
  * - an edit action whose parameters default to the edited object's properties, resolved once.
  *
  * It reports, per phase: wall time, thread stalls (a timer probe, as the app's), and Effect spans
@@ -29,12 +29,13 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
+import { count, like, or, queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { count, createLiveQueryCollection, like, or } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
+import type { LiveQuery } from "../src/live/LiveOntology.js";
 import type { StatementStats, Totals } from "./harness.ts";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -205,6 +206,28 @@ const backend = makeOntologyBackend({
     sourceId: "data",
     supportsIdempotency: true,
     executeFunction: () => Effect.void,
+    // This benchmark's aggregate is the total number of tasks. Count at the
+    // source so the first page need not transfer thousands of unrelated rows.
+    group: (request) =>
+        Effect.gen(function* () {
+            const measure = request.measures[0];
+            if (
+                request.keys.length ||
+                request.where ||
+                request.measures.length !== 1 ||
+                !measure ||
+                measure.expression.kind !== "count" ||
+                measure.expression.value.where ||
+                measure.expression.value.expression
+            )
+                return yield* Effect.die("Unexpected benchmark aggregate");
+            yield* Effect.sleep(latencyMs);
+            const result = { [measure.name]: rows.length };
+            counters.loads++;
+            counters.loadedRows++;
+            counters.loadedBytes += JSON.stringify(result).length;
+            return { rows: [result], approximate: false, truncated: false };
+        }),
     scan: (request) =>
         Effect.gen(function* () {
             const subset = yield* compileObjectSubset(ir, request);
@@ -225,7 +248,7 @@ const backend = makeOntologyBackend({
                     ? { fulfilledSubset: objectSubset(subset.objectType, { where: subset.query?.where }) }
                     : {}),
             };
-        }).pipe(Effect.withSpan("Bench.backend.loadSubset")),
+        }).pipe(Effect.withSpan("Bench.backend.scan")),
     // A healthy watch with nothing to report keeps coverage current, as a websocket feed does.
     watch: () => Effect.succeed(Stream.never),
     applyAction: (request) => Effect.succeed({ operationId: request.id, outcome: "committed" as const }),
@@ -369,7 +392,14 @@ const view = await phase("open view", async () => {
         })
     );
 });
-const tasks = view.objects.Task!;
+const tasks = queryBuilder<{
+    objectTypes: { Task: { id: string; title: string; field8?: typeof epoch } };
+    actionTypes: {};
+    functions: {};
+}>().from({ task: "Task" });
+const stops: (() => void)[] = [];
+const firstResult = <T>(handle: LiveQuery<T>) =>
+    new Promise<T>((onData, onError) => stops.push(handle.subscribe({ onData, onError })));
 
 // Phase 2: the sync indicator's status row (and, with --monitor, the diagnostic status streams).
 let statusChanges = 0;
@@ -392,49 +422,25 @@ if (!args["no-status"])
 
 // Phase 3: the workspace: the first hundred, and (unless skipped) how many there are.
 // The first optional timestamp stands in for a last-updated time.
-const stamp = properties.find(
-    (property) => property.type.kind === "optional" && property.type.value.type.kind === "timestamp"
-)!.name;
+const stamp = "field8";
 const results = await phase("open workspace", async () => {
-    const page = createLiveQueryCollection((q) =>
+    const ordered =
         args.list === "recent"
-            ? q
-                  .from({ task: tasks })
-                  .orderBy(({ task }) => (task as unknown as Record<string, typeof task.id>)[stamp]!, {
-                      direction: "desc",
-                      nulls: "last",
-                  })
-                  .orderBy(({ task }) => task.id, "asc")
-                  .limit(100)
-            : q
-                  .from({ task: tasks })
-                  .orderBy(({ task }) => task.title, "asc")
-                  .limit(100)
-    );
+            ? tasks.orderBy(({ task }) => task[stamp]!, "desc", "last").orderBy(({ task }) => task.id)
+            : tasks.orderBy(({ task }) => task.title);
+    const start = performance.now();
+    const page = firstResult(view.liveQuery(ordered.limit(100))).then((rows) => {
+        recorder.mark("workspace.page.ready");
+        return { pageMs: Math.round(performance.now() - start), page: rows.length, first: rows[0]?.id };
+    });
     const total = args["no-count"]
         ? undefined
-        : createLiveQueryCollection((q) =>
-              q.from({ task: tasks }).select(({ task }) => ({ total: count(task.id) }))
-          );
-    page.subscribeChanges(() => undefined);
-    total?.subscribeChanges(() => undefined);
-    const started = performance.now();
-    const pageReady = page.preload().then(() => {
-        recorder.mark("workspace.page.ready");
-        return Math.round(performance.now() - started);
-    });
-    const totalReady = total?.preload().then(() => {
-        recorder.mark("workspace.count.ready");
-        return Math.round(performance.now() - started);
-    });
-    const [pageMs, totalMs] = await Promise.all([pageReady, totalReady]);
-    return {
-        pageMs,
-        totalMs,
-        page: page.toArray.length,
-        total: (total?.toArray[0] as { total?: number } | undefined)?.total,
-        first: (page.toArray[0] as { id?: string } | undefined)?.id,
-    };
+        : firstResult(view.liveQuery(tasks.aggregate(() => ({ total: count() })))).then((result) => {
+              recorder.mark("workspace.count.ready");
+              return { totalMs: Math.round(performance.now() - start), total: result.total };
+          });
+    const [items, summary] = await Promise.all([page, total]);
+    return { ...items, ...summary };
 });
 console.log(`\n  workspace: ${JSON.stringify(results)}`);
 Object.assign(report["open workspace"] as object, { results });
@@ -444,20 +450,12 @@ if (args.search) {
     const [first = "", ...rest] = args.search;
     const patterns = [first.toUpperCase(), first.toLowerCase()].map((letter) => `${letter}${rest.join("")}%`);
     const found = await phase(`search "${args.search}"`, async () => {
-        const page = createLiveQueryCollection((q) =>
-            q
-                .from({ task: tasks })
-                .where(({ task }) => {
-                    const title = task.title as unknown as Parameters<typeof like>[0];
-                    return or(like(title, patterns[0]!), like(title, patterns[1]!));
-                })
-                .orderBy(({ task }) => task.title, { direction: "asc", nulls: "last", stringSort: "lexical" })
-                .orderBy(({ task }) => task.id, "asc")
-                .limit(101)
-        );
-        page.subscribeChanges(() => undefined);
-        await page.preload();
-        return page.toArray.length;
+        const matching = tasks
+            .where(({ task }) => or(like(task.title, patterns[0]!), like(task.title, patterns[1]!)))
+            .orderBy(({ task }) => task.title, "asc", "last")
+            .orderBy(({ task }) => task.id)
+            .limit(101);
+        return (await firstResult(view.liveQuery(matching))).length;
     });
     console.log(`\n  search found ${found}`);
 }
@@ -487,6 +485,7 @@ await phase("resolve parameters (second object)", () =>
 console.log(`\nstatus row changes seen: ${statusChanges}`);
 if (storage === "sqlite") console.log(`SQLite files: ${JSON.stringify(platform.summary())}`);
 report.statusChanges = statusChanges;
+for (const stop of stops) stop();
 await Effect.runPromise(Scope.close(scope, Exit.void));
 probe.stop();
 platform.cleanup();

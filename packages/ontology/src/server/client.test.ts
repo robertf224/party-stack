@@ -6,11 +6,11 @@ import {
     ontologyRpcHandlers,
     OntologyRpcs,
 } from "@party-stack/ontology-server/rpc";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { contextPartition } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryBlobBytesStore, Runtime, RuntimePartition, Runtimes } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { queryOnce } from "@tanstack/db";
 import { Effect, Layer, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
 import { expect, test, expectTypeOf } from "vite-plus/test";
@@ -112,16 +112,36 @@ test("framework composition retains platform/transport after acquisition, confir
         demand: { idleRetentionMs: 30_000 },
         cache: { objects: { maxBytes: 64 * 1024 * 1024 } },
     });
+    const pending = live.outbox.entries;
+    const stop = pending.subscribe(() => {});
     try {
         expect(released).toEqual([]);
         expect(live.context).toEqual({ user: "alice" });
         expect(live.attachments).not.toBe(parent!.operations.attachments);
         expect(parent!.description.speculative).toBeUndefined();
-        const rows = await queryOnce((q) => q.from({ counter: live.objects.Counter! }));
+        const rows = await live.query(
+            queryBuilder<{
+                objectTypes: { Counter: { id: string; count: number } };
+                actionTypes: {};
+                functions: {};
+            }>().from({ counter: "Counter" }),
+            { readFrom: "replica" }
+        );
         expectTypeOf(rows[0]!.count).toEqualTypeOf<number>();
         expect(rows[0]?.count).toBe(1);
         await live.actions.increment!({});
-        expect((await queryOnce((q) => q.from({ counter: live.objects.Counter! })))[0]?.count).toBe(2);
+        expect(
+            (
+                await live.query(
+                    queryBuilder<{
+                        objectTypes: { Counter: { id: string; count: number } };
+                        actionTypes: {};
+                        functions: {};
+                    }>().from({ counter: "Counter" }),
+                    { readFrom: "replica" }
+                )
+            )[0]?.count
+        ).toBe(2);
         expect(live.diagnostics?.parent?.label).toBe("Authority");
         expect(live.diagnostics?.parent?.replica).toBe(parent!.operations.replicaMonitor);
         expect(live.diagnostics?.parent?.traces).toBe(parent!.operations.traces);
@@ -139,7 +159,8 @@ test("framework composition retains platform/transport after acquisition, confir
     }
     await live.cleanup();
     expect(released).toEqual(["transport", "runtime"]);
-    expect(live.objects.Counter!.status).toBe("cleaned-up");
+    expect(pending.getSnapshot().status).toBe("loading");
+    stop();
 });
 
 test("automatic client namespaces separate sources under the declared context owner", async () => {

@@ -1,10 +1,11 @@
 import { createLiveOntology, createOntologyClient, definePin } from "@party-stack/ontology";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
+import { queryBuilder } from "@party-stack/ontology/query";
 import * as q from "@party-stack/ontology/query/ir";
 import { workerClient } from "@party-stack/ontology/worker";
-import { queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
 import * as WebRuntime from "../src/WebRuntime.js";
+import type { OntologyDefinition } from "@party-stack/ontology";
 import type { LiveOntology } from "@party-stack/ontology";
 
 // Only the SharedWorker may open persistent storage.
@@ -112,7 +113,9 @@ if (connections)
         rows: async (ontologyId: string) => {
             const live = await open(ontologyId);
             try {
-                return await queryOnce((q) => q.from({ counter: live.objects.Counter! }));
+                return await live.query(queryBuilder<OntologyDefinition>().from({ counter: "Counter" }), {
+                    readFrom: "replica",
+                });
             } finally {
                 await live.cleanup();
             }

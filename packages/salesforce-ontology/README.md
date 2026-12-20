@@ -121,5 +121,5 @@ per object or action when browsing a large org.
 - Active autolaunched Flows → action metadata and invocation
 - Standard invocable actions → actions or explicitly classified functions
 - Describe-backed sObject CRUD actions
-- SOQL-backed object collections
+- SOQL-backed object queries
 - No CDC live sync, Files attachments, or Apex actions in this slice

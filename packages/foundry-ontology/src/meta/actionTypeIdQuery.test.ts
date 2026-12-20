@@ -1,7 +1,7 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
+import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field, inArray, or } from "@party-stack/ontology-storage";
-import { eq as dbEq, queryOnce } from "@tanstack/db";
+import { eq as dbEq } from "@party-stack/ontology/query";
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
@@ -71,10 +71,13 @@ describe("Foundry ActionType metadata ID queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({ ActionType: meta.objects.ActionType })
-                    .where(({ ActionType }) => dbEq(ActionType.id, "ri.actions.main.action-type.create-task"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ActionType: "ActionType" })
+                    .where(({ ActionType }) =>
+                        dbEq(ActionType.id, "ri.actions.main.action-type.create-task")
+                    ),
+                { readFrom: "replica" }
             );
 
             expect(mocks.searchActionTypes).not.toHaveBeenCalled();
@@ -238,11 +241,7 @@ describe("Foundry ActionType metadata ID queries", () => {
         });
 
         try {
-            await queryOnce((q) =>
-                q.from({
-                    ActionType: meta.objects.ActionType,
-                })
-            );
+            await meta.query(metaQuery.from({ ActionType: "ActionType" }), { readFrom: "replica" });
 
             expect(mocks.getFullMetadataBatch).toHaveBeenCalledWith(
                 expect.anything(),

@@ -1,4 +1,3 @@
-import { DbClient } from "@tanstack/db";
 import { Component, StrictMode, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { OntologyProvider, useAttachmentMetadata, useAttachmentUrl } from "../src/index.js";
@@ -27,7 +26,6 @@ URL.createObjectURL = (blob) => {
     return url;
 };
 const ontology = {
-    dbClient: new DbClient(),
     attachments: {
         blob: (value: attachment, { signal }: { signal: AbortSignal }) =>
             new Promise<Blob>((resolve, reject) => reads.push({ value, signal, resolve, reject })),

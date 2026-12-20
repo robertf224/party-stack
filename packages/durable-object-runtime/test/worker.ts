@@ -2,6 +2,7 @@ import { createLiveOntology } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { beforeCommit, Table } from "@party-stack/ontology-storage/tables";
+import { queryBuilder } from "@party-stack/ontology/query";
 import {
     runSQLiteOntologyConformanceCase,
     sqliteOntologyConformanceIR,
@@ -9,7 +10,6 @@ import {
 } from "@party-stack/ontology/testing/sqlite";
 import { makeSQLiteTestBackend } from "@party-stack/ontology/testing/sqliteBackend";
 import { Runtime } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
 import { DurableObject } from "cloudflare:workers";
 import { Clock, Effect, Scope } from "effect";
 import { makeDurableObjectRuntime, type DurableObjectRuntime } from "../src/index.js";
@@ -23,6 +23,7 @@ import {
 } from "../src/storage.js";
 import { testBucket, withTestRuntime } from "./bindings.js";
 import { runProxyScenario } from "./proxy.js";
+import type { OntologyDefinition } from "@party-stack/ontology";
 
 interface TestEnvironment {
     BLOBS: R2Bucket;
@@ -106,10 +107,10 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
     createAndListNote(id?: string, title?: string): Promise<string[]> {
         return this.withOntology(true, async (ontology) => {
             if (id && title) await ontology.actions.createNote!({ id, title });
-            await queryOnce((query) =>
-                query.from({ note: ontology.objects.Note! }).select(({ note }) => note)
-            );
-            return [...ontology.objects.Note!.values()].map((note) => String(note.title));
+            const rows = await ontology.query(queryBuilder<OntologyDefinition>().from({ note: "Note" }), {
+                readFrom: "replica",
+            });
+            return rows.map((note) => String(note.title));
         });
     }
 

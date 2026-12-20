@@ -1,6 +1,6 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
+import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { eq } from "@party-stack/ontology/query";
 import { make as makeTestClient } from "@party-stack/salesforce-client/testing";
-import { eq, queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
@@ -44,12 +44,11 @@ describe("Salesforce ObjectType metadata queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({
-                        ObjectType: meta.objects.ObjectType,
-                    })
-                    .where(({ ObjectType }) => eq(ObjectType.name, "Task"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ObjectType: "ObjectType" })
+                    .where(({ ObjectType }) => eq(ObjectType.name, "Task")),
+                { readFrom: "replica" }
             );
 
             expect(describeGlobal).not.toHaveBeenCalled();
@@ -93,11 +92,9 @@ describe("Salesforce ObjectType metadata queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q.from({
-                    ObjectType: meta.objects.ObjectType,
-                })
-            );
+            const rows = await meta.query(metaQuery.from({ ObjectType: "ObjectType" }), {
+                readFrom: "replica",
+            });
 
             expect(describeGlobal).toHaveBeenCalledOnce();
             expect(describeSObject).toHaveBeenCalledWith("Task");
@@ -108,12 +105,11 @@ describe("Salesforce ObjectType metadata queries", () => {
                 }),
             ]);
 
-            const detail = await queryOnce((q) =>
-                q
-                    .from({
-                        ObjectType: meta.objects.ObjectType,
-                    })
-                    .where(({ ObjectType }) => eq(ObjectType.name, "Task"))
+            const detail = await meta.query(
+                metaQuery
+                    .from({ ObjectType: "ObjectType" })
+                    .where(({ ObjectType }) => eq(ObjectType.name, "Task")),
+                { readFrom: "replica" }
             );
             expect(describeSObject).toHaveBeenCalledWith("Task");
             expect(detail[0]?.properties).toHaveLength(2);

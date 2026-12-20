@@ -18,7 +18,7 @@ or try a rejected action.
 | **Backend**      | Implements object reads and authoritative actions, using owned storage or a provider adapter. |
 | **Replica**      | Keeps local data and pending actions, computes predictions, and synchronizes with a parent.   |
 | **Server**       | Exposes backend or replica capabilities over a transport and enforces its caller policy.      |
-| **Ontology SDK** | Adds typed Promises and TanStack DB collections for application code.                         |
+| **Ontology SDK** | Offers typed actions, one-time reads and live queries.                                        |
 
 A replica's visible data is **base state + optimistic overlay**. Its **outbox**
 stores local actions awaiting completion. With an intermediate parent, base state
@@ -113,8 +113,8 @@ it does **not** discard accepted outbox actions or their outcomes. Installed
 delivery positions remain in the replica's store. Delivery acknowledgements track
 installed data; action acknowledgements track responsibility and observed results.
 
-TanStack keeps the source collections and derived UI queries in memory. Components
-subscribe to those results; the app does not need another row cache.
+The replica emits changes to query results. The SDK applies those changes
+to a shared snapshot that components can read synchronously.
 
 ## Other persisted state
 
@@ -199,9 +199,8 @@ HTTP/1 can exhaust the browser's per-origin connection limit and queue later
 queries indefinitely. Worker clients use a MessagePort and do not consume HTTP
 connections for tab-to-worker calls.
 
-`LiveOntology` wraps a local replica with typed Promise APIs and TanStack
-collections. Consuming a collection acquires demand; replica changes update that
-collection, and TanStack maintains the UI query result.
+`LiveOntology` exposes typed reads, actions and subscriptions over a local
+replica. A subscription holds demand until its last reader leaves.
 
 ## Authentication in an app
 
@@ -230,11 +229,11 @@ states.
 `OntologyEnvironmentProvider` owns or borrows one server client and supplies default
 view settings. `OntologyProvider` selects a named target or accepts a direct backend,
 opens the local view, and closes it on selection change or unmount. A supplied
-existing `LiveOntology` is borrowed instead. Each view supplies its TanStack
-`DbProvider`, so generated collection descriptors need no client argument.
+existing `LiveOntology` is borrowed instead. Hooks use the current view to
+execute queries built with the generated query builder.
 
 `AuthenticationProvider` combines a normal Connect ontology view with the command client.
-Its descendants can query account collections and call `useAuthentication()` for sign-in
+Its descendants can query accounts and call `useAuthentication()` for sign-in
 and disconnect commands. It adds no credential manager or custom transport.
 
 Provider cache and demand props configure that local view. Worker cache settings

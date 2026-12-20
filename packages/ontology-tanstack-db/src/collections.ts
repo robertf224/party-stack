@@ -1,4 +1,9 @@
-import { BackendError, resolveReadLimits, type ReadLimits } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    intersectReadLimits,
+    resolveReadLimits,
+    type ReadLimits,
+} from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { coversSubset } from "@party-stack/ontology-backend/subset";
 import { Table } from "@party-stack/ontology-storage/tables";
@@ -633,8 +638,7 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
     /** Observe and retain local cache only; never acquire upstream demand. */
     readonly localOnly?: boolean;
     /** How many rows one of its reads may load (see `ReadLimits`). Each defaults to `Infinity`:
-     * no limit. A second collection over the same replica can use other limits, for one query
-     * that should differ. */
+     * no additional limit. A collection can tighten the limits of its replica. */
     readonly maxOverfetchFactor?: number;
     readonly maxUnboundedRows?: number;
 }) {
@@ -645,7 +649,7 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
     // A local-only collection reads the cache and never loads from the source.
     const limits: ReadLimits = options.localOnly
         ? { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity }
-        : resolved;
+        : intersectReadLimits(replica.demand.readLimits, resolved)!;
     const unlimited = limits.maxOverfetchFactor === Infinity && limits.maxUnboundedRows === Infinity;
     const subset = (requested: LoadSubsetOptions) => ontologySubset(requested, ir, objectType);
     // The mirror is just a consumer of one local whole-object query. Empty

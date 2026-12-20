@@ -3,9 +3,9 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
@@ -13,6 +13,7 @@ import { createLiveOntology } from "./live/LiveOntology.js";
 import { observe } from "./live/observe.test-support.js";
 import { systemQuery } from "./live/pins.js";
 import { localClient } from "./local.js";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { NetworkLink } from "@party-stack/runtime";
 
 const ir = {
@@ -70,9 +71,11 @@ test("localClient lazily owns a server and opens an SDK memory view over its man
     try {
         const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
         try {
-            expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
-                { id: "one" },
-            ]);
+            expect(
+                await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                    readFrom: "replica",
+                })
+            ).toMatchObject([{ id: "one" }]);
             expect(live.diagnostics?.parent).toBeDefined();
             expect({ opened, closed }).toEqual({ opened: 1, closed: 0 });
         } finally {
@@ -179,9 +182,11 @@ test("a view over a server on the same device syncs while the device's internet 
     try {
         const live = await createLiveOntology({ client, ontology: "workspaces/demo", runtime: offline });
         try {
-            expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
-                { id: "one" },
-            ]);
+            expect(
+                await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                    readFrom: "replica",
+                })
+            ).toMatchObject([{ id: "one" }]);
         } finally {
             await live.cleanup();
         }
@@ -237,7 +242,9 @@ test("a view reads its serving replica's status from the server's system ontolog
             expect(await replicaRow(true)).toMatchObject([{ id: "replica", reachable: true }]);
             // Usage of the replica the view syncs through is a function there, measured
             // when called: the server's replica holds the one item this view has loaded.
-            await queryOnce((q) => q.from({ item: live.objects.Item! }));
+            await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                readFrom: "replica",
+            });
             const usage = await live.system.functions.replicaUsage();
             expect(usage.cache.objects.bytes).toBeGreaterThan(0);
             expect(usage.cache.objects.byObjectType).toEqual([

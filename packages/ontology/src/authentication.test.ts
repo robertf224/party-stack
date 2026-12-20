@@ -4,17 +4,16 @@ import { makeOntologyServer } from "@party-stack/ontology-server";
 import { makeOntologyHttpHandler } from "@party-stack/ontology-server/rpc/http";
 import { MemoryBlobBytesStore, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
-import { createLiveQueryCollection } from "@tanstack/db";
 import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { authenticationObjects, createAuthenticationClient } from "./authentication.js";
+import { authenticationQuery, createAuthenticationClient } from "./authentication.js";
 import { httpClient } from "./http.js";
 import { makeLiveOntology } from "./live/LiveOntology.js";
 import type { ConnectOntology } from "@party-stack/connect/spec";
 import type { OntologyServerClient } from "@party-stack/ontology-server/rpc";
 
 test.each([false, true])(
-    "authentication commands update a mounted descriptor account query without an outbox (lost reply: %s)",
+    "authentication commands update a mounted account query without an outbox (lost reply: %s)",
     async (loseReply) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -114,47 +113,46 @@ test.each([false, true])(
                         Effect.promise(() => createAuthenticationClient({ client: commandsClient })),
                         (client) => Effect.promise(() => client.cleanup())
                     );
-                    const query = createLiveQueryCollection({
-                        query: (q) =>
-                            q
-                                .from({
-                                    account: live.dbClient.collection(
-                                        authenticationObjects.ExternalSessionConnection
-                                    ),
-                                })
-                                .select(({ account }) => ({
-                                    kind: "external-session" as const,
-                                    id: account.id,
-                                    title: account.title,
-                                    userId: account.userId,
-                                    status: account.status,
-                                })),
-                        gcTime: 0,
-                    });
-                    yield* Effect.acquireRelease(
-                        Effect.sync(() => query.subscribeChanges(() => {})),
-                        (subscription) =>
-                            Effect.promise(async () => {
-                                subscription.unsubscribe();
-                                await query.cleanup();
-                            })
+                    const query = live.liveQuery(
+                        authenticationQuery
+                            .from({ account: "ExternalSessionConnection" })
+                            .select(({ account }) => ({
+                                kind: "external-session" as const,
+                                id: account.id,
+                                title: account.title,
+                                userId: account.userId,
+                                status: account.status,
+                            }))
                     );
-                    yield* Effect.promise(() => query.preload());
-                    expect(query.toArray).toEqual([]);
+                    const accounts = () => {
+                        const snapshot = query.getSnapshot();
+                        if (snapshot.status === "error") throw snapshot.error;
+                        if (snapshot.status !== "ready")
+                            throw new Error("The accounts query has not loaded.");
+                        return snapshot.data;
+                    };
+                    yield* Effect.acquireRelease(
+                        Effect.sync(() => query.subscribe(() => {})),
+                        (stop) => Effect.sync(stop)
+                    );
+                    yield* Effect.promise(() =>
+                        vi.waitFor(() => expect(query.getSnapshot().status).toBe("ready"))
+                    );
+                    expect(accounts()).toEqual([]);
                     yield* Effect.promise(async () => {
                         const submitting = commands.attachExternalSession("test", "verified-session");
                         if (loseReply) await expect(submitting).rejects.toThrow(lostReply.message);
                         else await submitting;
                         await vi.waitFor(() =>
-                            expect(query.toArray).toMatchObject([
+                            expect(accounts()).toMatchObject([
                                 { userId: "alice", title: "Alice", status: "active" },
                             ])
                         );
                     });
                     expect(verifications).toBe(1);
-                    expect(query.toArray[0]).not.toHaveProperty("sessionId");
+                    expect(accounts()[0]).not.toHaveProperty("sessionId");
                     expect(yield* live.replica.outbox.entries).toEqual([]);
-                    const id = query.toArray[0]!.id;
+                    const id = accounts()[0]!.id;
                     const access = yield* manager.connections.acquire({
                         objectType: "ExternalSessionConnection",
                         id,
@@ -164,22 +162,22 @@ test.each([false, true])(
                         failure: { kind: "Unauthenticated" },
                     });
                     yield* Effect.promise(() =>
-                        vi.waitFor(() => expect(query.toArray).toMatchObject([{ id, status: "needs-auth" }]))
+                        vi.waitFor(() => expect(accounts()).toMatchObject([{ id, status: "needs-auth" }]))
                     );
                     expect(yield* manager.store.get("ExternalSessionConnection", id)).toMatchObject({
                         status: "needs-auth",
                     });
                     yield* Effect.promise(async () => {
-                        await expect(commands.signOut(query.toArray[0]!)).resolves.toBeUndefined();
+                        await expect(commands.signOut(accounts()[0]!)).resolves.toBeUndefined();
                         await vi.waitFor(() =>
-                            expect(query.toArray).toMatchObject([{ id, status: "inactive" }])
+                            expect(accounts()).toMatchObject([{ id, status: "inactive" }])
                         );
                     });
                     yield* Effect.promise(async () => {
-                        const forgetting = commands.forget(query.toArray[0]!);
+                        const forgetting = commands.forget(accounts()[0]!);
                         if (loseReply) await expect(forgetting).rejects.toThrow(lostReply.message);
                         else await expect(forgetting).resolves.toBeUndefined();
-                        await vi.waitFor(() => expect(query.toArray).toEqual([]));
+                        await vi.waitFor(() => expect(accounts()).toEqual([]));
                         await expect(commands.forget({ kind: "external-session", id })).rejects.toMatchObject(
                             {
                                 kind: "ValidationFailed",

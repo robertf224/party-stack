@@ -25,13 +25,11 @@ without mounting a second UI replica.
 Use an Expo SDK 57 project and install the packages:
 
 ```sh
-pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/connect @party-stack/foundry-ontology @party-stack/expo-runtime effect@4.1.4 @effect/sql-sqlite-react-native@4.1.4 @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
+pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/ontology-backend @party-stack/ontology-spec @party-stack/runtime @party-stack/connect @party-stack/foundry-ontology @party-stack/expo-runtime effect@4.1.4 @effect/sql-sqlite-react-native@4.1.4
 npx expo install @op-engineering/op-sqlite@18.2.5 expo-file-system @react-native-community/netinfo expo-background-task expo-task-manager
 ```
 
-Both TanStack packages are pinned to the supported release. The optional
-[installation instructions](/docs/installation#tanstack-db-fixes) are applied during installation at
-the application root; they add no native module or runtime initialization.
+Apply the [Expo worker fix](/docs/installation#expo-worker-fixes) when using this version of OP-SQLite.
 
 Configure the app's native URL scheme and plugins:
 
@@ -338,16 +336,16 @@ publish the device server as a network endpoint.
 ## Pick an account and ontology
 
 Mount the app from your Expo Router screen. The account picker queries Connect's
-ordinary collections; authentication runs only when a button calls `signIn`.
+live queries. Authentication runs only when a button calls `signIn`.
 
 ```tsx title="src/App.tsx"
-import { foundryPlatformObjects } from "@party-stack/foundry-ontology/platform/collections";
-import { authenticationObjects } from "@party-stack/ontology/authentication";
+import { foundryPlatformQuery } from "@party-stack/foundry-ontology/platform/query";
+import { authenticationQuery } from "@party-stack/ontology/authentication";
 import { sub } from "@party-stack/ontology-spec/query/ir";
 import { definePin } from "@party-stack/ontology";
 import { OntologyEnvironmentProvider, OntologyProvider, useOntology } from "@party-stack/ontology-react";
 import { AuthenticationProvider, useAuthentication } from "@party-stack/ontology-react/authentication";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { Suspense, useEffect, useState } from "react";
 import { ActivityIndicator, Button, Text, View } from "react-native";
 import { client, uiRuntime } from "./device";
@@ -402,7 +400,7 @@ export function App() {
 
 function Accounts({ selected, onSelect }: { selected?: string; onSelect: (id: string) => void }) {
     const authentication = useAuthentication();
-    const { data } = useLiveSuspenseQuery((q) => q.from({ account: authenticationObjects.OAuthConnection }));
+    const { data } = useLiveSuspenseQuery(authenticationQuery.from({ account: "OAuthConnection" }));
     const [error, setError] = useState<string>();
     async function signIn(connectionId?: string) {
         try {
@@ -437,11 +435,11 @@ function Accounts({ selected, onSelect }: { selected?: string; onSelect: (id: st
 }
 
 function Ontologies({ onSelect }: { onSelect: (id: string) => void }) {
-    const { data } = useLiveSuspenseQuery((q) =>
-        q.from({ ontology: foundryPlatformObjects.Ontology }).orderBy(({ ontology }) => ontology.displayName)
+    const { data } = useLiveSuspenseQuery(
+        foundryPlatformQuery.from({ ontology: "Ontology" }).orderBy(({ ontology }) => ontology.displayName)
     );
     const downloads = useOntology().pins(discovery);
-    const { data: pins } = useLiveSuspenseQuery((q) => q.from({ pin: downloads.collection }), [downloads]);
+    const { data: pins } = useLiveSuspenseQuery(downloads.entries);
     const [error, setError] = useState<string>();
     useEffect(() => {
         if (pins.length) return;
@@ -487,15 +485,14 @@ export { App as default } from "../src/App";
 
 ## Browse objects and download data
 
-A generic browser uses the selected view's runtime collections because its object
-types are not known at code-generation time. Fixed-schema apps can use generated
-collection descriptors instead.
+When the user chooses an object type at runtime, build the query by name.
+Fixed-schema apps can use the generated `query` builder.
 
 ```tsx title="src/ObjectBrowser.tsx"
 import { sub } from "@party-stack/ontology-spec/query/ir";
 import { definePin } from "@party-stack/ontology";
-import { useOntology } from "@party-stack/ontology-react";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useLiveSuspenseQuery } from "@party-stack/ontology-react";
+import { queryBuilder } from "@party-stack/ontology/query";
 import { Suspense, useMemo, useState } from "react";
 import { ActivityIndicator, Button, Text, View } from "react-native";
 
@@ -522,7 +519,7 @@ export function ObjectBrowser() {
             ),
         [view]
     );
-    const { data: pins } = useLiveSuspenseQuery((q) => q.from({ pin: downloads.collection }), [downloads]);
+    const { data: pins } = useLiveSuspenseQuery(downloads.entries);
     const pin = pins[0];
     return (
         <View>
@@ -553,9 +550,9 @@ export function ObjectBrowser() {
 function Rows({ objectType }: { objectType: string }) {
     const view = useOntology();
     const type = view.ir.objectTypes.find((type) => type.name === objectType)!;
-    const { data } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ row: view.objects[objectType]! })
+    const { data } = useLiveSuspenseQuery(
+        queryBuilder()
+            .from({ row: objectType })
             .orderBy(({ row }) => row[type.primaryKey])
             .limit(25)
     );

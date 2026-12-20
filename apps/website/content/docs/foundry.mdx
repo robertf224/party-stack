@@ -6,11 +6,8 @@ description: Sign in and share a persistent Foundry replica across tabs.
 ## Install
 
 ```sh
-pnpm add @effect/platform-browser @party-stack/connect @party-stack/foundry-ontology @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/runtime @party-stack/web-runtime @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4 effect
+pnpm add @effect/platform-browser @party-stack/connect @party-stack/foundry-ontology @party-stack/ontology @party-stack/ontology-react @party-stack/ontology-server @party-stack/runtime @party-stack/web-runtime effect
 ```
-
-For the optional fixes to this pinned TanStack release, follow
-[installation instructions](/docs/installation#tanstack-db-fixes) in the application's package root.
 
 ## Configure OAuth
 
@@ -62,7 +59,7 @@ pnpm exec ontology generate --namespace App
 Pull opens the CLI's browser authentication flow when needed. It writes
 `src/ontology/ontology.ts`, including `context.userId` and the explicit
 `context.partition: [["userId"]]` declaration. Generation
-writes typed helpers and collection descriptors to `src/ontology/generated`.
+writes typed helpers and the query builder to `src/ontology/generated`.
 A basic pull needs no transform. Use a transform for application-specific schema
 changes, such as adding a User type or restricting attachment formats.
 For scripts, `connection: { token: process.env.FOUNDRY_TOKEN }` also works.
@@ -242,9 +239,9 @@ separate view selected by the saved connection ID:
 
 ```tsx title="src/app/App.tsx"
 import { OntologyProvider, OntologyEnvironmentProvider } from "@party-stack/ontology-react";
-import { authenticationObjects } from "@party-stack/ontology/authentication";
+import { authenticationQuery } from "@party-stack/ontology/authentication";
 import { AuthenticationProvider, useAuthentication } from "@party-stack/ontology-react/authentication";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { Suspense, useState } from "react";
 import { client, tabOptions } from "./ontology-client";
 import { foundry } from "./foundry-config";
@@ -280,9 +277,7 @@ function AccountSwitcher({
 }) {
     const authentication = useAuthentication();
     const oauth = authentication.oauth({ applicationId: "app", redirectUrl: foundry.oauth.redirectUrl });
-    const { data } = useLiveSuspenseQuery({
-        query: (q) => q.from({ connection: authenticationObjects.OAuthConnection }),
-    });
+    const { data } = useLiveSuspenseQuery(authenticationQuery.from({ connection: "OAuthConnection" }));
     const [error, setError] = useState<string>();
     async function signIn(connectionId?: string) {
         setError(undefined);
@@ -331,17 +326,16 @@ same query updates the reconnect button. A late rejection of an older credential
 does not overwrite a newer sign-in. Network connectivity is separate from this
 saved authentication state.
 
-Each `OntologyProvider` supplies its own `LiveOntology` and TanStack `DbProvider`.
-The picker queries Connect's collections; `Issues` uses the generated data
-collections from the [TanStack Start guide](/docs/tanstack-start). No query needs a
-client argument. Switching accounts closes the old tab view; the worker owns its
+Each `OntologyProvider` supplies a view. The picker runs queries on Connect.
+`Issues` uses the generated builder from the [TanStack Start guide](/docs/tanstack-start).
+Switching accounts closes the old tab view; the worker owns its
 persistent data independently. Pins target the worker's selected persistent replica.
 
 Sign-in starts only when a button calls `oauth.signIn`. The command facade calls
 Connect's ordinary `beginAuthorization` and `completeAuthorization` actions,
 presents the browser popup, and returns the saved connection ID. The worker
 exchanges the code and encrypts the credentials. These commands bypass the replica
-outbox; the account inventory uses normal replicated collections.
+outbox. A live query keeps the account inventory current.
 
 `createAuthenticationClient` from `@party-stack/ontology/authentication` is the same Promise
 command facade for non-React code. It selects the Connect target on a supplied

@@ -251,6 +251,8 @@ export interface ReplicaService extends ReplicaReads {
     };
     readonly confirmed: ReplicaReads;
     readonly demand: {
+        /** Effective source and replica limits for readers that finish filtering or sorting locally. */
+        readonly readLimits?: ReadLimits;
         readonly pins: ReplicaPins;
         /** Live demand defaults to cached availability while freshness repairs
          * continue. One-shot replicas and explicit complete reads await current coverage.
@@ -792,6 +794,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             ),
         confirmed: reads(true),
         demand: {
+            readLimits: limits,
             pins,
             acquire: Effect.fn("Replica.demand")(function* (
                 subset: ObjectSubset,

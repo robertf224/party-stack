@@ -12,11 +12,9 @@ export type {
     ActionType as MetaActionType,
     Function as MetaFunction,
 } from "@party-stack/ontology-spec/meta";
+export { query as metaQuery } from "./meta/generated/query.js";
 export { createMetaLiveOntology } from "./meta/generated/live.js";
 export * from "./runtime/index.js";
-export { ontologyCollections } from "./tanstack/descriptors.js";
-export type { OntologyCollectionDescriptors, OntologyLinkDefinitions } from "./tanstack/descriptors.js";
-
 export { createOntologyClient } from "./client.js";
 export type {
     OntologyServerClient,

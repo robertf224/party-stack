@@ -86,8 +86,9 @@ These apply to a replica that serves child replicas, such as a SharedWorker serv
 A [server](/docs/server) keeps an opened route, and the replica behind it, warm for its
 `idleRetentionMs` after the last request: 60 seconds by default.
 
-## Collections
+## Live queries
 
-TanStack DB's own `gcTime` decides how long a live query's result collection lingers after its
-last subscriber. The query's demand is released when that collection goes, and the replica's
-settings above take over from there.
+The first subscriber acquires demand. The last unsubscribe releases it, unless
+another query or pin still needs the same rows. The replica's retention
+settings above govern when it can evict those rows. A checkpoint can speed up
+the next read without keeping demand active.

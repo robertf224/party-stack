@@ -165,7 +165,7 @@ selector. The resulting connection acquires a normal backend in the same way as
 an OAuth connection. Neither variant requires forwarding a generic SDK over RPC.
 
 Read inventory reactively using the ordinary Connect ontology and the
-`authenticationObjects` descriptors from `@party-stack/ontology/authentication`.
+`authenticationQuery` builder from `@party-stack/ontology/authentication`.
 
 ## Maintenance and local data
 

@@ -9,7 +9,7 @@ import type {
     Source,
 } from "@tanstack/db";
 
-export const ontologyCollectionDependency = "@party-stack/ontology/collectionOptions";
+export const ontologyCollectionDependency = "@party-stack/ontology-tanstack-db/collectionOptions";
 export type OntologyCollectionResolver = (
     id: string,
     objectType: string,

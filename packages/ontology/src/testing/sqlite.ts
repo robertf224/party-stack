@@ -5,8 +5,8 @@ import {
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
 } from "@party-stack/ontology";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { collectByteBlob, type ByteInput } from "@party-stack/ontology-storage/blobs";
-import { eq, queryOnce, type Collection } from "@tanstack/db";
 import { Effect } from "effect";
 import {
     makeSQLiteTestBackend,
@@ -182,19 +182,6 @@ function assertEqual(actual: unknown, expected: unknown, message: string): void 
     }
 }
 
-async function readObject(
-    collection: Collection<Record<string, unknown>>,
-    id: string
-): Promise<Record<string, unknown> | undefined> {
-    const rows = await queryOnce((query) =>
-        query
-            .from({ object: collection })
-            .where(({ object }) => eq(object.id, id))
-            .select(({ object }) => object)
-    );
-    return rows[0];
-}
-
 const mutators = {
     renameNote: async ({ tx, args }) => {
         await tx.mutate.Note!.update(args.note as string, {
@@ -242,7 +229,15 @@ async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
             id: "note-1",
             title: "Hello",
         });
-        const note = await readObject(ontology.objects.Note!, "note-1");
+        const query = queryBuilder<{
+            objectTypes: { Note: { id: string; title: string; owner: string } };
+            actionTypes: {};
+            functions: {};
+        }>();
+        const [note] = await ontology.query(
+            query.from({ note: "Note" }).where(({ note }) => eq(note.id, "note-1")),
+            { readFrom: "replica" }
+        );
         assertEqual(
             note && {
                 id: note.id,

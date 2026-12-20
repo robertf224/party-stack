@@ -9,11 +9,8 @@ example. The same browser setup works in a plain Vite React app.
 ## Install
 
 ```sh
-pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/web-runtime @tanstack/db@1.0.0-rc.1.4 @tanstack/react-db@1.0.0-rc.1.4
+pnpm add @party-stack/ontology @party-stack/ontology-react @party-stack/web-runtime
 ```
-
-Keep both TanStack packages on these exact versions. [installation instructions](/docs/installation#tanstack-db-fixes)
-describes the optional application-level fixes used by the examples in this repository.
 
 ## Configure the tab
 
@@ -25,8 +22,7 @@ pnpm exec ontology generate --ontology ./src/server/ontology.ts --outDir ./src/o
 ```
 
 For an external provider, [pull its definition first](/docs/foundry#pull-the-definition).
-Generation writes `objects` and `cachedObjects` descriptors to
-`src/ontology/generated/collections.ts`.
+Generation writes the typed `query` builder to `src/ontology/generated/query.ts`.
 
 ```ts title="src/app/ontology-options.ts"
 import { httpClient } from "@party-stack/ontology/http";
@@ -48,11 +44,10 @@ and configure that server's CORS policy.
 
 ```tsx title="src/routes/index.tsx"
 import { createFileRoute } from "@tanstack/react-router";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
 import { Suspense } from "react";
-import { OntologyProvider } from "@party-stack/ontology-react";
+import { OntologyProvider, useLiveSuspenseQuery } from "@party-stack/ontology-react";
 import { ontologyOptions } from "../app/ontology-options";
-import { objects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 
 export const Route = createFileRoute("/")({
     ssr: false,
@@ -70,9 +65,7 @@ function Application() {
 }
 
 function Issues() {
-    const { data } = useLiveSuspenseQuery({
-        query: (q) => q.from({ issue: objects.Issue }),
-    });
+    const { data } = useLiveSuspenseQuery(query.from({ issue: "Issue" }));
     return (
         <ul>
             {data.map((issue) => (
@@ -90,10 +83,9 @@ when background sync fails; those failures are reported in replica status.
 Keep options stable: declare them outside the component, as above, or memoize them
 when they depend on props. Changing options closes the old view and opens a new one.
 
-The generated descriptors carry your object types and resolve through the current
-provider's TanStack DB client. The same imports work with different accounts and
-views; components do not need to pass a client to every query. `cachedObjects`
-reads the existing local cache without acquiring remote demand.
+The hook uses the current provider's view. Switch accounts by changing the
+provider. To read just the rows on this device, pass `{ readFrom: "local" }`
+as the hook's second argument.
 
 For actions, attachments, or pins, use `useOntology()` inside the provider. See
 [queries](/docs/queries) and [actions](/docs/actions) for typed examples and error handling.
@@ -105,9 +97,8 @@ with [fragments](/docs/queries) beside their components. The query hooks own the
 subscriptions; the provider owns the live ontology and its cleanup.
 
 Keep `ssr: false` on this browser-replica route. Start can still serve your API
-routes and render other pages on the server. A `LiveOntology`, its `dbClient`, and
-live fragment collections are browser resources; returning them from a server
-loader does not hydrate them into a browser replica.
+routes and render other pages on the server. Keep live views and subscriptions in the
+browser. A server loader can return plain data.
 
 Keep data queries in components for now; replica-aware SSR and route preloading
 are not yet supported. Use a nested Suspense boundary around the changing panel,
@@ -197,7 +188,7 @@ or `cache` replaces that whole group. Keep object-valued inputs such as `runtime
 `backend`, `writes`, and `cache` stable between renders.
 
 Changing the selected name releases the previous tab view. Query components keep
-using the generated collection descriptors and need no client argument.
+using the generated builder and need no client argument.
 For an account switcher, keep one provider selected on `connect` to query the
 saved accounts, and a sibling provider selected on that account's data target.
 The [Foundry guide](/docs/foundry#build-the-account-switcher) shows the complete

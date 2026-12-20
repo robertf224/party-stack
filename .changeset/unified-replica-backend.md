@@ -3,6 +3,8 @@
 "@party-stack/ontology-replica": minor
 "@party-stack/ontology-server": minor
 "@party-stack/ontology": minor
+"@party-stack/ontology-tanstack-db": minor
+"@party-stack/better-auth": patch
 "@party-stack/ontology-react": minor
 "@party-stack/ontology-devtools": minor
 "@party-stack/ontology-storage": minor
@@ -47,7 +49,7 @@ Continue a typed query with `.after(lastRow)` for stored fields. The SDK uses th
 
 Pass `{ checkpoint: true }` to a live query to recover local input membership after restart. The replica keeps bounded lists of keys, replays changed identities against the current visible rows and falls back to a fresh read if it cannot prove continuity.
 
-The TanStack DB adapter and definition follower now use the public query feed. `replica.demand.acquire` returns a local `{ revision }` receipt so a mirror can wait until it has applied an acquired result. Query the private `PendingAction.entry` on `replica.outbox.liveQuery` only from the local owner. Public system queries continue to return summaries.
+The definition follower now uses the public query feed. `replica.demand.acquire` returns a local `{ revision }` receipt so a mirror can wait until it has applied an acquired result. Query the private `PendingAction.entry` on `replica.outbox.liveQuery` only from the local owner. Public system queries continue to return summaries.
 
 Pass typed queries or query documents to `tx.query` in SDK functions and actions, and use `tx.get(objectType, key)` for one whole row. The executor reads the current transaction directly. Remove callback-style TanStack queries, `createReadTx` and `OntologyMutatorObjects`. Foundry staged-write adapters can implement the same transaction reads through their ambient client.
 
@@ -57,4 +59,8 @@ Declare a typed projection with `query.fragment("Task", task => ({ title: task.t
 
 Live queries with direct equality relationships maintain a reverse index of matching parents. A child edit updates only its matching projections. Identical lookups share a scan, and each distinct child window retains its own limit and offset.
 
-Pass `{ fragments: ["preview", "tasks"] }` on a typed live entity query to receive stable references. `useFragment(ref)` reads one selected field. `useListFragment(ref)` uses the included child list and can request a larger limit for a single parent. The React provider no longer creates a TanStack DB provider. Applications retaining the old adapter should mount `DbProvider` explicitly, import the original fragment builders from `@party-stack/db-fragments` and their hooks from `@party-stack/db-fragments/react`.
+Pass `{ fragments: ["preview", "tasks"] }` on a typed live entity query to receive stable references. `useFragment(ref)` reads one selected field. `useListFragment(ref)` uses the included child list and can request a larger limit for a single parent.
+
+The SDK drops its TanStack DB dependencies and no longer emits collection descriptors. Regenerate your SDK and remove stale `collections.ts` files. Use the generated `query` with `ontology.liveQuery` or the native hooks. Replace `cachedObjects` with `{ readFrom: "local" }`. Use `authenticationQuery`, `metaQuery` and `foundryPlatformQuery` for their respective ontologies. Remove `DbProvider` and `dbClient` from ontology setup. Unrelated TanStack Start and Router integrations are unchanged.
+
+To keep TanStack DB, install `@party-stack/ontology-tanstack-db` and run `ontology-tanstack-db generate`. Use `createTanStackDb(view)`, pass the returned `client` to `DbProvider` and call `cleanup()` before closing the view. The adapter's `setup` and `check` commands use the shared patch installer.

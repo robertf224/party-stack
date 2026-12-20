@@ -38,10 +38,6 @@
             "types": "./lib/testing/sqliteBackend.d.ts",
             "default": "./lib/testing/sqliteBackend.js"
         },
-        "./tanstack": {
-            "types": "./lib/tanstack/index.d.ts",
-            "default": "./lib/tanstack/index.js"
-        },
         "./query": {
             "types": "./lib/query.d.ts",
             "default": "./lib/query.js"
@@ -95,14 +91,10 @@
     "devDependencies": {
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.8",
         "@types/node": "^24.10.1",
         "better-sqlite3": "^12.9.0",
         "typescript": "~7.0.2",
         "vite": "catalog:",
         "vite-plus": "catalog:"
-    },
-    "peerDependencies": {
-        "@tanstack/db": "1.0.0-rc.1.8"
     }
 }

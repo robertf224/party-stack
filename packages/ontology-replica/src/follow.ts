@@ -468,6 +468,9 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         },
         liveQuery: (document, settings) => follow((service) => service.liveQuery(document, settings)),
         demand: {
+            get readLimits() {
+                return latest!.service.demand.readLimits;
+            },
             acquire,
             pins: {
                 backend: read((service) => service.demand.pins.backend),

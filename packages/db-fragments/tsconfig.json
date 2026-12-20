@@ -1,3 +1,7 @@
 {
-    "extends": "@party-stack/build-config/tsconfig.json"
+    "$schema": "https://json.schemastore.org/tsconfig",
+    "extends": [
+        "@party-stack/build-config/tsconfig.json",
+        "@party-stack/build-config/mixins/react/tsconfig.json"
+    ]
 }

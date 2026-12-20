@@ -1,14 +1,9 @@
-import {
-    defineFragment,
-    type FragmentRef,
-    defineListFragment,
-    type ListFragmentRef,
-} from "@party-stack/db-fragments";
-import { useFragment, useListFragment } from "@party-stack/db-fragments/react";
 import { BasicIndex, collectionOptions, DbClient, eq, Query } from "@tanstack/db";
 import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
 import { StrictMode, Suspense, useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { defineFragment, type FragmentRef, defineListFragment, type ListFragmentRef } from "../src/index.js";
+import { useFragment, useListFragment } from "../src/react.js";
 
 type View = { dbClient: DbClient; cleanup(): Promise<void> };
 import type { CollectionConfig, InitialQueryBuilder, LoadSubsetOptions } from "@tanstack/db";

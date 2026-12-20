@@ -4,13 +4,13 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { TemporalTimestamp } from "@party-stack/ontology-spec/effect";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { memoryRuntimeFixture } from "@party-stack/runtime/testing";
-import { queryOnce } from "@tanstack/db";
 import { Deferred, Effect, Fiber, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
@@ -18,6 +18,7 @@ import { makeReplicaDecryption } from "../../../ontology-replica/lib/decrypt.js"
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../../ontology-replica/lib/service.js";
 import { createLiveOntology } from "../live/LiveOntology.js";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 const ir: OntologyIR = {
     types: [],
@@ -316,7 +317,9 @@ test("LiveOntology decorates encrypted sources and only decrypts explicitly", as
         ),
     });
     try {
-        const rows = await queryOnce((q) => q.from({ person: live.objects.Person! }));
+        const rows = await live.query(queryBuilder<OntologyDefinition>().from({ person: "Person" }), {
+            readFrom: "replica",
+        });
         expect(call).not.toHaveBeenCalled();
         expect(rows[0]!.secret).toEqual(handle);
         expect(await live.decrypt(rows[0]!.secret as typeof handle)).toEqual(decoded);

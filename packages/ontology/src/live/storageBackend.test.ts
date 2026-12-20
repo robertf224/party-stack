@@ -6,11 +6,12 @@ import {
     type OntologyMutatorRegistry,
     type OntologyFunctionRegistry,
 } from "@party-stack/ontology";
+import { eq, contains, queryBuilder } from "@party-stack/ontology-spec/query";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
-import { eq, inArray, queryOnce, type Collection } from "@tanstack/db";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { makeSQLiteTestBackend } from "../testing/sqliteBackend.js";
+import type { LiveOntology } from "./LiveOntology.js";
 
 interface TestDatabase {
     close: () => void;
@@ -305,18 +306,25 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         return { database, ontology };
     }
 
+    const query = queryBuilder<{
+        objectTypes: {
+            Note: { id: string; tags: string[] };
+            Author: { id: string };
+            NoteAttachment: { id: string };
+        };
+        actionTypes: {};
+        functions: {};
+    }>();
     async function readObjectById(
-        collection: Collection<Record<string, unknown>>,
-        primaryKey: string,
+        ontology: LiveOntology,
+        type: "Note" | "Author" | "NoteAttachment",
         id: string
-    ): Promise<unknown> {
-        const rows = await queryOnce((q) =>
-            q
-                .from({ object: collection })
-                .where(({ object }) => eq((object as Record<string, unknown>)[primaryKey], id))
-                .select(({ object }) => object)
+    ) {
+        const rows = await ontology.query(
+            query.from({ row: type }).where(({ row }) => eq(row.id, id)),
+            { readFrom: "replica" }
         );
-        return rows[0];
+        return rows[0] as Record<string, unknown> | undefined;
     }
 
     it("supports primitive, struct, list, object-reference, and defaultValue parameters", async () => {
@@ -336,10 +344,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             meta: { priority: 2, source: "demo" },
         });
 
-        const note = (await readObjectById(ontology.objects.Note!, "id", "note-1")) as Record<
-            string,
-            unknown
-        >;
+        const note = (await readObjectById(ontology, "Note", "note-1")) as Record<string, unknown>;
         expect(note).toMatchObject({
             id: "note-1",
             title: "Hello",
@@ -349,9 +354,9 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             meta: { priority: 2, source: "demo" },
         });
         expect(note.updatedAt).toHaveProperty("epochMilliseconds");
-        expect(
-            ((await readObjectById(ontology.objects.Author!, "id", "author-1")) as { email: string }).email
-        ).toBe("author@example.com");
+        expect(((await readObjectById(ontology, "Author", "author-1")) as { email: string }).email).toBe(
+            "author@example.com"
+        );
         expect(ir.linkTypes[0]).toMatchObject({
             foreignKey: "authorId",
             cardinality: "many",
@@ -382,8 +387,9 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             meta: { priority: 1, source: "test" },
         });
 
-        const notes = await queryOnce((q) =>
-            q.from({ note: ontology.objects.Note! }).where(({ note }) => inArray("sqlite", note.tags))
+        const notes = await ontology.query(
+            query.from({ note: "Note" }).where(({ note }) => contains(note.tags, "sqlite")),
+            { readFrom: "replica" }
         );
 
         expect(notes.map((note) => note.id)).toEqual(["note-1"]);
@@ -420,10 +426,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         });
         ontologies.push(reloadedOntology);
 
-        const note = (await readObjectById(reloadedOntology.objects.Note!, "id", "note-1")) as Record<
-            string,
-            unknown
-        >;
+        const note = (await readObjectById(reloadedOntology, "Note", "note-1")) as Record<string, unknown>;
         expect(note?.title).toBe("Hello");
         expect(note?.tags).toEqual(["reload"]);
         expect(note?.meta).toEqual({ priority: 1, source: "persist" });
@@ -475,9 +478,9 @@ describe("SQLite LiveOntology MVP acceptance", () => {
                 note: "note-1",
             })
         ).resolves.toBe("After");
-        expect(
-            ((await readObjectById(ontology.objects.Note!, "id", "note-1")) as Record<string, unknown>)?.title
-        ).toBe("After");
+        expect(((await readObjectById(ontology, "Note", "note-1")) as Record<string, unknown>)?.title).toBe(
+            "After"
+        );
         await ontology.cleanup();
     });
 
@@ -546,7 +549,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         expect(await blob.text()).toBe("hello attachment");
         expect(
             (
-                (await readObjectById(ontology.objects.NoteAttachment!, "id", "attachment-object-1")) as {
+                (await readObjectById(ontology, "NoteAttachment", "attachment-object-1")) as {
                     noteId: string;
                 }
             ).noteId

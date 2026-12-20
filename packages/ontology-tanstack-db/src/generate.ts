@@ -1,10 +1,10 @@
-import type { OntologyIR } from "../ir/generated/types.js";
-import type { GenerateLiveOpts } from "./live.js";
+import type { OntologyIR } from "@party-stack/ontology-spec";
+import type { GenerateLiveOpts } from "@party-stack/ontology-spec/generate";
 
 /** Descriptors resolve against the consuming view's DbClient, never a generated singleton. */
 export function generateCollections(
     ir: OntologyIR,
-    opts: Pick<GenerateLiveOpts, "ontologyRuntimeImportPath" | "ontologyTypesImportPath" | "ontologyTypeName">
+    opts: Pick<GenerateLiveOpts, "ontologyTypesImportPath" | "ontologyTypeName">
 ): string {
     const keys = Object.fromEntries(ir.objectTypes.map((type) => [type.name, type.primaryKey]));
     const links: Record<
@@ -24,25 +24,9 @@ export function generateCollections(
             target: link.foreignKey.split("."),
         };
     }
-    return `import { ontologyCollections } from ${JSON.stringify(opts.ontologyRuntimeImportPath)};
+    return `import { ontologyCollections } from "@party-stack/ontology-tanstack-db";
 import type { ${opts.ontologyTypeName} } from ${JSON.stringify(opts.ontologyTypesImportPath)};
 
 const linkDefinitions = ${JSON.stringify(links)} as const;
 export const { objects, cachedObjects } = ontologyCollections<${opts.ontologyTypeName}, typeof linkDefinitions>(${JSON.stringify(keys)}, linkDefinitions);`;
-}
-
-/** The ontology's typed query builder: `query.from(...)`, or `query({ inputs })` to declare inputs. */
-export function generateQuery(
-    opts: Pick<GenerateLiveOpts, "ontologyRuntimeImportPath" | "ontologyTypesImportPath" | "ontologyTypeName">
-): string {
-    const runtime = opts.ontologyRuntimeImportPath;
-    // The runtime's typed queries are its `query` entry point, next to its index.
-    const queryImportPath = /(^|\/)index(\.js)?$/.test(runtime)
-        ? runtime.replace(/index(\.js)?$/, (_, js: string | undefined) => `query${js ?? ""}`)
-        : `${runtime}/query`;
-    return `import { queryBuilder } from ${JSON.stringify(queryImportPath)};
-import type { ${opts.ontologyTypeName} } from ${JSON.stringify(opts.ontologyTypesImportPath)};
-
-/** Typed queries over the ontology: \`query.from({ ... })\`, or \`query({ inputs })\` to declare inputs. */
-export const query = queryBuilder<${opts.ontologyTypeName}>();`;
 }

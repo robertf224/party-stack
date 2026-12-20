@@ -1,6 +1,6 @@
 # @party-stack/ontology
 
-Live Party Stack ontology runtime: object collections, actions, attachments,
+Live Party Stack ontology runtime: typed queries, actions, attachments,
 optimistic writes/outbox handling, backend integration, and installations.
 
 The shared ontology definitions now live in `@party-stack/ontology-spec`.

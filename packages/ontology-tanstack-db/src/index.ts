@@ -1,3 +1,4 @@
+export { makeTanStackDb, createTanStackDb } from "./client.js";
 export {
     localCollectionOptions,
     replicatedCollectionOptions,

@@ -4,9 +4,9 @@ import { makeMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
 import { Effect, Exit, Layer, PubSub, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
@@ -14,6 +14,7 @@ import { createLiveOntology } from "./live/LiveOntology.js";
 import { localClient } from "./local.js";
 import type { LiveOntology } from "./live/LiveOntology.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
+import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
@@ -136,9 +137,11 @@ test("an idle view over a replica that follows its definition becomes stale, and
         try {
             const live = await createLiveOntology({ client });
             try {
-                expect(await queryOnce((q) => q.from({ item: live.objects.Item! }))).toMatchObject([
-                    { id: "a" },
-                ]);
+                expect(
+                    await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                        readFrom: "replica",
+                    })
+                ).toMatchObject([{ id: "a" }]);
                 expect(live.definition.get()).toEqual({ status: "current" });
 
                 // No live query is mounted and no request fails: the view learns of the change by
@@ -159,9 +162,11 @@ test("an idle view over a replica that follows its definition becomes stale, and
                     "label",
                 ]);
                 expect(reopened.definition.get()).toEqual({ status: "current" });
-                expect(await queryOnce((q) => q.from({ item: reopened.objects.Item! }))).toMatchObject([
-                    { id: "a", label: "x" },
-                ]);
+                expect(
+                    await reopened.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
+                        readFrom: "replica",
+                    })
+                ).toMatchObject([{ id: "a", label: "x" }]);
             } finally {
                 await reopened.cleanup();
             }

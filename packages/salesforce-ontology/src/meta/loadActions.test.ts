@@ -1,6 +1,6 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
+import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { eq, ilike } from "@party-stack/ontology/query";
 import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
-import { eq, ilike, queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeSalesforceMetadataBackend } from "./backend.js";
@@ -31,12 +31,11 @@ describe("Salesforce ActionType metadata queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({
-                        ActionType: meta.objects.ActionType,
-                    })
-                    .where(({ ActionType }) => eq(ActionType.name, "Create_Lead"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ActionType: "ActionType" })
+                    .where(({ ActionType }) => eq(ActionType.name, "Create_Lead")),
+                { readFrom: "replica" }
             );
 
             expect(listFlowActions).not.toHaveBeenCalled();
@@ -102,14 +101,13 @@ describe("Salesforce ActionType metadata queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({
-                        ActionType: meta.objects.ActionType,
-                    })
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ActionType: "ActionType" })
                     .where(({ ActionType }) => ilike(ActionType.name, "%Lead%"))
                     .orderBy(({ ActionType }) => ActionType.name, "asc")
-                    .limit(50)
+                    .limit(50),
+                { readFrom: "replica" }
             );
 
             expect(rows).toMatchObject([
@@ -176,12 +174,11 @@ describe("Salesforce ActionType metadata queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({
-                        ActionType: meta.objects.ActionType,
-                    })
-                    .where(({ ActionType }) => eq(ActionType.name, "createTask"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ActionType: "ActionType" })
+                    .where(({ ActionType }) => eq(ActionType.name, "createTask")),
+                { readFrom: "replica" }
             );
 
             expect(rows[0]).toMatchObject({

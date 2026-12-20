@@ -4,11 +4,11 @@ import {
     type OntologyBackendService,
 } from "@party-stack/ontology-backend";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { OntologyStorageError, ConfigurationError } from "@party-stack/ontology-storage";
 import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Runtime, MemoryBlobBytesStore } from "@party-stack/runtime";
 import { asRuntimeLayer } from "@party-stack/runtime/testing";
-import { queryOnce } from "@tanstack/db";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -115,7 +115,7 @@ describe("native LiveOntology construction", () => {
             await live.cleanup();
         }
     });
-    it("cachedObjects is lazy, shares the replica and observes data without acquiring upstream demand", async () => {
+    it("a local query stays lazy and observes another query loading the same row without upstream demand", async () => {
         const loadSubset = vi.fn(() =>
             Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one", title: "Loaded" } }] })
         );
@@ -139,29 +139,23 @@ describe("native LiveOntology construction", () => {
             backend: adapter(native({ scan: loadSubset })),
             runtime: asRuntimeLayer(() => platform()),
         });
-        const collections = vi.spyOn(live.dbClient, "collection");
-        let cached;
+        const notes = queryBuilder<{
+            objectTypes: { Note: { id: string; title: string } };
+            actionTypes: {};
+            functions: {};
+        }>().from({ note: "Note" });
+        const cached = live.liveQuery(notes, { readFrom: "local" });
         try {
-            expect(Object.keys(live.objects)).toEqual(["Note"]);
-            expect(Object.keys(live.cachedObjects)).toEqual(["Note"]);
-            expect(collections).not.toHaveBeenCalled();
+            const rows = await observe(cached);
+            expect(rows()).toEqual([]);
             expect(loadSubset).not.toHaveBeenCalled();
-            cached = live.cachedObjects.Note!;
-            expect(cached).toBe(live.cachedObjects.Note);
-            expect(collections).toHaveBeenCalledTimes(1);
-            expect(await queryOnce((q) => q.from({ note: cached! }))).toEqual([]);
-            expect(loadSubset).not.toHaveBeenCalled();
-            expect(await queryOnce((q) => q.from({ note: live.objects.Note! }))).toMatchObject([
-                { id: "one" },
-            ]);
-            expect(loadSubset).toHaveBeenCalledTimes(1);
-            expect(collections).toHaveBeenCalledTimes(2);
-            expect(await queryOnce((q) => q.from({ note: cached! }))).toMatchObject([{ title: "Loaded" }]);
+            expect(await live.query(notes, { readFrom: "replica" })).toMatchObject([{ id: "one" }]);
+            await vi.waitFor(() => expect(rows()).toMatchObject([{ title: "Loaded" }]));
             expect(loadSubset).toHaveBeenCalledTimes(1);
         } finally {
             await live.cleanup();
         }
-        expect(cached?.status).toBe("cleaned-up");
+        expect(cached.getSnapshot().status).toBe("loading");
     });
     it("outbox edits preserve replay and Temporal values and report missing entries with a typed error", async () => {
         const live = await createLiveOntology({

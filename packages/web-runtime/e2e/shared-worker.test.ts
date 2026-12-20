@@ -29,7 +29,7 @@ const run = (page: Page, method: string, ...args: unknown[]) =>
         { method, args }
     );
 
-test("a SharedWorker owns persisted state while memory tabs and TanStack collections reconnect independently", async () => {
+test("a SharedWorker owns persisted state while memory tabs and native live queries reconnect independently", async () => {
     // Non-persistent contexts exercise Chromium's isolated/private storage partition.
     const context = await browser.newContext();
     const first = await context.newPage();

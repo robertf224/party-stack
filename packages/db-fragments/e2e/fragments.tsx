@@ -1,21 +1,17 @@
-import { defineFragment, type FragmentRef } from "@party-stack/db-fragments";
-import { useFragment } from "@party-stack/db-fragments/react";
-import { ontologyCollections } from "@party-stack/ontology/tanstack";
-import { BasicIndex, DbClient, eq, localOnlyCollectionOptions } from "@tanstack/db";
+import { BasicIndex, collectionOptions, DbClient, eq, localOnlyCollectionOptions } from "@tanstack/db";
 import { DbProvider, useLiveSuspenseQuery } from "@tanstack/react-db";
 import { Suspense, startTransition, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { defineFragment, type FragmentRef } from "../src/index.js";
+import { useFragment } from "../src/react.js";
 
 type Item = { id: string; title: string; body: string };
-const { objects } = ontologyCollections<{
-    objectTypes: { Item: Item };
-    actionTypes: {};
-    functions: {};
-}>({ Item: "id" });
-const client = new DbClient({
-    "@party-stack/ontology/collectionOptions": (id: string) =>
+
+const client = new DbClient();
+const items = client.collection(
+    collectionOptions("items", () =>
         localOnlyCollectionOptions<Item>({
-            id,
+            id: "items",
             getKey: (row) => row.id,
             autoIndex: "eager",
             defaultIndexType: BasicIndex,
@@ -23,22 +19,30 @@ const client = new DbClient({
                 { id: "one", title: "One", body: "private" },
                 { id: "two", title: "Two", body: "other" },
             ],
-        }),
-});
-const items = client.collection(objects.Item);
+        })
+    )
+);
 
-const titleFragment = defineFragment(objects.Item, (row, { prefix = "" } = {}) => ({
-    title: row.title,
-    prefix,
-}));
+const titleFragment = defineFragment(
+    items,
+    (row, { prefix = "" } = {}) => ({
+        title: row.title,
+        prefix,
+    }),
+    { key: (row) => row.id }
+);
 function Title({ item }: { item: FragmentRef<typeof titleFragment> }) {
     const { data: value } = useFragment(item);
     return <span data-testid="title">{value ? value.prefix + value.title : ""}</span>;
 }
 
-const fragment = defineFragment(objects.Item, (row, { prefix = "" } = {}) => ({
-    title: titleFragment.include(row, { prefix }),
-}));
+const fragment = defineFragment(
+    items,
+    (row, { prefix = "" } = {}) => ({
+        title: titleFragment.include(row, { prefix }),
+    }),
+    { key: (row) => row.id }
+);
 let renders = 0;
 function Card({ item }: { item: FragmentRef<typeof fragment> }) {
     const { data: value } = useFragment(item);
@@ -48,7 +52,7 @@ function Card({ item }: { item: FragmentRef<typeof fragment> }) {
 function List({ selected, prefix }: { selected: string; prefix: string }) {
     const { data } = useLiveSuspenseQuery((q) =>
         q
-            .from({ item: objects.Item })
+            .from({ item: items })
             .where(({ item }) => eq(item.id, selected))
             .select(({ item }) => ({ id: item.id, card: fragment.include(item, { prefix }) }))
     );

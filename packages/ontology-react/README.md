@@ -155,16 +155,15 @@ function SignInButton() {
 }
 ```
 
-`authenticationObjects`, exported from `@party-stack/ontology/authentication`,
-contains typed collection descriptors for `OAuthConnection`, `ApiKeyConnection`,
-`ExternalSessionConnection`, and service/application configuration. Use them with
-`useLiveSuspenseQuery` inside `AuthenticationProvider` to build a reactive profile
-switcher. Selection belongs to the app; commands come from `useAuthentication()`.
-`signOut(account)` retains an inactive account; `forget(account)` removes its saved
-row. Both accept `{ kind: "oauth" | "api-key" | "external-session", id }`, also
+Use `authenticationQuery.from({ account: "OAuthConnection" })` with
+`useLiveSuspenseQuery` inside `AuthenticationProvider`. Import the builder from
+`@party-stack/ontology/authentication`. Your app owns the selection and
+`useAuthentication()` supplies the commands. `signOut(account)` retains an
+inactive account. `forget(account)` removes its saved row. Both accept
+`{ kind: "oauth" | "api-key" | "external-session", id }`, also
 returned by sign-in and one-shot inventory commands. Application replicas and
 queued actions remain until explicitly removed.
-The descriptors resolve against this view. Authentication commands run
+The query resolves against this view. Authentication commands run
 directly against Connect's ordinary backend actions; they never enter the local
 replica outbox. Sign-in starts from the event handler, not provider construction.
 
@@ -239,11 +238,6 @@ A full window enables another request, which can return the same rows at the
 end of the list. Growth requires a direct equality with the parent's primary
 key, as produced by a to-many relationship. The replica can reuse a verified
 prefix and fetch just its missing suffix.
-
-For existing TanStack DB applications, import the optional adapter from
-`@party-stack/ontology/tanstack` and the legacy fragment helpers from
-`@party-stack/db-fragments` and `@party-stack/db-fragments/react`. Provide
-TanStack's `DbProvider` explicitly in that application.
 
 ```tsx
 import { useAttachmentMetadata, useAttachmentUrl } from "@party-stack/ontology-react";

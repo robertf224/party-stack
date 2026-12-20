@@ -165,7 +165,7 @@ const openRoute = async (label: string) => {
     const settledMs = readyMs + settledAfter;
     const afterSpans = snapshotSpans();
     console.log(
-        `\n${label}: view ready ${readyMs} ms (${Object.keys(view.objects).length} object types), idle after ${settledMs} ms`
+        `\n${label}: view ready ${readyMs} ms (${view.ir.objectTypes.length} object types), idle after ${settledMs} ms`
     );
     console.log(
         `  stalls >100ms: ${JSON.stringify(stallSummary())}; until ready ${JSON.stringify(readyStalls)}`

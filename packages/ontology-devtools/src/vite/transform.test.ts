@@ -72,7 +72,7 @@ test("tracks subscribed fragment props without invoking the reference", async ()
 test("leaves unrelated types, third party hooks and unused fragments untouched", async () => {
     for (const code of [
         "import type {FragmentData} from 'elsewhere'; function Card({row}:{row:FragmentData<X>}) {return <p/>}",
-        "import {useLiveQuery} from '@tanstack/react-db'; function Card(){useLiveQuery(x);return <p/>}",
+        "import {useLiveQuery} from 'another-query-library'; function Card(){useLiveQuery(x);return <p/>}",
         "import type {FragmentData} from '@party-stack/ontology/query'; type F = FragmentData<X>;",
     ])
         expect(await transformDemandAttribution(code, "Other.tsx")).toBeNull();

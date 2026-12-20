@@ -14,7 +14,7 @@ import {
     not,
     or,
 } from "@party-stack/ontology-storage";
-import { eq as same, queryOnce, upper } from "@tanstack/db";
+import { queryBuilder, concat, eq as same } from "@party-stack/ontology/query";
 import { Arbitrary, Effect, Logger, References, Schema, Tracer } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { makeFoundryBackend as makeConnectedBackend } from "../backend.js";
@@ -906,63 +906,44 @@ test("the public Foundry constructors pass their limits on to reads and to the u
         });
 });
 
-const lexical = { direction: "asc", nulls: "last", stringSort: "lexical" } as const;
-const locale = { ...lexical, stringSort: "locale" } as const;
-const openLive = async (f: ReturnType<typeof foundry>) => {
-    const live = await createLiveOntology({ ir, backend: f.backend });
-    return { live, task: live.objects.Task! };
-};
-test("from a live query to Foundry: a limit that cannot be sent loads a bounded read", async () => {
+const taskQuery = queryBuilder<{
+    objectTypes: { Task: { id: string; title: string } };
+    actionTypes: {};
+    functions: {};
+}>().from({ task: "Task" });
+const lexical = taskQuery.orderBy(({ task }) => task.title, "asc", "last").limit(5);
+const computed = taskQuery.orderBy(({ task }) => concat(task.title, "!"), "asc", "last").limit(5);
+
+test("a replica sends direct orders to Foundry and evaluates a computed order over bounded candidates", async () => {
     const f = foundry(tasks(500));
-    const { live, task } = await openLive(f);
+    const live = await createLiveOntology({ ir, backend: f.backend });
     try {
-        expect(
-            await queryOnce((q) =>
-                q
-                    .from({ task })
-                    .orderBy(({ task }) => task.title, lexical)
-                    .limit(5)
-            )
-        ).toHaveLength(5);
-        // Five rows and the replica's four spare ones.
+        expect(await live.query(lexical, { readFrom: "replica" })).toHaveLength(5);
         expect(f.requests.map((request) => request.pageSize)).toEqual([9]);
         f.requests.length = 0;
-        const shown = await queryOnce((q) =>
-            q
-                .from({ task })
-                .orderBy(({ task }) => task.title, locale)
-                .limit(5)
-        );
+        const shown = await live.query(computed, { readFrom: "replica" });
         expect(shown).toHaveLength(5);
-        // 10,001 rows and the replica's spare ones, by primary key: all 500 fit in one page.
         expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([[10_000, 500]]);
     } finally {
         await live.cleanup();
     }
 });
-test("from a live query to Foundry: the view keeps the backend's limits and fails past them", async () => {
+test("a pull-through query respects the source budget for computed predicates and orders", async () => {
     const f = foundry(tasks(500), { limits: { maxUnboundedRows: 100 } });
-    const { live, task } = await openLive(f);
+    const live = await createLiveOntology({ ir, backend: f.backend });
     try {
-        await expect(
-            queryOnce((q) =>
-                q
-                    .from({ task })
-                    .orderBy(({ task }) => task.title, locale)
-                    .limit(5)
-            )
-        ).rejects.toThrow("Loading Task would fetch more than 100 rows");
-        await expect(
-            queryOnce((q) =>
-                q
-                    .from({ task })
-                    .where(({ task }) => same(upper(task.title as string), "TITLE 00001"))
-                    .orderBy(({ task }) => task.title, lexical)
-                    .limit(5)
-            )
-        ).rejects.toThrow("computes a value with upper()");
-        // 101 rows and 13 spare ones.
-        expect(f.requests.every((request) => request.returned <= 114)).toBe(true);
+        const predicate = taskQuery
+            .where(({ task }) => same(concat(task.title, "!"), "title 00001!"))
+            .orderBy(({ task }) => task.title)
+            .limit(5);
+        for (const query of [computed, predicate]) {
+            await expect(live.query(query, { readFrom: "replica" })).rejects.toMatchObject({
+                kind: "NotImplemented",
+                retryable: false,
+            });
+        }
+        expect(f.requests.length).toBeGreaterThan(0);
+        expect(f.requests.every((request) => request.returned <= 101)).toBe(true);
     } finally {
         await live.cleanup();
     }

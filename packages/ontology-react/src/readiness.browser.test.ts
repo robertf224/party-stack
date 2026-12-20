@@ -6,23 +6,13 @@ import { createServer } from "vite";
 import { expect, test } from "vite-plus/test";
 
 type Fixture = {
-    records: { id: string; present: boolean; fallback?: number; commit?: number }[];
-    metrics: { loads: number; releases: number };
-    release(): void;
+    records: { id: string; fallback?: number; commit?: number }[];
+    active(): number;
     close(): Promise<void>;
 };
 
-test.each([
-    "client",
-    "ondemand",
-    "ondemand&strict",
-    "ondemand&async",
-    "ondemand&retain",
-    "native",
-    "ondemand&strict&async",
-    "native&strict",
-])(
-    "Suspense queries preserve readiness, focus and explicit retention (%s)",
+test.each(["cold", "cold&strict", "preload", "preload&strict"])(
+    "native detail queries release old demand, preserve focus and reuse ready data (%s)",
     async (mode) => {
         const server = await createServer({
             root: fileURLToPath(new URL("../", import.meta.url)),
@@ -39,57 +29,23 @@ test.each([
             page.on("pageerror", (error) => errors.push(error.message));
             await page.goto(`${server.resolvedUrls!.local[0]}e2e/ready-latency.html?${mode}`);
             for (let i = 0; i < 5; i++) {
-                await page.getByRole("button", { name: "Select cached row" }).click();
-                if (mode.includes("async") && i === 0) {
-                    await page.getByTestId("detail-pending").waitFor();
-                    await page.evaluate(() => (Reflect.get(window, "fixture") as Fixture).release());
-                }
+                await page.getByRole("button", { name: "Select row" }).click();
                 const title = page.getByRole("textbox", { name: "Item title" });
-                await expect
-                    .poll(() => title.inputValue())
-                    .toBe(`Item ${i + (mode.startsWith("native") ? 20 : 0)}`);
+                await expect.poll(() => title.inputValue()).toBe(`Item ${i}`);
                 expect(await title.evaluate((input) => input === document.activeElement)).toBe(true);
             }
             const records = await page.evaluate(() => (Reflect.get(window, "fixture") as Fixture).records);
             expect(records).toHaveLength(5);
-            if (mode.includes("async")) {
-                expect(records[0]!.fallback).toBeDefined();
-                expect(records.slice(1).every((record) => record.fallback === undefined)).toBe(true);
+            if (mode.includes("preload")) {
+                expect(records.every((record) => record.fallback === undefined)).toBe(true);
             } else {
-                const ready = records.filter((record) => record.present);
-                expect(ready.length).toBeGreaterThan(0);
-                expect(ready.every((record) => record.fallback === undefined)).toBe(true);
+                expect(records.some((record) => record.fallback !== undefined)).toBe(true);
             }
             expect(records.every((record) => record.commit !== undefined)).toBe(true);
-            if (mode.startsWith("ondemand")) {
-                // The fixture explicitly sets gcTime:1 for these modes, so only
-                // inventory and current detail retain demand after navigation.
-                // Retain mode chooses 60s instead. These are explicit policies,
-                // not assumptions about TanStack's native default lifetime.
-                // StrictMode's uncommitted candidates retain initial retry grace.
-                await expect
-                    .poll(
-                        () =>
-                            page.evaluate(() => {
-                                const { loads, releases } = (Reflect.get(window, "fixture") as Fixture)
-                                    .metrics;
-                                return loads - releases;
-                            }),
-                        { timeout: mode.includes("strict") ? 7500 : 2000 }
-                    )
-                    .toBe(mode.includes("retain") ? 6 : 2);
-            }
+            const active = () => page.evaluate(() => (Reflect.get(window, "fixture") as Fixture).active());
+            await expect.poll(active).toBe(1);
             await page.evaluate(() => (Reflect.get(window, "fixture") as Fixture).close());
-            if (mode.startsWith("ondemand")) {
-                await expect
-                    .poll(() =>
-                        page.evaluate(() => {
-                            const { loads, releases } = (Reflect.get(window, "fixture") as Fixture).metrics;
-                            return loads - releases;
-                        })
-                    )
-                    .toBe(0);
-            }
+            expect(await active()).toBe(0);
             expect(errors).toEqual([]);
         } finally {
             await browser.close();

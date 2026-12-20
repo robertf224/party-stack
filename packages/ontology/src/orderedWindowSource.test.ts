@@ -2,13 +2,14 @@ import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o } from "@party-stack/ontology-spec";
+import { queryBuilder } from "@party-stack/ontology-spec/query";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { createLiveQueryCollection } from "@tanstack/db";
 import { Effect, Layer, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
+import { observe } from "./live/observe.test-support.js";
 import { localClient } from "./local.js";
 import type { BackendError, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -96,15 +97,12 @@ const open = async () => {
     });
     const client = await createOntologyClient(localClient(server));
     const live = await createLiveOntology({ client, ontology: "tasks" });
-    const list = createLiveQueryCollection((q) =>
-        q
-            .from({ task: live.objects.Task! })
-            .orderBy(({ task }) => task.rank, { direction: "asc", nulls: "last" })
-            .orderBy(({ task }) => task.id, "asc")
-            .limit(limit)
-    );
-    list.subscribeChanges(() => undefined);
-    await list.preload();
+    const tasks = queryBuilder<{ objectTypes: { Task: Task }; actionTypes: {}; functions: {} }>()
+        .from({ task: "Task" })
+        .orderBy(({ task }) => task.rank, "asc", "last")
+        .orderBy(({ task }) => task.id)
+        .limit(limit);
+    const list = await observe(live.liveQuery(tasks));
     const expected = () =>
         evaluateQuery(
             [...rows.values()].map((value) => ({ key: value.id, value })),
@@ -119,7 +117,7 @@ const open = async () => {
     return {
         loads,
         expected,
-        shown: () => list.toArray.map((row) => String(row.id)),
+        shown: () => list().map((row) => String(row.id)),
         /** Change the source, report it to the watches, and wait for the list to follow. */
         change: async (id: string, next: Task | undefined) => {
             if (next) rows.set(id, next);
@@ -131,11 +129,11 @@ const open = async () => {
                     ],
                 });
             await expect
-                .poll(() => list.toArray.map((row) => String(row.id)), { timeout: 5_000 })
+                .poll(() => list().map((row) => String(row.id)), { timeout: 5_000 })
                 .toEqual(expected());
         },
         close: async () => {
-            await list.cleanup();
+            list.stop();
             await live.cleanup();
             await client.cleanup();
         },

@@ -83,10 +83,12 @@ do not prevent public action metadata from loading.
 
 ## Native backend integration
 
-Object, metadata, and Admin Users reads use the native backend's Effect-valued
-`loadSubset` interface. Replica owns demand, persistent rows, action receipts,
-confirmation reads, and optimistic state; TanStack collections materialize that
-state for applications. Provider collection-option helpers are no longer exported.
+Object, metadata and Admin Users reads use the shared backend query planner.
+The replica manages demand, persistent rows, action receipts, confirmation
+reads and optimistic state. Read the live result with `ontology.liveQuery` or
+the React hooks. Use `metaQuery` from `@party-stack/ontology` for metadata
+and `foundryPlatformQuery` from `@party-stack/foundry-ontology/platform/query`
+for the platform ontology.
 
 See [read limits](#read-limits) for how many rows one read may fetch, which is 10,000 by
 default.

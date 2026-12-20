@@ -46,7 +46,7 @@ test("descriptor links follow both directions and nested self-links in the consu
         metadata
     );
     const client = new DbClient({
-        "@party-stack/ontology/collectionOptions": (id: string, type: string) =>
+        "@party-stack/ontology-tanstack-db/collectionOptions": (id: string, type: string) =>
             localOnlyCollectionOptions({
                 id,
                 getKey: (row: { id: string }) => row.id,

@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import { pascalCase } from "change-case";
 import { createJiti } from "jiti";
 import { generateBuilders } from "../generate/builders.js";
-import { generateCollections, generateQuery } from "../generate/collections.js";
 import { generateConstants } from "../generate/constants.js";
-import { generateLive } from "../generate/live.js";
+import { generateLive, type GenerateLiveOpts } from "../generate/live.js";
+import { generateQuery } from "../generate/query.js";
 import { generateEffectSchemas } from "../generate/schemas.js";
 import { generateTypeDefinitions, generateTypes } from "../generate/types.js";
 import { formatGeneratedFile } from "./format.js";
@@ -34,6 +34,8 @@ export interface GenerateFilesOpts {
     emitEffectSchemas?: boolean;
     valuesImportPath?: string;
     runtimeImportPath?: string;
+    /** Adapter-specific source files emitted alongside the generated live SDK. */
+    liveFiles?: (ir: OntologyIR, options: GenerateLiveOpts) => Readonly<Record<string, string>>;
 }
 
 function readPackageName(cwd: string): string | null {
@@ -171,24 +173,21 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
         valuesImportPath: options.valuesImportPath ?? resolveValuesImportPath(outDir),
     });
     const constantsOutput = generateConstants(ontology);
-    const liveOutput = generateLive(ontology, {
+    const liveOptions: GenerateLiveOpts = {
         ontologyImportPath,
         ontologyTypesImportPath: maybeStripJsExtension("./types.js", jsExtensions),
         ontologyRuntimeImportPath,
         ontologyTypeName: generatedOntologyTypeName,
         outputFactoryName: `create${namespace}LiveOntology`,
-    });
-    const collectionsOutput = generateCollections(ontology, {
-        ontologyTypesImportPath: maybeStripJsExtension("./types.js", jsExtensions),
-        ontologyRuntimeImportPath,
-        ontologyTypeName: generatedOntologyTypeName,
-    });
-
-    const queryOutput = generateQuery({
-        ontologyTypesImportPath: maybeStripJsExtension("./types.js", jsExtensions),
-        ontologyRuntimeImportPath,
-        ontologyTypeName: generatedOntologyTypeName,
-    });
+    };
+    const liveFiles = options.emitLive === false ? {} : (options.liveFiles?.(ontology, liveOptions) ?? {});
+    for (const name of Object.keys(liveFiles)) {
+        if (
+            !/^[a-zA-Z0-9_-]+\.ts$/.test(name) ||
+            ["types.ts", "live.ts", "constants.ts", "query.ts", "effect.ts", "effect-types.ts"].includes(name)
+        )
+            throw new Error(`Invalid or reserved generated file name: ${name}`);
+    }
 
     const typesFilePath = join(outDir, "types.ts");
     const liveFilePath = join(outDir, "live.ts");
@@ -199,9 +198,11 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
         ...(options.emitLive === false
             ? []
             : [
-                  formatAndWrite(liveFilePath, liveOutput),
-                  formatAndWrite(join(outDir, "collections.ts"), collectionsOutput),
-                  formatAndWrite(join(outDir, "query.ts"), queryOutput),
+                  formatAndWrite(liveFilePath, generateLive(ontology, liveOptions)),
+                  formatAndWrite(join(outDir, "query.ts"), generateQuery(liveOptions)),
+                  ...Object.entries(liveFiles).map(([name, contents]) =>
+                      formatAndWrite(join(outDir, name), contents)
+                  ),
               ]),
         formatAndWrite(constantsFilePath, constantsOutput),
     ]);
@@ -209,8 +210,6 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
     await writeEffectFiles(ontology, outDir, options, generatedOntologyTypeName);
     console.log(`Generated types written to: ${typesFilePath}`);
     if (options.emitLive !== false) console.log(`Generated live helpers written to: ${liveFilePath}`);
-    if (options.emitLive !== false)
-        console.log(`Generated collection descriptors written to: ${join(outDir, "collections.ts")}`);
     if (options.emitLive !== false)
         console.log(`Generated query builder written to: ${join(outDir, "query.ts")}`);
     console.log(`Generated constants written to: ${constantsFilePath}`);

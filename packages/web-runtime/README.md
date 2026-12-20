@@ -57,4 +57,4 @@ points can supply `layer` to an Effect program or an outer ManagedRuntime.
 
 Browser tests cover native IndexedDB transactions/notifications, host-lock release
 on tab termination, and a SharedWorker owner with per-tab memory replicas and
-TanStack collections. Private browsing/storage access still requires platform testing.
+native live queries. Private browsing/storage access still requires platform testing.

@@ -1,5 +1,5 @@
-import { createMetaLiveOntology } from "@party-stack/ontology";
-import { eq, queryOnce } from "@tanstack/db";
+import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { eq } from "@party-stack/ontology/query";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
 import type { ObjectTypeV2 } from "@osdk/foundry.ontologies";
@@ -71,10 +71,11 @@ describe("Foundry ObjectType metadata queries", () => {
         });
 
         try {
-            const rows = await queryOnce((q) =>
-                q
-                    .from({ ObjectType: meta.objects.ObjectType })
-                    .where(({ ObjectType }) => eq(ObjectType.id, "ri.ontology.main.object-type.employee"))
+            const rows = await meta.query(
+                metaQuery
+                    .from({ ObjectType: "ObjectType" })
+                    .where(({ ObjectType }) => eq(ObjectType.id, "ri.ontology.main.object-type.employee")),
+                { readFrom: "replica" }
             );
 
             expect(mocks.getByRidBatch).toHaveBeenCalledExactlyOnceWith(

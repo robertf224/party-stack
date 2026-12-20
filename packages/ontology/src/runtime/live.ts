@@ -20,9 +20,6 @@ export const makeReplicaLiveOntology = Effect.fnUntraced(function* (options: Rep
         replica,
         writes: options.writes,
         attachments,
-        sourceReadLimits: options.backend.readLimits,
-        maxOverfetchFactor: options.maxOverfetchFactor,
-        maxUnboundedRows: options.maxUnboundedRows,
         traces,
     });
     return yield* traces ? view.pipe(Effect.provideService(Tracer.Tracer, traces.tracer)) : view;

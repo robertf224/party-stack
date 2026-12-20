@@ -1,14 +1,13 @@
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeReplica } from "@party-stack/ontology-replica";
+import { makeReplica, materializeQuery } from "@party-stack/ontology-replica";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery, eq, field } from "@party-stack/ontology-storage";
 import { Runtime } from "@party-stack/runtime";
 import { memoryRuntimeFixture, runtimeFixtureContext } from "@party-stack/runtime/testing";
-import { createLiveQueryCollection } from "@tanstack/db";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
-import { makeReplicatedCollection } from "./collections.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
 
@@ -100,26 +99,25 @@ const fixture = Effect.fnUntraced(function* (name: string, initial: ObjectSubset
 
 const liveItems = Effect.fnUntraced(function* (
     replica: Effect.Success<ReturnType<typeof fixture>>["replica"],
-    id: string
+    local = false
 ) {
-    const source = yield* makeReplicatedCollection<Item>({
-        id,
-        objectType: "Item",
-        replica,
-        getKey: (row) => row.id,
-    });
-    const query = createLiveQueryCollection({ query: (q) => q.from({ item: source }) });
-    const subscription = query.subscribeChanges(() => {});
-    yield* Effect.addFinalizer(() =>
-        Effect.promise(async () => {
-            subscription.unsubscribe();
-            await query.cleanup();
-        })
+    const ready = yield* Deferred.make<void>();
+    let items: readonly Item[] = [];
+    const stream = materializeQuery(
+        replica.liveQuery(objectDocument(all), local ? { readFrom: "local" } : {})
     );
-    return { source, query };
+    const fiber = yield* Stream.runForEach(stream, (result) => {
+        items = (result.rows as { value: Item }[]).map((row) => row.value);
+        return Deferred.succeed(ready, undefined);
+    }).pipe(Effect.forkScoped);
+    return {
+        ready,
+        values: () => values(items),
+        await: Effect.raceFirst(Deferred.await(ready), Fiber.join(fiber)),
+    };
 });
 
-test("previously complete cached availability readies native and TanStack demand while fresh refresh remains blocked", async () => {
+test("a previously complete region readies a live query while fresh refresh remains blocked", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -132,9 +130,9 @@ test("previously complete cached availability readies native and TanStack demand
                 // These must finish while the real backend read is still waiting.
                 yield* Deferred.await(cachedReady).pipe(Effect.timeout("1 second"));
                 yield* Fiber.join(cached);
-                const { query } = yield* liveItems(f.replica, "cached-region-query");
-                yield* Effect.promise(() => query.preload()).pipe(Effect.timeout("1 second"));
-                expect(values(query.toArray)).toEqual([
+                const query = yield* liveItems(f.replica);
+                yield* query.await.pipe(Effect.timeout("1 second"));
+                expect(query.values()).toEqual([
                     { id: "one", title: "Cached" },
                     { id: "two", title: "Other" },
                 ]);
@@ -149,7 +147,7 @@ test("previously complete cached availability readies native and TanStack demand
                 yield* Fiber.join(complete);
                 yield* Effect.promise(() =>
                     vi.waitFor(() =>
-                        expect(values(query.toArray)).toEqual([
+                        expect(query.values()).toEqual([
                             { id: "one", title: "Fresh" },
                             { id: "two", title: "Other" },
                         ])
@@ -161,7 +159,7 @@ test("previously complete cached availability readies native and TanStack demand
     );
 });
 
-test("a cached point does not ready a larger TanStack query without historical coverage of that region", async () => {
+test("a cached point does not ready a larger query without historical coverage of that region", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -170,24 +168,17 @@ test("a cached point does not ready a larger TanStack query without historical c
                 const native = yield* f.replica.demand
                     .acquire(all)
                     .pipe(Effect.andThen(Deferred.succeed(acquired, undefined)), Effect.forkScoped);
-                const { source, query } = yield* liveItems(f.replica, "partial-region-query");
-                let queryReady = false;
-                const loading = query.preload().then(() => {
-                    queryReady = true;
-                });
-                void loading.catch(() => undefined);
+                const local = yield* liveItems(f.replica, true);
+                const query = yield* liveItems(f.replica);
+                yield* local.await;
                 yield* Deferred.await(f.requested);
-                // The normal live collection can publish its one installed row, but
-                // that row is not a complete answer for the larger requested region.
-                yield* Effect.promise(() =>
-                    vi.waitFor(() => expect(values(source.toArray)).toEqual([{ id: "one", title: "Cached" }]))
-                );
+                expect(local.values()).toEqual([{ id: "one", title: "Cached" }]);
                 expect(yield* Deferred.isDone(acquired)).toBe(false);
-                expect(queryReady).toBe(false);
+                expect(yield* Deferred.isDone(query.ready)).toBe(false);
                 yield* Deferred.succeed(f.release, undefined);
                 yield* Fiber.join(native);
-                yield* Effect.promise(() => loading);
-                expect(values(query.toArray)).toEqual([
+                yield* query.await;
+                expect(query.values()).toEqual([
                     { id: "one", title: "Fresh" },
                     { id: "two", title: "Other" },
                 ]);

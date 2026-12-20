@@ -28,9 +28,9 @@
             "types": "./lib/config/index.d.ts",
             "default": "./lib/config/index.js"
         },
-        "./platform/collections": {
-            "types": "./lib/platformCollections.d.ts",
-            "default": "./lib/platformCollections.js"
+        "./platform/query": {
+            "types": "./lib/platformQuery.d.ts",
+            "default": "./lib/platformQuery.js"
         }
     },
     "dependencies": {
@@ -55,7 +55,6 @@
     "devDependencies": {
         "@party-stack/build-config": "workspace:*",
         "@party-stack/ontology-server": "workspace:*",
-        "@tanstack/db": "1.0.0-rc.1.8",
         "@types/node": "^24.10.1",
         "@types/react": "^19.3.0",
         "react": "^19.3.0",
