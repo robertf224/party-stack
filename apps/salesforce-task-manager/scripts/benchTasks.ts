@@ -12,7 +12,7 @@ import { nodeRuntime } from "@party-stack/node-runtime";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { seedOntology, type SeedDescription } from "@party-stack/ontology-backend/testing";
+import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
 import { compileQuery } from "@party-stack/ontology/query";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
 import { Effect, Stream } from "effect";
@@ -71,7 +71,8 @@ const benchmark = Effect.gen(function* () {
         history: { maxCommits: 64 },
     }).pipe(Effect.provideService(Runtime, owner));
     const load = performance.now();
-    for (const [type, { count: total }] of Object.entries(description.objects)) {
+    for (const type of data.objectTypes) {
+        const total = data.count(type);
         for (let i = 0; i < total; i += 500)
             yield* backend.storage.transaction((tx) =>
                 Effect.gen(function* () {

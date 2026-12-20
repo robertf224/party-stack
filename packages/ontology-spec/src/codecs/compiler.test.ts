@@ -2,7 +2,7 @@ import { Result as EffectResult, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it } from "vitest";
 import { o } from "../ir/generated/builders.js";
-import { compileEffectSchemas } from "./compiler.js";
+import { compileEffectSchemas, compileEffectStruct } from "./compiler.js";
 import type { OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 const field = (name: string, type: TypeDef) => ({ name, displayName: name, type });
@@ -196,4 +196,69 @@ it("compiles independent query inputs against existing references without weaken
     expect(() => schemas.struct([field("f", o.encrypted({ type: o.ref({ name: "Secret" }) }))])).toThrow(
         /encrypted wrapper/
     );
+});
+
+it("a focused record follows recursive types, keys and whole-object references in either order", () => {
+    const ir = definition();
+    const key = field("key", o.objectReference({ objectType: "Entry" }));
+    const node = field("tree", o.ref({ name: "Node" }));
+    const tree = { label: "root", children: [{ label: "leaf", children: [] }] };
+    const fields = [key, node];
+    const valid = Schema.is(compileEffectStruct(ir, fields));
+    expect(valid({ key: 1, tree })).toBe(true);
+    expect(valid({ key: "1", tree })).toBe(false);
+    expect(valid({ key: 1, tree: { label: "root", children: [{ label: 2 }] } })).toBe(false);
+    const whole = field("row", o.ref({ name: "Entry" }));
+    const record = compileEffectStruct(ir, [key, whole]);
+    const reversed = compileEffectStruct(ir, [whole, key]);
+    const expected = Schema.is(compileEffectSchemas(ir).struct([whole, key]));
+    const complete = {
+        id: 1,
+        tree,
+        outcome: EffectResult.succeed(Temporal.PlainDate.from("2025-01-01")),
+        dates: {},
+    };
+    expect(expected({ row: complete, key: 1 })).toBe(true);
+    for (const row of [complete, { id: 1 }, { ...complete, note: 45 }, { ...complete, id: "wrong" }]) {
+        const value = { row, key: 1 };
+        expect(Schema.is(record)(value)).toBe(expected(value));
+        expect(Schema.is(reversed)(value)).toBe(expected(value));
+    }
+});
+it("a cold focused schema can validate a key without touching unrelated actions or object values", () => {
+    const ir = definition();
+    const object = ir.objectTypes[0]!;
+    object.properties.push({
+        name: "cold",
+        displayName: "Cold",
+        get type(): TypeDef {
+            throw new Error("unused field");
+        },
+    });
+    Object.defineProperty(ir, "actionTypes", {
+        get: () => {
+            throw new Error("unused actions");
+        },
+    });
+    const acceptsKey = () =>
+        Schema.is(compileEffectStruct(ir, [field("id", o.objectReference({ objectType: "Entry" }))]))({
+            id: 3,
+        });
+    expect(acceptsKey).not.toThrow();
+    expect(acceptsKey()).toBe(true);
+    expect(() => compileEffectSchemas(ir)).toThrow(/unused/);
+});
+it("cold input compilation enforces missing references, nested encryption and circular keys", () => {
+    const ir = definition();
+    ir.types.push({ name: "Secret", type: o.encrypted({ type: o.string({}) }) });
+    expect(() => compileEffectStruct(ir, [field("bad", o.ref({ name: "Missing" }))])).toThrow(
+        /Unknown ontology type/
+    );
+    expect(() =>
+        compileEffectStruct(ir, [field("bad", o.encrypted({ type: o.ref({ name: "Secret" }) }))])
+    ).toThrow(/encrypted wrapper/);
+    const loop = definition();
+    const self = o.objectReference({ objectType: "Entry" });
+    loop.objectTypes[0]!.properties[0]!.type = self;
+    expect(() => compileEffectStruct(loop, [field("entry", self)])).toThrow(/Circular object reference/);
 });

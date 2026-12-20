@@ -4,6 +4,7 @@
 "@party-stack/ontology-server": minor
 "@party-stack/ontology": minor
 "@party-stack/ontology-tanstack-db": minor
+"@party-stack/ontology-seed": minor
 "@party-stack/better-auth": patch
 "@party-stack/ontology-react": minor
 "@party-stack/ontology-devtools": minor
@@ -31,7 +32,7 @@ Use `ontology.liveQuery(query).subscribe({ onData, onError })` or pass a listene
 
 A policy-bound owned backend can serve committed selections and `changes.mode: "projection"`. Apply coalesced puts and deletes against the previous view, or replace it after `HistoryExpired`. Use `queryChanges(..., { requireHistory: true })` to require a journal. Speculative sessions and raw commits remain private.
 
-Use `seedOntology(ir, description)` from `@party-stack/ontology-backend/testing` to generate validated synthetic rows for a replayable workload. Full queries and selected subscriptions now prepare lazy indexes on owned backends. Query inputs reuse the compiled schema registry through `compileEffectSchemas(ir).struct(fields)`.
+Use `seedOntology(ir, description)` from `@party-stack/ontology-seed` to generate typed, validated rows for a demo or replayable workload. The same package provides `syntheticOntology` and `describeOntology` for large definitions. Full queries and selected subscriptions now prepare lazy indexes on owned backends. Query inputs use `compileEffectStruct(ir, fields)` to reuse a compiled registry or compile only the types needed for those fields.
 
 Growing an ordered demand can reuse its fresh prefix and read just the missing suffix. A short last page or changed boundary is verified before claiming coverage. Single-grant policy reads preserve safe cursors. Long lists of scalar keys use a membership set within a single evaluation.
 

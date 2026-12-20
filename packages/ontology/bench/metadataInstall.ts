@@ -5,7 +5,7 @@
  *
  *   node packages/ontology/bench/metadataInstall.ts [--scale 1] [--storage sqlite|memory] [--reopen]
  *
- * The metadata is synthetic (`syntheticOntology.ts`), shaped like a large Foundry Ontology at
+ * The metadata is synthetic (`@party-stack/ontology-seed`), shaped like a large Foundry Ontology at
  * `--scale 1`. First the definition is pulled straight from the metadata backend. Then the app's
  * route opens: `{ kind: "replica", definition: { kind: "dynamic", meta }, onDefinitionChange:
  * "reset" }` on the chosen storage (SQLite mimics the Expo bridge: synchronous statements,
@@ -25,12 +25,12 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { describeOntology, syntheticOntology } from "@party-stack/ontology-seed";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { makePlatform, makeSpanRecorder, makeStallProbe, time } from "./harness.ts";
-import { describeOntology, syntheticOntology } from "./syntheticOntology.ts";
 import type { StatementStats, Totals } from "./harness.ts";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -110,7 +110,7 @@ const emptyData = (ir: OntologyIR) =>
     });
 
 // ---- Phases ------------------------------------------------------------------------------------
-const ir = syntheticOntology(scale);
+const ir = syntheticOntology({ scale });
 console.log(`scale ${scale}, storage ${storage}:`, JSON.stringify(describeOntology(ir)));
 const metadata = countedMetadata(ir);
 const report: Record<string, unknown> = { scale, storage, shape: describeOntology(ir) };

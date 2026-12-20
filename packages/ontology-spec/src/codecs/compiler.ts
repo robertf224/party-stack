@@ -3,6 +3,7 @@ import { cloneDefinition } from "../ir/clone.js";
 import { nestedEncryptedIssues } from "../ir/encrypted.js";
 import { ImageMediaTypeOptions } from "../ir/generated/constants.js";
 import { Encrypted, Result, TemporalDate, TemporalTimestamp } from "./codecs.js";
+import { structScope } from "./struct.js";
 import type { FieldDef, OntologyIR, TypeDef } from "../ir/generated/types.js";
 
 type ValueCodec = Schema.Codec<unknown, unknown>;
@@ -38,6 +39,14 @@ export function compileEffectSchemas(source: OntologyIR): CompiledEffectSchemas 
     }
     return schemas;
 }
+/** Compile a record in isolation. Only follow named types and object keys it
+ * can read. Full ontology setup still checks all declarations eagerly. A
+ * scalar query input never needs a registry of the application's actions. */
+export function compileEffectStruct(source: OntologyIR, fields: readonly FieldDef[]): ObjectCodec {
+    const schemas = compiled.get(source) ?? compileEffectSchemas(structScope(source, fields));
+    return schemas.struct(fields);
+}
+
 function compile(source: OntologyIR): CompiledEffectSchemas {
     if (nestedEncryptedIssues(source).length)
         throw new TypeError("Encrypted values cannot contain another encrypted wrapper.");

@@ -26,5 +26,3 @@ export const ownedFixture = Effect.fnUntraced(function* ({
     yield* runtime.scheduler.start.pipe(Effect.orDie);
     return backend;
 });
-
-export { seedOntology, SeedDescription } from "./seed.js";

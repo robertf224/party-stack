@@ -531,6 +531,9 @@ importers:
         specifier: ^0.3.0
         version: 0.3.0
     devDependencies:
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../../packages/ontology-seed
       '@party-stack/tanstack-start-build-config':
         specifier: workspace:*
         version: link:../../packages/tanstack-start-build-config
@@ -1899,6 +1902,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../ontology-seed
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1
@@ -1936,6 +1942,9 @@ importers:
       '@party-stack/build-config':
         specifier: workspace:*
         version: link:../build-config
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../ontology-seed
       effect:
         specifier: 4.1.7
         version: 4.1.7
@@ -2147,6 +2156,37 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
 
+  packages/ontology-seed:
+    dependencies:
+      '@party-stack/ontology-spec':
+        specifier: workspace:*
+        version: link:../ontology-spec
+      temporal-polyfill:
+        specifier: ^0.3.0
+        version: 0.3.0
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
+      '@party-stack/build-config':
+        specifier: workspace:*
+        version: link:../build-config
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      typescript:
+        specifier: ~7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsrs@7.1.0-beta.tsrs7)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@24.10.1)(@vitejs/devtools@0.7.6)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)(jsdom@27.2.0)(playwright@1.61.1)(terser@5.51.2)(tsx@4.20.6)(typescript@7.0.2)(yaml@2.9.1)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.10.1)(@vitest/browser-playwright@5.1.2(@voidzero-dev/vite-plus-core@8.4.0)(playwright@1.61.1)(vitest@5.1.2))(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.0)(jsdom@27.2.0)
+
   packages/ontology-server:
     dependencies:
       '@party-stack/ontology-backend':
@@ -2177,6 +2217,9 @@ importers:
       '@party-stack/connect':
         specifier: workspace:*
         version: link:../connect
+      '@party-stack/ontology-seed':
+        specifier: workspace:*
+        version: link:../ontology-seed
       '@types/node':
         specifier: ^24.10.1
         version: 24.10.1

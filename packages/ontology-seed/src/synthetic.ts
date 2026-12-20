@@ -26,7 +26,7 @@ const random = (seed: number) => () => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-export const FULL = {
+const FULL = {
     objectTypes: 1200,
     linkTypes: 2700,
     actionTypes: 1900,
@@ -65,7 +65,28 @@ const titleCase = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 const sentence = (next: () => number, count: number) =>
     Array.from({ length: count }, () => words[Math.floor(next() * words.length)]).join(" ");
 
-export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
+export interface SyntheticOntologyOptions {
+    /** Defaults to 42. */
+    readonly seed?: number;
+    /** Scale a 1,200-object, 2,700-link, 1,900-action definition. */
+    readonly scale?: number;
+    /** Counts override the scaled defaults, e.g. for a small test. */
+    readonly objectTypes?: number;
+    readonly linkTypes?: number;
+    readonly actionTypes?: number;
+    readonly functions?: number;
+    readonly valueTypes?: number;
+}
+
+/** Pure metadata generation. No live data, action handlers or runtime required. */
+export function syntheticOntology(options: SyntheticOntologyOptions = {}): OntologyIR {
+    const {
+        scale = options.objectTypes === undefined ? 1 : options.objectTypes / FULL.objectTypes,
+        seed = 42,
+    } = options;
+    if (!Number.isFinite(scale) || scale <= 0) throw new RangeError("Expected a positive scale");
+    if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
+        throw new RangeError("Expected an unsigned 32-bit seed");
     const next = random(seed);
     // Log-normal sizes: exp(mu + sigma * z), z ~ N(0, 1) by Box-Muller.
     const normal = () => Math.sqrt(-2 * Math.log(1 - next())) * Math.cos(2 * Math.PI * next());
@@ -73,12 +94,18 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         const sigma = Math.sqrt(2 * Math.log(mean / median));
         return Math.max(1, Math.min(max, Math.round(median * Math.exp(sigma * normal()))));
     };
+    const count = (key: keyof typeof FULL, minimum = 0) => {
+        const n = options[key] ?? Math.max(minimum, Math.round(FULL[key] * scale));
+        if (!Number.isSafeInteger(n) || n < minimum || n > 0x7fffffff)
+            throw new RangeError("Invalid " + key + " count");
+        return n;
+    };
     const counts = {
-        objectTypes: Math.round(FULL.objectTypes * scale),
-        linkTypes: Math.round(FULL.linkTypes * scale),
-        actionTypes: Math.round(FULL.actionTypes * scale),
-        functions: Math.round(FULL.functions * scale),
-        valueTypes: Math.max(1, Math.round(FULL.valueTypes * scale)),
+        objectTypes: count("objectTypes", 1),
+        linkTypes: count("linkTypes"),
+        actionTypes: count("actionTypes"),
+        functions: count("functions"),
+        valueTypes: count("valueTypes", options.valueTypes === undefined ? 1 : 0),
     };
 
     const types: OntologyIR["types"] = Array.from({ length: counts.valueTypes }, (_, index) => ({
@@ -102,7 +129,8 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
         if (roll < 0.83) return o.boolean({});
         if (roll < 0.87) return o.list({ elementType: o.string({}) });
         if (roll < 0.9) return o.optional({ type: o.attachment({}) });
-        if (roll < 0.93) return o.optional({ type: o.ref({ name: `Value${index % counts.valueTypes}` }) });
+        if (roll < 0.93 && counts.valueTypes)
+            return o.optional({ type: o.ref({ name: `Value${index % counts.valueTypes}` }) });
         return o.string({
             constraint: o.StringConstraint.enum({
                 options: Array.from({ length: 3 + Math.floor(next() * 6) }, (_, option) => ({
@@ -139,19 +167,16 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
     const endpoint = () => {
         const roll = next();
         if (roll < 0.035) return 0;
-        if (roll < 0.06) return 1 + Math.floor(next() * 4);
+        if (roll < 0.06) return Math.min(counts.objectTypes - 1, 1 + Math.floor(next() * 4));
         return Math.floor(next() * counts.objectTypes);
     };
     const linkTypes: OntologyIR["linkTypes"] = [];
-    const targetNames = new Set<string>();
     for (let index = 0; index < counts.linkTypes; index++) {
         const source = objectTypes[endpoint()]!;
         const target = objectTypes[endpoint()]!;
         const foreignKey = `link${index}Id`;
         const targetName = `link${index}`;
-        if (targetNames.has(`${source.name}:${targetName}`)) continue;
-        targetNames.add(`${source.name}:${targetName}`);
-        (source.properties as PropertyDef[]).push(property(foreignKey, o.optional({ type: o.string({}) })));
+        source.properties.push(property(foreignKey, o.optional({ type: o.string({}) })));
         linkTypes.push({
             id: `Link${index}`,
             source: {
@@ -213,7 +238,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
                         }),
                     ]
                   : [o.ActionLogicStep.deleteObject({ object: { name: "target" } })];
-        // About half the actions change a second object as well (~1.5 logic steps each).
+        // Some updates include a second operation on the same target.
         if (next() < 0.5 && kind >= 0.5 && kind < 0.9)
             logic.push(
                 o.ActionLogicStep.updateObject({
@@ -253,7 +278,7 @@ export function syntheticOntology(scale = 1, seed = 42): OntologyIR {
     };
 }
 
-/** Distribution summary, to check the generator against the export it imitates. */
+/** Compare schema sizes, including the tails of property and parameter counts. */
 export function describeOntology(ir: OntologyIR) {
     const stats = (values: number[]) => {
         const sorted = [...values].sort((a, b) => a - b);
@@ -271,14 +296,14 @@ export function describeOntology(ir: OntologyIR) {
         for (const side of [link.source.objectType, link.target.objectType])
             sides.set(side, (sides.get(side) ?? 0) + 1);
     return {
-        bytes: JSON.stringify(ir).length,
+        bytes: new TextEncoder().encode(JSON.stringify(ir)).byteLength,
         objectTypes: stats(ir.objectTypes.map((type) => type.properties.length)),
         linkTypes: ir.linkTypes.length,
         linkSidesPerType: stats([...sides.values()]),
         actionTypes: stats(ir.actionTypes.map((action) => action.parameters.length)),
         logicSteps: +(
             ir.actionTypes.reduce((sum, action) => sum + (action.logic?.length ?? 0), 0) /
-            ir.actionTypes.length
+            Math.max(ir.actionTypes.length, 1)
         ).toFixed(2),
         functions: stats(ir.functions.map((query) => query.parameters.length)),
         valueTypes: ir.types.length,

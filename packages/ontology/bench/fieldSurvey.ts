@@ -11,7 +11,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
-import { seedOntology, type SeedDescription } from "@party-stack/ontology-backend/testing";
+import { seedOntology, type SeedDescription } from "@party-stack/ontology-seed";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
 import { Table, field, like } from "@party-stack/ontology-storage/tables";
@@ -131,7 +131,7 @@ const load = Effect.gen(function* () {
         const expected: { key: string; title: string; index: number }[] = [];
         oracle.set(name, expected);
         for (const prop of ["title", "id"]) yield* api.ensureIndex(table, { name: prop, field: field(prop) });
-        const total = description.objects[name]!.count;
+        const total = seedData.count(name);
         for (let from = 0; from < total; from += 250) {
             const rows = Array.from(seedData.rows(name, from, Math.min(total, from + 250)), (value, i) => {
                 const key = String(value.id);

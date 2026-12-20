@@ -91,6 +91,7 @@
     "devDependencies": {
         "@effect/vitest": "^4.1.7",
         "@party-stack/build-config": "workspace:*",
+        "@party-stack/ontology-seed": "workspace:*",
         "@types/node": "^24.10.1",
         "better-sqlite3": "^12.9.0",
         "typescript": "~7.0.2",

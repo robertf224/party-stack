@@ -1,4 +1,4 @@
-import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import {
     resolveQuerySource,
     booleanValue,
@@ -1315,7 +1315,7 @@ export const prepareQuery = Effect.fnUntraced(function* <E>(
     // reference registry instead of compiling all its actions and objects.
     const fields = options.inputDefinitions ?? document.inputs;
     const schema = yield* Effect.try({
-        try: () => compileEffectSchemas(options.reader.ir).struct(fields ?? []),
+        try: () => compileEffectStruct(options.reader.ir, fields ?? []),
         catch: (cause) =>
             options.error({
                 kind: "InvalidRequest",

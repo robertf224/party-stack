@@ -4,17 +4,16 @@
  * A point result should stay small even on a large application definition. */
 import { deepStrictEqual, ok } from "node:assert/strict";
 import { executeQuery } from "@party-stack/ontology-backend/query";
-import { seedOntology } from "@party-stack/ontology-backend/testing";
+import { seedOntology, syntheticOntology } from "@party-stack/ontology-seed";
 import { o, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
-import { syntheticOntology } from "./syntheticOntology.ts";
 
 const [scale = 1, samples = 5, seed = 42] = process.argv.slice(2).map(Number);
 ok(scale >= 0.01 && Number.isSafeInteger(samples) && samples > 0);
 const start = performance.now();
-const ir = syntheticOntology(scale, seed);
+const ir = syntheticOntology({ scale, seed });
 const data = seedOntology(ir, { version: 1, seed, objects: { Type0: { count: 50 } } });
 const rows = Array.from(data.rows("Type0"), (value) => ({ key: String(value.id), value }));
 const setup = performance.now() - start;

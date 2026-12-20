@@ -34,6 +34,7 @@
         "temporal-polyfill": "^0.3.0"
     },
     "devDependencies": {
+        "@party-stack/ontology-seed": "workspace:*",
         "@party-stack/tanstack-start-build-config": "workspace:*",
         "@types/node": "^24.10.1",
         "@types/react": "^19.3.0",

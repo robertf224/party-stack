@@ -220,63 +220,6 @@ being submitted again silently.
 
 ## Seeded workloads
 
-`seedOntology` compiles a description against an existing Ontology. It generates
-rows in memory without connecting to a provider or changing a store. You can
-generate row 900,000 directly, split the same workload across workers or replay
-one seed while changing an unrelated field. Keep the version, seed, description
-and schema revision with a failing test.
-
-```ts
-import { seedOntology, type SeedDescription } from "@party-stack/ontology-backend/testing";
-
-const description = {
-    version: 1,
-    seed: 42,
-    objects: {
-        Project: { count: 1_000, properties: { owner: { kind: "name" } } },
-        Task: {
-            count: 100_000,
-            properties: {
-                title: { kind: "text", template: "Task {key}" },
-                projectId: { kind: "reference", target: "Project", hot: { count: 10, probability: 0.8 } },
-                rank: { kind: "integer", min: 0, max: 9 },
-                status: { kind: "choice", values: ["new", "new", "closed"] },
-                createdAt: { kind: "timestamp", startMs: 1735689600000, stepMs: 1000 },
-            },
-        },
-    },
-} satisfies SeedDescription;
-
-const data = seedOntology(ir, description);
-const task = data.row("Task", 41); // zero-based
-const projectId = data.key("Project", 0);
-const page = [...data.rows("Task", 500, 600)]; // end is exclusive
-```
-
-Integer and unconstrained string keys are automatic. Top-level link keys and
-object references target generated keys. One-to-one links need enough target
-rows. A hot draw chooses among the first N keys, otherwise among all keys.
-Choices sample with replacement. Names and fictional phone numbers can repeat.
-`text` expands `{index}` and `{key}`. For variable-width payloads use
-`{ kind: "paragraph", minLength: 40, maxLength: 8000 }` (UTF-16 code units).
-`{ kind: "attachment", mediaType: "image/png", poolSize: 8 }` generates handles
-into a shared pool. Omit the pool size for unique handles per row. The caller
-provides the bytes independently, so a list test can detect accidental downloads.
-Unspecified optional fields are absent
-except when a reference target is populated. Required scalar fields get
-deterministic defaults. Lists and maps start empty. Unsupported required
-fields such as encrypted values, and attachments without a generator, reject the plan. Generated rows
-are checked against the definition. Writing them through fixture storage bypasses
-application actions, so use this only with isolated test stores.
-
-The exported `SeedDescription` Effect schema accepts data only. A tool or model
-can propose a description without generating executable code. Apply your own
-workload size limits before iterating a description from an untrusted source.
-
-The repository includes two replay commands after building the packages.
-
-- From the root, `node packages/ontology/bench/seededQueries.ts 1 5 42` reads a single
-  row on a large synthetic definition with and without query parameters.
-- From `apps/salesforce-task-manager`, `vpx scripts/benchTasks.ts 100000 42 5 memory`
-  measures the board against a seeded owned backend. Use `sqlite` for a temporary
-  database. The script checks both row order and subscription membership.
+Use [`@party-stack/ontology-seed`](../ontology-seed/README.md) to generate linked,
+schema-checked rows for demos and reproducible benchmarks. Generation does not
+require a backend. For storage tests, pass the resulting rows to your fixture.
