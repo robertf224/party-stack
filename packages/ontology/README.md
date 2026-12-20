@@ -29,3 +29,18 @@ for the remaining integration work.
 
 See [encrypted values](./encrypted-values.md) for explicit decryption, encrypted
 local caching, authority key ownership, and Foundry response-identity limitations.
+
+### Benchmarking a field survey
+
+After building the SDK, run `node bench/fieldSurvey.ts 3000 110 42 20` here.
+Arguments are rows per survey type, properties per row, seed, and simulated
+round-trip latency in milliseconds. Use `BENCH_PROFILE=1` to show SQLite statement
+counts and timings per phase. The script opens a file-backed SQLite replica
+and a memory child. It checks page order against an independent sort, grows a
+101-row list, filters by prefix, and opens a 100-row map window on three types.
+Attachment references share a pool of generated PNGs. Lists must fetch no image
+bytes, and opening a cached image again must make no upstream request.
+
+The source is a synthetic in-memory evaluator. The SQLite harness prepares
+statements individually, as a mobile bridge would. Timings include both replicas
+and a simulated round trip. They exclude screen rendering and image decoding.

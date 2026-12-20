@@ -257,10 +257,15 @@ Integer and unconstrained string keys are automatic. Top-level link keys and
 object references target generated keys. One-to-one links need enough target
 rows. A hot draw chooses among the first N keys, otherwise among all keys.
 Choices sample with replacement. Names and fictional phone numbers can repeat.
-`text` expands `{index}` and `{key}`. Unspecified optional fields are absent
+`text` expands `{index}` and `{key}`. For variable-width payloads use
+`{ kind: "paragraph", minLength: 40, maxLength: 8000 }` (UTF-16 code units).
+`{ kind: "attachment", mediaType: "image/png", poolSize: 8 }` generates handles
+into a shared pool. Omit the pool size for unique handles per row. The caller
+provides the bytes independently, so a list test can detect accidental downloads.
+Unspecified optional fields are absent
 except when a reference target is populated. Required scalar fields get
 deterministic defaults. Lists and maps start empty. Unsupported required
-fields such as attachments or encrypted values reject the plan. Generated rows
+fields such as encrypted values, and attachments without a generator, reject the plan. Generated rows
 are checked against the definition. Writing them through fixture storage bypasses
 application actions, so use this only with isolated test stores.
 

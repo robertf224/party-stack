@@ -7,7 +7,15 @@ import type { Key } from "@party-stack/ontology-storage";
 
 const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 0x7fffffff }));
 const Scalar = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]);
+const TextLength = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_048_576 }));
 const Generator = Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("paragraph"), minLength: TextLength, maxLength: TextLength }),
+    Schema.Struct({
+        kind: Schema.Literal("attachment"),
+        mediaType: Schema.String,
+        /** By default every row has its own id. Supply a pool size to exercise repeated references. */
+        poolSize: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0x7fffffff }))),
+    }),
     Schema.Struct({ kind: Schema.Literal("choice"), values: Schema.NonEmptyArray(Scalar) }),
     Schema.Struct({ kind: Schema.Literal("integer"), min: Schema.Int, max: Schema.Int }),
     Schema.Struct({ kind: Schema.Literal("timestamp"), startMs: Schema.Int, stepMs: Schema.Int }),
@@ -59,6 +67,12 @@ function stream(seed: number, path: string) {
         return ((value ^ (value >>> 16)) >>> 0) / 4294967296;
     };
 }
+const sentences = [
+    "The field crew marked the northern trail before noon. ",
+    "Sunlight reached the lower bank after a brief shower. ",
+    "The second reading confirmed the observer’s estimate. ",
+    "A new marker stands near the foot of the ridge. ",
+];
 const given = ["Ari", "Eden", "Kai", "Mira", "Noa", "Parker", "Remy", "Sam"];
 const family = ["Ash", "Brooks", "Cedar", "Dale", "Gray", "Hill", "Lake", "Reed"];
 const epoch = 1_735_689_600_000; // 2025-01-01 UTC
@@ -184,6 +198,36 @@ export function seedOntology(ir: OntologyIR, description: SeedDescription) {
                                 return invalid(path, "expected a signed integer range");
                             return (i) =>
                                 override.min + Math.floor(random(i) * (override.max - override.min + 1));
+                        case "paragraph":
+                            if (value.kind !== "string" || override.minLength > override.maxLength)
+                                return invalid(path, "expected an ordered range of string lengths");
+                            return (i) => {
+                                const length =
+                                    override.minLength +
+                                    Math.floor(random(i) * (override.maxLength - override.minLength + 1));
+                                const start = Math.floor(random(i, 1) * sentences.length);
+                                const phrase = sentences
+                                    .slice(start)
+                                    .concat(sentences.slice(0, start))
+                                    .join("");
+                                return phrase.repeat(Math.ceil(length / phrase.length)).slice(0, length);
+                            };
+                        case "attachment": {
+                            if (value.kind !== "attachment" || !override.mediaType.trim())
+                                return invalid(path, "expected an attachment with a media type");
+                            const idPrefix = [
+                                "seed",
+                                seed,
+                                encodeURIComponent(name),
+                                encodeURIComponent(field),
+                                "",
+                            ].join(":");
+                            const { mediaType, poolSize } = override;
+                            return (i) => ({
+                                id: idPrefix + (poolSize ? Math.floor(random(i) * poolSize) : i),
+                                type: mediaType,
+                            });
+                        }
                         case "timestamp":
                             if (value.kind !== "timestamp") return invalid(path, "expected a timestamp");
                             return (i) =>

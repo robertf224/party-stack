@@ -29,3 +29,5 @@ Use `seedOntology(ir, description)` from `@party-stack/ontology-backend/testing`
 Growing an ordered demand can reuse its fresh prefix and read just the missing suffix. A short last page or changed boundary is verified before claiming coverage. Single-grant policy reads preserve safe cursors. Long lists of scalar keys use a membership set within a single evaluation.
 
 SQLite now batches initial index population, including case-insensitive entries, within the configured statement parameter budget.
+
+Generate variable-length text and shared or unique attachment handles in reproducible test workloads. Attachment bytes stay outside rows.

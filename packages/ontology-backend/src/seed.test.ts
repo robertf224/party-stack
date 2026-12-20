@@ -165,6 +165,54 @@ it.effect("a generated linked dataset can be written through owned storage and r
     })
 );
 
+test("wide text and photo references are stable across page boundaries and do not embed bytes", () => {
+    const wide: OntologyIR = {
+        ...ir,
+        linkTypes: [],
+        objectTypes: [
+            {
+                name: "Survey",
+                displayName: "Survey",
+                pluralDisplayName: "Surveys",
+                primaryKey: "id",
+                properties: [
+                    field("id"),
+                    field("notes"),
+                    field("photo", o.attachment({})),
+                    field("thumbnail", o.attachment({})),
+                ],
+            },
+        ],
+    };
+    const properties = {
+        notes: { kind: "paragraph", minLength: 11, maxLength: 8000 },
+        photo: { kind: "attachment", mediaType: "image/png" },
+        thumbnail: { kind: "attachment", mediaType: "image/png", poolSize: 4 },
+    } as const;
+    const generate = (overrides: Record<string, unknown> = {}) =>
+        seedOntology(wide, {
+            version: 1,
+            seed: 9,
+            objects: { Survey: { count: 100, properties: { ...properties, ...overrides } } },
+        });
+    const data = generate();
+    const values = Array.from(data.rows("Survey"));
+    const sizes = values.map((row) => String(row.notes).length);
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(11);
+    expect(Math.min(...sizes)).toBeLessThan(500);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(8000);
+    expect(Math.max(...sizes)).toBeGreaterThan(7500);
+    expect(new Set(values.map((row) => JSON.stringify(row.photo))).size).toBe(100);
+    expect(new Set(values.map((row) => JSON.stringify(row.thumbnail))).size).toBe(4);
+    expect(values[43]?.photo).toMatchObject({ type: "image/png" });
+    expect(Object.keys(values[43]?.photo as object).sort()).toEqual(["id", "type"]);
+    expect([...generate().rows("Survey", 41, 46)]).toEqual(values.slice(41, 46));
+    expect(() => generate({ photo: properties.notes })).toThrow(/string/);
+    expect(() => generate({ notes: properties.photo })).toThrow(/attachment/);
+    expect(() => generate({ notes: { ...properties.notes, maxLength: 3 } })).toThrow(/range/);
+    expect(() => generate({ photo: { ...properties.photo, poolSize: 0 } })).toThrow();
+});
+
 test("reject invalid descriptions, unknown properties and dangling keys", () => {
     const generate = (objects: SeedDescription["objects"]) => seedOntology(ir, { ...description, objects });
     expect(() => generate({ Ghost: { count: 0 } })).toThrow(/Ghost/);
