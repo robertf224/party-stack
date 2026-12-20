@@ -12,6 +12,10 @@
     "type": "module",
     "sideEffects": false,
     "exports": {
+        "./postgres-capture": {
+            "types": "./lib/postgres-capture.d.ts",
+            "default": "./lib/postgres-capture.js"
+        },
         "./sqlite": {
             "types": "./lib/sqlite.d.ts",
             "default": "./lib/sqlite.js"

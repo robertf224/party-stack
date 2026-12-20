@@ -1,7 +1,10 @@
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { TestProject } from "vite-plus/test/node";
 
-export const startPostgres = () => new PostgreSqlContainer("postgres:18-alpine").start();
+export const startPostgres = () =>
+    new PostgreSqlContainer("postgres:18-alpine")
+        .withCommand(["postgres", "-c", "wal_level=logical"])
+        .start();
 
 export default async function setup(project: TestProject) {
     // Share the benchmark's explicit, disposable database override. Normal CI

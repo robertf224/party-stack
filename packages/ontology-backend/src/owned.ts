@@ -8,13 +8,13 @@ import {
 import {
     checkRetention,
     type StoreWrites,
+    type StoreCapture,
     type Expiration,
     makeOntologyStorage,
     OntologyStorageError,
     makeStorageModel,
     field,
     lte,
-    or,
     indexesForQuery,
 } from "@party-stack/ontology-storage";
 import {
@@ -26,12 +26,13 @@ import {
 } from "@party-stack/ontology-storage/blobs";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import { installModule, type Installation, type ModuleRequest } from "@party-stack/ontology-storage/module";
-import { Table, gt, transactionMode } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { executeAction, resolveReadActionParameters } from "./actions.js";
 import { makeDeliveryManager, scanSelectedRows } from "./delivery.js";
+import { openHistory } from "./history.js";
 import { maintenanceInterval, scheduleMaintenance } from "./maintenance.js";
 import {
     CurrentActionAuthorization,
@@ -59,18 +60,10 @@ import {
     schemaValidationIssues,
     BackendError,
     ActionReceiptSchema,
-    BackendCommitSchema,
     makePropertyDecryption,
 } from "./index.js";
 import type { DeliveryPolicy } from "./delivery.js";
-import type {
-    ActionRequest,
-    ActionReceipt,
-    AttachmentUpload,
-    BackendCommit,
-    ObjectChange,
-    OntologyBackendService,
-} from "./index.js";
+import type { ActionRequest, ActionReceipt, AttachmentUpload, OntologyBackendService } from "./index.js";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type {
@@ -154,6 +147,9 @@ export interface OwnedStorageService {
  * A supported fragment must have the same result as evaluating it exactly. */
 export interface OwnedStoreAdapter
     extends StoreWrites, Pick<QueryAdapter, "capabilityKey" | "estimateRows" | "indexes"> {
+    /** A single transactionally tagged log for all owned types. Optional on
+     * first install. The binding keeps its original log across restarts. */
+    readonly capture?: StoreCapture;
     /** Optional cheap, synchronous planning hint. A superset cannot answer a projection. */
     readonly supports?: (document: QueryDocument) => Pick<import("./query.js").QuerySupport, "execute">;
     /** Invoked inside the same guarded read transaction as residual work. Bound
@@ -234,11 +230,6 @@ const fault = (operation: string, kind: BackendError["kind"], message: string, c
     });
 const boundary = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.mapError((error) => classifyBackendFailure("storage", error)));
-const CursorSchema = Schema.Struct({
-    source: Schema.String,
-    revision: Schema.Int,
-    generation: Schema.optional(Schema.Int),
-});
 interface StoredReceipt {
     readonly fingerprint: string;
     readonly revision?: string;
@@ -252,11 +243,6 @@ const ReceiptSchema = Schema.Struct({
     fingerprint: Schema.String,
     receipt: ActionReceiptSchema,
     completedAt: Schema.Finite,
-});
-const JournalSchema = Schema.Struct({
-    revision: Schema.Int,
-    commit: BackendCommitSchema,
-    committedAt: Schema.Finite,
 });
 interface ChangeTarget {
     /** Bulk writes already returned canonical rows. A later write to this key
@@ -341,14 +327,6 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             ...(scope === undefined ? [] : [scope]),
             id,
         ]);
-    const metadata = Table.make<{
-        revision: number;
-        source: string;
-        journalFloor?: number;
-        generation?: number;
-    }>({
-        name: JSON.stringify(["backend", options.namespace, "metadata"]),
-    });
     const receipts = Table.make<StoredReceipt>({
         name: JSON.stringify(["backend", options.namespace, "receipts"]),
         codec: {
@@ -356,50 +334,20 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             decode: (value) => Schema.decodeUnknownSync(ReceiptSchema)(value) as StoredReceipt,
         },
     });
-    const journal = Table.make<{ revision: number; commit: BackendCommit; committedAt: number }>({
-        name: JSON.stringify(["backend", options.namespace, "journal"]),
-        codec: {
-            encode: (value) => Schema.encodeSync(JournalSchema)(value),
-            decode: (value) =>
-                Schema.decodeUnknownSync(JournalSchema)(value) as {
-                    revision: number;
-                    commit: BackendCommit;
-                    committedAt: number;
-                },
-        },
-    });
-    let source = "";
     const generation = options.installation?.state.dataGeneration ?? 0;
-    const cursor = (revision: number) =>
-        JSON.stringify({ source, revision, ...(generation && { generation }) });
-    const parseCursor = Effect.fnUntraced(function* (encoded: string | undefined, current: number) {
-        if (encoded === undefined) return 0;
-        const parsed = yield* Effect.try({
-            try: () => Schema.decodeUnknownSync(Schema.fromJsonString(CursorSchema))(encoded),
-            catch: () => fault("changes", "HistoryExpired", "Invalid backend change cursor."),
-        });
-        if (parsed.source !== source)
-            return yield* fault("changes", "SourceMismatch", "Change cursor belongs to a different source.");
-        if ((parsed.generation ?? 0) !== generation)
-            return yield* fault(
-                "changes",
-                "HistoryExpired",
-                "Storage changed. Acquire a fresh coordinated snapshot."
-            );
-        if (!Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || parsed.revision > current)
-            return yield* fault("changes", "HistoryExpired", "Invalid backend change position.");
-        return parsed.revision;
-    });
-    // The head is derived from committed journal rows. Updating one MVCC head
-    // row on every action would make independent serializable writers conflict.
-    const current = Effect.gen(function* () {
-        const last = yield* tables.query(journal, {
-            orderBy: [{ field: field("revision"), direction: "desc" }],
-            limit: 1,
-        });
-        return Math.max(last[0]?.value.revision ?? 0, (yield* tables.get(metadata, "head"))?.revision ?? 0);
-    });
-    let initialRevision = 0;
+    const history = yield* boundary(
+        storage.transaction(() =>
+            openHistory({
+                tables,
+                model,
+                generation,
+                maxCommits,
+                maxAgeMs: options.history?.maxAgeMs,
+                capture: store?.capture,
+            })
+        )
+    );
+    const { current, cursor, source } = history;
     const wakes = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(wakes));
     const changesWatch = PubSub.subscribe(wakes).pipe(Effect.map(Stream.fromSubscription));
@@ -409,48 +357,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         delivery: options.delivery,
         current,
         wakes: changesWatch,
-        dirty: Effect.fnUntraced(function* (after, head) {
-            // A gap or a long backlog is cheaper and safer to rebuild from
-            // current grants. Never use private contents to produce a patch.
-            if (
-                after > head ||
-                head - after > 256 ||
-                after < ((yield* tables.get(metadata, "head"))?.journalFloor ?? 0)
-            )
-                return;
-            const dirty = new Map<string, Set<Key>>();
-            const entries = yield* tables.query(journal, { where: gt(field("revision"), after) });
-            if (entries.length !== head - after) return;
-            for (const row of entries)
-                for (const { objectType, key } of row.value.commit.changes) {
-                    let keys = dirty.get(objectType);
-                    if (!keys) dirty.set(objectType, (keys = new Set()));
-                    keys.add(key);
-                }
-            return dirty;
-        }),
+        dirty: history.dirty,
     });
-    yield* boundary(
-        storage.transaction(() =>
-            Effect.gen(function* () {
-                yield* projections.ensureIndexes;
-                yield* tables.ensureIndex(journal, {
-                    name: "revision",
-                    field: { _tag: "Field", path: ["revision"] },
-                    unique: true,
-                });
-                const head = yield* tables.get(metadata, "head");
-                source = head?.source ?? `${options.namespace}:${crypto.randomUUID()}`;
-                initialRevision = yield* current;
-                if (!head || (head.generation ?? 0) !== generation)
-                    yield* tables.put(metadata, "head", {
-                        source,
-                        revision: initialRevision,
-                        ...(generation && { generation, journalFloor: initialRevision }),
-                    });
-            })
-        )
-    );
     const object = (name: string) => {
         const store = model.objects[name];
         return store
@@ -566,49 +474,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         };
         return { tx, changes };
     };
-    const append = Effect.fnUntraced(function* (
+    const append = (
         native: ReadStorageTransaction,
         changes: ReadonlyMap<string, ChangeTarget>,
         operationId?: string
-    ) {
-        // Read canonical final values once per touched object. A failed publication
-        // read rolls back the transaction rather than being caught inside a write.
-        const published: ObjectChange[] = yield* Effect.forEach(changes.values(), (change) =>
-            Effect.gen(function* () {
-                if (change.kind === "delete") return { ...change, kind: "delete" as const };
-                const value = change.value ?? (yield* read(native).get(change.objectType, change.key));
-                if (value === undefined)
-                    return yield* fault(
-                        "commit",
-                        "Internal",
-                        "A written object is unavailable during publication."
-                    );
-                return { ...change, kind: "put" as const, value };
-            })
-        );
-        const revision = yield* tables.allocateRevision(journal.name, initialRevision);
-        if (!Number.isSafeInteger(revision))
-            return yield* fault("commit", "Unavailable", "Backend journal revision exhausted.");
-        const encodedCursor = cursor(revision);
-        const commit: BackendCommit = { cursor: encodedCursor, operationId, changes: published };
-        if (
-            !(yield* tables.insert(journal, revision, {
-                revision,
-                commit,
-                committedAt: yield* Clock.currentTimeMillis,
-            }))
-        )
-            return yield* fault("commit", "Internal", "Publication revision was already committed.");
-        const journalFloor = Math.max(0, Number.isFinite(maxCommits) ? revision - maxCommits : 0);
-        if (journalFloor > 0)
-            for (const row of yield* tables.query(journal, {
-                where: lte(field("revision"), journalFloor),
-                orderBy: [{ field: field("revision") }],
-                limit: 100,
-            }))
-                yield* tables.delete(journal, row.key);
-        return encodedCursor;
-    });
+    ) => history.append(changes, read(native).get, operationId);
     // Install query indexes once per owned instance. Keep the set bounded
     // by the declared fields, never by query literals. An aborted build
     // must not make a future read skip preparation.
@@ -910,7 +780,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         tables.transaction((tx) =>
             Effect.gen(function* () {
                 yield* tx.ensureIndex(receipts, { name: "completedAt", field: field("completedAt") });
-                yield* tx.ensureIndex(journal, { name: "committedAt", field: field("committedAt") });
+                yield* projections.ensureIndexes;
             })
         )
     );
@@ -928,11 +798,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 )
                     return true;
             }
-            const floor = Number.isFinite(maxCommits) ? (yield* current) - maxCommits : 0;
-            const expired = [lte(field("revision"), floor)];
-            if (options.history?.maxAgeMs !== undefined && Number.isFinite(options.history.maxAgeMs))
-                expired.push(lte(field("committedAt"), now - options.history.maxAgeMs));
-            return (yield* tx.query(journal, { where: or(...expired), limit: 1 })).length > 0;
+            return yield* history.hasGarbage(now);
         })
     );
     const collectGarbage = boundary(
@@ -948,30 +814,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                               }))
                                   yield* tx.delete(receipts, row.key);
                           }
-                          const revision = yield* current;
-                          const floor = Number.isFinite(maxCommits) ? revision - maxCommits : 0;
-                          const conditions = [lte(field("revision"), floor)];
-                          if (
-                              options.history?.maxAgeMs !== undefined &&
-                              Number.isFinite(options.history.maxAgeMs)
-                          )
-                              conditions.push(lte(field("committedAt"), now - options.history.maxAgeMs));
-                          const expired = yield* tx.query(journal, {
-                              where: or(...conditions),
-                              orderBy: [{ field: field("revision") }],
-                              limit: 100,
-                          });
-                          const head = yield* tx.get(metadata, "head");
-                          if (head && expired.length)
-                              yield* tx.put(metadata, "head", {
-                                  ...head,
-                                  revision,
-                                  journalFloor: Math.max(
-                                      head.journalFloor ?? 0,
-                                      ...expired.map((row) => row.value.revision)
-                                  ),
-                              });
-                          for (const row of expired) yield* tx.delete(journal, row.key);
+                          yield* history.collect(now);
                       })
                   )
                 : Effect.void
@@ -1269,43 +1112,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             ),
         changes: {
             mode: "journal",
-            pull: (request) =>
-                boundary(
-                    storage.read(() =>
-                        Effect.gen(function* () {
-                            const head = yield* current;
-                            const after = yield* parseCursor(request.cursor, head);
-                            const floor = Math.max(
-                                (yield* tables.get(metadata, "head"))?.journalFloor ?? 0,
-                                Number.isFinite(maxCommits) ? head - maxCommits : 0
-                            );
-                            if (after < floor)
-                                return yield* fault(
-                                    "changes",
-                                    "HistoryExpired",
-                                    "Requested changes were compacted; acquire a fresh coordinated snapshot before resuming."
-                                );
-                            const limit = request.limit ?? 100;
-                            if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
-                                return yield* fault(
-                                    "changes",
-                                    "InvalidRequest",
-                                    "Change page limit must be between 1 and 1000."
-                                );
-                            const rows = yield* tables.query(journal, {
-                                where: gt(field("revision"), after),
-                                orderBy: [{ field: { _tag: "Field", path: ["revision"] } }],
-                                limit: limit + 1,
-                            });
-                            const page = rows.slice(0, limit);
-                            return {
-                                commits: page.map((row) => row.value.commit),
-                                cursor: cursor(page.at(-1)?.value.revision ?? head),
-                                hasMore: rows.length > limit,
-                            };
-                        })
-                    )
-                ),
+            pull: (request) => boundary(storage.read(() => history.pull(request))),
             watch: changesWatch,
         },
         attachments: options.attachments,

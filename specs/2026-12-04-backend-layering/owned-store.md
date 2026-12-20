@@ -67,3 +67,41 @@ the cutoff and bounded query. It must return all removed keys. The shared implem
 can use an ordered index and batch deletion. In both cases the authority changes attachment
 roots and publishes the deletes with the rows. Row retention, replay history and action
 receipt lifetimes are independent. Run the host's scheduler to perform periodic maintenance.
+
+## Change capture
+
+Use the built-in journal by default. A `store.capture` factory may bind a log that
+covers all types in this namespace. On first open it can inspect the database and decline.
+The authority persists the choice. A journal stays a journal when privileges change.
+A previously bound native log must reopen with the same identity. Switching logs requires
+a coordinated snapshot and a new cursor boundary.
+
+Each commit publishes one revision shared by the rows, receipt and feed. A native
+`tag` call joins that write transaction. It includes the operation ID, previous committed
+revision and final ordered keys. Row values come from the log. The small head row is
+updated in the same transaction. A snapshot reads it along with the objects. A page
+includes only commits after the caller's position and through the snapshot head.
+The previous revision links across aborted sequence allocations. A missing link means
+the reader needs a fresh coordinated snapshot. A caller may ask for the same page twice.
+
+The [PostgreSQL experiment](../../packages/sql-ontology-storage/src/postgres-capture.ts)
+uses transactional logical messages and the [pgoutput wire format](https://www.postgresql.org/docs/18/protocol-logicalrep-message-formats.html).
+It exercises an existing publication of the rows table and a dedicated logical slot on
+PostgreSQL 18. The tag contains no second copy of object values. Each batch is assembled
+from actual insert, update and delete records. Internal rows are ignored.
+
+```ts
+// The SqlClient in scope must also back the runtime's Tables service.
+const capture = yield* makePostgresCapture({ prefix, publication, slot })
+const owner = yield* makeOwnedBackend({ module, store: { capture } })
+```
+
+Only use this prototype on a bounded, disposable log. It uses
+[non-consuming reads](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-REPLICATION)
+that revisit retained WAL. The owner enforces replay windows. A database operator still
+owns physical retention, replication access, reader fan-out, lag monitoring and slot
+removal. An abandoned slot can retain WAL indefinitely. The test fixture creates and
+releases its own publication and slot. Nothing provisions a slot on application startup.
+Run SQL tests with the default disposable container or point `PARTY_STACK_TEST_POSTGRES_URL`
+at a disposable PostgreSQL 18 cluster configured for logical replication and a test
+superuser. Never point it at an application database.

@@ -9,7 +9,7 @@
 "@party-stack/ontology-react": minor
 "@party-stack/ontology-devtools": minor
 "@party-stack/ontology-storage": minor
-"@party-stack/sql-ontology-storage": patch
+"@party-stack/sql-ontology-storage": minor
 "@party-stack/indexeddb-ontology-storage": patch
 "@party-stack/ontology-spec": minor
 "@party-stack/connect": minor
@@ -90,3 +90,4 @@ Pass a staged `module` to `makeOwnedBackend` to install a guarded upgrade and se
 
 Open a replica with `onDefinitionChange: { migrate: module }` to retain compatible offline rows and downloads across releases. The same upgrade plan translates queued actions, preserves already accepted requests and blocks unsafe retries. Stale coverage must be acquired again. With no known path, opening fails without erasing the cache. The existing `"error"` and `"reset"` policies remain available.
 Owned stores can now supply exact whole-document execution, planning hints, native committed live queries, bulk append and expiration independently. Use `tx.append` for a batch of new keys and `rowRetention` to schedule bounded expiration by a required timestamp. Both paths preserve journal and attachment ownership semantics.
+Use the optional `store.capture` factory for commit-ordered native change logs. The initial choice is durable. The PostgreSQL `/postgres-capture` export is an experimental pgoutput reader for dedicated, externally managed test slots.

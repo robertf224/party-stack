@@ -1,4 +1,12 @@
 export { checkRetention, type StoreWrites, type Expiration, type WriteTarget } from "./ontology/batches.js";
+export type {
+    CapturePosition,
+    CaptureTag,
+    CapturedChange,
+    CapturedCommit,
+    NativeCapture,
+    StoreCapture,
+} from "./ontology/capture.js";
 export { makeStorageModel } from "./ontology/model.js";
 export type { StorageModel, ObjectStore, ObjectCodecs } from "./ontology/model.js";
 export { OntologyStorage, makeOntologyStorage } from "./ontology/storage.js";

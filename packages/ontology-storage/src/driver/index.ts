@@ -2,6 +2,7 @@ import type { Field, Index, Query, ReadTable, Row, OntologyStorageError } from "
 /** Backend implementor API. Versioned with the core package, not an application API. */
 import type { Effect, Stream } from "effect";
 export const INDEX_BACKFILL_BATCH_SIZE = 128;
+export { compiledModel } from "../ontology/model.js";
 export { makeTables } from "../tables.js";
 // Encoding and native projection naming are part of the driver storage contract.
 export { scalarKey, keyCode, caseInsensitiveIndex, fieldIndex } from "../query/evaluate.js";

@@ -114,14 +114,7 @@ export const SourceQueryPlanSchema = Schema.Struct({
     native: Schema.optional(Schema.Struct({ language: Schema.String, text: Schema.String })),
 });
 export type SourceQueryPlan = Schema.Schema.Type<typeof SourceQueryPlanSchema>;
-export type ObjectChange =
-    | {
-          readonly kind: "put";
-          readonly objectType: string;
-          readonly key: Key;
-          readonly value: Record<string, unknown>;
-      }
-    | { readonly kind: "delete"; readonly objectType: string; readonly key: Key };
+export type ObjectChange = import("@party-stack/ontology-storage").CapturedChange;
 export interface BackendCommit {
     readonly cursor: string;
     readonly changes: readonly ObjectChange[];

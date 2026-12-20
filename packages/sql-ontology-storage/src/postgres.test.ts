@@ -2,6 +2,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { transactionError } from "@party-stack/ontology-storage/driver";
 import {
     Table,
     applyQuery,
@@ -16,15 +17,17 @@ import { Deferred, Effect, Exit, Fiber, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { expect, inject, test } from "vitest";
+import { makePostgresCapture } from "./postgres-capture.js";
 import { make } from "./tables.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
+import type { StoreCapture } from "@party-stack/ontology-storage";
 import type { Scope } from "effect";
 
 const url = inject("postgresUrl");
 const layer = () => PgClient.layer({ url: Redacted.make(url), maxConnections: 12 });
 const prefix = () => `pg_test_${crypto.randomUUID().replaceAll("-", "")}`;
 const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient | Scope.Scope>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(layer()), Effect.scoped));
+    Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(layer())));
 
 test("native PostgreSQL keeps non-string rows in negated ILIKE and disjunctions", async () => {
     await run(
@@ -288,87 +291,113 @@ const ir: OntologyIR = {
     ],
 };
 
-test("owned journal follows publication order, supports snapshot catch-up, and deduplicates concurrent actions", async () => {
-    await run(
-        Effect.gen(function* () {
-            const tables = yield* make({ prefix: prefix() });
-            const started = yield* Deferred.make<void>();
-            const release = yield* Deferred.make<void>();
-            let parallelAttempts = 0;
-            const backend = yield* ownedFixture({
-                namespace: "owned",
-                tables,
-                ir,
-                history: { maxCommits: Infinity },
-                mutators: {
-                    increment: (tx: OwnedTransaction, request) =>
-                        Effect.gen(function* () {
-                            const id = request.parameters.id as string;
-                            if (id.startsWith("parallel-")) {
-                                parallelAttempts++;
-                                yield* Effect.sleep("10 millis");
-                            }
-                            const previous = yield* tx.get("Counter", id);
-                            yield* tx.put("Counter", { id, count: Number(previous?.count ?? 0) + 1 });
-                            if (id === "slow") {
-                                yield* Deferred.succeed(started, undefined);
-                                yield* Deferred.await(release);
-                            }
-                        }),
-                },
-            });
-            const slow = yield* Effect.forkChild(
-                backend.applyAction({ id: "slow-op", name: "increment", parameters: { id: "slow" } })
-            );
-            yield* Deferred.await(started);
-            const fast = yield* backend
-                .applyAction({ id: "fast-op", name: "increment", parameters: { id: "fast" } })
-                .pipe(
-                    Effect.timeout("3 seconds"),
-                    Effect.onError(() => Deferred.succeed(release, undefined))
-                );
-            const snapshot = yield* backend.query(objectSubset("Counter"));
-            expect(snapshot.rows.map((row) => row.key)).toEqual(["fast"]);
-            yield* Deferred.succeed(release, undefined);
-            const late = yield* Fiber.join(slow);
-            expect(JSON.parse(late.cursor!).revision).toBeGreaterThan(JSON.parse(fast.cursor!).revision);
-            const catchup = yield* backend.changes!.pull({ cursor: snapshot.cursor });
-            expect(catchup.commits.map((commit) => commit.operationId)).toEqual(["slow-op"]);
-            const action = { id: "duplicate", name: "increment", parameters: { id: "same" } };
-            const [first, second] = yield* Effect.all(
-                [backend.applyAction(action), backend.applyAction(action)],
-                { concurrency: "unbounded" }
-            );
-            expect(first).toEqual(second);
-            expect(
-                (yield* backend.query(objectSubset("Counter"))).rows.find((row) => row.key === "same")?.value
-                    .count
-            ).toBe(1);
-            yield* backend.storage.transaction((tx) =>
-                Effect.forEach(
-                    Array.from({ length: 16 }, (_, i) => `parallel-${i}`),
-                    (id) => tx.put("Counter", { id, count: 0 }),
-                    { discard: true }
-                )
-            );
-            yield* Effect.all(
-                Array.from({ length: 16 }, (_, i) =>
-                    backend.applyAction({
-                        id: `parallel-op-${i}`,
-                        name: "increment",
-                        parameters: { id: `parallel-${i}` },
-                    })
-                ),
-                { concurrency: 8 }
-            );
-            expect(parallelAttempts).toBe(16);
-            const rows = (yield* backend.query(objectSubset("Counter"))).rows;
-            expect(
-                rows.filter((row) => String(row.key).startsWith("parallel-") && row.value.count === 1)
-            ).toHaveLength(16);
-        })
+const logical = Effect.fnUntraced(function* (id: string) {
+    const sql = yield* SqlClient.SqlClient;
+    const publication = `${id}_pub`;
+    const slot = `${id}_slot`;
+    yield* Effect.acquireRelease(
+        sql`CREATE PUBLICATION ${sql(publication)} FOR TABLE ${sql(`${id}_rows`)} (table_name, row_key, data)`,
+        () => sql`DROP PUBLICATION ${sql(publication)}`.pipe(Effect.orDie)
     );
-}, 15000);
+    yield* Effect.acquireRelease(
+        sql`SELECT lsn::text FROM pg_create_logical_replication_slot(${slot}, 'pgoutput')`,
+        () => sql`SELECT pg_drop_replication_slot(${slot})`.pipe(Effect.orDie)
+    );
+    return { slot, publication, capture: yield* makePostgresCapture({ prefix: id, publication, slot }) };
+});
+test.each(["journal", "pgoutput"])(
+    "%s follows publication order, supports snapshot catch-up, and deduplicates concurrent actions",
+    async (driver) => {
+        await run(
+            Effect.gen(function* () {
+                const id = prefix();
+                const tables = yield* make({ prefix: id });
+                const capture = driver === "pgoutput" ? (yield* logical(id)).capture : undefined;
+                const started = yield* Deferred.make<void>();
+                const release = yield* Deferred.make<void>();
+                let parallelAttempts = 0;
+                const backend = yield* ownedFixture({
+                    namespace: "owned",
+                    tables,
+                    ir,
+                    store: { capture },
+                    history: { maxCommits: Infinity },
+                    mutators: {
+                        increment: (tx: OwnedTransaction, request) =>
+                            Effect.gen(function* () {
+                                const id = request.parameters.id as string;
+                                if (id.startsWith("parallel-")) {
+                                    parallelAttempts++;
+                                    yield* Effect.sleep("10 millis");
+                                }
+                                const previous = yield* tx.get("Counter", id);
+                                yield* tx.put("Counter", { id, count: Number(previous?.count ?? 0) + 1 });
+                                if (id === "slow") {
+                                    yield* Deferred.succeed(started, undefined);
+                                    yield* Deferred.await(release);
+                                }
+                            }),
+                    },
+                });
+                const slow = yield* Effect.forkChild(
+                    backend.applyAction({ id: "slow-op", name: "increment", parameters: { id: "slow" } })
+                );
+                yield* Deferred.await(started);
+                const fast = yield* backend
+                    .applyAction({ id: "fast-op", name: "increment", parameters: { id: "fast" } })
+                    .pipe(
+                        Effect.timeout("3 seconds"),
+                        Effect.onError(() => Deferred.succeed(release, undefined))
+                    );
+                const snapshot = yield* backend.query(objectSubset("Counter"));
+                expect(snapshot.rows.map((row) => row.key)).toEqual(["fast"]);
+                yield* Deferred.succeed(release, undefined);
+                const late = yield* Fiber.join(slow);
+                expect(JSON.parse(late.cursor!).revision).toBeGreaterThan(JSON.parse(fast.cursor!).revision);
+                const catchup = yield* backend.changes!.pull({ cursor: snapshot.cursor });
+                expect(catchup.commits.map((commit) => commit.operationId)).toEqual(["slow-op"]);
+                const action = { id: "duplicate", name: "increment", parameters: { id: "same" } };
+                const [first, second] = yield* Effect.all(
+                    [backend.applyAction(action), backend.applyAction(action)],
+                    { concurrency: "unbounded" }
+                );
+                expect(first).toEqual(second);
+                expect(
+                    (yield* backend.query(objectSubset("Counter"))).rows.find((row) => row.key === "same")
+                        ?.value.count
+                ).toBe(1);
+                yield* backend.storage.transaction((tx) =>
+                    Effect.forEach(
+                        Array.from({ length: 16 }, (_, i) => `parallel-${i}`),
+                        (id) => tx.put("Counter", { id, count: 0 }),
+                        { discard: true }
+                    )
+                );
+                yield* Effect.all(
+                    Array.from({ length: 16 }, (_, i) =>
+                        backend.applyAction({
+                            id: `parallel-op-${i}`,
+                            name: "increment",
+                            parameters: { id: `parallel-${i}` },
+                        })
+                    ),
+                    { concurrency: 8 }
+                );
+                expect(parallelAttempts).toBe(16);
+                const log = yield* backend.changes!.pull({ cursor: snapshot.cursor });
+                expect(log.commits).toHaveLength(19);
+                expect(log.commits[2]!.changes).toHaveLength(16);
+                const physicalJournal = Table.make({ name: JSON.stringify(["backend", "owned", "journal"]) });
+                expect((yield* tables.query(physicalJournal)).length).toBe(capture ? 0 : 20);
+                const rows = (yield* backend.query(objectSubset("Counter"))).rows;
+                expect(
+                    rows.filter((row) => String(row.key).startsWith("parallel-") && row.value.count === 1)
+                ).toHaveLength(16);
+            })
+        );
+    },
+    15000
+);
 
 test("publication coordination lasts until commit and rollback gaps cannot hide a later commit", async () => {
     await run(
@@ -514,6 +543,193 @@ test("journal compaction preserves the head after all entries expire", async () 
                 expect(JSON.parse(snapshot.cursor!).revision).toBe(revision);
                 expect((yield* backend.changes!.pull({ cursor: snapshot.cursor })).commits).toEqual([]);
             }
+        })
+    );
+});
+
+test("pgoutput and the journal agree on replay, including a rollback after tagging and a lost response", async () => {
+    await run(
+        Effect.gen(function* () {
+            const record = Effect.fnUntraced(function* (wal: boolean) {
+                const id = prefix();
+                const tables = yield* make({ prefix: id });
+                const log = wal ? yield* logical(id) : undefined;
+                let abort = false;
+                const capture: StoreCapture = Effect.fnUntraced(function* (binding) {
+                    if (!log) return;
+                    const native = yield* log.capture(binding);
+                    if (!native) throw new Error("Expected a real logical slot.");
+                    return {
+                        ...native,
+                        tag: Effect.fnUntraced(function* (tag) {
+                            yield* native.tag(tag);
+                            if (abort)
+                                return yield* transactionError("Backend", "Injected abort after emission.");
+                        }),
+                    };
+                });
+                const namespace = "reconnect";
+                const config = {
+                    ir,
+                    namespace,
+                    tables,
+                    store: { capture },
+                    mutators: {
+                        increment: (tx: OwnedTransaction) =>
+                            Effect.gen(function* () {
+                                const row = yield* tx.get("Counter", "a");
+                                yield* tx.put("Counter", { id: "a", count: Number(row?.count ?? 0) + 1 });
+                            }),
+                    },
+                };
+                const owner = yield* ownedFixture(config);
+                const action = { name: "increment", id: "first", parameters: { id: "a" } };
+                const before = yield* owner.applyAction(action);
+                const snapshot = yield* owner.query(objectSubset("Counter"));
+                expect(snapshot.cursor).toBe(before.cursor);
+                if (wal) {
+                    abort = true;
+                    yield* Effect.flip(owner.applyAction({ ...action, id: "aborted" }));
+                    abort = false;
+                    expect(yield* owner.query(objectSubset("Counter"))).toEqual(snapshot);
+                    expect((yield* owner.changes!.pull({ cursor: before.cursor })).commits).toEqual([]);
+                    expect((yield* Effect.flip(ownedFixture({ ...config, store: {} }))).kind).toBe(
+                        "InvalidConfiguration"
+                    );
+                }
+                const retry = { ...action, id: "second" };
+                const receipt = yield* owner.applyAction(retry);
+                yield* owner.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        yield* tx.put("Counter", { id: "a", count: 10 });
+                        yield* tx.put("Counter", { id: "a", count: 11 });
+                        yield* tx.append("Counter", [
+                            { id: "β", count: 11 },
+                            { id: "z", count: 99 },
+                        ]);
+                        yield* tx.delete("Counter", "z");
+                    })
+                );
+                yield* owner.storage.transaction((tx) => tx.delete("Counter", "a"));
+                const pageRequest = { cursor: snapshot.cursor, limit: 1 };
+                const first = yield* owner.changes!.pull(pageRequest);
+                expect(first.hasMore).toBe(true);
+                expect(first.cursor).toBe(receipt.cursor);
+                // Lose the response and reconnect with a fresh client pool. Peeking
+                // cannot implicitly consume a page or acknowledge a caller's cursor.
+                const resumed = yield* Effect.gen(function* () {
+                    const fresh = yield* make({ prefix: id });
+                    const capture = log
+                        ? yield* makePostgresCapture({
+                              prefix: id,
+                              slot: log.slot,
+                              publication: log.publication,
+                          })
+                        : undefined;
+                    const next = yield* ownedFixture({ ...config, tables: fresh, store: { capture } });
+                    expect(yield* next.applyAction(retry)).toEqual(receipt);
+                    expect(yield* next.changes!.pull(pageRequest)).toEqual(first);
+                    return yield* next.changes!.pull({ cursor: first.cursor });
+                }).pipe(Effect.scoped, Effect.provide(layer()));
+                expect(resumed.commits).toHaveLength(2);
+                expect(resumed.hasMore).toBe(false);
+                const latest = yield* owner.query(objectSubset("Counter"));
+                expect(resumed.cursor).toBe(latest.cursor);
+                expect(latest.rows).toEqual([{ key: "β", value: { id: "β", count: 11 } }]);
+                return [...first.commits, ...resumed.commits].map(({ operationId, changes }) => ({
+                    operationId,
+                    changes,
+                }));
+            });
+            const journal = yield* record(false);
+            const native = yield* record(true);
+            expect(native).toEqual(journal);
+            expect(native[0]).toMatchObject({
+                operationId: "second",
+                changes: [{ kind: "put", value: { count: 2 } }],
+            });
+        })
+    );
+});
+
+test("pgoutput declines when not provisioned, keeps the journal on reopen and releases resources on failure", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const sql = yield* SqlClient.SqlClient;
+            const missing = yield* makePostgresCapture({
+                prefix: id,
+                publication: `${id}_pub`,
+                slot: `${id}_slot`,
+            });
+            const config = { namespace: "declined", tables, ir, store: { capture: missing } };
+            const first = yield* ownedFixture(config);
+            yield* first.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 1 }));
+            const lost = yield* Effect.gen(function* () {
+                const log = yield* logical(id);
+                const owner = yield* ownedFixture({ ...config, store: { capture: log.capture } });
+                yield* owner.storage.transaction((tx) => tx.delete("Counter", "x"));
+                expect((yield* owner.changes!.pull({})).commits).toHaveLength(2);
+                const journal = Table.make({
+                    name: JSON.stringify(["backend", config.namespace, "journal"]),
+                });
+                expect(yield* tables.query(journal)).toHaveLength(2);
+                return yield* Effect.fail("simulated failure");
+            }).pipe(Effect.scoped, Effect.flip);
+            expect(lost).toBe("simulated failure");
+            expect(
+                yield* sql`SELECT slot_name FROM pg_replication_slots WHERE slot_name=${`${id}_slot`}`
+            ).toHaveLength(0);
+        })
+    );
+});
+
+test("pgoutput never crosses a missing WAL segment, even if a later revision is available", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const sql = yield* SqlClient.SqlClient;
+            const { capture, slot } = yield* logical(id);
+            const owner = yield* ownedFixture({ namespace: "gap", tables, ir, store: { capture } });
+            const snapshot = yield* owner.query(objectSubset("Counter"));
+            yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 1 }));
+            const recovered = yield* owner.query(objectSubset("Counter"));
+            yield* sql`SELECT end_lsn::text FROM pg_replication_slot_advance(${slot},pg_current_wal_lsn())`;
+            yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 2 }));
+            expect((yield* Effect.flip(owner.changes!.pull({ cursor: snapshot.cursor }))).kind).toBe(
+                "HistoryExpired"
+            );
+            expect((yield* owner.changes!.pull({ cursor: recovered.cursor })).commits).toHaveLength(1);
+        })
+    );
+});
+
+test("a non-replication role gets journal capture even when the slot and publication exist", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const sql = yield* SqlClient.SqlClient;
+            const { capture } = yield* logical(id);
+            const unprivileged: StoreCapture = Effect.fnUntraced(function* (binding) {
+                // Change only this transaction while checking the optional capability.
+                yield* sql`SET LOCAL ROLE pg_monitor`.pipe(Effect.orDie);
+                const provider = yield* capture(binding);
+                yield* sql`RESET ROLE`.pipe(Effect.orDie);
+                expect(provider).toBeUndefined();
+                return provider;
+            });
+            const owner = yield* ownedFixture({
+                namespace: "denied",
+                tables,
+                ir,
+                store: { capture: unprivileged },
+            });
+            const first = yield* owner.query(objectSubset("Counter"));
+            yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 1 }));
+            expect((yield* owner.changes!.pull({ cursor: first.cursor })).commits).toHaveLength(1);
         })
     );
 });
