@@ -1345,6 +1345,91 @@ test("authorization makes an owned server read-only and defects never escape as 
     );
 });
 
+test.each(["owned", "replica"] as const)(
+    "%s child uses one delivery and submission path when a journal is also available",
+    async (kind) => {
+        await Effect.runPromise(
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const owned = yield* setup();
+                    yield* owned.applyAction({ id: "seed", name: "increment", parameters: {} });
+                    const role =
+                        kind === "owned"
+                            ? { kind, backend: owned }
+                            : { kind, backend: owned, replica: (yield* openParent(owned)).parent };
+                    const handleRequest = yield* makeOntologyServer({
+                        ...role,
+                        enableRealtime: true,
+                        dangerouslyAllowInternalAccess: true as const,
+                    }).pipe(Effect.flatMap((server) => makeOntologyHttpHandler(server)));
+                    yield* Effect.scoped(
+                        Effect.gen(function* () {
+                            const { backend } = yield* makeOntologyHttpClient({
+                                url: "https://ontology.test/rpc",
+                            }).pipe(Effect.flatMap((server) => server.ontology()));
+                            expect(!!backend.speculative).toBe(kind === "replica");
+                            const query = vi.spyOn(backend, "query");
+                            const pull = vi.spyOn(backend.changes!, "pull");
+                            const committed = vi.spyOn(backend, "subscribe");
+                            const apply = vi.spyOn(backend, "applyAction");
+                            const speculative =
+                                backend.speculative && vi.spyOn(backend.speculative, "subscribe");
+                            const submit = backend.speculative && vi.spyOn(backend.speculative, "submit");
+                            const child = yield* makeReplica({
+                                namespace: "child-" + kind,
+                                ir,
+                                backend,
+                                tables: yield* Memory.make(),
+                                mutators: {
+                                    increment: (tx) =>
+                                        Effect.gen(function* () {
+                                            const previous = yield* tx.get("Counter", "one");
+                                            yield* tx.put("Counter", {
+                                                id: "one",
+                                                count: Number(previous?.count ?? 0) + 1,
+                                            });
+                                        }),
+                                },
+                            });
+                            const counters = objectSubset("Counter");
+                            const document = objectDocument(counters);
+                            yield* child.demand.acquire(counters);
+                            expect(yield* child.query(document, { readFrom: "local" })).toEqual(
+                                yield* child.query(document, { readFrom: "committed" })
+                            );
+                            expect(query).toHaveBeenCalledTimes(1);
+                            yield* child.actions.apply(
+                                { id: "from-child", name: "increment", parameters: {} },
+                                { optimistic: true }
+                            );
+                            const current = yield* child.query(document, { readFrom: "local" });
+                            expect(current).toEqual(yield* child.query(document, { readFrom: "committed" }));
+                            expect((yield* owned.query(counters)).rows.map((row) => row.value)).toEqual([
+                                { id: "one", count: 2 },
+                            ]);
+                            expect(pull).not.toHaveBeenCalled();
+                            if (kind === "replica") {
+                                expect(speculative).toHaveBeenCalled();
+                                expect(submit).toHaveBeenCalledTimes(1);
+                                expect(committed).not.toHaveBeenCalled();
+                                expect(apply).not.toHaveBeenCalled();
+                            } else {
+                                expect(committed).toHaveBeenCalled();
+                                expect(apply).toHaveBeenCalledTimes(1);
+                            }
+                        })
+                    ).pipe(
+                        Effect.provide(FetchHttpClient.layer),
+                        Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
+                            handleRequest(new Request(input, init))
+                        )
+                    );
+                })
+            )
+        );
+    }
+);
+
 test("a replica server keeps its committed facet separate from speculative publication", async () => {
     await Effect.runPromise(
         Effect.scoped(
