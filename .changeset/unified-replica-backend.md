@@ -46,3 +46,5 @@ Continue a typed query with `.after(lastRow)` for stored fields. The SDK uses th
 Pass `{ checkpoint: true }` to a live query to recover local input membership after restart. The replica keeps bounded lists of keys, replays changed identities against the current visible rows and falls back to a fresh read if it cannot prove continuity.
 
 The TanStack DB adapter and definition follower now use the public query feed. `replica.demand.acquire` returns a local `{ revision }` receipt so a mirror can wait until it has applied an acquired result. Query the private `PendingAction.entry` on `replica.outbox.liveQuery` only from the local owner. Public system queries continue to return summaries.
+
+Pass typed queries or query documents to `tx.query` in SDK functions and actions, and use `tx.get(objectType, key)` for one whole row. The executor reads the current transaction directly. Remove callback-style TanStack queries, `createReadTx` and `OntologyMutatorObjects`. Foundry staged-write adapters can implement the same transaction reads through their ambient client.

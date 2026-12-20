@@ -16,11 +16,30 @@ IR bootstrap and meta-model generation delegate to that package. Its standalone
 factory. See [ontology-spec](../ontology-spec/README.md) for the package boundary
 and generation commands.
 
-Backend bindings acquire a scoped native service through `open(context)`;
-LiveOntology composes it with Replica and storage. TanStack collections express
-demand and materialize views. Action replay and persisted object inspection use
-local transactional data. The old collection-based backend/outbox executor has
-been removed.
+A live ontology composes a backend with a replica. Use `ontology.query` for
+one result and `ontology.liveQuery` for a maintained snapshot. Both accept
+typed queries and raw query documents. The replica itself produces changes,
+so a consumer can maintain its own result without diffing arrays.
+
+### Transaction reads
+
+Inside an SDK action or function use `tx.get("Task", id)` for a whole object
+by primary key, or pass the same generated query to `tx.query`.
+
+```ts
+const open = await tx.query(
+    query
+        .from({ task: "Task" })
+        .where(({ task }) => eq(task.status, "Open"))
+        .select(({ task }) => ({ id: task.id }))
+);
+```
+
+Import `eq` from `@party-stack/ontology/query`. Reads run in the current
+transaction and see its earlier writes. They use the transaction's available
+rows, with no remote demand or background subscriptions. Each SDK call finishes
+before the next starts in that transaction. Await writes before returning.
+Use the enclosing ontology for pull-through queries outside the handler.
 
 See [read limits](./read-limits.md) for how many rows a live query may load when its source
 cannot sort, filter or limit it.

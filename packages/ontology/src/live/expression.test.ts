@@ -1,18 +1,12 @@
 import { BackendError } from "@party-stack/ontology-backend";
 import { actionExpressions } from "@party-stack/ontology-backend/actions";
 import { o } from "@party-stack/ontology-spec";
-import { getAtPath } from "@party-stack/ontology-spec/utils";
-import { filterOperand } from "@party-stack/ontology-storage";
-import { eq } from "@tanstack/db";
-import { queryOnce, createCollection, localOnlyCollectionOptions } from "@tanstack/db";
+import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { createReadTx } from "./mutators/createReadTx.js";
-import type { OntologyReadTx } from "./mutators/types.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { OwnedReadTransaction } from "@party-stack/ontology-backend/owned";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
-import type { OntologyObject } from "@party-stack/ontology-spec";
 
 type ExpressionReplay = NonNullable<ActionRequest["replay"]>;
 const failure = (cause: unknown) =>
@@ -26,53 +20,15 @@ const failure = (cause: unknown) =>
               cause,
           });
 const attempt = <A>(f: () => Promise<A>) => Effect.tryPromise({ try: f, catch: failure });
-/** Compatibility with the application's TanStack query authoring interface; execution is shared below. */
-const reader = (ir: OntologyIR, tx: OntologyReadTx): OwnedReadTransaction => ({
-    get: (name, key) =>
-        attempt(() =>
-            tx.query((query, objects) =>
-                query
-                    .from({ object: objects[name]! })
-                    .where(({ object }) =>
-                        eq(object[ir.objectTypes.find((t) => t.name === name)!.primaryKey], key)
-                    )
-                    .findOne()
+const fixture = (data: Record<string, { id: string; [name: string]: unknown }[]>): OwnedReadTransaction => ({
+    get: (name, key) => Effect.succeed(data[name]?.find((row) => row.id === key)),
+    loadSubset: (name, scan) =>
+        Effect.succeed(
+            evaluateQuery(
+                (data[name] ?? []).map((value) => ({ key: value.id, value })),
+                scan
             )
         ),
-    loadSubset: (name, scan) =>
-        Effect.gen(function* () {
-            const where = scan?.where;
-            const left = where?.kind === "eq" ? filterOperand(where.value.left) : undefined;
-            const right = where?.kind === "eq" ? filterOperand(where.value.right) : undefined;
-            if (where && (left?.kind !== "field" || right?.kind !== "literal"))
-                return yield* new BackendError({
-                    operation: "expression.read",
-                    kind: "NotImplemented",
-                    retryable: false,
-                    message: "The authoring read bridge requires an equality lookup.",
-                });
-            const rows = yield* attempt(() =>
-                tx.query<Record<string, unknown>[]>((query, objects) => {
-                    const source = query.from({ object: objects[name]! });
-                    const filtered =
-                        left?.kind === "field" && right?.kind === "literal"
-                            ? source.where(({ object }) =>
-                                  eq(getAtPath(object, left.field.path), right.value)
-                              )
-                            : source;
-                    return scan?.limit === undefined
-                        ? filtered
-                        : filtered
-                              .orderBy(
-                                  ({ object }) =>
-                                      object[ir.objectTypes.find((t) => t.name === name)!.primaryKey]
-                              )
-                              .limit(scan.limit);
-                })
-            );
-            const pk = ir.objectTypes.find((t) => t.name === name)!.primaryKey;
-            return rows.map((value) => ({ key: value[pk] as string | number, value }));
-        }),
 });
 const evaluateExpression = (options: {
     readonly ir: OntologyIR;
@@ -82,12 +38,12 @@ const evaluateExpression = (options: {
     readonly location?: readonly (string | number)[];
     readonly resolveParameter: (name: string) => Promise<unknown>;
     readonly context: Record<string, unknown>;
-    readonly tx: OntologyReadTx;
+    readonly tx: OwnedReadTransaction;
 }): Promise<unknown> =>
     Effect.runPromise(
         actionExpressions({
             ir: options.ir,
-            tx: reader(options.ir, options.tx),
+            tx: options.tx,
             request: {
                 id: options.replay?.seed ?? "expression",
                 name: options.actionTypeName,
@@ -158,20 +114,7 @@ const ir: OntologyIR = {
 
 describe("evaluateExpression", () => {
     it("resolves explicit object lookups through the read transaction", async () => {
-        const users = createCollection(
-            localOnlyCollectionOptions<OntologyObject, string | number>({
-                id: "expression-users",
-                getKey: (user) => user.id as string | number,
-                initialData: [
-                    {
-                        id: "user-1",
-                        name: "Ada",
-                    },
-                ],
-            })
-        );
-        await queryOnce((q) => q.from({ row: users }));
-
+        const users = [{ id: "user-1", name: "Ada" }];
         await expect(
             evaluateExpression({
                 ir,
@@ -193,59 +136,34 @@ describe("evaluateExpression", () => {
                 },
                 resolveParameter: () => Promise.resolve("user-1"),
                 context: {},
-                tx: createReadTx({ User: users }),
+                tx: fixture({ User: users }),
             })
         ).resolves.toBe("Ada");
-
-        await users.cleanup();
     });
 
     it("fetches an explicit lookup when the referenced object is not loaded", async () => {
-        const loadSubset = vi.fn();
-        const users = createCollection<OntologyObject, string | number>({
-            id: "expression-remote-users",
-            getKey: (user) => user.id as string,
-            syncMode: "on-demand",
-            sync: {
-                sync: ({ begin, write, commit, markReady }) => {
-                    markReady();
-                    return {
-                        loadSubset: () => {
-                            loadSubset();
-                            begin();
-                            write({ type: "insert", value: { id: "user-1", name: "Ada" } });
-                            return commit();
-                        },
-                    };
-                },
-            },
-        });
-        try {
-            expect(users.has("user-1")).toBe(false);
-            await expect(
-                evaluateExpression({
-                    ir,
-                    actionTypeName: "assign",
-                    expression: o.Expression.getAt({
-                        source: o.Expression.lookup({
-                            reference: o.Expression.inputReference({ name: "user" }),
-                        }),
-                        path: ["name"],
+        const get = vi.fn(() => Effect.succeed({ id: "user-1", name: "Ada" }));
+        await expect(
+            evaluateExpression({
+                ir,
+                actionTypeName: "assign",
+                expression: o.Expression.getAt({
+                    source: o.Expression.lookup({
+                        reference: o.Expression.inputReference({ name: "user" }),
                     }),
-                    resolveParameter: () => Promise.resolve("user-1"),
-                    context: {},
-                    tx: createReadTx({ User: users }),
-                })
-            ).resolves.toBe("Ada");
-            expect(loadSubset).toHaveBeenCalledOnce();
-        } finally {
-            await users.cleanup();
-        }
+                    path: ["name"],
+                }),
+                resolveParameter: () => Promise.resolve("user-1"),
+                context: {},
+                tx: { ...fixture({}), get },
+            })
+        ).resolves.toBe("Ada");
+        expect(get).toHaveBeenCalledExactlyOnceWith("User", "user-1");
     });
 
     it("returns an object-reference input without implicitly loading it", async () => {
         const query = () => {
-            throw new Error("The object collection should not be queried.");
+            throw new Error("Unexpected transaction read.");
         };
 
         await expect(
@@ -260,7 +178,7 @@ describe("evaluateExpression", () => {
                 },
                 resolveParameter: () => Promise.resolve("user-1"),
                 context: {},
-                tx: { query } as never,
+                tx: { get: query, loadSubset: query },
             })
         ).resolves.toBe("user-1");
     });
@@ -320,35 +238,8 @@ describe("evaluateExpression", () => {
                 },
             ],
         };
-        const users = createCollection(
-            localOnlyCollectionOptions<OntologyObject, string | number>({
-                id: "related-users",
-                getKey: (user) => user.id as string | number,
-                initialData: [
-                    {
-                        id: "user-1",
-                        name: "Ada",
-                    },
-                ],
-            })
-        );
-        const projects = createCollection(
-            localOnlyCollectionOptions<OntologyObject, string | number>({
-                id: "related-projects",
-                getKey: (project) => project.id as string | number,
-                initialData: [
-                    {
-                        id: "project-1",
-                        ownerId: "user-1",
-                    },
-                ],
-            })
-        );
-        await Promise.all([
-            queryOnce((q) => q.from({ row: users })),
-            queryOnce((q) => q.from({ row: projects })),
-        ]);
-
+        const users = [{ id: "user-1", name: "Ada" }];
+        const projects = [{ id: "project-1", ownerId: "user-1" }];
         await expect(
             evaluateExpression({
                 ir: linkIr,
@@ -366,7 +257,7 @@ describe("evaluateExpression", () => {
                 }),
                 resolveParameter: () => Promise.resolve("project-1"),
                 context: {},
-                tx: createReadTx({
+                tx: fixture({
                     User: users,
                     Project: projects,
                 }),
@@ -385,11 +276,9 @@ describe("evaluateExpression", () => {
                 }),
                 resolveParameter: () => Promise.resolve("user-1"),
                 context: {},
-                tx: createReadTx({ User: users, Project: projects }),
+                tx: fixture({ User: users, Project: projects }),
             })
         ).rejects.toThrow("not supported in action execution yet");
-
-        await Promise.all([users.cleanup(), projects.cleanup()]);
     });
 
     it("maps list elements into constructed structs", async () => {
@@ -425,7 +314,7 @@ describe("evaluateExpression", () => {
                 resolveParameter: (name) =>
                     Promise.resolve(name === "entries" ? [{ code: "alpha" }, { code: "beta" }] : undefined),
                 context: { user: "user-1" },
-                tx: createReadTx({}),
+                tx: fixture({}),
             })
         ).resolves.toEqual([
             {
@@ -458,7 +347,7 @@ describe("evaluateExpression", () => {
                 }),
                 resolveParameter: () => Promise.resolve(undefined),
                 context: {},
-                tx: createReadTx({}),
+                tx: fixture({}),
             })
         ).resolves.toBeUndefined();
     });
@@ -481,7 +370,7 @@ it("replay fixes nested body UUIDs and time while keeping map items and expressi
         actionTypeName: "assign",
         expression,
         context: {},
-        tx: createReadTx({}),
+        tx: fixture({}),
         resolveParameter: async () => undefined,
         replay: { now: "2026-10-21T00:00:00Z", seed: "action-one" },
         location: ["logic", 0],

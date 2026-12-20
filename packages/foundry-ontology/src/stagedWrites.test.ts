@@ -1,6 +1,6 @@
 import { o } from "@party-stack/ontology";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { runFoundryOntologyMutator } from "./stagedWrites.js";
+import { createFoundryStagedWriteMutatorTx, runFoundryOntologyMutator } from "./stagedWrites.js";
 import type { FoundryStagedWriteClient } from "./stagedWrites.js";
 import type { OntologyIR } from "@party-stack/ontology";
 
@@ -136,4 +136,28 @@ it("preserves real OSDK ciphertext objects without invoking their decrypt method
     });
     expect(update).toHaveBeenCalledWith({ $apiName: "Task", $primaryKey: "one" }, { secret: sdkCiphertext });
     expect(decrypt).not.toHaveBeenCalled();
+});
+
+it("keeps point and document reads inside the same staged-write client", async () => {
+    const client = {
+        create: vi.fn(),
+        update: vi.fn(),
+        delete: vi.fn(),
+        value: { id: "staged" },
+        async get() {
+            return this.value;
+        },
+        query: async function (this: { value: { id: string } }) {
+            return { rows: [this.value] };
+        } as NonNullable<FoundryStagedWriteClient["query"]>,
+    };
+    const tx = createFoundryStagedWriteMutatorTx({ ir, client });
+    expect(await tx.get("Task", "staged")).toEqual({ id: "staged" });
+    expect(await tx.query({ select: [] })).toEqual({ rows: [{ id: "staged" }] });
+    const writeOnly = createFoundryStagedWriteMutatorTx({
+        ir,
+        client: { create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    });
+    await expect(writeOnly.get("Task", "staged")).rejects.toThrow("ambient staged-write client");
+    await expect(writeOnly.query({ select: [] })).rejects.toThrow("ambient staged-write client");
 });

@@ -1,15 +1,27 @@
 import { CurrentExecutionContext } from "@party-stack/ontology-backend/policy";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { eq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { eq as storageEq, evaluateQuery, field } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Query, eq, toArray } from "@tanstack/db";
 import { Effect, Result } from "effect";
 import { expect, test } from "vite-plus/test";
 import { adaptSdkHandlers } from "../live/adaptSdkHandlers.js";
-import { createReadTx } from "../live/mutators/createReadTx.js";
-import { executeTransactionMutator, withTransactionCollections } from "./transactions.js";
+import { executeTransactionMutator, withTransactionReads } from "./transactions.js";
+
+type Counter = { id: string; count: number };
+const query = queryBuilder<{
+    objectTypes: { Counter: Counter; Audit: Counter };
+    actionTypes: {};
+    functions: {};
+}>();
+const counterById = (id: string) =>
+    query
+        .from({ c: "Counter" })
+        .where(({ c }) => eq(c.id, id))
+        .first();
 
 const ir: OntologyIR = {
     types: [],
@@ -50,21 +62,11 @@ test("mutator queries lazily read transaction-local persisted rows and earlier w
                         operationId: action.id,
                         mutators: {
                             increment: async ({ tx }) => {
-                                const previous = await tx.query<{ count: number } | undefined>((q, objects) =>
-                                    q
-                                        .from({ c: objects.Counter! })
-                                        .where(({ c }) => eq(c.id, "shared"))
-                                        .findOne()
-                                );
+                                const previous = await tx.query(counterById("shared"));
                                 if (previous)
                                     await tx.mutate.Counter!.update("shared", { count: previous.count + 1 });
                                 else await tx.mutate.Counter!.create({ id: "shared", count: 1 });
-                                const own = await tx.query<{ count: number } | undefined>((q, objects) =>
-                                    q
-                                        .from({ c: objects.Counter! })
-                                        .where(({ c }) => eq(c.id, "shared"))
-                                        .findOne()
-                                );
+                                const own = await tx.query(counterById("shared"));
                                 expect(own?.count).toBe((previous?.count ?? 0) + 1);
                                 await tx.mutate.Audit!.create({ id: String(own!.count), count: own!.count });
                             },
@@ -237,13 +239,11 @@ test("transaction query preparation narrows repeated point queries and keyed mut
             mutators: {
                 increment: async ({ tx }) => {
                     for (const id of ["one", "two", "one"]) {
-                        const row = await tx.query<{ count: number }>((q, objects) =>
-                            q
-                                .from({ row: objects.Counter! })
-                                .where(({ row }) => eq(row.id, id))
-                                .findOne()
+                        const row = await tx.query(
+                            query.from({ row: "Counter" }).where(({ row }) => eq(row.id, id))
                         );
-                        expect(row.count).toBe(id === "one" ? 1 : 2);
+                        expect(row).toHaveLength(1);
+                        expect(row[0]!.count).toBe(id === "one" ? 1 : 2);
                     }
                     await tx.mutate.Counter!.update("one", { count: 3 });
                     await tx.mutate.Audit!.create({ id: "new", count: 3 });
@@ -270,28 +270,27 @@ test("transaction queries prepare only referenced sources and keep repeated read
                 return [{ key: "one", value: { id: "one", count: 1 } }];
             }),
     };
-    await Effect.runPromise(withTransactionCollections(ir, read, () => Effect.void));
+    await Effect.runPromise(withTransactionReads(ir, read, {}, () => Effect.void));
     expect(loaded).toEqual([]);
+    let late!: () => Promise<unknown>;
     await Effect.runPromise(
-        withTransactionCollections(ir, read, (objects, ensureLoaded) =>
+        withTransactionReads(ir, read, {}, (tx) =>
             Effect.promise(async () => {
-                const tx = createReadTx(objects, ensureLoaded);
-                for (const _ of [1, 2]) {
-                    void _;
-                    const rows = await tx.query<{ count: number }[]>((q, objects) =>
-                        q
-                            .from({ counter: objects.Counter! })
-                            .select(({ counter }) => ({ count: counter.count }))
-                    );
-                    expect(rows.map((row) => row.count)).toEqual([1]);
-                }
+                const q = query
+                    .from({ counter: "Counter" })
+                    .select(({ counter }) => ({ count: counter.count }));
+                const [first, second] = await Promise.all([tx.query(q), tx.query(q)]);
+                expect(first).toEqual([{ count: 1 }]);
+                expect(second).toEqual(first);
+                late = () => tx.query(q);
             })
         )
     );
+    await expect(late()).rejects.toMatchObject({ kind: "Internal" });
     expect(loaded).toEqual(["Counter"]);
 });
 
-test("transaction joins and limited includes load persisted subsets through TanStack demand", async () => {
+test("correlated transaction queries and limited includes read only matching rows through the shared executor", async () => {
     const calls: { type: string; query?: import("@party-stack/ontology-storage").Query }[] = [];
     const rows = {
         Counter: [
@@ -316,39 +315,49 @@ test("transaction joins and limited includes load persisted subsets through TanS
             }),
     };
     await Effect.runPromise(
-        withTransactionCollections(ir, read, (objects, ensureLoaded) =>
+        withTransactionReads(ir, read, {}, (tx) =>
             Effect.promise(async () => {
-                const tx = createReadTx(objects, ensureLoaded);
-                const joined = await tx.query<{ id: string; audit: string }[]>((q, objects) =>
-                    q
-                        .from({ counter: objects.Counter! })
+                const joined = await tx.query(
+                    query
+                        .from({ counter: "Counter" })
                         .where(({ counter }) => eq(counter.id, "one"))
-                        .leftJoin({ audit: objects.Audit! }, ({ counter, audit }) =>
-                            eq(counter.count, audit.count)
-                        )
-                        .select(({ counter, audit }) => ({ id: counter.id, audit: audit?.id }))
+                        .select(({ counter }) => ({
+                            id: counter.id,
+                            audits: query
+                                .from({ audit: "Audit" })
+                                .where(({ audit }) => eq(audit.count, counter.count))
+                                .select(({ audit }) => ({ id: audit.id })),
+                        }))
                 );
-                expect(joined).toMatchObject([
-                    { id: "one", audit: "audit-one" },
-                    { id: "one", audit: "audit-two" },
-                ]);
-                const included = await tx.query<{ id: string; audits: { count: number }[] }[]>((q, objects) =>
-                    q
-                        .from({ counter: objects.Counter! })
+                expect(joined).toEqual([{ id: "one", audits: [{ id: "audit-one" }, { id: "audit-two" }] }]);
+                const included = await tx.query(
+                    query
+                        .from({ counter: "Counter" })
                         .where(({ counter }) => eq(counter.id, "two"))
                         .select(({ counter }) => ({
                             id: counter.id,
-                            audits: toArray(
-                                new Query()
-                                    .from({ audit: objects.Audit! })
-                                    .where(({ audit }) => eq(audit.count, counter.count))
-                                    .orderBy(({ audit }) => audit.count, "desc")
-                                    .limit(1)
-                                    .select(({ audit }) => ({ count: audit.count }))
-                            ),
+                            audits: query
+                                .from({ audit: "Audit" })
+                                .where(({ audit }) => eq(audit.count, counter.count))
+                                .orderBy(({ audit }) => audit.id, "desc")
+                                .limit(1)
+                                .select(({ audit }) => ({ id: audit.id })),
                         }))
                 );
-                expect(included).toMatchObject([{ id: "two", audits: [{ count: 2 }] }]);
+                expect(included).toEqual([{ id: "two", audits: [{ id: "audit-three" }] }]);
+                const parameterized = query({ inputs: { id: o.string({}) } })
+                    .from({ row: "Counter" })
+                    .where(({ row, $inputs }) => eq(row.id, $inputs.id))
+                    .first();
+                const result = await tx.query(
+                    { chosen: parameterized, other: counterById("two") },
+                    { inputs: { id: "one" } }
+                );
+                expect(result).toEqual({ chosen: { id: "one", count: 1 }, other: { id: "two", count: 2 } });
+                const raw = await tx.query(
+                    objectDocument(objectSubset("Counter", { where: storageEq(field("id"), "two") }), ["id"])
+                );
+                expect(raw).toEqual({ rows: [{ id: "two" }] });
             })
         )
     );

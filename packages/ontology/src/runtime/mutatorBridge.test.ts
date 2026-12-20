@@ -2,7 +2,6 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { eq } from "@tanstack/db";
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
 import { executeTransactionMutator } from "./transactions.js";
@@ -89,21 +88,13 @@ test.each([
             Effect.scoped(
                 Effect.gen(function* () {
                     const backend = yield* setup(async ({ tx }) => {
-                        const before = await tx.query<Record<string, unknown>>((q, objects) =>
-                            q
-                                .from({ task: objects.Task! })
-                                .where(({ task }) => eq(task.Id, "one"))
-                                .findOne()
-                        );
-                        expect(before.settings).toBeUndefined();
+                        const before = await tx.get("Task", "one");
+                        expect(before).toBeDefined();
+                        expect(before?.settings).toBeUndefined();
                         await tx.mutate.Task!.update("one", [{ path, value }]);
-                        const after = await tx.query<Record<string, unknown>>((q, objects) =>
-                            q
-                                .from({ task: objects.Task! })
-                                .where(({ task }) => eq(task.Id, "one"))
-                                .findOne()
-                        );
-                        expect(after.settings).toEqual(expected);
+                        const after = await tx.get("Task", "one");
+                        expect(after).toBeDefined();
+                        expect(after?.settings).toEqual(expected);
                     });
                     yield* backend.applyAction({ id: "edit", name: "edit", parameters: {} });
                     expect((yield* backend.query(objectSubset("Task"))).rows[0]?.value.settings).toEqual(

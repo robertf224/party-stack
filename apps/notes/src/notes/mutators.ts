@@ -1,6 +1,7 @@
-import { eq, and } from "@tanstack/db";
+import { eq, and } from "@party-stack/ontology/query";
 import { Temporal } from "temporal-polyfill";
 import { defaultNotebookId, deletedFolderNote } from "../ontology/folders";
+import { query } from "../ontology/generated/query";
 import type { OntologyMutatorRegistry } from "@party-stack/ontology";
 
 // The SDK adapts these Promise mutators to the replica's transaction. The
@@ -9,11 +10,14 @@ export const notesMutators: OntologyMutatorRegistry = {
     async deleteNotebook({ tx, args, context }) {
         const fallback = defaultNotebookId(context.userId as string);
         if (args.notebook === fallback) throw new Error("The Notes folder cannot be deleted.");
-        const notes = await tx.query<{ id: string; trashed: boolean }[]>((q, objects) =>
-            q
-                .from({ note: objects.Note! })
+        const notes = await tx.query(
+            query
+                .from({ note: "Note" })
                 .where(({ note }) =>
-                    and(eq(note.notebookId, args.notebook), eq(note.ownerId, context.userId))
+                    and(
+                        eq(note.notebookId, args.notebook as string),
+                        eq(note.ownerId, context.userId as string)
+                    )
                 )
                 .select(({ note }) => ({ id: note.id, trashed: note.trashed }))
         );

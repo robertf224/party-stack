@@ -205,13 +205,7 @@ const mutators = {
 
 const functions = {
     noteTitle: async ({ tx, args }) => {
-        const note = await tx.query<{ title: unknown } | undefined>((query, objects) =>
-            query
-                .from({ note: objects.Note! })
-                .where(({ note }) => eq(note.id, args.note))
-                .select(({ note }) => ({ title: note.title }))
-                .findOne()
-        );
+        const note = await tx.get("Note", args.note as string);
         return note?.title;
     },
     currentUser: ({ context }) => context.user,
