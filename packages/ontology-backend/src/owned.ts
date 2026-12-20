@@ -31,6 +31,7 @@ import {
     installModuleIn,
     prepareOnlineUpgrade,
     type Installation,
+    type ManagedChange,
     type ModuleRequest,
     type RevisionGuard,
     type UpgradeRequest,
@@ -160,6 +161,9 @@ export interface OwnedStoreAdapter
     /** A single transactionally tagged log for all owned types. Optional on
      * first install. The binding keeps its original log across restarts. */
     readonly capture?: StoreCapture;
+    /** Plan a physical change before the portable copy path is selected.
+     * Only used by the deployment controller. */
+    readonly migrations?: ManagedChange;
     /** Optional cheap, synchronous planning hint. A superset cannot answer a projection. */
     readonly supports?: (document: QueryDocument) => Pick<import("./query.js").QuerySupport, "execute">;
     /** Invoked inside the same guarded read transaction as residual work. Bound
@@ -1335,6 +1339,7 @@ export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(func
             tables,
             namespace,
             blobs,
+            migrations: request.store?.migrations,
             capture: ({ model, state }) => Effect.map(bind(model, state), (log) => log.upgrade),
             activate: (_tx, { model, state }) => Effect.asVoid(bind(model, state)),
         })

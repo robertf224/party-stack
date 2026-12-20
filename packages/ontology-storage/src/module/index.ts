@@ -21,4 +21,12 @@ export {
     type UpgradeProgress,
     type UpgradeRequest,
 } from "./online.js";
-export { planStorageChange, type StorageChange } from "./managed.js";
+export {
+    planStorageChange,
+    type StorageChange,
+    type ManagedPlan,
+    type ManagedChange,
+    type ManagedRequest,
+    type ManagedProgress,
+    type ManagedObservation,
+} from "./managed.js";

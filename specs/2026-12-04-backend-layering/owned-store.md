@@ -105,3 +105,12 @@ releases its own publication and slot. Nothing provisions a slot on application 
 Run SQL tests with the default disposable container or point `PARTY_STACK_TEST_POSTGRES_URL`
 at a disposable PostgreSQL 18 cluster configured for logical replication and a test
 superuser. Never point it at an application database.
+
+## Managed schema changes
+
+Supply `store.migrations` to `prepareOwnedUpgrade` for [provider-managed physical
+changes](../../packages/ontology-storage/MIGRATIONS.md#giving-a-provider-the-operation).
+The host still owns approval, version binding and the active generation.
+`makePostgresMigrations` handles concurrent B-tree creation over already maintained
+columns and rechecks readiness under the activation fence. An adapter can decline
+before the deployment is reserved. Recovery uses the original executor and operation ID.

@@ -9,6 +9,7 @@ import {
 import { Effect } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
 import { compileColumns, identifier as q, type ColumnRow, type ObjectColumns } from "./columns.js";
+import { inspectIndex } from "./postgres-index.js";
 import type { Dialect } from "./compiler.js";
 import type { SqlClient } from "effect/sql/SqlClient";
 
@@ -263,10 +264,16 @@ export function columnStore(
         if (refill) yield* backfill(previous, next);
         for (const [id, index] of next.indexes) {
             if (previous?.indexes.get(id)?.name === index.name) continue;
+            if (previous && dialect === "pg") {
+                // A managed deployment can have installed this B-tree already.
+                // Avoid another CREATE (and its stronger table lock).
+                const status = yield* inspectIndex(sql, next.name, index.name, index.columns);
+                if (status === "ready") continue;
+                if (status === "invalid")
+                    return yield* configurationError("columns", "Existing PostgreSQL index is invalid.");
+            }
             yield* run(
-                sql.unsafe(
-                    `CREATE INDEX IF NOT EXISTS ${q(index.name)} ON ${name} (${index.columns.map(q).join(",")})`
-                )
+                sql.unsafe(`CREATE INDEX ${q(index.name)} ON ${name} (${index.columns.map(q).join(",")})`)
             );
         }
         yield* run(sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)

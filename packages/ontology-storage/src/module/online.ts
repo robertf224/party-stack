@@ -15,6 +15,19 @@ import {
     prepareInstallation,
     reserveHistory,
 } from "./layout.js";
+import {
+    storageChange,
+    chooseProvider,
+    physicalSignature,
+    command,
+    acceptObservation,
+    deploymentPhase,
+    setIntent,
+    type ManagedChange,
+    type ManagedReservation,
+    type ManagedProgress,
+    type StorageChange,
+} from "./managed.js";
 import type { OntologyStorageError } from "../errors.js";
 import type { Key } from "../model.js";
 import type { StorageModel } from "../ontology/model.js";
@@ -45,17 +58,30 @@ export interface UpgradeProgress {
     readonly operationId: string;
     readonly from: RevisionGuard;
     readonly to: RevisionGuard;
+    /** Present only when an adapter owns this physical change. */
+    readonly managed?: ManagedProgress;
     /** Ready is advisory until the activation transaction fences writers and
      * verifies the cursor. Later writes can move a ready copy back to catch-up. */
-    readonly phase: "copying" | "catchingUp" | "ready" | "resetting" | "cancelling" | "active" | "cancelled";
+    readonly phase:
+        | "preparing"
+        | "activating"
+        | "copying"
+        | "catchingUp"
+        | "ready"
+        | "resetting"
+        | "cancelling"
+        | "active"
+        | "cancelled";
     readonly copiedRows: number;
     readonly replayedCommits: number;
     readonly restarts: number;
 }
 export interface UpgradeRequest {
-    /** The default stops at ready. Activation and cancellation are explicit. */
+    /** Default to preparation. Once a provider has an outstanding command,
+     * omitting the preference resumes that command, including activation. */
     readonly desired?: "prepared" | "active" | "cancelled";
-    /** Maximum rows to copy or erase, or whole source commits to replay, per call. */
+    /** Portable copy only. Maximum rows to copy or erase, or whole source
+     * commits to replay, per call. A provider owns its own work units. */
     readonly limit?: number;
 }
 export interface OnlineUpgrade {
@@ -66,13 +92,16 @@ export interface OnlineUpgradeOptions extends Omit<ModuleInstallationOptions, "a
     readonly expected: RevisionGuard;
     /** Stable across retries, including an unobserved activation commit. */
     readonly operationId: string;
+    /** May opt in to managing the entire physical transition. */
+    readonly migrations?: ManagedChange;
     readonly capture?: (binding: {
         model: StorageModel;
         state: ModuleState;
     }) => Effect.Effect<UpgradeCapture, OntologyStorageError>;
 }
 
-interface Checkpoint extends UpgradeProgress {
+interface Checkpoint extends Omit<UpgradeProgress, "managed"> {
+    readonly managed?: ManagedReservation;
     readonly intent: string;
     readonly sequence: number;
     readonly source?: string;
@@ -91,6 +120,7 @@ const progress = ({
     copiedRows,
     replayedCommits,
     restarts,
+    managed,
 }: Checkpoint): UpgradeProgress => ({
     operationId,
     from,
@@ -99,6 +129,7 @@ const progress = ({
     copiedRows,
     replayedCommits,
     restarts,
+    ...(managed && { managed: managed.progress }),
 });
 const terminal = (row: Checkpoint) => row.phase === "active" || row.phase === "cancelled";
 const invalid = (message: string) => configurationError("module.upgrade", message);
@@ -330,6 +361,77 @@ const portableStep = Effect.fnUntraced(function* (
     return { ...next, phase: "active" };
 });
 
+type Update = (tx: Transaction, checkpoint: Checkpoint) => Effect.Effect<Checkpoint, OntologyStorageError>;
+type CommitCheckpoint = (
+    change: Update,
+    sequence?: number
+) => Effect.Effect<Checkpoint, OntologyStorageError>;
+
+/** The provider never runs inside the transaction that authorizes a request.
+ * An observed provider ID and outcome commit separately from local activation
+ * so a failed readiness check can be retried without resubmitting the change. */
+const managedStep = Effect.fnUntraced(function* (
+    driver: ManagedChange,
+    step: StorageChange,
+    commit: CommitCheckpoint,
+    prepared: Prepared,
+    options: OnlineUpgradeOptions,
+    desired: Required<UpgradeRequest>["desired"]
+) {
+    const intended = yield* commit((_tx, row) =>
+        checked(() => {
+            const managed = setIntent(row.managed!, desired);
+            if (managed === row.managed) return row;
+            return { ...row, managed, phase: deploymentPhase(managed) };
+        })
+    );
+    if (terminal(intended)) return yield* alreadyFinished(intended, desired);
+    const reservation = intended.managed!;
+    const request = command(reservation, step, intended.operationId);
+    let received = intended;
+    if (reservation.progress.observed !== "active") {
+        const result = yield* driver.reconcile(request);
+        received = yield* commit(
+            (_tx, row) =>
+                checked((): Checkpoint => {
+                    const managed = acceptObservation(row.managed!, request, result);
+                    return { ...row, managed, phase: deploymentPhase(managed) };
+                }),
+            intended.sequence
+        );
+    }
+    if (terminal(received)) return yield* alreadyFinished(received, desired);
+    const { progress: state } = received.managed!;
+    if (
+        state.desired !== "active" ||
+        !(state.observed === "active" || (state.cutover === "atomic" && state.observed === "ready"))
+    )
+        return progress(received);
+    const next = yield* commit(
+        (tx, row) =>
+            Effect.gen(function* () {
+                yield* fence(tx, prepared, row.operationId);
+                yield* fenceWriters(tx, prepared);
+                yield* reserveHistory(tx, prepared);
+                yield* driver.activate(tx, {
+                    ...command(row.managed!, step, row.operationId),
+                    desired: "active",
+                });
+                yield* publish(tx, prepared, options);
+                return {
+                    ...row,
+                    phase: "active" as const,
+                    managed: {
+                        ...row.managed!,
+                        progress: { ...row.managed!.progress, observed: "active" as const },
+                    },
+                };
+            }),
+        received.sequence
+    );
+    return yield* alreadyFinished(next, desired);
+});
+
 /** Pin source history and open (or resume) a deployment. Every advance owns
  * its transaction boundary. A lease lives in durable state, independent of the
  * process doing the work. Multiple workers can race the same operation, but
@@ -354,29 +456,53 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
             status: Effect.succeed(progress(prior)),
             advance: (request) => alreadyFinished(prior, request?.desired),
         };
-    const prepared = yield* tables.read((tx) => prepareInstallation(tx, options));
+    const prepared = yield* tables.read((tx) =>
+        Effect.gen(function* () {
+            // Reject an already reserved namespace before even asking a remote
+            // provider to plan. The reservation transaction checks again.
+            const pending = yield* tx.get(owner, "active");
+            if (pending !== undefined && pending !== operationId)
+                return yield* invalid("Another online upgrade owns this layout.");
+            return yield* prepareInstallation(tx, options);
+        })
+    );
     if (!prepared.previous || !prepared.source || !prepared.changed)
         return yield* invalid("Online upgrades require an installed source and a new release.");
     const source = { model: prepared.source, state: prepared.previous };
     const targets = copyTargets(prepared);
-    const capture = yield* tables.transaction((tx) =>
+    const step = storageChange(prepared);
+    const planned =
+        !prior && options.migrations ? yield* chooseProvider(options.migrations, step) : undefined;
+    const { capture, provider } = yield* tables.transaction((tx) =>
         Effect.gen(function* () {
             yield* fence(tx, prepared, operationId);
             const existing = yield* tx.get(ledger, operationId, { forUpdate: true });
             if (existing && (terminal(existing) || existing.intent !== intent))
                 return yield* invalid("The upgrade changed while opening. Reopen with its original request.");
-            if (targets.size && !options.capture)
+            const provider = existing ? existing.managed : planned;
+            if (
+                provider &&
+                (options.migrations?.id !== provider.progress.driver ||
+                    provider.signature !== physicalSignature(step))
+            )
+                return yield* invalid(
+                    "Reopen the deployment with its recorded migration provider and layout."
+                );
+            const copying = !provider && targets.size > 0;
+            if (copying && !options.capture)
                 return yield* invalid("A row copy requires coordinated capture on the source.");
-            const log = targets.size ? yield* options.capture!(source) : undefined;
+            const log = copying ? yield* options.capture!(source) : undefined;
             if (log && !log.id) return yield* invalid("The capture service needs a stable identity.");
             if (existing) {
                 if (existing.source !== log?.id || (yield* tx.get(owner, "active")) !== operationId)
                     return yield* invalid("The upgrade lost its source or layout reservation.");
-                return log;
+                return { capture: log, provider };
             }
             yield* reserveHistory(tx, prepared, true);
-            yield* prepareColumns(tx, prepared, true);
-            yield* installIndexes(tx, prepared, true);
+            if (!provider) {
+                yield* prepareColumns(tx, prepared, true);
+                yield* installIndexes(tx, prepared, true);
+            }
             if (log) yield* fenceWriters(tx, prepared);
             const start = log && (yield* snapshot(tx, prepared, log, operationId));
             yield* tx.put(owner, "active", operationId);
@@ -388,13 +514,14 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
                 operationId,
                 from: expected,
                 to: { revision: prepared.state.revision, generation: prepared.state.layout.generation },
-                phase: targets.size ? "copying" : "ready",
+                managed: provider,
+                phase: provider ? "preparing" : copying ? "copying" : "ready",
                 object: 0,
                 copiedRows: 0,
                 replayedCommits: 0,
                 restarts: 0,
             });
-            return log;
+            return { capture: log, provider };
         })
     );
     const checkpoint = Effect.gen(function* () {
@@ -402,6 +529,28 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
         if (!value || value.intent !== intent) return yield* invalid("Missing upgrade checkpoint.");
         return value;
     });
+
+    // Both executors use the installer's lock order. A stale observation loses
+    // the compare-and-swap and returns the winning durable state.
+    const commit: CommitCheckpoint = (update, sequence) =>
+        tables.transaction((tx) =>
+            Effect.gen(function* () {
+                yield* tx.get(catalog(namespace), "active", { forUpdate: true });
+                const active = yield* tx.get(owner, "active", { forUpdate: true });
+                const latest = yield* tx.get(ledger, operationId, { forUpdate: true });
+                if (!latest || latest.intent !== intent) return yield* invalid("Missing upgrade checkpoint.");
+                if (terminal(latest) || (sequence !== undefined && latest.sequence !== sequence))
+                    return latest;
+                if (active !== operationId) return yield* invalid("A competing upgrade owns the layout.");
+                const updated = yield* update(tx, latest);
+                if (updated === latest) return latest;
+                const next = { ...updated, sequence: latest.sequence + 1 };
+                if (terminal(next)) yield* tx.delete(owner, "active");
+                yield* tx.put(ledger, operationId, next);
+                return next;
+            })
+        );
+
     const advance: OnlineUpgrade["advance"] = Effect.fn("Module.advance")(function* ({
         desired = "prepared",
         limit = 256,
@@ -409,6 +558,10 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
         yield* outermost(tables);
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
             return yield* invalid("Upgrade batch size must be between 1 and 1000.");
+        if (!["prepared", "active", "cancelled"].includes(desired))
+            return yield* invalid("Unknown upgrade intent.");
+        if (provider)
+            return yield* managedStep(options.migrations!, step, commit, prepared, options, desired);
         // Read the log without holding a writer fence or performing any writes.
         // Some native logs prohibit decoding from a transaction with writes.
         const { observed, page } = yield* tables.read(() =>
@@ -422,43 +575,44 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
             })
         );
         if (terminal(observed)) return yield* alreadyFinished(observed, desired);
-        return yield* tables.transaction((tx) =>
-            Effect.gen(function* () {
-                // Same lock order as an ordinary install. Only activation needs a
-                // write fence on the model stamp. Source edits continue during copy.
-                yield* tx.get(catalog(namespace), "active", { forUpdate: true });
-                const active = yield* tx.get(owner, "active", { forUpdate: true });
-                const latest = yield* tx.get(ledger, operationId, { forUpdate: true });
-                if (!latest || latest.intent !== intent) return yield* invalid("Missing upgrade checkpoint.");
-                if (terminal(latest) || latest.sequence !== observed.sequence)
-                    return yield* alreadyFinished(latest, desired);
-                if (active !== operationId) return yield* invalid("A competing upgrade owns the layout.");
-                let finalPage = page;
-                const canFinish =
-                    !page ||
-                    (page.commits && (page.commits.at(-1)?.revision ?? latest.position) === page.through);
-                if (
-                    desired === "active" &&
-                    canFinish &&
-                    (latest.phase === "ready" || latest.phase === "catchingUp")
-                ) {
-                    yield* fence(tx, prepared, operationId);
-                    yield* fenceWriters(tx, prepared);
-                    // An edit between the snapshot and fence is common on a
-                    // busy source. Drain the final bounded page under the fence
-                    // instead of waiting for a naturally quiet interval.
-                    if (capture && page && page.through !== (yield* capture.current))
-                        finalPage = yield* tail(capture, latest.position!, limit);
-                }
-                const next = yield* portableStep(tx, prepared, options, latest, capture, targets, finalPage, {
-                    desired,
-                    limit,
-                });
-                if (terminal(next)) yield* tx.delete(owner, "active");
-                yield* tx.put(ledger, operationId, { ...next, sequence: latest.sequence + 1 });
-                return progress(next);
-            })
+        const result = yield* commit(
+            (tx, latest) =>
+                Effect.gen(function* () {
+                    let finalPage = page;
+                    const canFinish =
+                        !page ||
+                        (page.commits && (page.commits.at(-1)?.revision ?? latest.position) === page.through);
+                    if (
+                        desired === "active" &&
+                        canFinish &&
+                        (latest.phase === "ready" || latest.phase === "catchingUp")
+                    ) {
+                        yield* fence(tx, prepared, operationId);
+                        yield* fenceWriters(tx, prepared);
+                        // An edit between the snapshot and fence is common on a
+                        // busy source. Drain the final bounded page under the fence
+                        // instead of waiting for a naturally quiet interval.
+                        if (capture && page && page.through !== (yield* capture.current))
+                            finalPage = yield* tail(capture, latest.position!, limit);
+                    }
+                    const next = yield* portableStep(
+                        tx,
+                        prepared,
+                        options,
+                        latest,
+                        capture,
+                        targets,
+                        finalPage,
+                        {
+                            desired,
+                            limit,
+                        }
+                    );
+                    return next;
+                }),
+            observed.sequence
         );
+        return yield* alreadyFinished(result, desired);
     });
     return { status: Effect.map(checkpoint, progress), advance };
 });

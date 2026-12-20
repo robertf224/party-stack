@@ -105,3 +105,53 @@ the store. Capture positions can have gaps. An entry represents an entire commit
 transaction. Capture sees unfiltered keys. Feeding a caller's authorized projection
 to a store migration could silently omit data. Writes that bypass the store and its
 capture protocol are outside this guarantee.
+
+## Giving a provider the operation
+
+Supply `store.migrations` on `prepareOwnedUpgrade` when the database can own a whole
+physical transition. This adapter is independent of `store.capture`. A provider
+responsible for copying data also owns change capture during that copy, reconciliation
+of deletes, attachment roots, and every other part of physical readiness. Keep the
+ordinary capture binding available for the serving backend and its successor.
+
+The provider implements `ManagedChange` from `@party-stack/ontology-storage/module`.
+
+| Member                  | Responsibility                                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                    | Identify the provider, destination and version of its plan format across host restarts.                                                                 |
+| `plan(step)`            | Inspect a `StorageChange` without making any change. Return `undefined` to let the built-in executor take it. An error fails planning.                  |
+| `reconcile(request)`    | Submit or recover the same operation outside the activation transaction. Return the observed phase and a stable `providerId` when available.            |
+| `activate(tx, request)` | Verify the actual target and finish local work in the provided transaction. A failure leaves the old module active. Never issue external commands here. |
+
+The host records the plan, source and target identity, operation ID and provider
+before calling `reconcile`. Store instructions in the plan's optional `payload`.
+Keep credentials in the provider environment. A persistent reservation has one
+executor even when a restart changes the host configuration. Reopen it with the
+same driver. Recovery never chooses a second executor.
+
+`reconcile` must tolerate duplicate and late calls. Deduplicate on the deployment
+namespace and `operationId` even when the initial response went missing. Persist
+remote identity before reporting readiness when the provider needs a separate
+receipt. Report physical observations accurately. A host may continue driving an
+existing command after a crash by calling `advance()`. It persists activation and
+cancellation requests before sending them, including the distinction between
+approval by the operator and a command already sent to the provider.
+
+| Plan cutover  | Physical work                                                                             | When the logical contract changes                                         |
+| ------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `"atomic"`    | Stage to `ready`. Finish inside `activate` with the local deployment record.              | At the explicit activation transaction.                                   |
+| `"gated"`     | Stage to `ready`. Wait for `desired: "active"` before switching.                          | After the provider reports `active` and local verification succeeds.      |
+| `"automatic"` | The provider may switch during preparation. It can report `active` before local approval. | The host keeps the old definition until explicitly approved and verified. |
+
+For gated and automatic cutover, `keepsSourceLive: true` asserts that the source
+keeps serving and its latest writes remain covered right through the local switch,
+even after an unobserved remote success. Decline a plan that cannot guarantee this.
+The host can stop before a gated activation command is sent. Once sent, resolve
+the outcome first. If automatic completion wins a race with cancellation, the
+durable observation shows that the provider already switched. The host still
+requires approval to expose the new definition. Never treat a cancellation request
+as proof of rollback.
+
+The [PostgreSQL implementation](../sql-ontology-storage/README.md#building-postgresql-indexes-online)
+exercises atomic activation. The backend conformance tests also cover simulated
+gated and automatic operations, lost replies and competing commands.

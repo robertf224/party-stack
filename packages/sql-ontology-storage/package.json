@@ -12,6 +12,10 @@
     "type": "module",
     "sideEffects": false,
     "exports": {
+        "./postgres-migrations": {
+            "types": "./lib/postgres-migrations.d.ts",
+            "default": "./lib/postgres-migrations.js"
+        },
         "./postgres-capture": {
             "types": "./lib/postgres-capture.d.ts",
             "default": "./lib/postgres-capture.js"

@@ -26,6 +26,7 @@ import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { expect, inject, test } from "vitest";
 import { compileColumns } from "./columns.js";
 import { makePostgresCapture } from "./postgres-capture.js";
+import { makePostgresMigrations } from "./postgres-migrations.js";
 import { make } from "./tables.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 import type { StoreCapture } from "@party-stack/ontology-storage";
@@ -962,3 +963,362 @@ test("a lost WAL segment clears staged rows before resnapshotting, including a d
         })
     );
 }, 25_000);
+
+const onlineIndex = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = prefix();
+    const tables = yield* make({ prefix: id });
+    const namespace = "index-build";
+    const module = notesUpgradeFixture.notes("1", "rank", o.integer({}));
+    const migrations = yield* makePostgresMigrations({ prefix: id });
+    const options = { tables, namespace, store: { migrations } };
+    const owner = yield* ownedFixture({ ...options, module });
+    const input = Array.from({ length: 101 }, (_, n) => ({ id: String(n), rank: 101 - n }));
+    yield* owner.storage.transaction((tx) => tx.append("Note", input));
+    const request = {
+        ...options,
+        expected: { revision: "1", generation: 1 },
+        operationId: "by-rank",
+        module: {
+            ...module,
+            indexes: [
+                { kind: "ordered" as const, name: "byRank", objectType: "Note", properties: ["rank", "id"] },
+            ],
+        },
+    };
+    const change = yield* planStorageChange(request);
+    const relation = compileColumns(id, change.target.columns[0]!, "pg");
+    const name = relation.name;
+    const index = relation.indexes.get("byRank")!;
+    const query = objectSubset("Note", { orderBy: [{ field: field("rank") }], limit: 3 });
+    const stages = sql<{ stage: string; valid: boolean }>`
+        SELECT c.relname AS stage,i.indisvalid AS valid FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
+        WHERE i.indrelid=to_regclass(${name}) AND position('_build_' in c.relname)>0`;
+    return { sql, id, owner, options, request, change, name, index, query, stages, migrations };
+});
+
+test("managed PostgreSQL index creation recovers an interrupted build, accepts writes and publishes once", async () => {
+    await run(
+        Effect.gen(function* () {
+            const {
+                sql,
+                id: relationPrefix,
+                owner,
+                request,
+                name,
+                index,
+                query,
+                stages,
+            } = yield* onlineIndex;
+            const deployment = yield* upgradeFixture(request);
+            expect(yield* deployment.status).toMatchObject({
+                phase: "preparing",
+                managed: { cutover: "atomic" },
+            });
+            // A transaction which could have edited this exact test table makes
+            // PostgreSQL wait after registering its invalid index in the catalog.
+            const started = yield* Deferred.make<void>();
+            const done = yield* Deferred.make<void>();
+            const lock = yield* Effect.forkChild(
+                sql.withTransaction(
+                    Effect.gen(function* () {
+                        yield* sql`LOCK TABLE ${sql(name)} IN ROW EXCLUSIVE MODE`;
+                        yield* Deferred.succeed(started, undefined);
+                        yield* Deferred.await(done);
+                    })
+                )
+            );
+            yield* Deferred.await(started);
+            const worker = yield* Effect.forkChild(Effect.exit(deployment.advance()));
+            const progress = sql<{ pid: number }>`SELECT p.pid FROM pg_catalog.pg_stat_progress_create_index p
+            JOIN pg_catalog.pg_stat_activity a ON a.pid=p.pid
+            WHERE p.relid=to_regclass(${name}) AND p.datname=current_database()
+            AND p.command='CREATE INDEX CONCURRENTLY' AND p.phase='waiting for writers before build'
+            AND a.usename=current_user`;
+            let blocked = yield* progress;
+            for (let i = 0; !blocked.length && i < 300; i++) {
+                yield* Effect.sleep(10);
+                blocked = yield* progress;
+            }
+            expect(blocked).toHaveLength(1);
+            yield* owner.storage.transaction((tx) => tx.put("Note", { id: "during", rank: -1 }));
+            // Target only this fixture's waiting DDL connection and recheck its
+            // relation, owner and exact operation before signalling it.
+            const stopped = yield* sql<{ stopped: boolean }>`SELECT pg_cancel_backend(p.pid) AS stopped
+            FROM pg_catalog.pg_stat_progress_create_index p JOIN pg_catalog.pg_stat_activity a ON a.pid=p.pid
+            WHERE p.pid=${blocked[0]!.pid} AND p.relid=to_regclass(${name})
+            AND p.datname=current_database() AND p.command='CREATE INDEX CONCURRENTLY'
+            AND p.phase='waiting for writers before build' AND a.usename=current_user`;
+            expect(stopped).toEqual([{ stopped: true }]);
+            expect(Exit.isFailure(yield* Fiber.join(worker))).toBe(true);
+            yield* Deferred.succeed(done, undefined);
+            yield* Fiber.join(lock);
+            const [invalid] = yield* stages;
+            expect(invalid?.valid).toBe(false);
+            const { id } = yield* sql<{
+                id: string;
+            }>`SELECT operation_id AS id FROM ${sql(relationPrefix + "_index_builds")}`.pipe(
+                Effect.map((r) => r[0]!)
+            );
+            const locks = sql`SELECT pid FROM pg_catalog.pg_locks WHERE locktype='advisory' AND objsubid=1
+                AND classid::bigint=(hashtextextended(${id},0)>>32 & 4294967295)
+                AND objid::bigint=(hashtextextended(${id},0) & 4294967295) AND granted`;
+            expect(yield* locks).toEqual([]);
+            const retry = yield* upgradeFixture(request);
+            expect((yield* retry.advance()).phase).toBe("ready");
+            expect(yield* stages).toEqual([{ stage: invalid!.stage, valid: true }]);
+            expect((yield* owner.query(query)).rows.map((r) => r.key)).toEqual(["during", "100", "99"]);
+            yield* owner.storage.transaction((tx) => tx.put("Note", { id: "later", rank: -2 }));
+            const again = yield* upgradeFixture(request);
+            const accepted = yield* again.advance({ desired: "active" });
+            expect(accepted).toMatchObject({
+                phase: "active",
+                copiedRows: 0,
+                to: { generation: 2 },
+                managed: { observed: "active", providerId: id },
+            });
+            expect(yield* locks).toEqual([]);
+            expect(yield* (yield* upgradeFixture(request)).advance()).toEqual(accepted);
+            expect(yield* stages).toEqual([]);
+            const fresh = yield* ownedFixture({ ...request, expected: accepted.to });
+            expect((yield* fresh.query(query)).rows.map((r) => r.key)).toEqual(["later", "during", "100"]);
+            const explain = yield* sql.withTransaction(
+                Effect.gen(function* () {
+                    yield* sql`SET LOCAL enable_seqscan=off`;
+                    return yield* sql`EXPLAIN SELECT row_key FROM ${sql(name)} ORDER BY ${sql(index.columns[0]!)},row_key LIMIT 3`;
+                })
+            );
+            expect(JSON.stringify(explain)).toContain(index.name);
+        })
+    );
+}, 30000);
+
+test("managed PostgreSQL changes do not adopt or drop an unrelated index with the same name", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { sql, owner, options, request, index, name, query, stages } = yield* onlineIndex;
+            const deployment = yield* upgradeFixture(request);
+            expect((yield* deployment.advance()).phase).toBe("ready");
+            const { stage } = (yield* stages)[0]!;
+            yield* sql`DROP INDEX ${sql(stage)}`;
+            // Same relation and same two columns but the wrong order.
+            yield* sql`CREATE INDEX ${sql(stage)} ON ${sql(name)} (${sql(index.columns[0]!)} DESC,row_key)`;
+            expect((yield* Effect.flip(deployment.advance({ desired: "active" }))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            expect((yield* readModuleState(options.tables, options.namespace))!.layout.generation).toBe(1);
+            expect((yield* owner.query(query)).rows[0]?.key).toBe("100");
+            expect((yield* Effect.flip(deployment.advance({ desired: "cancelled" }))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            expect(yield* stages).toEqual([{ stage, valid: true }]);
+            yield* sql`DROP INDEX ${sql(stage)}`;
+            expect((yield* (yield* upgradeFixture(request)).advance()).phase).toBe("cancelled");
+
+            // A collision under the final name makes the atomic rename fail
+            // without publishing the new generation or losing the staged index.
+            const next = yield* upgradeFixture({ ...request, operationId: "different" });
+            expect((yield* next.advance()).phase).toBe("ready");
+            yield* sql`CREATE INDEX ${sql(index.name)} ON ${sql(name)} (row_key) WHERE false`;
+            expect(Exit.isFailure(yield* Effect.exit(next.advance({ desired: "active" })))).toBe(true);
+            expect((yield* readModuleState(options.tables, options.namespace))!.layout.generation).toBe(1);
+            expect(yield* stages).toHaveLength(1);
+            expect((yield* next.advance({ desired: "cancelled" })).phase).toBe("cancelled");
+            expect(yield* stages).toEqual([]);
+            expect(yield* sql`SELECT 1 FROM pg_catalog.pg_class WHERE relname=${index.name}`).toHaveLength(1);
+        })
+    );
+});
+
+test("managed PostgreSQL cancellation survives a lost reply and a stale submit cannot rebuild it", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { migrations, request, change, stages, options } = yield* onlineIndex;
+            const plan = (yield* migrations.plan(change))!;
+            const start = {
+                step: change,
+                operationId: request.operationId,
+                desired: "prepared" as const,
+                plan,
+            };
+            const deployment = yield* upgradeFixture(request);
+            expect((yield* deployment.advance()).phase).toBe("ready");
+            const crash = yield* upgradeFixture({
+                ...request,
+                store: {
+                    migrations: {
+                        ...migrations,
+                        reconcile: (input) =>
+                            migrations
+                                .reconcile(input)
+                                .pipe(
+                                    Effect.andThen(
+                                        Effect.fail(transactionError("Backend", "lost cancellation reply"))
+                                    )
+                                ),
+                    },
+                },
+            });
+            expect(Exit.isFailure(yield* Effect.exit(crash.advance({ desired: "cancelled" })))).toBe(true);
+            expect(yield* stages).toEqual([]);
+            expect((yield* (yield* upgradeFixture(request)).advance()).phase).toBe("cancelled");
+            expect((yield* migrations.reconcile(start)).phase).toBe("cancelled");
+            expect(yield* stages).toEqual([]);
+            expect((yield* readModuleState(options.tables, options.namespace))!.layout.generation).toBe(1);
+        })
+    );
+});
+
+test("managed PostgreSQL migrations decline a new comparison column before any provider submission", async () => {
+    await run(
+        Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const migrations = yield* makePostgresMigrations({ prefix: id });
+            const { v1 } = notesUpgradeFixture;
+            const options = { tables, namespace: "decline", store: { migrations } };
+            const source = yield* ownedFixture({ ...options, module: v1 });
+            yield* source.storage.transaction((tx) => tx.put("Note", { id: "one", body: "value" }));
+            const request = {
+                ...options,
+                expected: { revision: "1", generation: 1 },
+                operationId: "by-body",
+                module: {
+                    ...v1,
+                    indexes: [
+                        {
+                            kind: "ordered" as const,
+                            name: "byBody",
+                            objectType: "Note",
+                            properties: ["body"],
+                        },
+                    ],
+                },
+            };
+            const deployment = yield* upgradeFixture(request);
+            expect((yield* deployment.status).managed).toBeUndefined();
+            expect((yield* deployment.advance({ desired: "active" })).phase).toBe("active");
+            expect(
+                yield* sql`SELECT 1 FROM pg_catalog.pg_class WHERE relname=${id + "_index_builds"}`
+            ).toHaveLength(0);
+            const current = yield* ownedFixture({ ...options, module: request.module });
+            expect(
+                (yield* current.query(
+                    objectSubset("Note", { orderBy: [{ field: field("body") }], limit: 1 })
+                )).rows[0]?.key
+            ).toBe("one");
+        })
+    );
+});
+
+test("an ordinary PostgreSQL install rejects a same-name partial index and reuses an exact build", async () => {
+    await run(
+        Effect.gen(function* () {
+            const { sql, request, index, name } = yield* onlineIndex;
+            const [first, second] = index.columns;
+            yield* sql`CREATE INDEX ${sql(index.name)} ON ${sql(name)} (${sql(first!)},${sql(second!)}) WHERE false`;
+            expect(Exit.isFailure(yield* Effect.exit(installModule(request)))).toBe(true);
+            expect((yield* readModuleState(request.tables, request.namespace))!.layout.generation).toBe(1);
+            yield* sql`DROP INDEX ${sql(index.name)}`;
+            yield* sql`CREATE INDEX CONCURRENTLY ${sql(index.name)} ON ${sql(name)} (${sql(first!)},${sql(second!)})`;
+            const oid = sql`SELECT to_regclass(${index.name})::oid AS id`;
+            const previous = yield* oid;
+            expect((yield* installModule(request)).state.layout.generation).toBe(2);
+            expect(yield* oid).toEqual(previous);
+        })
+    );
+});
+
+test("managed PostgreSQL reuses the existing string sort key and activates a compound index atomically", async () => {
+    await run(
+        Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const namespace = "compound";
+            const migrations = yield* makePostgresMigrations({ prefix: id });
+            const v1 = notesUpgradeFixture.v1;
+            const previous = {
+                ...v1,
+                ontology: {
+                    ...v1.ontology,
+                    actionTypes: [],
+                    objectTypes: v1.ontology.objectTypes.map((oType) => ({
+                        ...oType,
+                        properties: [
+                            ...oType.properties,
+                            { name: "priority", displayName: "Priority", type: o.integer({}) },
+                        ],
+                    })),
+                },
+                indexes: [
+                    { name: "byBody", kind: "ordered" as const, objectType: "Note", properties: ["body"] },
+                ],
+            };
+            const owner = yield* ownedFixture({ tables, namespace, module: previous });
+            const input = [
+                { id: "a", body: "a", priority: 3 },
+                { id: "b", body: "z", priority: 1 },
+                { id: "c", body: "a", priority: 1 },
+            ];
+            yield* owner.storage.transaction((tx) => tx.append("Note", input));
+            const request = {
+                tables,
+                namespace,
+                operationId: "priority-and-body",
+                expected: { revision: "1", generation: 1 },
+                module: {
+                    ...previous,
+                    indexes: [
+                        ...previous.indexes,
+                        {
+                            name: "next",
+                            kind: "ordered" as const,
+                            objectType: "Note",
+                            properties: ["priority", "body"],
+                        },
+                    ],
+                },
+            };
+            const change = yield* planStorageChange(request);
+            const relation = compileColumns(id, change.target.columns[0]!, "pg");
+            const disrupt = yield* upgradeFixture({
+                ...request,
+                store: {
+                    migrations: {
+                        ...migrations,
+                        reconcile: (r) =>
+                            migrations.reconcile(r).pipe(
+                                Effect.tap(() =>
+                                    Effect.gen(function* () {
+                                        // Lose the staged index after the external response but
+                                        // before activation. The provider must recheck the catalog.
+                                        const [staged] = yield* sql<{
+                                            stage: string;
+                                        }>`SELECT c.relname AS stage FROM pg_catalog.pg_index i
+                    JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
+                    WHERE i.indrelid=to_regclass(${relation.name}) AND position('_build_' in c.relname)>0`;
+                                        yield* sql`DROP INDEX ${sql(staged!.stage)}`;
+                                    }).pipe(Effect.orDie)
+                                )
+                            ),
+                    },
+                },
+            });
+            expect((yield* disrupt.status).managed?.cutover).toBe("atomic");
+            expect((yield* Effect.flip(disrupt.advance({ desired: "active" }))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            expect((yield* readModuleState(tables, namespace))?.layout.generation).toBe(1);
+            const repaired = yield* upgradeFixture({ ...request, store: { migrations } });
+            expect((yield* repaired.advance()).phase).toBe("active");
+            const current = yield* ownedFixture({ tables, namespace, module: request.module });
+            const orderBy = [{ field: field("priority") }, { field: field("body") }];
+            expect(
+                (yield* current.query(objectSubset("Note", { orderBy, limit: 3 }))).rows.map((r) => r.key)
+            ).toEqual(["c", "b", "a"]);
+        })
+    );
+});
