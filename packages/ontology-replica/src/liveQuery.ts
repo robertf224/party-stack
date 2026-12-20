@@ -6,28 +6,28 @@ import {
     referenceKeyHints,
 } from "@party-stack/ontology-backend/query";
 import { type CompiledSubset } from "@party-stack/ontology-backend/subset";
-import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { afterCursor } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
+import { correlatedQuery } from "./correlatedQuery.js";
 import { flatQuery } from "./flatQuery.js";
 import { materializeQuery, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
-import { complete, local, progress, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
+import { QueryInput } from "./queryInput.js";
+import { complete, local, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
 import { queryRows } from "./queryRows.js";
 import { outboxOntology, pendingActionRecord } from "./systemOntology.js";
 import type { ReplicaService as KernelService } from "./engine.js";
+import type { BoundedInput } from "./inputPlan.js";
 import type { ReplicaService } from "./service.js";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { Key } from "@party-stack/ontology-storage";
 
-type Rows = Effect.Success<ReturnType<QueryReader["loadSubset"]>>;
 /** One subset the query reads, held and kept current for as long as it reads it. */
 interface Dependency {
     readonly scope: Scope.Closeable;
     /** Its rows once loaded, replaced only when they change, so evaluations compare it by identity. */
-    answer?: Exit.Exit<Rows, BackendError>;
+    answer?: Exit.Exit<QueryInput, BackendError>;
     /** The replica's visible revision the answer reflects. */
     revision: number;
     covered?: boolean;
@@ -172,6 +172,7 @@ const observe = Effect.fnUntraced(function* (
     options: LiveQueryOptions,
     publish: (result: LiveQueryBatch) => Effect.Effect<boolean>
 ) {
+    const incremental = yield* correlatedQuery(replica, document, options, backend.readLimits);
     const localOnly = options.readFrom === "local";
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
@@ -197,35 +198,53 @@ const observe = Effect.fnUntraced(function* (
             });
         });
 
-    const depend = (...[objectType, query, , probe]: Parameters<QueryReader["loadSubset"]>): Dependency => {
-        const key = subsets.encode({ objectType, query });
+    // A slow join can be overtaken by an edit on an input it has already
+    // read. Hold just that next batch, applying backpressure to the scan.
+    // Interrupting an obsolete evaluation or publishing it releases all of
+    // its readers. No copies of the other rows, even for a large parent.
+    let holding = false;
+    const queued = new Map<Dependency, () => void>();
+    const resumeInputs = () => {
+        holding = false;
+        for (const resume of queued.values()) resume();
+        queued.clear();
+    };
+    const scanKeys = new WeakMap<CompiledSubset, string>();
+    const depend = (scan: CompiledSubset, probe?: number): Dependency => {
+        const { query } = scan;
+        const key = scanKeys.get(scan) ?? subsets.encode(scan);
+        if (incremental) scanKeys.set(scan, key);
         const held = dependencies.get(key);
         if (held) return held;
         const dependency: Dependency = { scope: Scope.forkUnsafe(owner), revision: -1 };
         dependencies.set(key, dependency);
-        let rows: Rows | undefined;
-        Stream.runForEach(queryRows(replica, { objectType, query }, options, probe), (batch) =>
-            Effect.sync(() => {
-                let next = batch.rows;
-                if (!batch.reset && rows && !batch.removed.length && !batch.rows.length) next = rows;
-                else if (!batch.reset && rows) {
-                    const merged = new Map(rows.map((row) => [row.key, row]));
-                    for (const key of batch.removed) merged.delete(key);
-                    for (const row of batch.rows) merged.set(row.key, row);
-                    next = evaluateQuery([...merged.values()], { orderBy: query?.orderBy });
-                }
-                const covered =
-                    progress(batch.evidence, query?.limit, (cursor) => {
-                        const i = next.findIndex((row) => afterCursor(row, { ...query, after: cursor }));
-                        return i < 0 ? next.length : i;
-                    }).completeness === "complete";
-                if (!rows || dependency.covered !== covered || (next !== rows && !equalValues(rows, next)))
-                    dependency.answer = Exit.succeed((rows = next));
+        const input = new QueryInput(query);
+        Stream.runForEach(queryRows(replica, scan, options, probe), (batch) => {
+            const apply = () => {
+                const touched = input.apply(batch);
+                const covered = input.covered(batch.evidence);
+                if (touched || dependency.covered !== covered) dependency.answer = Exit.succeed(input);
                 dependency.covered = covered;
                 dependency.revision = batch.revision;
                 changed();
-            })
-        ).pipe(
+            };
+            if (
+                !holding ||
+                !used.has(dependency) ||
+                (!batch.reset && !batch.rows.length && !batch.removed.length)
+            )
+                return Effect.sync(apply);
+            return Effect.callback<void>((resume) => {
+                queued.set(dependency, () => {
+                    apply();
+                    resume(Effect.void);
+                });
+                changed();
+                return Effect.sync(() => {
+                    queued.delete(dependency);
+                });
+            });
+        }).pipe(
             Scope.provide(dependency.scope),
             // Its rows end without a failure only when the replica closes, which ends this query too.
             Effect.onExit((exit) =>
@@ -251,8 +270,9 @@ const observe = Effect.fnUntraced(function* (
 
     const diff = resultChanges();
     // The answers the latest evaluation read.
-    let used = new Map<Dependency, Exit.Exit<Rows, BackendError>>();
-    const stale = () => [...used].some(([dependency, answer]) => dependency.answer !== answer);
+    let used = new Map<Dependency, Exit.Exit<QueryInput, BackendError>>();
+    const stale = () =>
+        queued.size > 0 || [...used].some(([dependency, answer]) => dependency.answer !== answer);
     const settled = () => {
         const revisions = new Set<number>();
         for (const { answer, revision } of used.keys()) {
@@ -278,16 +298,29 @@ const observe = Effect.fnUntraced(function* (
             // One commit can change several subsets. Read all of it or none.
             yield* until(() => overdue || settled());
             used = new Map();
+            holding = !!incremental;
             const requested = new Set<Dependency>();
+            const input = Effect.fnUntraced(function* ({ scan, probe, check }: BoundedInput) {
+                const dependency = depend(scan, probe);
+                requested.add(dependency);
+                yield* until(() => dependency.answer !== undefined);
+                const answer = used.get(dependency) ?? dependency.answer!;
+                used.set(dependency, answer);
+                const state = yield* answer;
+                const error = check?.(state.current.size);
+                if (error) return yield* error;
+                return state;
+            });
+            // Freeze a snapshot per dependency for the general executor. A
+            // retry opens a new set. Incremental operators consume only keys
+            // touched since the last successfully published evaluation.
+            const snapshots = new Map<QueryInput, ReturnType<QueryInput["snapshot"]>>();
             const read: QueryReader["loadSubset"] = Effect.fnUntraced(
-                function* (objectType, query, select, probe) {
-                    const dependency = depend(objectType, query, select, probe);
-                    requested.add(dependency);
-                    yield* until(() => dependency.answer !== undefined);
-                    // One evaluation reads a subset once, however often it asks for it.
-                    const answer = used.get(dependency) ?? dependency.answer!;
-                    used.set(dependency, answer);
-                    return yield* answer;
+                function* (objectType, query, _select, probe) {
+                    const state = yield* input({ scan: { objectType, query }, probe });
+                    const rows = snapshots.get(state) ?? state.snapshot();
+                    snapshots.set(state, rows);
+                    return rows;
                 }
             );
             const identities = new WeakMap<object, readonly Key[]>();
@@ -318,33 +351,51 @@ const observe = Effect.fnUntraced(function* (
                 // Grouping upstream rows here would first download every row the query matches.
                 aggregation: localOnly ? "evaluate" : "pushdown",
             };
+            type Commit = (revision: number | undefined, evidence: QueryProgress) => LiveQueryBatch;
+            const evaluate: Effect.Effect<Commit, BackendError> = incremental
+                ? incremental(input).pipe(
+                      Effect.map((commit) => (revision, evidence) => ({
+                          revision,
+                          ...evidence,
+                          reset: !published,
+                          roots: commit(),
+                      }))
+                  )
+                : executeQuery(document, execution).pipe(
+                      Effect.map(
+                          ({ value }) =>
+                              (revision, evidence) =>
+                                  diff(value, identities, revision, evidence)
+                      )
+                  );
             const result = yield* Effect.raceFirst(
-                Effect.exit(executeQuery(document, execution)),
+                Effect.exit(evaluate),
                 // A later edit can make a stalled load irrelevant even after the deadline.
                 // Give slower reads more time on each retry under continuous edits.
                 until(stale).pipe(Effect.andThen(() => (overdue ? Effect.sleep(grace) : Effect.void)))
             );
             if (result) yield* until(() => overdue || stale() || settled());
             if (!result || (stale() && !(overdue && Exit.isSuccess(result)))) {
+                resumeInputs();
                 if (!result && overdue) grace = Math.min(grace * 2, 30_000);
                 yield* release((dependency) => !dependency.answer && !requested.has(dependency));
                 continue;
             }
-            const { value } = yield* result;
-            mixed = !settled();
-            const revision = !mixed && !stale() ? used.keys().next().value?.revision : undefined;
+            const commit = yield* result;
+            mixed = !settled() || stale();
+            const revision = !mixed ? used.keys().next().value?.revision : undefined;
             // A prefix on one input doesn't imply a prefix after a join,
             // aggregate, custom order or correlated predicate.
             const evidence =
-                !localOnly && settled() && !stale() && [...used.keys()].every((d) => d.covered)
-                    ? complete
-                    : local;
+                !localOnly && !mixed && [...used.keys()].every((d) => d.covered) ? complete : local;
             if (published || !options.waitFor || satisfies(evidence, options.waitFor)) {
-                const update = diff(value, identities, revision, evidence);
+                const update = commit(revision, evidence);
+                for (const answer of used.values()) if (Exit.isSuccess(answer)) answer.value.before.clear();
                 if (update.reset || Object.keys(update.roots).length || !sameProgress(published, evidence))
                     yield* publish(update);
                 published = evidence;
             }
+            resumeInputs();
             break;
         }
         yield* Fiber.interrupt(patience);

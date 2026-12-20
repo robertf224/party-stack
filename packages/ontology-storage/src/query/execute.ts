@@ -19,7 +19,7 @@ import { field, fieldExpression, and, eq, inArray, ne, not, or, type Filter } fr
 import { validateField } from "../ontology/fields.js";
 import { withObjectSources } from "../ontology/sources.js";
 import { reduceAggregate, timeBucketValue } from "./aggregate.js";
-import { batchCorrelation } from "./batch.js";
+import { batchCorrelation, correlationBatchSize } from "./batch.js";
 import { compareScalar, readField, scalarKey } from "./evaluate.js";
 import { readRelationships, relationships, type Target } from "./relationships.js";
 import type { AggregateQuery, AggregateResult, Field, Key, Query as Scan, Row, Scalar } from "../model.js";
@@ -843,8 +843,8 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             const candidates = new WeakMap<Scope, readonly Row<Record<string, unknown>>[]>();
             const groups = [...keys.entries()];
             const path = field(...plan.path);
-            for (let offset = 0; offset < groups.length; offset += 256) {
-                const chunk = groups.slice(offset, offset + 256);
+            for (let offset = 0; offset < groups.length; offset += correlationBatchSize) {
+                const chunk = groups.slice(offset, offset + correlationBatchSize);
                 const grouped = new Map(chunk.map(([key]) => [key, [] as Row<Record<string, unknown>>[]]));
                 const scan: Scan = {
                     where: and(

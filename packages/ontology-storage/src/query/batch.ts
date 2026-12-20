@@ -32,6 +32,7 @@ function independent(expression: Expression, binding: string): boolean {
     return false;
 }
 
+export const correlationBatchSize = 256;
 export function batchCorrelation(query: Query, windowed = false) {
     if (
         (!windowed && query.page?.limit !== undefined) ||
@@ -60,6 +61,8 @@ export function batchCorrelation(query: Query, windowed = false) {
             const residual = predicates.filter((_, i) => i !== index);
             if (!residual.every((value) => independent(value, query.from.binding))) continue;
             return {
+                parentBinding: parentProperty.binding,
+                parentPath: parentProperty.path,
                 path: childProperty.path,
                 parent,
                 residual: residual.length ? and(...residual) : undefined,

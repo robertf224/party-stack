@@ -1,0 +1,59 @@
+import { equalValues } from "@party-stack/ontology-spec/query/ir";
+import { evaluateQuery, type Key, type Row, type Query } from "@party-stack/ontology-storage";
+import { afterCursor } from "@party-stack/ontology-storage/query";
+import type { Evidence } from "./queryProgress.js";
+import type { ReplicaRowsBatch } from "./visible.js";
+
+export type Entity = Record<string, unknown>;
+export type SourceRow = Row<Entity>;
+
+/** One physical input. Preserve the value before the first edit until the
+ * whole evaluation commits. A move A → B → C in one delivery only needs
+ * removing from A and inserting into C. A retry must see the same changes. */
+export class QueryInput {
+    readonly current = new Map<Key, SourceRow>();
+    readonly before = new Map<Key, SourceRow | undefined>();
+    private ordered?: readonly SourceRow[];
+    private initialized = false;
+    constructor(private readonly query?: Query) {}
+
+    apply(batch: ReplicaRowsBatch) {
+        let changed = !this.initialized;
+        this.initialized = true;
+        const remove = (key: Key) => {
+            const old = this.current.get(key);
+            if (!old) return;
+            if (!this.before.has(key)) this.before.set(key, old);
+            this.current.delete(key);
+            changed = true;
+        };
+        if (batch.reset && this.current.size) {
+            const retained = new Set(batch.rows.map((r) => r.key));
+            for (const key of this.current.keys()) if (!retained.has(key)) remove(key);
+        }
+        for (const key of batch.removed) remove(key);
+        for (const row of batch.rows) {
+            const old = this.current.get(row.key);
+            if (old && equalValues(old.value, row.value)) continue;
+            if (!this.before.has(row.key)) this.before.set(row.key, old);
+            this.current.set(row.key, row);
+            changed = true;
+        }
+        if (batch.reset) this.ordered = batch.rows;
+        else if (changed) this.ordered = undefined;
+        return changed;
+    }
+    /** Only the general executor needs a sorted array. Incremental plans read
+     * changed identities directly and preserve their own result ordering. */
+    snapshot() {
+        return (this.ordered ??= evaluateQuery([...this.current.values()], { orderBy: this.query?.orderBy }));
+    }
+    covered(evidence: Evidence) {
+        const limit = this.query?.limit;
+        if (limit === 0 || evidence === "complete") return true;
+        if (evidence === "local" || limit === undefined || this.current.size < limit) return false;
+        const after = { ...this.query, after: evidence };
+        for (const row of this.current.values()) if (afterCursor(row, after)) return false;
+        return true;
+    }
+}

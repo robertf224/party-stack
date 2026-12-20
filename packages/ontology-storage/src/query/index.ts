@@ -6,6 +6,8 @@ export {
     readField,
     scalarKey,
 } from "./evaluate.js";
+export { batchCorrelation, correlationBatchSize } from "./batch.js";
+export { correlatedChanges } from "./correlatedChanges.js";
 export { windowChanges } from "./windowChanges.js";
 export { orderedChanges, type OrderedChanges, type OrderedRow } from "./orderedChanges.js";
 export { executeQuery, queryExecutor } from "./execute.js";

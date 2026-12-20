@@ -54,3 +54,5 @@ Pass typed queries or query documents to `tx.query` in SDK functions and actions
 Use `useLiveQuery` and `useLiveSuspenseQuery` from `@party-stack/ontology-react` with typed queries, query documents or SDK handles. Equivalent active queries share one producer per view. Read settings and inputs participate in identity. A suspended transition keeps the visible result active until its replacement commits.
 
 Declare a typed projection with `query.fragment("Task", task => ({ title: task.title }))`, call it inside a parent selection, and pass the value to a child typed with `FragmentData<typeof preview>` from `@party-stack/ontology/query`. The devtools Vite plugin tracks these props alongside native query hooks and shows their fields on the shared scan. Nested projections keep their object identity when only sibling fields change on incremental flat queries.
+
+Live queries with direct equality relationships maintain a reverse index of matching parents. A child edit updates only its matching projections. Identical lookups share a scan, and each distinct child window retains its own limit and offset.
