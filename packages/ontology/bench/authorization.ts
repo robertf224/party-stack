@@ -1,5 +1,5 @@
 /// <reference types="node" />
-// node packages/ontology/bench/authorizedChanges.ts [rows=100000] [iterations=5] [seed=42] [sqlite|memory]
+// node packages/ontology/bench/authorization.ts [rows=100000] [iterations=5] [seed=42] [sqlite|memory] [changes|query]
 // Compare the visible feed with an independent ownership model after each
 // transfer. The two busiest projects receive 4% of all tasks between them.
 // Keep the authorized view below the ordinary feed budget of 10,000 keys.
@@ -8,7 +8,7 @@ import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { seedOntology } from "@party-stack/ontology-seed";
 import { makeOntologyServer } from "@party-stack/ontology-server";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { o, type QueryDocument, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect } from "effect";
@@ -16,6 +16,8 @@ import { makePlatform, type StatementStats } from "./harness.ts";
 
 const [count = 100_000, iterations = 5, seed = 42] = process.argv.slice(2, 5).map(Number);
 const storage = process.argv[5] ?? "sqlite";
+const mode = process.argv[6] ?? "changes";
+ok(mode === "changes" || mode === "query");
 ok(Number.isSafeInteger(count) && count >= 1_000 && count <= 100_000);
 ok(Number.isSafeInteger(iterations) && iterations > 0 && iterations <= 100);
 ok(storage === "sqlite" || storage === "memory");
@@ -45,7 +47,14 @@ const ir: OntologyIR = {
                         q.sub("tasks", {
                             from: { source: { objectType: "Task" }, binding: "t" },
                             where: q.eq(q.field("t", "project"), q.field("p", "id")),
-                            select: [q.selectField("id", q.field("t", "id"))],
+                            select: [
+                                q.selectField("id", q.field("t", "id")),
+                                // The app must be able to traverse this relation. For the
+                                // feed, keep this foreign key private to test its mask.
+                                ...(mode === "query"
+                                    ? [q.selectField("project", q.field("t", "project"))]
+                                    : []),
+                            ],
                         }),
                     ],
                 }),
@@ -101,6 +110,61 @@ const run = Effect.gen(function* () {
         enableRealtime: true,
     }).pipe(Effect.flatMap((server) => server.bind("")));
     const backend = bound.options.backend!;
+    if (mode === "query") {
+        // Compare the projected read with a hand-written owner filter and
+        // an independently materialized result. Alternate execution order.
+        const captures: Record<string, { ms: number; rows: number; statements: number }[]> = {};
+        const document = (manual: boolean, top: boolean): QueryDocument => ({
+            select: [
+                q.sub("projects", {
+                    from: { source: { objectType: "Project" }, binding: "board" },
+                    where: manual ? q.eq(q.field("board", "owner"), q.literal("viewer")) : undefined,
+                    orderBy: [{ expression: q.field("board", "id"), direction: "asc" }],
+                    select: [
+                        q.selectField("id", q.field("board", "id")),
+                        q.sub("tasks", {
+                            from: { source: { objectType: "Task" }, binding: "row" },
+                            where: q.eq(q.field("row", "project"), q.field("board", "id")),
+                            orderBy: [{ expression: q.field("row", "id"), direction: "asc" }],
+                            page: top ? { limit: 5 } : undefined,
+                            select: [q.selectField("id", q.field("row", "id"))],
+                        }),
+                    ],
+                }),
+            ],
+        });
+        for (const top of [true, false]) {
+            const expected = [...allowed].sort().map((id) => ({
+                id,
+                tasks: [...byProject.get(id)!]
+                    .sort()
+                    .slice(0, top ? 5 : undefined)
+                    .map((key) => ({ id: key })),
+            }));
+            const rows = expected.reduce((n, p) => n + p.tasks.length, 0);
+            for (let i = -1; i < iterations; i++)
+                for (const manual of i % 2 ? [true, false] : [false, true]) {
+                    const phase = (top ? "top" : "full") + (manual ? "Direct" : "Authorized");
+                    const plan = document(manual, top);
+                    stats.clear();
+                    const start = performance.now();
+                    const result = yield* (manual ? owned : backend).query(plan);
+                    const ms = performance.now() - start;
+                    const statements = Array.from(stats.values()).reduce((sum, n) => sum + n.count, 0);
+                    deepStrictEqual(structuredClone(result), { projects: expected });
+                    if (i >= 0) (captures[phase] ??= []).push({ ms, rows, statements });
+                }
+        }
+        return {
+            node: process.version,
+            storage,
+            seed,
+            count,
+            iterations,
+            parents: allowed.size,
+            samples: captures,
+        };
+    }
     const feed = backend.changes!;
     const resident = new Set<string>();
     const projects = new Set<string>();

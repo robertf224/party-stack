@@ -21,7 +21,16 @@ import {
     sub,
     caseExpression,
 } from "@party-stack/ontology-spec/query/ir";
-import { evaluateQuery, field as scanField, fieldExpression, inValues } from "@party-stack/ontology-storage";
+import {
+    evaluateQuery,
+    eq as scanEq,
+    and as scanAnd,
+    or as scanOr,
+    inArray,
+    field as scanField,
+    fieldExpression,
+    inValues,
+} from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Effect, Fiber, Queue, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -1294,6 +1303,238 @@ describe("finite hierarchical queries", () => {
         expect(rows.map((r) => r.value)).toEqual([{ id: "first", title: "First" }]);
         expect(await Effect.runPromise(view.tx.get("Issue", "last"))).toBeUndefined();
     });
+});
+
+describe("policies and nested queries", () => {
+    const grantShape = Schema.Literals(["link", "equality", "second", "limited", "conditional", "filtered"]);
+    function grants(shape: typeof grantShape.Type) {
+        const definition = structuredClone(ir);
+        const issues =
+            shape === "equality"
+                ? {
+                      from: { source: { objectType: "Issue" }, binding: "i" },
+                      where: eq(field("i", "projectId"), field("p", "id")),
+                  }
+                : {
+                      from: { source: related(local("p"), "issues"), binding: "i" },
+                      where: shape === "filtered" ? gt(field("i", "rank"), literal(0)) : undefined,
+                  };
+        definition.policy = {
+            objects: {
+                select: [
+                    sub("mine", {
+                        from: { source: { objectType: "Project" }, binding: "p" },
+                        where: contains(field("p", "admins"), context("user")),
+                        select: [
+                            selectField("id", field("p", "id")),
+                            sub("linked", {
+                                ...issues,
+                                page: shape === "limited" ? { limit: 1 } : undefined,
+                                select: [
+                                    ...["id", "title", "projectId", "rank"].map((name) =>
+                                        selectField(name, field("i", name))
+                                    ),
+                                    ...(shape === "conditional"
+                                        ? [
+                                              selectCase({
+                                                  branches: [
+                                                      {
+                                                          condition: eq(field("i", "rank"), literal(1)),
+                                                          select: [
+                                                              selectField("secret", field("i", "secret")),
+                                                          ],
+                                                      },
+                                                  ],
+                                              }),
+                                          ]
+                                        : []),
+                                ],
+                            }),
+                        ],
+                    }),
+                    ...(shape === "second"
+                        ? [
+                              sub("also", {
+                                  from: { source: { objectType: "Project" }, binding: "extra" },
+                                  where: eq(field("extra", "id"), literal("b")),
+                                  select: [selectField("id", field("extra", "id"))],
+                              }),
+                          ]
+                        : []),
+                ],
+            },
+        };
+        const visible = structuredClone(ir);
+        visible.objectTypes[0]!.properties = [p("id")];
+        if (shape !== "conditional") visible.objectTypes[1]!.properties.pop();
+        return { definition, visible };
+    }
+    const request = (
+        page?: QueryPage,
+        floor?: number,
+        secret = false,
+        rootPage?: QueryPage
+    ): QueryDocument => ({
+        select: [
+            sub("boards", {
+                from: { source: { objectType: "Project" }, binding: "board" },
+                orderBy: [{ expression: field("board", "id"), direction: "desc" }],
+                page: rootPage,
+                select: [
+                    selectField("id", field("board", "id")),
+                    sub("tasks", {
+                        from: { source: related(local("board"), "issues"), binding: "task" },
+                        where: floor === undefined ? undefined : gt(field("task", "rank"), literal(floor)),
+                        orderBy: [{ expression: field("task", "rank"), direction: "desc" }],
+                        page,
+                        select: (secret ? ["id", "title", "secret"] : ["id", "title"]).map((name) =>
+                            selectField(name, field("task", name))
+                        ),
+                    }),
+                ],
+            }),
+        ],
+    });
+    const Project = [...projects, { id: "c", title: "C", admins: ["user"] }];
+    const rank = Schema.Literals([0, 1, 2]);
+    it.effect("a grouped scan proves every key before applying the window and hides private fields", () =>
+        Effect.gen(function* () {
+            const { definition, visible } = grants("link");
+            const Issue = [
+                { id: "0", projectId: "b", title: "hidden", rank: 9, secret: "internal" },
+                { id: "1", projectId: "a", title: "first", rank: 1, secret: "internal" },
+                { id: "2", projectId: "a", title: "second", rank: 2, secret: "internal" },
+                { id: "3", projectId: "c", title: "third", rank: 3, secret: "internal" },
+            ];
+            const { source, calls } = reader({ Project, Issue }, definition);
+            let grouped = 0;
+            const view = yield* policyView(
+                {
+                    ...source,
+                    loadGroupedSubset: (type, partition, query) => {
+                        grouped++;
+                        expect(type).toBe("Issue");
+                        expect(partition).toEqual(scanField("projectId"));
+                        return Effect.succeed(
+                            Project.flatMap((parent) =>
+                                evaluateQuery(
+                                    Issue.filter((row) => row.projectId === parent.id).map((value) => ({
+                                        key: value.id,
+                                        value,
+                                    })),
+                                    query
+                                )
+                            )
+                        );
+                    },
+                },
+                { user: "user" }
+            );
+            const plan = view.forSnapshotQuery(visible)!;
+            const result = yield* executeQuery(request({ limit: 1 }, 0), { reader: plan });
+            expect(result.value).toEqual({
+                boards: [
+                    { id: "c", tasks: [{ id: "3", title: "third" }] },
+                    { id: "a", tasks: [{ id: "2", title: "second" }] },
+                ],
+            });
+            expect(calls.map((call) => call.objectType)).toEqual(["Project"]);
+            expect(grouped).toBe(1);
+            const key = scanField("projectId");
+            const authorized = inArray(key, ["a", "c"]);
+            const mixed = inArray(key, ["a", "b"]);
+            // Windows through a proved edge still have to mask the raw row.
+            const rows = yield* plan.loadGroupedSubset!("Issue", key, { where: authorized, limit: 1 });
+            expect(rows?.map((row) => row.value)).toEqual(
+                Issue.filter((row) => row.id === "1" || row.id === "3").map(
+                    ({ id, title, projectId, rank }) => ({ id, title, projectId, rank })
+                )
+            );
+            for (const where of [
+                mixed,
+                scanOr(authorized, mixed),
+                inArray(key, ["a", null]),
+                scanAnd(authorized, scanEq(scanField("secret"), "internal")),
+            ])
+                expect(yield* plan.loadGroupedSubset!("Issue", key, { where, limit: 1 })).toBeUndefined();
+            // Row 0 is private. If we take the first row and *then* authorize,
+            // it crowds the allowed row out of this independent root.
+            const direct = yield* plan.loadSubset("Issue", {
+                where: mixed,
+                limit: 1,
+                orderBy: [{ field: scanField("id"), direction: "asc" }],
+            });
+            expect(direct.map((row) => row.key)).toEqual(["1"]);
+            const fresh = view.forSnapshotQuery(visible)!;
+            expect(
+                yield* fresh.loadGroupedSubset!("Issue", key, { where: authorized, limit: 1 })
+            ).toBeUndefined();
+            expect(grouped).toBe(2);
+        })
+    );
+    it.effect.prop(
+        "matches a separately materialized policy followed by a reference query",
+        [
+            grantShape,
+            Schema.Array(
+                Schema.Struct({ projectId: Schema.Literals(["a", "b", "c", "missing"]), rank })
+            ).check(Schema.isMaxLength(24)),
+            Schema.optional(rank),
+            Schema.optional(rank),
+            Schema.optional(rank),
+            Schema.optional(Schema.Struct({ limit: rank, offset: rank })),
+        ],
+        ([shape, values, limit, offset, floor, rootPage]) =>
+            Effect.gen(function* () {
+                const { definition, visible } = grants(shape);
+                const data = {
+                    Project,
+                    Issue: values.map((row, index) => ({
+                        ...row,
+                        id: String(index),
+                        title: "Task " + index,
+                        secret: "internal",
+                    })),
+                };
+                const context = { user: "user" };
+                const query = request(
+                    limit === undefined ? undefined : { limit, offset },
+                    floor,
+                    shape === "conditional",
+                    rootPage
+                );
+                // The oracle shares no permission rewrite, parent keys, batching or
+                // pagination pushdown. Materialize all grants before the app query.
+                const full = yield* executeQuery(definition.policy!.objects, {
+                    reader: reader(data, definition).source,
+                    context,
+                    mode: "entity",
+                    strategy: "reference",
+                });
+                const allowed: Record<string, Record<string, unknown>[]> = {};
+                for (const entity of full.entities)
+                    (allowed[entity.objectType] ??= []).push(
+                        Object.fromEntries(
+                            Object.entries(entity.value).filter(([key]) => entity.properties.has(key))
+                        )
+                    );
+                const expected = yield* executeQuery(query, {
+                    reader: reader(allowed, visible).source,
+                    strategy: "reference",
+                    canReadProperty: (entity, name) => Object.hasOwn(entity.value, name),
+                });
+                const { source } = reader(data, definition);
+                const view = yield* policyView(source, context);
+                const plan = view.forSnapshotQuery(visible);
+                const result = yield* executeQuery(query, {
+                    reader: plan ?? { ...view.reader, ir: visible },
+                    canReadProperty: plan ? undefined : view.canReadProperty,
+                });
+                expect(result.value).toEqual(expected.value);
+                expect(!!plan).toBe(shape === "link" || shape === "equality");
+            }),
+        { arbitrary: { runs: 1000, seed: "policy-linked-queries-v1" } }
+    );
 });
 
 it("Query IR aliases retain attachment/encrypted provenance without selecting the primary key", async () => {

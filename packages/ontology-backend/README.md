@@ -218,6 +218,24 @@ and replays optimistic work. Expired parent sessions establish a new identity wh
 preserving queued work; an unresolved accepted result becomes blocked with an unknown outcome rather than
 being submitted again silently.
 
+## Linked reads under a policy
+
+Suppose a policy grants projects where the viewer is an admin, plus the
+issues linked to those projects. The app asks for the five highest ranked
+issues on each of its visible projects. In one owned read snapshot, the
+first scan applies the admin filter and the app's project filter. Those
+project keys prove access to the linked issues. The executor can then read
+the issues in batches and use a grouped window when storage supports it.
+The policy still controls which fields leave the backend.
+
+This works for a single unwindowed grant path through the parent primary
+key and a visible foreign key, expressed as either a link or an equality.
+The policy must grant fixed sets of fields. A second project grant might
+reveal a project without granting its issues. A limit in the policy might
+exclude the very issue the app asks for. In these cases the executor
+evaluates the grants separately. Proofs never cross snapshots or apply
+to independent calls to a remote provider.
+
 ## Authorized changes
 
 An owned backend can serve a projected feed. It compares the caller's
@@ -242,9 +260,15 @@ Use [`@party-stack/ontology-seed`](../ontology-seed/README.md) to generate linke
 schema-checked rows for demos and reproducible benchmarks. Generation does not
 require a backend. For storage tests, pass the resulting rows to your fixture.
 
-From the repository root, `node packages/ontology/bench/authorizedChanges.ts 100000 5 42 sqlite`
+From the repository root, `node packages/ontology/bench/authorization.ts 100000 5 42 sqlite changes`
 generates 1,000 projects and 100,000 tasks. It measures pulls after grants,
 revocations and edits that leave visible state unchanged. It checks every
 pull against an independent owner map, including which fields may be
 disclosed. `count` is the size of the source. Only the authorized set
 counts toward the feed's default 10,000-record membership limit.
+
+Run `node packages/ontology/bench/authorization.ts 100000 5 42 sqlite query`
+to compare authorized reads with an explicit owner filter on the same
+storage. Each path must match a separate ownership model for both five
+tasks per project and all linked tasks. The report includes statement
+counts and elapsed times, excluding one warm-up per case.

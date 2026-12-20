@@ -4,11 +4,12 @@ import {
     selectedProperty,
     validateQueryDocument,
 } from "@party-stack/ontology-spec/query/ir";
-import { field as ref, eq, evaluateQuery, filterField } from "@party-stack/ontology-storage";
+import { field as ref, eq, evaluateQuery, filterField, fieldValues } from "@party-stack/ontology-storage";
+import { conjuncts } from "@party-stack/ontology-storage/query";
 import { Effect } from "effect";
 import { BackendError } from "../index.js";
 import { queryExecutor } from "../query.js";
-import { authorizationPlans } from "./planner.js";
+import { authorizationPlans, inheritedGrants } from "./planner.js";
 import type { OwnedReadTransaction } from "../owned.js";
 import type { QueryEntity, QueryReader } from "../query.js";
 import type { OntologyIR, Query, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
@@ -201,6 +202,67 @@ export function evaluatePolicyView(
                 }),
         });
     });
+    // A key proves membership only in the snapshot that returned it. Never
+    // reuse this reader for a second query, a mutable action or remote reads.
+    const forSnapshotQuery = (visible: OntologyIR): QueryReader | undefined => {
+        if (strategy === "eager" || documents.length !== 1) return;
+        // Dynamic masks require value-by-value checks, even on a query that
+        // appears to select only static fields (lookups may visit other types).
+        for (const type of visible.objectTypes) {
+            const fields = properties.guaranteed.get(type.name);
+            if (!fields || type.properties.some((p) => !fields.has(p.name))) return;
+        }
+        const edges = inheritedGrants(documents[0]!, keys);
+        if (!edges.size) return;
+        const seen = new Map<string, Set<unknown>>();
+        for (const { parent } of edges.values()) seen.set(parent, new Set());
+        const prove = (type: string, query: Scan) => {
+            const edge = edges.get(type);
+            const fields = properties.guaranteed.get(type);
+            if (!edge || !query.where || !fields || [...filterFields(query)].some((f) => !fields.has(f)))
+                return;
+            const parents = seen.get(edge.parent)!;
+            if (!parents.size) return;
+            // Every possible key must be authorized. An OR, negation or
+            // an IN with a null cannot establish a restriction on this scan.
+            const covered = conjuncts(query.where).some((term) => {
+                const values = fieldValues(term, [edge.field]);
+                return values?.length && values.every((key) => parents.has(key));
+            });
+            if (!covered) return;
+            return {
+                field: edge.field,
+                mask: (rows: readonly Row<Record<string, unknown>>[]) =>
+                    rows
+                        .filter((row) => parents.has(row.value[edge.field]))
+                        .map((row) => ({
+                            key: row.key,
+                            value: Object.fromEntries(
+                                Object.entries(row.value).filter(([p]) => fields.has(p))
+                            ),
+                        })),
+            };
+        };
+        return {
+            ir: visible,
+            loadSubset: Effect.fnUntraced(function* (type, query = {}) {
+                const grant = prove(type, query);
+                if (grant) return grant.mask(yield* reader.loadSubset(type, query));
+                const rows = yield* loadSubset(type, query);
+                const parents = seen.get(type);
+                if (parents) for (const row of rows) parents.add(row.key);
+                return rows;
+            }),
+            loadGroupedSubset:
+                reader.loadGroupedSubset &&
+                Effect.fnUntraced(function* (type, partition, query) {
+                    const grant = prove(type, query);
+                    if (!grant || partition.path.length !== 1 || partition.path[0] !== grant.field) return;
+                    const rows = yield* reader.loadGroupedSubset!(type, partition, query);
+                    return rows && grant.mask(rows);
+                }),
+        };
+    };
     const tx: OwnedReadTransaction = {
         loadSubset,
         get: Effect.fnUntraced(function* (objectType, key) {
@@ -212,6 +274,7 @@ export function evaluatePolicyView(
     };
     return {
         ...properties,
+        forSnapshotQuery,
         reader: { ir, loadSubset } satisfies QueryReader,
         tx,
         canReadProperty: (entity: QueryEntity, property: string) =>

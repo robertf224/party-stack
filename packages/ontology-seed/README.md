@@ -183,10 +183,13 @@ The repository includes these replay commands after building the packages.
   Set the first argument to `0.1`, `1` or `3` for 120, 1,200 or 3,600 types.
 - From the root, `node packages/ontology/bench/metadataInstall.ts --scale 1 --storage sqlite --reopen`
   measures opening a replica and reusing its catalog on disk.
-- From the root, `node packages/ontology/bench/authorizedChanges.ts 100000 5 42 sqlite`
+- From the root, `node packages/ontology/bench/authorization.ts 100000 5 42 sqlite changes`
   checks grants and revocations against an independent ownership model.
 - From the root, `node packages/ontology/bench/seededQueries.ts 1 5 42` reads a single
   row on a large synthetic definition with and without query parameters.
 - From `apps/salesforce-task-manager`, `vpx scripts/benchTasks.ts 100000 42 5 memory`
   measures the board against a seeded owned backend. Use `sqlite` for a temporary
   database. The script checks both row order and subscription membership.
+- Use `node packages/ontology/bench/authorization.ts 100000 5 42 sqlite query`
+  to compare a policy-projected nested query against the same owner filter
+  written directly, with an independent model checking both.

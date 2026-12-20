@@ -289,14 +289,15 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                     withRead(
                         Effect.fnUntraced(function* (source) {
                             const view = yield* policyView(source, context);
+                            const snapshot = storage && view.forSnapshotQuery(ir);
                             return yield* executeQuery(document, {
                                 reader: boundedReader(
-                                    { ...view.reader, ir },
+                                    snapshot ?? { ...view.reader, ir },
                                     intersectReadLimits(backend.readLimits, settings?.readLimits)
                                 ),
                                 context: definition.context,
                                 inputs: settings?.inputs,
-                                canReadProperty: view.canReadProperty,
+                                canReadProperty: snapshot ? undefined : view.canReadProperty,
                             }).pipe(Effect.map((result) => result.value));
                         }),
                         document,

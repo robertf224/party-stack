@@ -238,6 +238,115 @@ test("draft checks preserve unknown parameters without permitting an unknown act
     );
 });
 
+test("a projected query reads linked items once and drops a revoked parent on the next read", async () => {
+    const ir = definition();
+    ir.actionTypes = [];
+    ir.functions = [];
+    ir.objectTypes.push({
+        name: "Project",
+        displayName: "Project",
+        pluralDisplayName: "Projects",
+        primaryKey: "id",
+        properties: [property("id"), property("admin")],
+    });
+    const projects = { source: { objectType: "Project" }, binding: "p" };
+    const items = { source: { objectType: "Item" }, binding: "item" };
+    const link = eq(field("p", "id"), field("item", "owner"));
+    const id = selectField("id", field("p", "id"));
+    ir.policy = {
+        objects: {
+            select: [
+                sub("adminProjects", {
+                    from: projects,
+                    where: eq(field("p", "admin"), context("user")),
+                    select: [
+                        id,
+                        sub("visibleItems", {
+                            from: items,
+                            where: link,
+                            select: ["owner", "title"].map((name) => selectField(name, field("item", name))),
+                        }),
+                    ],
+                }),
+            ],
+        },
+    };
+    const query = {
+        select: [
+            sub("projects", {
+                from: projects,
+                select: [
+                    id,
+                    sub("tasks", {
+                        from: items,
+                        where: link,
+                        select: [selectField("title", field("item", "title"))],
+                    }),
+                ],
+            }),
+        ],
+    };
+    await Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const owned = yield* ownedFixture({
+                    ir,
+                    namespace: "admin-projects",
+                    tables: yield* Memory.make(),
+                    mutators: {},
+                });
+                yield* owned.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        for (const id of ["a", "b", "c"]) {
+                            yield* tx.put("Project", { id, admin: id === "b" ? "bob" : "alice" });
+                            yield* tx.put("Item", { id, owner: id, title: id, secret: "never returned" });
+                        }
+                    })
+                );
+                const reads: string[] = [];
+                const storage: OwnedStorageService = {
+                    ...owned.storage,
+                    read: (work, plan) =>
+                        owned.storage.read(
+                            (tx) =>
+                                work({
+                                    ...tx,
+                                    loadSubset: (type, scan) => {
+                                        reads.push(type);
+                                        return tx.loadSubset(type, scan);
+                                    },
+                                }),
+                            plan
+                        ),
+                };
+                const instrumented: OwnedBackendService = { ...owned, storage };
+                const { backend } = yield* projectOntologyBackend({
+                    backend: instrumented,
+                    ir,
+                    context: principal,
+                });
+                const row = (id: string) => ({ id, tasks: [{ title: id }] });
+                reads.length = 0;
+                expect(yield* backend.query(query)).toEqual({ projects: [row("a"), row("c")] });
+                expect(reads).toEqual(["Project", "Item"]);
+                yield* owned.storage.transaction((tx) => tx.put("Project", { id: "a", admin: "bob" }));
+                expect(yield* backend.query(query)).toEqual({ projects: [row("c")] });
+                expect(
+                    yield* backend.query({
+                        select: [
+                            sub("direct", {
+                                from: items,
+                                where: eq(field("item", "owner"), literal("a")),
+                                select: [selectField("title", field("item", "title"))],
+                            }),
+                        ],
+                    })
+                ).toEqual({ direct: [] });
+            })
+        )
+    );
+});
+
 test("schema projection includes grants from repeated types and ancestor selections", async () => {
     await Effect.runPromise(
         Effect.scoped(

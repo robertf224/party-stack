@@ -87,6 +87,39 @@ function childGrant(root: QuerySelection, item: QuerySelection, objectType: stri
     };
 }
 
+/** A parent row returned by the policy is evidence for the child grant
+ * only when there is no other way to see that parent. Count grant sites
+ * (including conditional ones), not predicate reads such as EXISTS. */
+export function inheritedGrants(document: QueryDocument, primaryKeys: ReadonlyMap<string, string>) {
+    const sites = new Map<string, number>();
+    const count = (items: readonly QuerySelection[]) => {
+        for (const item of items) {
+            if (item.kind === "selectCase") {
+                for (const branch of item.value.branches) count(branch.select);
+                count(item.value.else ?? []);
+            } else if (item.kind === "sub") {
+                const source = item.value.query.from.source;
+                if (source.objectType && !source.ontology)
+                    sites.set(source.objectType, (sites.get(source.objectType) ?? 0) + 1);
+                count(item.value.query.select);
+            }
+        }
+    };
+    count(document.select);
+    const result = new Map<string, { parent: string; field: string }>();
+    for (const root of document.select) {
+        if (root.kind !== "sub") continue;
+        for (const child of root.value.query.select) {
+            const type = child.kind === "sub" && child.value.query.from.source.objectType;
+            if (!type || sites.get(type) !== 1) continue;
+            const link = childGrant(root, child, type);
+            if (link && sites.get(link.parent) === 1 && primaryKeys.get(link.parent) === link.parentField)
+                result.set(type, { parent: link.parent, field: link.childField });
+        }
+    }
+    return result;
+}
+
 /** Start a point read at its requested key. A child reached through an
  * unwindowed collection has a grant exactly when some qualifying parent
  * witnesses it. Keep every original predicate. Windows, singletons and

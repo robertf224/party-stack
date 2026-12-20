@@ -75,3 +75,5 @@ Open large definitions with lazy secondary indexes and keep replica progress sep
 Owned backends reuse validated model signatures using optional Tables change tokens and use primary-key lookups for small key filters. Upgrade all writers to the same version before migrating shared definitions. Use Tables for writes to tracked data. Custom drivers without tracking continue to read and validate the complete stamp.
 
 Authorized feeds narrow simple parent grants to the affected children. Verify the saved membership when consuming a cursor after a change. Query planning can batch a scalar equality join against a compatible primary key even without a link declaration.
+
+Owned queries can use the project keys granted in a snapshot to read allowed child rows in batches, including per-parent windows. Conditional fields and competing paths retain separate policy evaluation.
