@@ -11,3 +11,14 @@ export {
 export { columnLayouts, type ColumnLayout } from "./columns.js";
 export { moduleIdentity } from "./layout.js";
 export type { Installation, ModuleRequest, ModuleState, RevisionGuard } from "./layout.js";
+export {
+    prepareOnlineUpgrade,
+    readUpgradeProgress,
+    type UpgradeCapture,
+    type UpgradeCommit,
+    type OnlineUpgradeOptions,
+    type OnlineUpgrade,
+    type UpgradeProgress,
+    type UpgradeRequest,
+} from "./online.js";
+export { planStorageChange, type StorageChange } from "./managed.js";

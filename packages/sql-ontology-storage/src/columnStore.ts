@@ -218,6 +218,9 @@ export function columnStore(
         }
         const name = q(next.name);
         let refill = !previous;
+        // A renamed list can keep exactly the same membership relation.
+        const members = new Set(Array.from(next.members.values(), (m) => m.table));
+        const priorMembers = new Set(Array.from(previous?.members.values() ?? [], (m) => m.table));
         if (!previous) {
             const fields = [
                 `table_name ${text} NOT NULL`,
@@ -231,8 +234,8 @@ export function columnStore(
         } else {
             for (const [id, old] of previous.indexes)
                 if (next.indexes.get(id)?.name !== old.name) yield* run(sql`DROP INDEX ${sql(old.name)}`);
-            for (const [field, member] of previous.members)
-                if (!next.members.has(field)) yield* run(sql`DROP TABLE ${sql(member.table)}`);
+            for (const table of priorMembers)
+                if (!members.has(table)) yield* run(sql`DROP TABLE ${sql(table)}`);
             for (const [column, type] of previous.columns) {
                 const target = next.columns.get(column);
                 if (target === type) continue;
@@ -252,9 +255,9 @@ export function columnStore(
                 refill ||= !column.startsWith("c_");
             }
         }
-        for (const [field, member] of next.members)
-            if (!previous?.members.has(field)) {
-                yield* createMember(member.table);
+        for (const table of members)
+            if (!priorMembers.has(table)) {
+                yield* createMember(table);
                 refill = true;
             }
         if (refill) yield* backfill(previous, next);

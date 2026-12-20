@@ -507,6 +507,17 @@ export const make = Effect.fnUntraced(function* (
                                     )
                                 )
                             ),
+                        lastKey: (table) =>
+                            check(
+                                coordinate(
+                                    coordination?.predicate(table),
+                                    run(
+                                        sql<{
+                                            row_key: string;
+                                        }>`SELECT row_key FROM ${target(table)} WHERE table_name=${table} ORDER BY row_key DESC LIMIT 1`
+                                    ).pipe(Effect.map((rows) => rows[0]?.row_key))
+                                )
+                            ),
                         keys: (table, options) =>
                             check(
                                 coordinate(

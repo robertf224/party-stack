@@ -3,6 +3,7 @@ import { collectObjectAttachments } from "../blobs/index.js";
 import { attachmentError, configurationError } from "../errors.js";
 import { Table, field } from "../model.js";
 import { compiledModel } from "../ontology/model.js";
+import { keyCode } from "../query/evaluate.js";
 import { prepareColumns } from "./columns.js";
 import {
     catalog,
@@ -28,7 +29,8 @@ interface RetiredTable {
 }
 const obsolete = (namespace: string) =>
     Table.make<RetiredTable>({ name: JSON.stringify(["ontology", namespace, "retired"]) });
-const store = (model: StorageModel, name: string) => compiledModel(model).stores.get(model.objects[name]!)!;
+export const store = (model: StorageModel, name: string) =>
+    compiledModel(model).stores.get(model.objects[name]!)!;
 const owner = (namespace: string, origin: string, key: Key) =>
     JSON.stringify(["object", namespace, origin, key]);
 
@@ -86,7 +88,7 @@ export const writeRows = Effect.fnUntraced(function* (
 
 export function copyTargets(prepared: Prepared) {
     const result = new Map<string, string>();
-    for (const object of prepared.retired) {
+    for (const object of [...prepared.retired].sort()) {
         let current: string | undefined = object;
         for (const step of prepared.plan.steps) {
             current = step.objects.get(current)?.target.name;
@@ -104,11 +106,14 @@ export const copyPage = Effect.fnUntraced(function* (
     objectType: string,
     target: string,
     limit: number,
-    after?: Key
+    after?: Key,
+    through?: Key | null
 ) {
+    if (through === null) return { count: 0, after: undefined };
     const source = store(prepared.source!, objectType);
-    const keys = yield* tx.keys(source.table, { limit, after });
-    if (!keys.length) return;
+    const page = yield* tx.keys(source.table, { limit, after });
+    const keys = through === undefined ? page : page.filter((k) => keyCode(k) <= keyCode(through));
+    if (!keys.length) return { count: 0, after: undefined };
     const rows = yield* tx.getMany(source.table, keys);
     const converted = yield* checked(() =>
         rows.map(({ key, value }) => ({
@@ -117,28 +122,73 @@ export const copyPage = Effect.fnUntraced(function* (
         }))
     );
     yield* writeRows(tx, prepared, blobs, target, converted);
-    return keys.length === limit ? keys.at(-1) : undefined;
+    return {
+        count: keys.length,
+        after: keys.length === limit && keys.at(-1) !== through ? keys.at(-1) : undefined,
+    };
 });
 
 /** A compound access path can also accelerate its first key on single-field stores.
  * The complete order and range are still applied by the query executor. */
-export const installIndexes = Effect.fnUntraced(function* (tx: Transaction, prepared: Prepared) {
+export const installIndexes = Effect.fnUntraced(function* (
+    tx: Transaction,
+    prepared: Prepared,
+    staging = false
+) {
     const { model, source, previous, state } = prepared;
     const physical = (name: string) => JSON.stringify(["module", name]);
     const unchanged = new Set<string>();
-    const wanted = new Map(state.indexes.map((i) => [i.name, i]));
-    for (const old of previous?.indexes ?? []) {
-        const next = wanted.get(old.name);
-        if (!prepared.retired.includes(old.objectType) && next && fingerprint(next) === fingerprint(old)) {
-            unchanged.add(old.name);
-            continue;
+    const renamed = new Set<string>();
+    if (source && !staging)
+        for (const objectType of Object.keys(source.objects)) {
+            if (
+                prepared.retired.includes(objectType) ||
+                !prepared.plan.steps.some((step) => step.rewrites.includes(objectType))
+            )
+                continue;
+            renamed.add(objectType);
+            const table = store(model, objectType).table;
+            // Discard automatic projections through an obsolete path. Rebind
+            // explicit indexes (including uniqueness) using the original field ID.
+            for (const index of yield* tx.indexes(table)) {
+                if (
+                    previous?.indexes.some(
+                        (i) => i.objectType === objectType && physical(i.name) === index.name
+                    )
+                )
+                    continue;
+                const target = prepared.plan.property(objectType, index.field.path);
+                if (!target || target.path[0] === index.field.path[0]) continue;
+                yield* tx.dropIndex(table, index.name);
+                if (index.unique || !index.name.startsWith("query:"))
+                    yield* tx.ensureIndex(table, { ...index, field: field(...target.path) });
+            }
         }
-        const object = store(source!, old.objectType);
-        if (!prepared.retired.includes(old.objectType)) yield* tx.dropIndex(object.table, physical(old.name));
-    }
+    const wanted = new Map(state.indexes.map((i) => [i.name, i]));
+    if (!staging)
+        for (const old of previous?.indexes ?? []) {
+            const next = wanted.get(old.name);
+            if (
+                !prepared.retired.includes(old.objectType) &&
+                !renamed.has(old.objectType) &&
+                next &&
+                fingerprint(next) === fingerprint(old)
+            ) {
+                unchanged.add(old.name);
+                continue;
+            }
+            const object = store(source!, old.objectType);
+            if (!prepared.retired.includes(old.objectType))
+                yield* tx.dropIndex(object.table, physical(old.name));
+        }
+    const active =
+        staging && source
+            ? new Set([...compiledModel(source).stores.values()].map((s) => s.table.name))
+            : undefined;
     for (const index of state.indexes) {
         if (unchanged.has(index.name)) continue;
         const object = store(model, index.objectType);
+        if (active?.has(object.table.name)) continue;
         const property = index.kind === "ordered" ? index.properties[0]! : index.property;
         yield* tx.ensureIndex(object.table, {
             name: physical(index.name),
@@ -198,7 +248,7 @@ export const installModuleIn = Effect.fn("Module.installIn")(function* (
     for (const [object, target] of copyTargets(prepared)) {
         let after: Key | undefined;
         do {
-            after = yield* copyPage(tx, prepared, blobs, object, target, 256, after);
+            after = (yield* copyPage(tx, prepared, blobs, object, target, 256, after)).after;
         } while (after !== undefined);
     }
     yield* publish(tx, prepared, options);

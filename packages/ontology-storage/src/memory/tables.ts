@@ -155,6 +155,11 @@ export const make = () =>
                                     const rows = get(working.rows, table);
                                     return keys.map((key) => rows && get(rows.byKey, key));
                                 }),
+                            lastKey: (table) =>
+                                run(false, () => {
+                                    const keys = get(working.rows, table)?.keys;
+                                    return BTree.slice(keys, 0, BTree.size(keys), true, 1)[0];
+                                }),
                             keys: (table, options) =>
                                 run(false, () => {
                                     const keys = get(working.rows, table)?.keys;

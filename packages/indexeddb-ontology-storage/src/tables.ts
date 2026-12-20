@@ -193,6 +193,10 @@ function rawTransaction(
         }),
         get: (table, key) =>
             run(() => tx.objectStore("rows").get([table, key]) as IDBRequest<StoredRow | undefined>),
+        lastKey: (table) =>
+            run(() => tx.objectStore("rows").openKeyCursor(bounds(table), "prev")).pipe(
+                Effect.map((cursor) => (cursor ? (cursor.key as [string, string])[1] : undefined))
+            ),
         keys: (table, options) =>
             run(() =>
                 tx.objectStore("rows").getAllKeys(bounds(table, options.after), count(options.limit))

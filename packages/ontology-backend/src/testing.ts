@@ -1,27 +1,39 @@
 import { MemoryBlobBytesStore, Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { makeOwnedBackend, type OwnedBackendOptions, type OwnedModuleOptions } from "./owned.js";
+import {
+    makeOwnedBackend,
+    prepareOwnedUpgrade,
+    type OwnedBackendOptions,
+    type OwnedModuleOptions,
+    type OwnedUpgradeOptions,
+} from "./owned.js";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
-export type OwnedFixtureOptions = (OwnedBackendOptions | OwnedModuleOptions) & {
+interface Fixture {
     readonly tables: TablesService;
     readonly namespace: string;
     readonly encryptionKeyring?: EncryptionKeyringService;
-};
+}
 
-/** Isolated test host over the supplied test database. Bytes are in memory
- * unless the fixture already has an attachment store. */
-export const ownedFixture = Effect.fnUntraced(function* ({
-    tables,
-    encryptionKeyring,
-    ...options
-}: OwnedFixtureOptions) {
-    const runtime = yield* Runtime.make({
+export type OwnedFixtureOptions = (OwnedBackendOptions | OwnedModuleOptions) & Fixture;
+
+const host = ({ tables, encryptionKeyring, namespace }: Fixture) =>
+    Runtime.make({
         tables,
         encryptionKeyring,
         blobBytes: new MemoryBlobBytesStore(),
-    }).pipe(Effect.provideService(RuntimePartition, { owner: "fixture", namespace: options.namespace }));
+    }).pipe(Effect.provideService(RuntimePartition, { owner: "fixture", namespace }));
+
+export const upgradeFixture = Effect.fnUntraced(function* (options: OwnedUpgradeOptions & Fixture) {
+    const runtime = yield* host(options);
+    return yield* prepareOwnedUpgrade(options).pipe(Effect.provideService(Runtime, runtime));
+});
+
+/** Isolated test host over the supplied test database. Bytes are in memory
+ * unless the fixture already has an attachment store. */
+export const ownedFixture = Effect.fnUntraced(function* (options: OwnedFixtureOptions) {
+    const runtime = yield* host(options);
     const backend = yield* makeOwnedBackend(options).pipe(Effect.provideService(Runtime, runtime));
     yield* runtime.scheduler.start.pipe(Effect.orDie);
     return backend;

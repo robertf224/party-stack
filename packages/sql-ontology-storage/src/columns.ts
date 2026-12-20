@@ -152,6 +152,7 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
               : (numeric(index.field) ?? orderBy(index.field)));
     };
 
+    const storedAs = (name: string) => properties.get(name)?.storedAs ?? name;
     const sorting = [...order.values(), ...sizes.values()];
     const pack = (row: StoredRow, projection: string) => {
         const object = decodeValue(row.data) as Data;
@@ -163,11 +164,14 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
             projection,
             stored_bytes: utf8Bytes(row.data),
         };
-        const get = (name: string) => (Object.hasOwn(object, name) ? object[name] : undefined);
+        const get = (name: string) => {
+            const key = storedAs(name);
+            return Object.hasOwn(object, key) ? object[key] : undefined;
+        };
         for (const { field, column, kind } of fields) {
             const cell = toCell(kind, get(field));
             attrs[column] = cell;
-            if (cell !== null) delete residual[field];
+            if (cell !== null) delete residual[storedAs(field)];
         }
         attrs.data = encodeValue(residual);
         for (const { name, size, column } of sorting) {
@@ -187,7 +191,7 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
         const entries = Object.entries(decodeValue(row.data) as Data);
         for (const { field, column, kind } of fields) {
             const value = (row as Data)[column];
-            if (value != null) entries.push([field, fromCell(kind, value)]);
+            if (value != null) entries.push([storedAs(field), fromCell(kind, value)]);
         }
         return encodeValue(Object.fromEntries(entries));
     };

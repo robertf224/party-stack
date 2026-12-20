@@ -349,6 +349,10 @@ changes. Existing handles fail on their next storage operation. Open a fresh
 backend after deployment and rebind routes. A data rewrite also fences old
 journal cursors. Acquire a fresh snapshot before resuming.
 
+Use [`prepareOwnedUpgrade`](../ontology-storage/MIGRATIONS.md) to keep the existing
+backend serving during a backfill. Reopening the same `operationId` resumes a
+checkpoint. The host explicitly drives the operation to activation or cancellation.
+
 `atRevision` binds a previously published definition to the current backend.
 An old finite or live query runs over a consistent current snapshot. Only
 reversible field projections can serve old reads. Missing fields, unsupported

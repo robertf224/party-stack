@@ -73,6 +73,24 @@ const runChangeTokenContract = Effect.fnUntraced(function* (tables: TablesServic
 });
 
 export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
+    const tailRows = Table.make<{ id: string; note: string }>({ name: "tail-keys", keyField: "id" });
+    const tail: Query = { orderBy: [{ field: field("id"), direction: "desc" }], limit: 1 };
+    assert(!(yield* tables.query(tailRows, tail)).length, "An empty table has no tail.");
+    const tailKeys = ["💛", "z", "\0", "é", ""];
+    yield* tables.putMany(
+        tailRows,
+        tailKeys.map((id) => ({ key: id, value: { id, note: "test" } }))
+    );
+    assert((yield* tables.query(tailRows, tail))[0]?.key === "💛", "The tail uses portable key ordering.");
+    assert(
+        (yield* tables.query(tailRows, { ...tail, offset: 1 }))[0]?.key === "é",
+        "An offset must skip the tail."
+    );
+    yield* tables.delete(tailRows, "💛");
+    assert(
+        (yield* tables.query(tailRows, tail))[0]?.key === "é",
+        "Deleting the tail invalidates the maximum."
+    );
     const keyRows = Table.make<number>({ name: "primary-key-pages" });
     const unorderedKeys = [
         3,
@@ -787,4 +805,5 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
 export { runIndexRemovalContract } from "./indexes.js";
 export { runOntologyContract } from "./ontology.js";
 export { runBlobContract } from "./blobs.js";
+export { runRenameContract } from "./rename.js";
 export * as notesUpgradeFixture from "./notes.js";

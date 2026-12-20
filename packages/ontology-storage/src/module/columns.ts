@@ -13,6 +13,8 @@ export interface ColumnLayout {
     readonly columns: readonly {
         readonly name: string;
         readonly id: string;
+        /** The portable remainder can still carry the original property name. */
+        readonly storedAs?: string;
         readonly kind: "string" | "integer" | "double" | "boolean" | "date" | "timestamp" | "encoded";
         readonly optional: boolean;
     }[];
@@ -66,6 +68,9 @@ export function columnLayouts({
         columns: object.definition.properties.map((p) => ({
             id: p.id ?? p.name,
             name: p.name,
+            ...(Object.hasOwn(state.layout.objects[object.name]?.fields ?? {}, p.name) && {
+                storedAs: state.layout.objects[object.name]!.fields![p.name],
+            }),
             ...columnType(ir, p.type),
         })),
         indexes: state.indexes.filter((i) => i.objectType === object.name),

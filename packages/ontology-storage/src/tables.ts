@@ -404,6 +404,23 @@ function transaction(
         if (query.limit === 0) return [];
         if (table.keyField !== undefined) {
             query = primaryKeyOrder(query, table.keyField);
+            const order = query.orderBy?.[0];
+            if (
+                raw.lastKey &&
+                query.limit === 1 &&
+                !query.where &&
+                !query.after &&
+                !query.offset &&
+                query.orderBy?.length === 1 &&
+                order?.direction === "desc" &&
+                order.field.path.length === 1 &&
+                order.field.path[0] === table.keyField
+            ) {
+                yield* definitions(table);
+                const key = yield* raw.lastKey(table.name);
+                if (key === undefined) return [];
+                return yield* getMany(table, [yield* attempt("key", () => decodeKey(key))]);
+            }
             const keys = candidateKeys(query.where, table.keyField);
             if (keys) {
                 // Use the native row key even before any secondary index exists.

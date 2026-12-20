@@ -265,6 +265,10 @@ in `adopt`. Exactly one must match the stored layout. A superseded table keeps i
 own blob roots until explicit cleanup with `retireLayouts({ tables, namespace,
 throughGeneration, blobs })`. The current generation cannot be retired.
 
+For [online deployment](MIGRATIONS.md), use `prepareOwnedUpgrade` at the authority.
+A pure field rename can reuse its encoding. The portable copy path stages changed
+tables separately, then replays changed keys before switching the active layout.
+
 ## Attachments and retention
 
 `makeOntologyStorage(model, tables, { blobs })` updates object attachment roots

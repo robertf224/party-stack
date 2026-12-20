@@ -1,6 +1,11 @@
 import * as IndexedDb from "@effect/platform-browser/IndexedDb";
 import { Tables } from "@party-stack/ontology-storage/tables";
-import { runBlobContract, runContract, runOntologyContract } from "@party-stack/ontology-storage/testing";
+import {
+    runRenameContract,
+    runBlobContract,
+    runContract,
+    runOntologyContract,
+} from "@party-stack/ontology-storage/testing";
 import { Effect, Layer } from "effect";
 import { test } from "vitest";
 import { layer } from "./tables.js";
@@ -17,6 +22,7 @@ test.each(["entries", "multiEntry"] as const)(
                 yield* runContract(tables);
                 yield* runOntologyContract(tables);
                 yield* runBlobContract(tables);
+                yield* runRenameContract(tables);
             }).pipe(Effect.provide(storage))
         );
     },

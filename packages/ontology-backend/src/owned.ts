@@ -9,6 +9,7 @@ import {
     checkRetention,
     type StoreWrites,
     type StoreCapture,
+    type StorageModel,
     type Expiration,
     makeOntologyStorage,
     OntologyStorageError,
@@ -24,8 +25,16 @@ import {
     scopedByteSource,
     sliceByteSource,
 } from "@party-stack/ontology-storage/blobs";
+import { configurationError } from "@party-stack/ontology-storage/driver";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import { installModuleIn, type Installation, type ModuleRequest } from "@party-stack/ontology-storage/module";
+import {
+    installModuleIn,
+    prepareOnlineUpgrade,
+    type Installation,
+    type ModuleRequest,
+    type RevisionGuard,
+    type UpgradeRequest,
+} from "@party-stack/ontology-storage/module";
 import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
@@ -1184,11 +1193,7 @@ export interface OwnedBackendService extends OwnedCoreService {
 const ownedFailure = (cause: unknown) => classifyBackendFailure("owned-backend", cause);
 const ownedBoundary = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.mapError(ownedFailure));
 
-/** Acquire the authority in the host's scope. Start its shared scheduler after
- * installing all backends and other deadline sources. */
-export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
-    request: OwnedBackendOptions | OwnedModuleOptions
-) {
+const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions | OwnedModuleOptions) {
     if ("module" in request && "ir" in request)
         return yield* fault(
             "module",
@@ -1268,6 +1273,99 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                 cause: Redacted.make(cause),
             }),
     });
+    if (module?.implementation)
+        for (const name of Object.keys(module.implementation.functions ?? {})) {
+            if (
+                !options.functions ||
+                !Object.hasOwn(options.functions, name) ||
+                typeof options.functions[name] !== "function"
+            )
+                return yield* fault("module", "InvalidConfiguration", `Unresolved function binding ${name}.`);
+        }
+    const history = (model: StorageModel, generation: number) =>
+        openHistory({
+            tables,
+            model,
+            generation,
+            maxCommits,
+            maxAgeMs: options.history?.maxAgeMs,
+            capture: options.store?.capture,
+        });
+    return {
+        module,
+        options,
+        rowRetention,
+        maxCommits,
+        resultRetentionMs,
+        tables,
+        encryptionKeyring,
+        scheduler,
+        namespace,
+        blobs,
+        maintenancePolicy,
+        interval,
+        actionScope,
+        history,
+    };
+});
+
+export interface OwnedUpgradeOptions extends Omit<OwnedModuleOptions, "adopt" | "expected"> {
+    readonly operationId: string;
+    readonly expected: RevisionGuard;
+}
+
+/** Open or resume a host-controlled upgrade of a versioned authority.
+ * Acquire the new backend after activation. Existing bindings stay pinned to
+ * their original schema and fail closed after the switch. */
+export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(function* (
+    request: OwnedUpgradeOptions
+) {
+    const { module, tables, namespace, blobs, history } = yield* ownedBinding(request);
+    const bind = (model: StorageModel, state: Installation["state"]) =>
+        history(model, state.dataGeneration).pipe(
+            Effect.catchTag("BackendError", (cause) =>
+                Effect.fail(configurationError("upgrade", cause.message))
+            )
+        );
+    const controller = yield* ownedBoundary(
+        prepareOnlineUpgrade({
+            operationId: request.operationId,
+            expected: request.expected,
+            module: module!,
+            tables,
+            namespace,
+            blobs,
+            capture: ({ model, state }) => Effect.map(bind(model, state), (log) => log.upgrade),
+            activate: (_tx, { model, state }) => Effect.asVoid(bind(model, state)),
+        })
+    );
+    return {
+        status: ownedBoundary(controller.status),
+        advance: (step?: UpgradeRequest) => ownedBoundary(controller.advance(step)),
+    };
+});
+
+/** Acquire the authority in the host's scope. Start its shared scheduler after
+ * installing all backends and other deadline sources. */
+export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
+    request: OwnedBackendOptions | OwnedModuleOptions
+) {
+    const {
+        module,
+        options,
+        rowRetention,
+        maxCommits,
+        resultRetentionMs,
+        tables,
+        encryptionKeyring,
+        scheduler,
+        namespace,
+        blobs,
+        maintenancePolicy,
+        interval,
+        actionScope,
+        history: bindHistory,
+    } = yield* ownedBinding(request);
     yield* ownedBoundary(blobs.recover);
     const stage = Effect.fn("OwnedBackend.stageAttachment")(function* (
         blobStorage: BlobStorageService,
@@ -1363,15 +1461,6 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                 })
             ),
     });
-    if (module?.implementation)
-        for (const name of Object.keys(module.implementation.functions ?? {})) {
-            if (
-                !options.functions ||
-                !Object.hasOwn(options.functions, name) ||
-                typeof options.functions[name] !== "function"
-            )
-                return yield* fault("module", "InvalidConfiguration", `Unresolved function binding ${name}.`);
-        }
     const release =
         "module" in request
             ? yield* ownedBoundary(
@@ -1386,14 +1475,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                           });
                           // A publication covering only the old physical tables cannot
                           // serve the new layout. Roll back activation if binding fails.
-                          const history = yield* openHistory({
-                              tables,
-                              model: installed.model,
-                              generation: installed.state.dataGeneration,
-                              maxCommits,
-                              maxAgeMs: options.history?.maxAgeMs,
-                              capture: options.store?.capture,
-                          });
+                          const history = yield* bindHistory(installed.model, installed.state.dataGeneration);
                           return { installed, history };
                       })
                   )

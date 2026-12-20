@@ -1,9 +1,14 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { ownedFixture } from "@party-stack/ontology-backend/testing";
+import { ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { transactionError } from "@party-stack/ontology-storage/driver";
-import { installModule, columnLayouts } from "@party-stack/ontology-storage/module";
+import {
+    installModule,
+    columnLayouts,
+    planStorageChange,
+    readModuleState,
+} from "@party-stack/ontology-storage/module";
 import {
     Table,
     applyQuery,
@@ -792,3 +797,168 @@ test("a publication limited to the old physical table blocks activation without 
         })
     );
 });
+
+test.each(["journal", "pgoutput"])(
+    "%s backs an online copy across restart and an in-flight writer at cutover",
+    async (driver) => {
+        await run(
+            Effect.gen(function* () {
+                const id = prefix();
+                const tables = yield* make({ prefix: id });
+                const namespace = "online";
+                const sql = yield* SqlClient.SqlClient;
+                const { v1, contentAndPins } = notesUpgradeFixture;
+                const first = yield* installModule({ tables, namespace, module: v1 });
+                const physical = compileColumns(id, columnLayouts(first)[0]!, "pg");
+                const provider = driver === "pgoutput" ? yield* logical(id, physical.name) : undefined;
+                const options = {
+                    tables,
+                    namespace,
+                    store: { capture: provider?.capture },
+                    history: { maxCommits: 1 },
+                };
+                const source = yield* ownedFixture({ ...options, module: v1 });
+                const next = {
+                    ...options,
+                    expected: { revision: "1", generation: 1 },
+                    operationId: "install",
+                    module: contentAndPins,
+                };
+                const plan = yield* planStorageChange(next);
+                const target = compileColumns(id, plan.target.columns[0]!, "pg");
+                const all = objectSubset("Note");
+                yield* source.storage.transaction((tx) =>
+                    tx.append(
+                        "Note",
+                        ["a", "b", "c"].map((id) => ({ id, body: id }))
+                    )
+                );
+                const running = yield* upgradeFixture(next);
+                expect((yield* running.advance({ limit: 2 })).copiedRows).toBe(2);
+                yield* source.storage.transaction((tx) =>
+                    Effect.gen(function* () {
+                        yield* tx.delete("Note", "a");
+                        yield* tx.put("Note", { id: "0", body: "missed prefix" });
+                    })
+                );
+                yield* source.storage.transaction((tx) => tx.put("Note", { id: "b", body: "edit" }));
+                yield* source.maintenance!;
+                const fresh = yield* make({ prefix: id });
+                const controller = yield* upgradeFixture({ ...next, tables: fresh });
+                yield* controller.advance();
+                expect(yield* controller.advance({ limit: 1 })).toMatchObject({
+                    phase: "catchingUp",
+                    replayedCommits: 1,
+                });
+                expect(yield* controller.advance({ limit: 1 })).toMatchObject({
+                    phase: "ready",
+                    replayedCommits: 2,
+                });
+                if (provider) {
+                    // A failed target binding rolls back the whole logical activation.
+                    expect((yield* Effect.flip(controller.advance({ desired: "active" }))).kind).toBe(
+                        "InvalidConfiguration"
+                    );
+                    expect((yield* readModuleState(tables, namespace))!.revision).toBe("1");
+                    expect((yield* controller.status).phase).toBe("ready");
+                    yield* sql`ALTER PUBLICATION ${sql(provider.publication)} ADD TABLE ${sql(target.name)}`;
+                }
+                const started = yield* Deferred.make<void>();
+                const release = yield* Deferred.make<void>();
+                const writer = yield* Effect.forkChild(
+                    source.storage.transaction((tx) =>
+                        Effect.gen(function* () {
+                            yield* tx.put("Note", { id: "c", body: "in flight" });
+                            yield* Deferred.succeed(started, undefined);
+                            yield* Deferred.await(release);
+                        })
+                    )
+                );
+                yield* Deferred.await(started);
+                const cutover = yield* Effect.forkChild(controller.advance({ desired: "active" }));
+                yield* Effect.sleep("30 millis");
+                // A read-only connection sees the old complete state during cutover.
+                expect((yield* source.query(all)).rows.map((r) => r.value.body)).toEqual([
+                    "missed prefix",
+                    "edit",
+                    "c",
+                ]);
+                yield* Deferred.succeed(release, undefined);
+                yield* Fiber.join(writer);
+                const progress = yield* Fiber.join(cutover);
+                // A writer can slip in between the snapshot read and the
+                // fence. A bounded tail must drain even under continuous edits.
+                expect(progress.phase).toBe("active");
+                const current = yield* ownedFixture({ ...options, tables: fresh, module: contentAndPins });
+                const after = yield* current.query(all);
+                expect(after.rows.map((r) => r.value.content)).toEqual([
+                    "missed prefix",
+                    "edit",
+                    "in flight",
+                ]);
+                expect(
+                    (yield* Effect.flip(source.storage.transaction((tx) => tx.delete("Note", "c")))).kind
+                ).toBe("SchemaMismatch");
+                yield* current.storage.transaction((tx) => tx.delete("Note", "c"));
+                expect((yield* current.changes!.pull({ cursor: after.cursor })).commits[0]!.changes).toEqual([
+                    { kind: "delete", objectType: "Note", key: "c" },
+                ]);
+            }).pipe(Effect.timeout("15 seconds"))
+        );
+    },
+    25_000
+);
+
+test("a lost WAL segment clears staged rows before resnapshotting, including a deleted key", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const sql = yield* SqlClient.SqlClient;
+            const namespace = "reset";
+            const { v1, contentAndPins } = notesUpgradeFixture;
+            const first = yield* installModule({ tables, namespace, module: v1 });
+            const initial = compileColumns(id, columnLayouts(first)[0]!, "pg");
+            const { capture, publication, slot } = yield* logical(id, initial.name);
+            const config = { namespace, tables, store: { capture } };
+            const old = yield* ownedFixture({ ...config, module: v1 });
+            yield* old.storage.transaction((tx) =>
+                tx.append(
+                    "Note",
+                    ["a", "b"].map((id) => ({ id, body: id }))
+                )
+            );
+            const next = {
+                ...config,
+                operationId: "gap",
+                expected: { revision: "1", generation: 1 },
+                module: contentAndPins,
+            };
+            const change = yield* planStorageChange(next);
+            const target = compileColumns(id, change.target.columns[0]!, "pg");
+            const job = yield* upgradeFixture(next);
+            yield* sql`ALTER PUBLICATION ${sql(publication)} ADD TABLE ${sql(target.name)}`;
+            yield* job.advance();
+            yield* old.storage.transaction((tx) => tx.delete("Note", "a"));
+            yield* sql`SELECT end_lsn::text FROM pg_replication_slot_advance(${slot},pg_current_wal_lsn())`;
+            yield* old.storage.transaction((tx) => tx.put("Note", { id: "b", body: "current" }));
+            expect(yield* job.advance({ desired: "active" })).toMatchObject({
+                phase: "resetting",
+                restarts: 1,
+            });
+            expect((yield* job.advance({ limit: 1 })).phase).toBe("resetting");
+            expect((yield* readModuleState(tables, namespace))!.revision).toBe("1");
+            const restarted = yield* upgradeFixture(next);
+            yield* restarted.advance();
+            expect((yield* restarted.advance()).phase).toBe("copying");
+            expect(yield* restarted.advance()).toMatchObject({ phase: "catchingUp", copiedRows: 1 });
+            yield* old.storage.transaction((tx) => tx.put("Note", { id: "c", body: "last" }));
+            expect((yield* restarted.advance({ desired: "active" })).phase).toBe("active");
+            const current = yield* ownedFixture({ ...config, module: contentAndPins });
+            expect((yield* current.query(objectSubset("Note"))).rows.map((r) => r.value.content)).toEqual([
+                "current",
+                "last",
+            ]);
+        })
+    );
+}, 25_000);

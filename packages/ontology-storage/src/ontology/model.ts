@@ -34,7 +34,17 @@ type ObjectsFor<IR extends OntologyIR, C extends ObjectCodecs> = {
  * can change independently. */
 export interface StorageLayout {
     readonly generation: number;
-    readonly objects: Readonly<Record<string, { readonly table: string; readonly owner: string }>>;
+    readonly objects: Readonly<
+        Record<
+            string,
+            {
+                readonly table: string;
+                readonly owner: string;
+                /** Direct, same-type projections keep the original encoded field name. */
+                readonly fields?: Readonly<Record<string, string>>;
+            }
+        >
+    >;
 }
 export interface CompiledObject {
     readonly owner: string;
@@ -127,6 +137,32 @@ function freezeDefinition(value: unknown, seen = new WeakSet<object>()): void {
     for (const entry of Object.values(value)) freezeDefinition(entry, seen);
     Object.freeze(value);
 }
+/** Row codecs, hidden attachment owners and database indexes refer to one
+ * physical row. Alias only known, distinct fields. A new field reusing an
+ * earlier logical name must never decode an unrelated stored value. */
+function fieldBinding(names: readonly string[], fields: Readonly<Record<string, string>> | undefined) {
+    if (!fields) return;
+    const physical = new Map(names.map((name) => [name, Object.hasOwn(fields, name) ? fields[name]! : name]));
+    if (
+        Object.keys(fields).some((name) => !physical.has(name)) ||
+        new Set(physical.values()).size !== names.length
+    )
+        throw new TypeError("Invalid field binding.");
+    const logical = new Map(Array.from(physical, ([name, key]) => [key, name]));
+    const rename = (map: Map<string, string>, record: unknown) => {
+        if (!record || typeof record !== "object" || Array.isArray(record))
+            throw new TypeError("Invalid stored row.");
+        return Object.fromEntries(
+            Object.entries(record).flatMap(([name, value]) =>
+                map.has(name) ? [[map.get(name)!, value]] : []
+            )
+        );
+    };
+    return {
+        write: (record: unknown) => rename(physical, record),
+        read: (record: unknown) => rename(logical, record),
+    };
+}
 const Stamp = Schema.Struct({ signature: Schema.String });
 
 /** Derive runtime codecs or bind generated codecs to the existing ontology definitions. */
@@ -174,12 +210,21 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     const binding = options.layout?.objects[definition.name];
                     if (options.layout && (!binding || !binding.table || !binding.owner))
                         throw new TypeError(`Missing layout binding for ${definition.name}.`);
+                    const aliases = fieldBinding(
+                        definition.properties.map((p) => p.name),
+                        binding?.fields
+                    );
                     const table = Table.make({
                         name:
                             binding?.table ??
                             JSON.stringify(["ontology", options.namespace, "object", definition.name]),
                         keyField: definition.primaryKey,
-                        codec: { encode: core, decode: core },
+                        codec: aliases
+                            ? {
+                                  encode: (value) => aliases.write(core(value)),
+                                  decode: (value) => core(aliases.read(value)),
+                              }
+                            : { encode: core, decode: core },
                     });
                     const readers = new Map<string, ReadTable<Record<string, unknown>>>();
                     stores.set(object, {
@@ -205,7 +250,10 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                                 ...Table.make<Record<string, unknown>>({
                                     name: table.name,
                                     keyField: table.keyField,
-                                    codec: { encode: (value) => value, decode },
+                                    codec: {
+                                        encode: (value) => value,
+                                        decode: aliases ? (value) => decode(aliases.read(value)) : decode,
+                                    },
                                 }),
                                 columns,
                             };
@@ -234,7 +282,23 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     })),
                 })
             );
-            const signature = options.layout ? JSON.stringify([options.layout.generation, shape]) : shape;
+            const mappings = Object.entries(options.layout?.objects ?? {})
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .flatMap(([name, binding]) =>
+                    binding.fields
+                        ? [
+                              [
+                                  name,
+                                  Object.entries(binding.fields).sort(([a], [b]) =>
+                                      a < b ? -1 : a > b ? 1 : 0
+                                  ),
+                              ],
+                          ]
+                        : []
+                );
+            const signature = options.layout
+                ? JSON.stringify([options.layout.generation, shape, ...mappings])
+                : shape;
             const stamp = Table.make({
                 name: JSON.stringify(["ontology", options.namespace, "model"]),
                 codec: { encode: Schema.encodeSync(Stamp), decode: Schema.decodeUnknownSync(Stamp) },

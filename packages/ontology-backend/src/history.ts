@@ -1,9 +1,11 @@
-import { field, lte, or } from "@party-stack/ontology-storage";
+import { and, field, lte, or } from "@party-stack/ontology-storage";
+import { configurationError } from "@party-stack/ontology-storage/driver";
 import { Table, gt } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Schema } from "effect";
 import { BackendCommitSchema, BackendError } from "./index.js";
 import type { BackendCommit, ObjectChange } from "./index.js";
 import type { Key, StorageModel, StoreCapture } from "@party-stack/ontology-storage";
+import type { UpgradeCapture } from "@party-stack/ontology-storage/module";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
 const CursorSchema = Schema.fromJsonString(
@@ -29,6 +31,8 @@ interface Head {
     journalFloor?: number;
     generation?: number;
     capture?: string;
+    /** Private physical retention. Public cursors still honor the configured bounds. */
+    retained?: { operationId: string; after: number };
 }
 const fault = (kind: BackendError["kind"], message: string) =>
     new BackendError({ operation: "changes", kind, message, retryable: false });
@@ -192,34 +196,44 @@ export const openHistory = Effect.fnUntraced(function* (options: {
         const commit: BackendCommit = { cursor: encodedCursor, operationId, changes: published };
         if (!(yield* tables.insert(journal, revision, { revision, commit, committedAt })))
             return yield* fault("Internal", "Publication revision was already committed.");
-        const floor = countFloor(revision);
-        if (floor > 0)
-            for (const row of yield* tables.query(journal, {
-                where: lte(field("revision"), floor),
-                orderBy: [{ field: field("revision") }],
-                limit: 100,
-            }))
-                yield* tables.delete(journal, row.key);
+        if (countFloor(revision) > 0) {
+            const head = yield* tables.get(metadata, "head");
+            const floor = Math.min(countFloor(revision), head?.retained?.after ?? Infinity);
+            if (floor > 0) {
+                const retired = yield* tables.query(journal, {
+                    where: lte(field("revision"), floor),
+                    orderBy: [{ field: field("revision") }],
+                    limit: 100,
+                });
+                if (head && retired.length)
+                    yield* tables.put(metadata, "head", {
+                        ...head,
+                        revision,
+                        journalFloor: Math.max(head.journalFloor ?? 0, retired.at(-1)!.value.revision),
+                    });
+                for (const row of retired) yield* tables.delete(journal, row.key);
+            }
+        }
         return encodedCursor;
     });
 
-    const pull = Effect.fnUntraced(function* (request: {
-        readonly cursor?: string;
-        readonly limit?: number;
-    }) {
-        const head = yield* current;
-        const after = yield* parseCursor(request.cursor, head);
-        const floor = Math.max((yield* tables.get(metadata, "head"))?.journalFloor ?? 0, countFloor(head));
-        if (after < floor) return yield* expired();
-        const limit = request.limit ?? 100;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
-            return yield* fault("InvalidRequest", "Change page limit must be between 1 and 1000.");
-        if (after === head) return { commits: [], cursor: cursor(head), hasMore: false };
+    const readPage = Effect.fnUntraced(function* (
+        after: number,
+        head: number,
+        limit: number,
+        internal: boolean
+    ) {
+        const metadataHead = yield* tables.get(metadata, "head");
+        const floor = Math.max(metadataHead?.journalFloor ?? 0, internal ? 0 : countFloor(head));
+        if (after < floor || (internal && !capture && metadataHead?.retained?.after !== after))
+            return yield* expired();
+        if (after === head)
+            return { entries: [] as { revision: number; commit: BackendCommit }[], hasMore: false };
         if (capture) {
             const page = yield* capture.read({ after, through: head, limit });
             if (!page || page.length === 0 || page.length > limit) return yield* expired();
             const now = yield* Clock.currentTimeMillis;
-            const commits: BackendCommit[] = [];
+            const entries: { revision: number; commit: BackendCommit }[] = [];
             let position = after;
             for (const { revision, previous, committedAt, changes, operationId } of page) {
                 if (
@@ -228,49 +242,106 @@ export const openHistory = Effect.fnUntraced(function* (options: {
                     revision <= position ||
                     revision > head ||
                     !Number.isFinite(committedAt) ||
-                    (maxAgeMs !== undefined && committedAt <= now - maxAgeMs)
+                    (!internal && maxAgeMs !== undefined && committedAt <= now - maxAgeMs)
                 )
                     return yield* expired();
-                commits.push({ cursor: cursor(revision), changes, operationId });
+                entries.push({ revision, commit: { cursor: cursor(revision), changes, operationId } });
                 position = revision;
             }
-            return { commits, cursor: cursor(position), hasMore: position < head };
+            return { entries, hasMore: position < head };
         }
         const rows = yield* tables.query(journal, {
             where: gt(field("revision"), after),
             orderBy: [{ field: field("revision") }],
             limit: limit + 1,
         });
-        const page = rows.slice(0, limit);
+        if (
+            !rows.length ||
+            (!internal &&
+                maxAgeMs !== undefined &&
+                rows[0]!.value.committedAt <= (yield* Clock.currentTimeMillis) - maxAgeMs)
+        )
+            return yield* expired();
+        return { entries: rows.slice(0, limit).map((row) => row.value), hasMore: rows.length > limit };
+    });
+    const pull = Effect.fnUntraced(function* (request: {
+        readonly cursor?: string;
+        readonly limit?: number;
+    }) {
+        const head = yield* current;
+        const after = yield* parseCursor(request.cursor, head);
+        const limit = request.limit ?? 100;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+            return yield* fault("InvalidRequest", "Change page limit must be between 1 and 1000.");
+        const { entries, hasMore } = yield* readPage(after, head, limit, false);
         return {
-            commits: page.map((row) => row.value.commit),
-            cursor: cursor(page.at(-1)?.value.revision ?? head),
-            hasMore: rows.length > limit,
+            commits: entries.map((row) => row.commit),
+            cursor: cursor(entries.at(-1)?.revision ?? head),
+            hasMore,
         };
     });
 
-    const expiredEntries = (now: number, revision: number) => {
+    const upgrade: UpgradeCapture = {
+        id: JSON.stringify([source, generation, capture?.id]),
+        current,
+        // External log retention belongs to the adapter. A gap triggers a
+        // fresh copy rather than silently skipping an unavailable segment.
+        retain: capture
+            ? undefined
+            : Effect.fnUntraced(function* (operationId: string, after?: number) {
+                  const head = yield* tables.get(metadata, "head", { forUpdate: true });
+                  if (
+                      !head ||
+                      head.source !== source ||
+                      (head.generation ?? 0) !== generation ||
+                      (head.retained && head.retained.operationId !== operationId)
+                  )
+                      return yield* configurationError(
+                          "module",
+                          "Cannot retain another source's change log."
+                      );
+                  yield* tables.put(metadata, "head", {
+                      ...head,
+                      retained: after === undefined ? undefined : { operationId, after },
+                  });
+              }),
+        read: ({ after, through, limit }) =>
+            readPage(after, through, limit, true).pipe(
+                Effect.map(({ entries }) =>
+                    entries.map(({ revision, commit }) => ({ revision, changes: commit.changes }))
+                ),
+                Effect.catchTag("BackendError", (cause) =>
+                    cause.kind === "HistoryExpired"
+                        ? Effect.succeed(undefined)
+                        : Effect.fail(configurationError("module", cause.message))
+                )
+            ),
+    };
+
+    const expiredEntries = (now: number, revision: number, retained?: Head["retained"]) => {
         const conditions = [lte(field("revision"), countFloor(revision))];
         if (maxAgeMs !== undefined && Number.isFinite(maxAgeMs))
             conditions.push(lte(field("committedAt"), now - maxAgeMs));
-        return or(...conditions);
+        return retained ? and(or(...conditions), lte(field("revision"), retained.after)) : or(...conditions);
     };
     const hasGarbage = Effect.fnUntraced(function* (now: number) {
         if (capture) return false;
         return (
-            (yield* tables.query(journal, { where: expiredEntries(now, yield* current), limit: 1 })).length >
-            0
+            (yield* tables.query(journal, {
+                where: expiredEntries(now, yield* current, (yield* tables.get(metadata, "head"))?.retained),
+                limit: 1,
+            })).length > 0
         );
     });
     const collect = Effect.fnUntraced(function* (now: number) {
         if (capture) return;
         const revision = yield* current;
+        const head = yield* tables.get(metadata, "head");
         const expired = yield* tables.query(journal, {
-            where: expiredEntries(now, revision),
+            where: expiredEntries(now, revision, head?.retained),
             orderBy: [{ field: field("revision") }],
             limit: 100,
         });
-        const head = yield* tables.get(metadata, "head");
         if (head && expired.length)
             yield* tables.put(metadata, "head", {
                 ...head,
@@ -279,5 +350,5 @@ export const openHistory = Effect.fnUntraced(function* (options: {
             });
         for (const row of expired) yield* tables.delete(journal, row.key);
     });
-    return { source, current, cursor, dirty, append, pull, hasGarbage, collect };
+    return { source, current, cursor, dirty, append, pull, upgrade, hasGarbage, collect };
 });

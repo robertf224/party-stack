@@ -28,7 +28,7 @@ import {
     lt,
     type Query,
 } from "@party-stack/ontology-storage/tables";
-import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
+import { notesUpgradeFixture, runRenameContract } from "@party-stack/ontology-storage/testing";
 import { Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { test, expect } from "vitest";
@@ -285,6 +285,10 @@ const reconcile = (dialect: Dialect) =>
         expect(yield* tables.query(table, page)).toEqual(applyQuery(rows, page));
     });
 for (const [name, check] of [
+    [
+        "rebinds typed and sparse fields without a physical copy",
+        (_dialect: Dialect) => Effect.flatMap(make({ prefix: "mapped" }), runRenameContract),
+    ],
     ["backfills and retires an adopted table", evolve],
     ["rebuilds native access paths transactionally", reconcile],
 ] as const) {

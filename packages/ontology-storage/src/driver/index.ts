@@ -114,6 +114,9 @@ export interface DriverTransaction {
         table: string,
         keys: readonly string[]
     ) => Effect.Effect<readonly (StoredRow | undefined)[], OntologyStorageError>;
+    /** Maximum encoded key in the same portable order as keys(). Supports
+     * bounded backfills and LIMIT 1 on a descending primary key. */
+    readonly lastKey?: (table: string) => Effect.Effect<string | undefined, OntologyStorageError>;
     /** Exact encoded primary keys in ascending order. Optional for custom drivers;
      * the shared boundary falls back to the ordinary unfiltered query path. */
     readonly keys?: (

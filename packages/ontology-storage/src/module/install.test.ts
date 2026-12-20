@@ -7,8 +7,12 @@ import * as Memory from "../memory/tables.js";
 import { compiledModel, makeStorageModel } from "../ontology/model.js";
 import { makeOntologyStorage } from "../ontology/storage.js";
 import { contentAndPins, notes, v1, v2 } from "../testing/notes.js";
+import { runRenameContract } from "../testing/rename.js";
 import { installModule, readModuleState, retireLayouts } from "./install.js";
 
+it.effect("logical field names reuse the original encoding", () =>
+    Effect.flatMap(Memory.make(), runRenameContract)
+);
 const namespace = "notes";
 const original = { id: "a", body: "2" };
 const index = { name: "byPin", kind: "ordered" as const, objectType: "Note", properties: ["pinned", "id"] };
@@ -134,4 +138,45 @@ it.effect(
             ).toBe(true);
             expect(yield* readModuleState(tables, namespace)).toEqual(rollback.state);
         })
+);
+
+it.effect("a new optional property cannot inherit a renamed field's bytes", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const config = { namespace, tables };
+        const first = yield* installModule({ ...config, module: v1 });
+        yield* makeOntologyStorage(first.model, tables).put(first.model.objects.Note!, original);
+        const renamed = { ...notes("1", "content"), revision: "rename" };
+        const edge = { id: "move", from: v1 };
+        const next = yield* installModule({ ...config, module: { ...renamed, transitions: [edge] } });
+        expect(next.state.layout.objects.Note!.table).toBe(first.state.layout.objects.Note!.table);
+        const current = yield* installModule({
+            ...config,
+            module: {
+                revision: "add-new",
+                ontology: {
+                    ...renamed.ontology,
+                    objectTypes: renamed.ontology.objectTypes.map((object) => ({
+                        ...object,
+                        properties: [
+                            ...object.properties,
+                            {
+                                id: "new-text",
+                                name: "body",
+                                displayName: "body",
+                                type: o.optional({ type: o.string({}) }),
+                            },
+                        ],
+                    })),
+                },
+                transitions: [edge, { id: "new-field", from: renamed }],
+            },
+        });
+        expect(current.state.layout.objects.Note!.table).not.toBe(next.state.layout.objects.Note!.table);
+        const object = current.model.objects.Note!;
+        const store = makeOntologyStorage(current.model, tables);
+        expect(yield* store.get(object, "a")).toEqual({ id: "a", content: "2" });
+        yield* store.put(object, { id: "a", content: "2", body: "new" });
+        expect(yield* store.get(object, "a")).toEqual({ id: "a", content: "2", body: "new" });
+    })
 );

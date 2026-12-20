@@ -72,6 +72,8 @@ export function moduleIdentity(module: OntologyModule) {
 }
 export const catalog = (namespace: string) =>
     Table.make<ModuleState>({ name: JSON.stringify(["ontology", namespace, "modules"]) });
+export const pendingUpgrade = (namespace: string) =>
+    Table.make<string>({ name: JSON.stringify(["ontology", namespace, "upgrade"]) });
 export const lineage = (namespace: string) =>
     Table.make<string>({ name: JSON.stringify(["ontology", namespace, "history"]) });
 export const mismatch = (namespace: string, expected: string, actual: string, message: string) =>
@@ -107,23 +109,61 @@ export const revisionOf = (module: OntologyModule, revision: string): OntologyRe
         ? module
         : module.transitions?.find((t) => t.from.revision === revision)?.from;
 
-function allocateLayout(namespace: string, plan: UpgradePlan, generation: number, source?: StorageModel) {
+/** Only a bijective, same-type field rename can cross this boundary without
+ * rewriting the data. Even an explicit, invertible cast might change ordering.
+ * Carry physical names through successive releases and fall back to a new
+ * layout if a newly introduced field would shadow an older encoding. */
+function reuseFields(plan: UpgradePlan, name: string, previous?: StorageLayout["objects"][string]) {
+    let fields = new Map(Object.entries(previous?.fields ?? {}));
+    for (const step of plan.steps) {
+        const update = step.objects.get(name);
+        if (!update || update.target.name !== name) return;
+        const {
+            source,
+            target,
+            fields: { paths },
+        } = update;
+        const origins = new Map(source.properties.map((p) => [paths.get(p.name), p]));
+        if (
+            step.rewrites.includes(name) &&
+            (paths.size !== source.properties.length ||
+                paths.size !== target.properties.length ||
+                target.primaryKey !== source.primaryKey ||
+                target.properties.some((p) => {
+                    const origin = origins.get(p.name);
+                    return !origin || (origin.id ?? origin.name) !== (p.id ?? p.name);
+                }))
+        )
+            return;
+        const used = new Set<string>();
+        const aliases = new Map<string, string>();
+        for (const property of target.properties) {
+            const from = origins.get(property.name)?.name;
+            const storedAs = from ? (fields.get(from) ?? from) : property.name;
+            if (used.has(storedAs)) return;
+            used.add(storedAs);
+            if (storedAs !== property.name) aliases.set(property.name, storedAs);
+        }
+        fields = aliases;
+    }
+    return fields.size ? { fields: Object.fromEntries(fields) } : {};
+}
+
+function allocateLayout(
+    namespace: string,
+    plan: UpgradePlan,
+    generation: number,
+    source?: StorageModel,
+    previous?: ModuleState
+) {
     const objects = new Map<string, StorageLayout["objects"][string]>();
     const old = source && compiledModel(source);
     const reused = new Map<string, StorageLayout["objects"][string]>();
     const retired: string[] = [];
     if (old)
         for (const [object, store] of old.stores) {
-            let name: string | undefined = object.name;
-            for (const step of plan.steps) {
-                const target = step.objects.get(name);
-                if (!target || step.rewrites.includes(name)) {
-                    name = undefined;
-                    break;
-                }
-                name = target.target.name;
-            }
-            if (name) reused.set(name, { table: store.table.name, owner: store.owner });
+            const fields = reuseFields(plan, object.name, previous?.layout.objects[object.name]);
+            if (fields) reused.set(object.name, { table: store.table.name, owner: store.owner, ...fields });
             else retired.push(object.name);
         }
     for (const object of plan.module.ontology.objectTypes) {
@@ -223,13 +263,17 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
             changed: false,
         } satisfies Prepared;
     const generation = (previous?.layout.generation ?? 0) + 1;
-    const { layout, retired } = allocateLayout(namespace, plan, generation, source);
+    const { layout, retired } = allocateLayout(namespace, plan, generation, source, previous);
     const state: ModuleState = {
         revision: module.revision,
         definition,
         release,
         layout,
-        dataGeneration: retired.length ? generation : (previous?.dataGeneration ?? 0),
+        // Physical reuse does not make an earlier journal payload compatible.
+        dataGeneration:
+            retired.length || plan.steps.some((step) => step.rewrites.length)
+                ? generation
+                : (previous?.dataGeneration ?? 0),
         adoptedRevision: previous ? previous.adoptedRevision : source && from.revision,
         indexes: module.indexes ?? [],
         implementation: module.implementation,
@@ -256,13 +300,16 @@ export const installationOf = ({ plan, state, model, previous, changed }: Prepar
     changed,
 });
 
-export const fence = Effect.fnUntraced(function* (tx: Transaction, prepared: Prepared) {
+export const fence = Effect.fnUntraced(function* (tx: Transaction, prepared: Prepared, operationId?: string) {
     const {
         request: { namespace },
         previous,
         model,
     } = prepared;
     const active = yield* tx.get(catalog(namespace), "active", { forUpdate: true });
+    const owner = yield* tx.get(pendingUpgrade(namespace), "active", { forUpdate: true });
+    if (owner !== undefined && owner !== operationId)
+        return yield* configurationError("module", "Another online upgrade owns this layout.");
     const stored = yield* tx.get(compiledModel(model).stamp, "definition", { forUpdate: true });
     if (
         active?.layout.generation !== previous?.layout.generation ||
@@ -277,7 +324,11 @@ export const fence = Effect.fnUntraced(function* (tx: Transaction, prepared: Pre
         );
 });
 
-export const reserveHistory = Effect.fnUntraced(function* (tx: Transaction, prepared: Prepared) {
+export const reserveHistory = Effect.fnUntraced(function* (
+    tx: Transaction,
+    prepared: Prepared,
+    checkOnly = false
+) {
     const {
         request: { namespace },
         plan,
@@ -303,6 +354,6 @@ export const reserveHistory = Effect.fnUntraced(function* (tx: Transaction, prep
         const existing = yield* tx.get(history, key, { forUpdate: true });
         if (existing && existing !== value)
             return yield* configurationError("module", `${key} is immutable.`);
-        if (!existing) yield* tx.put(history, key, value);
+        if (!existing && !checkOnly) yield* tx.put(history, key, value);
     }
 });
