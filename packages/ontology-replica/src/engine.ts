@@ -1,4 +1,10 @@
-import { isUnknownActionOutcome } from "@party-stack/ontology-backend";
+import {
+    intersectReadLimits,
+    isUnknownActionOutcome,
+    readBudget,
+    requestedRows,
+    type ReadLimits,
+} from "@party-stack/ontology-backend";
 import { objectDocument, planQueryPoll } from "@party-stack/ontology-backend/query";
 import { compileSubscription } from "@party-stack/ontology-backend/subset";
 import { objectSubset, resolveSubsetSnapshot, coversSubset } from "@party-stack/ontology-backend/subset";
@@ -417,7 +423,10 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly edit: (id: string, invocation: ActionRequest) => Effect.Effect<void, BackendError>;
     /** Resends a blocked action, even one whose last send may have committed. */
     readonly retry: (id: string) => Effect.Effect<void, BackendError>;
-    readonly demand: (subset: CompiledSubset) => Effect.Effect<void, BackendError, Scope.Scope>;
+    readonly demand: (
+        subset: CompiledSubset,
+        limits?: ReadLimits
+    ) => Effect.Effect<void, BackendError, Scope.Scope>;
     readonly retainLocal: (
         objectType: string,
         query?: Query
@@ -1160,6 +1169,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         installTurns.push({ through: installsIssued, done });
         return Deferred.await(done);
     });
+    // The same physical demand can serve a query window and an overflow
+    // probe. The tightest active allowance wins. It is not part of coverage
+    // identity, and goes away with its reader, including on failed admission.
+    const readBounds = new Map<string, Set<{ limits: ReadLimits }>>();
     const demands = new Map<
         string,
         {
@@ -2161,11 +2174,24 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 )
             ),
     });
-    const loadSubset = (subset: CompiledSubset, reason: ReplicaLoad["reason"]) =>
+    const loadSubset = (subset: CompiledSubset, reason: ReplicaLoad["reason"], maxCandidates?: number) =>
         diagnostics.load(
             { operation: "loadSubset", reason, subset },
             adapter
-                .query(objectSubset(subset.objectType, subset.query))
+                .query(
+                    objectSubset(subset.objectType, subset.query),
+                    maxCandidates !== undefined && Number.isSafeInteger(maxCandidates)
+                        ? {
+                              readLimits: {
+                                  maxOverfetchFactor: adapter.readLimits?.maxOverfetchFactor ?? Infinity,
+                                  maxUnboundedRows: Math.min(
+                                      adapter.readLimits?.maxUnboundedRows ?? Infinity,
+                                      maxCandidates
+                                  ),
+                              },
+                          }
+                        : undefined
+                )
                 .pipe(
                     Effect.flatMap((snapshot) =>
                         resolveSubsetSnapshot(
@@ -2427,7 +2453,15 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             prefix?.limit !== undefined &&
             prefix.limit > 0 &&
             primaryKeyLookup(prefix, definitions.get(subset.objectType)!.primaryKey) === undefined;
-        const headroom = windowRequest ? windowHeadroom(prefix.limit!) : 0;
+        // The original logical prefix sets the ceiling. Widening for spare rows
+        // must not give a remote adapter a second multiplication of that ceiling.
+        let limits = backend.readLimits;
+        for (const bound of readBounds.get(demandKey) ?? [])
+            limits = intersectReadLimits(limits, bound.limits);
+        const budget = limits
+            ? readBudget(limits, requestedRows(prefix, definitions.get(subset.objectType)!.primaryKey))
+            : Infinity;
+        const headroom = windowRequest ? Math.min(windowHeadroom(prefix.limit!), budget - prefix.limit!) : 0;
         const request = prefix
             ? { ...subset, query: headroom ? { ...prefix, limit: prefix.limit! + headroom } : prefix }
             : subset;
@@ -2442,7 +2476,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 // Install only new rows. Replaying the prefix would overwrite edits
                 // and renew timestamps for rows we did not fetch.
                 resolved = tail
-                    ? yield* loadSubset(tail, reason).pipe(
+                    ? yield* loadSubset(tail, reason, budget - retained.length).pipe(
                           Effect.catch((error) =>
                               error.kind === "NotImplemented" ? Effect.succeed(undefined) : Effect.fail(error)
                           )
@@ -2475,7 +2509,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     }) satisfies Settled;
             }
         }
-        resolved ??= yield* loadSubset(request, reason);
+        resolved ??= yield* loadSubset(request, reason, budget);
         const snapshot = resolved.snapshot;
         if (scopeTypes && journalFor(subset.objectType) && snapshot.cursor === undefined)
             return yield* fault("InvalidResponse", "A scoped journal snapshot requires a position.");
@@ -7469,12 +7503,28 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             ).pipe(Effect.andThen(wakeState)),
-        demand: Effect.fnUntraced(function* (subset) {
+        demand: Effect.fnUntraced(function* (subset, limits) {
             const key = yield* Effect.try({
                 try: () => subsetKey(subset),
                 catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
             });
             yield* Effect.addFinalizer(() => diagnostics.changed);
+            if (limits)
+                yield* Effect.acquireRelease(
+                    Effect.sync(() => {
+                        const request = { limits };
+                        let readers = readBounds.get(key);
+                        if (!readers) readBounds.set(key, (readers = new Set()));
+                        readers.add(request);
+                        return request;
+                    }),
+                    (request) =>
+                        Effect.sync(() => {
+                            const readers = readBounds.get(key);
+                            readers?.delete(request);
+                            if (!readers?.size) readBounds.delete(key);
+                        })
+                );
             yield* demandCache.acquire(key);
             yield* diagnostics.changed;
         }),

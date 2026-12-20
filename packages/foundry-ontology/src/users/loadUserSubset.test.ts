@@ -32,6 +32,35 @@ test("unfiltered users use the real list endpoint and follow every page", async 
     expect(JSON.parse(result.pushdown!.native!.text)).toEqual({ operation: "Users.list" });
 });
 
+test("an oversized user page reports all fetched rows and stops without returning a partial result", async () => {
+    for (const query of [{}, { where: ilike(field("givenName"), "a%") }]) {
+        const endpoint = query.where ? mocks.search : mocks.list;
+        endpoint
+            .mockResolvedValueOnce({ data: [user("a")], nextPageToken: "second" })
+            .mockResolvedValueOnce({ data: [user("b"), user("c"), user("d")], nextPageToken: "unused" });
+        const result = await fetchUserSubset(client, "User", identity, query, signal(), 2);
+        expect(endpoint.mock.calls.map((call) => call[1].pageSize)).toEqual([3, 2]);
+        expect(result).toMatchObject({ rows: [], complete: false, fetchedRows: 4 });
+    }
+});
+
+test.each([0.5, -1, NaN])(
+    "rejects an invalid user row budget of %s before starting a batch",
+    async (maxRows) => {
+        await expect(
+            fetchUserSubset(
+                client,
+                "User",
+                identity,
+                { where: inArray(field("id"), ["a", "b"]) },
+                signal(),
+                maxRows
+            )
+        ).rejects.toMatchObject({ kind: "InvalidRequest", retryable: false });
+        expect(mocks.getBatch).not.toHaveBeenCalled();
+    }
+);
+
 test("ID batches deduplicate, respect the 500-ID API limit, and finish sorting/pagination locally", async () => {
     const ids = Array.from({ length: 501 }, (_, index) => `id-${String(index).padStart(3, "0")}`);
     mocks.getBatch.mockImplementation(async (_client, batch: { userId: string }[]) => ({

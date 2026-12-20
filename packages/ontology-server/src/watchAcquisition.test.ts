@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -48,6 +48,54 @@ const connect = Effect.fnUntraced(function* (backend: OntologyBackendService) {
     );
     return yield* makeOntologyProtocolClient(client);
 });
+
+test("RPC plans physical reads under the tighter caller and source limits", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const calls: Array<number | undefined> = [];
+                const source = yield* owned;
+                const { backend } = yield* connect(
+                    makeOntologyBackend({
+                        name: "bounded",
+                        sourceId: "bounded",
+                        ir,
+                        readLimits: { maxOverfetchFactor: Infinity, maxUnboundedRows: 4 },
+                        scan: (request) =>
+                            Effect.sync(() => {
+                                const limit = request.page?.limit;
+                                calls.push(limit);
+                                return {
+                                    complete: true,
+                                    rows: ["a", "b", "c", "d", "e", "f"]
+                                        .slice(0, limit)
+                                        .map((key) => ({ key, value: { id: key } })),
+                                };
+                            }),
+                        applyAction: source.applyAction,
+                        executeFunction: source.executeFunction,
+                        supportsIdempotency: true,
+                    })
+                );
+                expect(backend.readLimits).toEqual({ maxOverfetchFactor: Infinity, maxUnboundedRows: 4 });
+                for (const maxUnboundedRows of [2, Infinity]) {
+                    const settings = { readLimits: { maxOverfetchFactor: Infinity, maxUnboundedRows } };
+                    const selection = objectSubset("Item");
+                    const document = objectDocument(selection);
+                    expect(yield* Effect.flip(backend.query(selection, settings))).toMatchObject({
+                        kind: "NotImplemented",
+                    });
+                    expect(yield* Effect.flip(backend.query(document, settings))).toMatchObject({
+                        kind: "NotImplemented",
+                    });
+                }
+                // An explicit window is allowed to ask for more than the unbounded ceiling.
+                const exact = yield* backend.query(objectSubset("Item", { limit: 5 }));
+                expect(exact.rows).toHaveLength(5);
+                expect(calls).toEqual([3, 3, 5, 5, 5]);
+            })
+        )
+    ));
 
 for (const kind of ["subset", "journal"] as const) {
     test(`RPC ${kind} acquisition waits for registration and retains events before consumption`, () =>

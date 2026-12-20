@@ -18,6 +18,8 @@ interface ReplicaHostCommonOptions {
     readonly authentication?: ConnectionMonitor;
     readonly cache?: ReplicaOptions["cache"];
     readonly demand?: ReplicaOptions["demand"];
+    readonly maxOverfetchFactor?: number;
+    readonly maxUnboundedRows?: number;
     readonly clientSessions?: ReplicaOptions["clientSessions"];
     readonly onDefinitionChange?: ReplicaOptions["onDefinitionChange"];
 }
@@ -47,6 +49,10 @@ export const makeReplicaHost = Effect.fn("OntologyHost.open")(function* (
         authentication: options.authentication,
         cache: options.cache,
         demand: options.demand,
+        readLimits: {
+            maxOverfetchFactor: options.maxOverfetchFactor,
+            maxUnboundedRows: options.maxUnboundedRows,
+        },
         clientSessions: options.clientSessions,
         onDefinitionChange: options.onDefinitionChange,
     });

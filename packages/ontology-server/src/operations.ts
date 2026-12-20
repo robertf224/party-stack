@@ -2,6 +2,8 @@ import {
     BackendError,
     classifyBackendFailure,
     BackendSnapshotSchema,
+    ReadLimitsCodec,
+    type ReadLimits,
     BackendChangePageSchema,
     ValidationReportSchema,
     ActionReceiptSchema,
@@ -83,12 +85,17 @@ const Metadata = Schema.Struct({
 /** Explicit helper operations alongside replica transfer. These do not bypass row replication. */
 const HelperRpcs = RpcGroup.make(
     Rpc.make("Query", {
-        payload: protocolValueCodec(
-            Schema.Union([
-                Schema.Struct({ document: QueryDocumentSchema, inputs: Schema.optional(Parameters) }),
-                Schema.Struct({ selection: ObjectSubsetSchema }),
-            ])
-        ),
+        payload: Schema.Union([
+            Schema.Struct({
+                document: protocolValueCodec(QueryDocumentSchema),
+                inputs: Schema.optional(protocolValueCodec(Parameters)),
+                readLimits: Schema.optional(ReadLimitsCodec),
+            }),
+            Schema.Struct({
+                selection: protocolValueCodec(ObjectSubsetSchema),
+                readLimits: Schema.optional(ReadLimitsCodec),
+            }),
+        ]),
         success: protocolValueCodec(
             Schema.Union([
                 Schema.Struct({ value: Parameters }),
@@ -325,10 +332,13 @@ export const ontologyOperationHandlers = <R>(
                 if (!options.backend) return yield* missing("Query");
                 if ("document" in request)
                     return {
-                        value: yield* options.backend.query(request.document, { inputs: request.inputs }),
+                        value: yield* options.backend.query(request.document, {
+                            inputs: request.inputs,
+                            readLimits: request.readLimits,
+                        }),
                     };
                 const subset = request.selection;
-                const snapshot = yield* options.backend.query(subset);
+                const snapshot = yield* options.backend.query(subset, { readLimits: request.readLimits });
                 const ir = options.ir ?? options.replica?.ir;
                 const objectType = ir?.objectTypes.find(
                     (type) => type.name === subset.from.source.objectType
@@ -567,7 +577,8 @@ export interface ProtocolAttachments {
 export interface OntologyOperationsClient {
     readonly query: (
         document: import("@party-stack/ontology-spec").QueryDocument,
-        inputs?: Record<string, unknown>
+        inputs?: Record<string, unknown>,
+        readLimits?: ReadLimits
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
     /** Portable plaintext; the view decodes it against its ontology definition. Cache policy runs at the owner. */
     readonly decrypt: (
@@ -799,8 +810,8 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             client.AttachmentMetadata({ attachment, select: opts?.select }).pipe(Effect.mapError(failure)),
     };
     return {
-        query: (document, inputs) =>
-            client.Query({ document, inputs }).pipe(
+        query: (document, inputs, readLimits) =>
+            client.Query({ document, inputs, readLimits }).pipe(
                 Effect.mapError(failure),
                 Effect.flatMap((answer) =>
                     "value" in answer ? Effect.succeed(answer.value) : missing("Query")

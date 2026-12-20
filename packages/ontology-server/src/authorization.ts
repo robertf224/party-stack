@@ -1,4 +1,9 @@
-import { queryHandler, watchObjects } from "@party-stack/ontology-backend";
+import {
+    intersectReadLimits,
+    queryHandler,
+    watchObjects,
+    type ReadLimits,
+} from "@party-stack/ontology-backend";
 import {
     BackendError,
     classifyBackendFailure,
@@ -15,7 +20,12 @@ import {
     policyIndexes,
     actionReferenceIssues,
 } from "@party-stack/ontology-backend/policy";
-import { queryExecutor, executeQuery, objectDocument } from "@party-stack/ontology-backend/query";
+import {
+    boundedReader,
+    queryExecutor,
+    executeQuery,
+    objectDocument,
+} from "@party-stack/ontology-backend/query";
 import {
     objectSubset,
     resolveSubsetSnapshot,
@@ -89,11 +99,11 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         });
     const context = yield* validateContext(options.ir, options.context);
     const storage = "storage" in backend ? (backend.storage as OwnedStorageService) : undefined;
-    const sourceReader: QueryReader = {
+    const remoteReader = (readLimits?: ReadLimits): QueryReader => ({
         ir: options.ir,
         loadSubset: (type, query) => {
             const subset = objectSubset(type, query);
-            return backend.query(subset).pipe(
+            return backend.query(subset, { readLimits }).pipe(
                 Effect.flatMap((snapshot) => resolveSubsetSnapshot(options.ir, subset, snapshot)),
                 Effect.flatMap(({ snapshot }) =>
                     snapshot.complete
@@ -109,7 +119,8 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                 )
             );
         },
-    };
+    });
+    const sourceReader = remoteReader();
     const definition = yield* projectPolicyDefinition({ ...options, context, reader: sourceReader });
     const ir = definition.ir;
     const boundIr = definition.specialized;
@@ -125,7 +136,8 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
     const reader = { ...sourceReader, ir: boundIr };
     const withRead = <A>(
         work: (reader: QueryReader) => Effect.Effect<A, BackendError>,
-        document?: QueryDocument
+        document?: QueryDocument,
+        readLimits?: ReadLimits
     ): Effect.Effect<A, BackendError> =>
         storage
             ? storage.read(
@@ -137,7 +149,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                       }),
                   document && { ir, document }
               )
-            : work(reader);
+            : work(readLimits ? { ...remoteReader(readLimits), ir: boundIr } : reader);
     const proveIdentity = receiptPolicyProof(boundIr, context);
     const projectAffected = Effect.fn("Ontology.projectReceipt")(function* (
         affected: NonNullable<ActionReceipt["affected"]>
@@ -265,6 +277,7 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
         name: backend.name,
         sourceId: backend.sourceId,
         supportsIdempotency: backend.supportsIdempotency,
+        readLimits: backend.readLimits,
         actionCapabilities: backend.actionCapabilities?.filter((a) =>
             ir.actionTypes.some((t) => t.name === a.name)
         ),
@@ -277,16 +290,20 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                         Effect.fnUntraced(function* (source) {
                             const view = yield* policyView(source, context);
                             return yield* executeQuery(document, {
-                                reader: { ...view.reader, ir },
+                                reader: boundedReader(
+                                    { ...view.reader, ir },
+                                    intersectReadLimits(backend.readLimits, settings?.readLimits)
+                                ),
                                 context: definition.context,
                                 inputs: settings?.inputs,
                                 canReadProperty: view.canReadProperty,
                             }).pipe(Effect.map((result) => result.value));
                         }),
-                        document
+                        document,
+                        settings?.readLimits
                     )
                 ),
-            (request) =>
+            (request, settings) =>
                 expose(
                     "loadSubset",
                     withRead(
@@ -298,11 +315,17 @@ export const projectOntologyBackend = Effect.fn("Ontology.projectBackend")(funct
                                 )
                             );
                             return yield* policyView(source, context).pipe(
-                                Effect.flatMap((view) => view.tx.loadSubset(subset.objectType, subset.query)),
+                                Effect.flatMap((view) =>
+                                    boundedReader(
+                                        view.reader,
+                                        intersectReadLimits(backend.readLimits, settings?.readLimits)
+                                    ).loadSubset(subset.objectType, subset.query)
+                                ),
                                 Effect.map((rows) => ({ rows, complete: true }))
                             );
                         }),
-                        objectDocument(request)
+                        objectDocument(request),
+                        settings?.readLimits
                     )
                 )
         ),

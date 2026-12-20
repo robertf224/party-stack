@@ -818,3 +818,45 @@ test.each([
         "Public summary computed from private data"
     );
 });
+
+test("a projected backend keeps the read limits of its source", async () => {
+    const ir: OntologyIR = {
+        types: [],
+        linkTypes: [],
+        functions: [],
+        actionTypes: [],
+        objectTypes: [
+            {
+                name: "Task",
+                displayName: "Task",
+                pluralDisplayName: "Tasks",
+                primaryKey: "id",
+                properties: [{ name: "id", displayName: "ID", type: o.string({}) }],
+            },
+        ],
+        policy: {
+            objects: {
+                select: [
+                    sub("tasks", {
+                        from: { source: { objectType: "Task" }, binding: "t" },
+                        select: [selectField("id", expressionField("t", "id"))],
+                    }),
+                ],
+            },
+        },
+    };
+    for (const readLimits of [{ maxOverfetchFactor: 1.5, maxUnboundedRows: Infinity }, undefined]) {
+        const backend = makeOntologyBackend({
+            ir,
+            name: "bounded",
+            sourceId: "bounded",
+            supportsIdempotency: false,
+            ...(readLimits ? { readLimits } : {}),
+            scan: () => Effect.succeed({ rows: [], complete: true }),
+            applyAction: () => Effect.die("unused"),
+            executeFunction: () => Effect.die("unused"),
+        });
+        const view = await Effect.runPromise(projectOntologyBackend({ backend, ir, context: {} }));
+        expect(view.backend.readLimits).toEqual(readLimits);
+    }
+});

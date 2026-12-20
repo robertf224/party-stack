@@ -65,7 +65,7 @@ export const revalidateOnMismatch = (
         ...backend,
         query: queryHandler(
             (document, settings) => check([])(backend.query(document, settings)),
-            (subset) => check(subsetType(subset))(backend.query(subset))
+            (subset, settings) => check(subsetType(subset))(backend.query(subset, settings))
         ),
 
         // An action the source rejected before committing it, because it was sent under a
@@ -387,7 +387,10 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                         : Result.fail(undefined)
                 ),
                 Stream.runForEach((generation) =>
-                    holdOn(generation, settings?.localOnly ? settings : { resultType: "cached" }).pipe(
+                    holdOn(
+                        generation,
+                        settings?.localOnly ? settings : { ...settings, resultType: "cached" }
+                    ).pipe(
                         Effect.catch((error) =>
                             Effect.logWarning("Demand could not be held under the new definition", error)
                         )

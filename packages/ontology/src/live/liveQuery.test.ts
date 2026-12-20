@@ -78,7 +78,11 @@ type Edit =
 type Load = { objectType: string; limit?: number };
 
 /** A live view over a source that counts its loads, reports its changes, and can be held. */
-const open = async (initial: readonly Edit[], runtime?: CreateLiveOntologyOpts["runtime"]) => {
+const open = async (
+    initial: readonly Edit[],
+    runtime?: CreateLiveOntologyOpts["runtime"],
+    limits?: Pick<CreateLiveOntologyOpts, "maxOverfetchFactor" | "maxUnboundedRows">
+) => {
     const rows: Record<string, Map<string, Task | Project>> = { Task: new Map(), Project: new Map() };
     for (const { objectType, value } of initial) rows[objectType]!.set(value.id, value);
     const loads: Load[] = [];
@@ -185,6 +189,7 @@ const open = async (initial: readonly Edit[], runtime?: CreateLiveOntologyOpts["
             ),
         },
         runtime,
+        ...limits,
         demand: { idleRetentionMs: 0 },
         writes: {
             defaultVisibility: "optimistic",
@@ -297,6 +302,58 @@ test("a finite replica query loads missing linked rows, shares predictions and r
         await expect.poll(() => f.watches.size).toBe(0);
     } finally {
         await f.live.cleanup();
+    }
+});
+
+test("native computed windows keep their budget across query, pull-through and live refresh", async () => {
+    // A computed order cannot be forwarded. It has to examine every candidate
+    // to choose the first two rows, so the fourth is an overflow sentinel.
+    const document = {
+        select: [
+            q.sub("tasks", {
+                from: { binding: "t", source: { objectType: "Task" } },
+                orderBy: [{ expression: q.concat(q.field("t", "title"), q.literal("!")), direction: "asc" }],
+                page: { limit: 2 },
+                select: [q.selectField("id", q.field("t", "id"))],
+            }),
+        ],
+    };
+    const start = (n: number) =>
+        open(
+            Array.from({ length: n }, (_, i) => task(String(i))),
+            undefined,
+            { maxOverfetchFactor: 1.5 }
+        );
+    const f = await start(8);
+    try {
+        for (const consistency of ["committed", "replica"] as const) {
+            await expect(f.live.query(document, { consistency })).rejects.toMatchObject({
+                kind: "NotImplemented",
+                retryable: false,
+            });
+        }
+        expect(f.scans.map((scan) => scan.query?.limit)).toEqual([4, 4]);
+        const seen = record();
+        const stop = f.live.liveQuery(document).subscribe(seen);
+        await expect.poll(() => seen.errors.length).toBe(1);
+        expect(seen.results).toEqual([]);
+        stop();
+        expect(f.scans.every((scan) => scan.query?.limit === 4)).toBe(true);
+    } finally {
+        await f.live.cleanup();
+    }
+    const fits = await start(3);
+    try {
+        const seen = record();
+        const stop = fits.live.liveQuery(document).subscribe(seen);
+        await expect.poll(() => seen.results).toEqual([{ tasks: [{ id: "0" }, { id: "1" }] }]);
+        expect(fits.scans.map((scan) => scan.query?.limit)).toEqual([4]);
+        fits.change(task("3"));
+        await expect.poll(() => seen.errors).toMatchObject([{ kind: "NotImplemented" }]);
+        expect(seen.results).toHaveLength(1);
+        stop();
+    } finally {
+        await fits.live.cleanup();
     }
 });
 

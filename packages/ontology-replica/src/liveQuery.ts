@@ -1,5 +1,10 @@
 import { BackendError, type OntologyBackendService } from "@party-stack/ontology-backend";
-import { observeQuery, executeQuery, referenceKeyHints } from "@party-stack/ontology-backend/query";
+import {
+    boundedReader,
+    observeQuery,
+    executeQuery,
+    referenceKeyHints,
+} from "@party-stack/ontology-backend/query";
 import { objectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
@@ -81,12 +86,13 @@ export function liveQuery(
             })
         );
     return Stream.callback<Record<string, unknown>, BackendError>((queue) =>
-        observe(replica, document, options, (result) => Queue.offer(queue, result))
+        observe(replica, backend, document, options, (result) => Queue.offer(queue, result))
     );
 }
 
 const observe = Effect.fnUntraced(function* (
     replica: ReplicaService,
+    backend: OntologyBackendService,
     document: QueryDocument,
     options: LiveQueryOptions,
     publish: (result: Record<string, unknown>) => Effect.Effect<boolean>
@@ -116,7 +122,7 @@ const observe = Effect.fnUntraced(function* (
             });
         });
 
-    const depend = (...[objectType, query]: Parameters<QueryReader["loadSubset"]>): Dependency => {
+    const depend = (...[objectType, query, , probe]: Parameters<QueryReader["loadSubset"]>): Dependency => {
         const key = subsets.encode({ objectType, query });
         const held = dependencies.get(key);
         if (held) return held;
@@ -125,41 +131,50 @@ const observe = Effect.fnUntraced(function* (
         const subset = objectSubset(objectType, query);
         let rows: Rows | undefined;
         // Observed only once its demand is ready, so rows still loading are never read as absent.
-        replica.demand.acquire(subset, { localOnly }).pipe(
-            Effect.andThen(
-                Stream.runForEach(engine.observeRows(objectType, query), (batch) =>
-                    Effect.sync(() => {
-                        let next = batch.rows;
-                        if (!batch.reset && rows && !batch.removed.length && !batch.rows.length) {
-                            // An unrelated commit advances the revision without changing this result.
+        replica.demand
+            .acquire(subset, {
+                localOnly,
+                ...(probe === undefined
+                    ? {}
+                    : { readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: probe } }),
+            })
+            .pipe(
+                Effect.andThen(
+                    Stream.runForEach(engine.observeRows(objectType, query), (batch) =>
+                        Effect.sync(() => {
+                            let next = batch.rows;
+                            if (!batch.reset && rows && !batch.removed.length && !batch.rows.length) {
+                                // An unrelated commit advances the revision without changing this result.
+                                dependency.revision = batch.revision;
+                                changed();
+                                return;
+                            }
+                            if (!batch.reset && rows) {
+                                const merged = new Map(rows.map((row) => [row.key, row]));
+                                for (const key of batch.removed) merged.delete(key);
+                                for (const row of batch.rows) merged.set(row.key, row);
+                                next = evaluateQuery([...merged.values()], { orderBy: query?.orderBy });
+                            }
+                            if (!rows || !equalValues(rows, next))
+                                dependency.answer = Exit.succeed((rows = next));
                             dependency.revision = batch.revision;
                             changed();
-                            return;
-                        }
-                        if (!batch.reset && rows) {
-                            const merged = new Map(rows.map((row) => [row.key, row]));
-                            for (const key of batch.removed) merged.delete(key);
-                            for (const row of batch.rows) merged.set(row.key, row);
-                            next = evaluateQuery([...merged.values()], { orderBy: query?.orderBy });
-                        }
-                        if (!rows || !equalValues(rows, next))
-                            dependency.answer = Exit.succeed((rows = next));
-                        dependency.revision = batch.revision;
+                        })
+                    )
+                ),
+                Scope.provide(dependency.scope),
+                // Its rows end without a failure only when the replica closes, which ends this query too.
+                Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                        dependency.answer = Exit.isFailure(exit)
+                            ? Exit.failCause(exit.cause)
+                            : Exit.interrupt();
                         changed();
                     })
-                )
-            ),
-            Scope.provide(dependency.scope),
-            // Its rows end without a failure only when the replica closes, which ends this query too.
-            Effect.onExit((exit) =>
-                Effect.sync(() => {
-                    dependency.answer = Exit.isFailure(exit) ? Exit.failCause(exit.cause) : Exit.interrupt();
-                    changed();
-                })
-            ),
-            Effect.runForkWith(context),
-            Fiber.runIn(dependency.scope)
-        );
+                ),
+                Effect.runForkWith(context),
+                Fiber.runIn(dependency.scope)
+            );
         return dependency;
     };
     const release = (unused: (dependency: Dependency) => boolean) =>
@@ -201,28 +216,37 @@ const observe = Effect.fnUntraced(function* (
             yield* until(() => overdue || settled());
             used = new Map();
             const requested = new Set<Dependency>();
-            const read: QueryReader["loadSubset"] = Effect.fnUntraced(function* (objectType, query) {
-                const dependency = depend(objectType, query);
-                requested.add(dependency);
-                yield* until(() => dependency.answer !== undefined);
-                // One evaluation reads a subset once, however often it asks for it.
-                const answer = used.get(dependency) ?? dependency.answer!;
-                used.set(dependency, answer);
-                return yield* answer;
-            });
+            const read: QueryReader["loadSubset"] = Effect.fnUntraced(
+                function* (objectType, query, select, probe) {
+                    const dependency = depend(objectType, query, select, probe);
+                    requested.add(dependency);
+                    yield* until(() => dependency.answer !== undefined);
+                    // One evaluation reads a subset once, however often it asks for it.
+                    const answer = used.get(dependency) ?? dependency.answer!;
+                    used.set(dependency, answer);
+                    return yield* answer;
+                }
+            );
             const execution: QueryExecutionOptions = {
-                reader: {
-                    ir: replica.ir,
-                    // Offline, only the hints already fetched can help choose a plan.
-                    ...((yield* replica.network.online) ? hints : hints?.cached),
-                    loadSubset: read,
-                    // A primary key names one row, so a window for each key is all of their rows. A
-                    // list reads the objects its rows link to together instead of one by one.
-                    loadGroupedSubset: (objectType, { path: [name, ...rest] }, { where, limit, offset }) =>
-                        !rest.length && name === primaryKeys.get(objectType) && limit !== 0 && !offset
-                            ? read(objectType, { where })
-                            : Effect.succeed(undefined),
-                },
+                reader: boundedReader(
+                    {
+                        ir: replica.ir,
+                        // Offline, only the hints already fetched can help choose a plan.
+                        ...((yield* replica.network.online) ? hints : hints?.cached),
+                        loadSubset: read,
+                        // A primary key names one row, so a window for each key is all of their rows. A
+                        // list reads the objects its rows link to together instead of one by one.
+                        loadGroupedSubset: (
+                            objectType,
+                            { path: [name, ...rest] },
+                            { where, limit, offset }
+                        ) =>
+                            !rest.length && name === primaryKeys.get(objectType) && limit !== 0 && !offset
+                                ? read(objectType, { where })
+                                : Effect.succeed(undefined),
+                    },
+                    localOnly ? undefined : backend.readLimits
+                ),
                 context: replica.context,
                 inputs: options.inputs,
                 inputDefinitions: document.inputs,

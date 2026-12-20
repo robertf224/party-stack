@@ -10,21 +10,31 @@ import {
     type AggregateSubset,
     type ObjectSubset,
 } from "@party-stack/ontology-spec/query/ir";
-import { evaluateQuery, fieldValues, rebindFilter } from "@party-stack/ontology-storage";
+import { cursorOf, evaluateQuery, fieldValues, rebindFilter } from "@party-stack/ontology-storage";
 import {
+    afterCursor,
     compareCursors,
+    compileFilter,
     executeQuery as execute,
     queryExecutor as executor,
 } from "@party-stack/ontology-storage/query";
 import { Effect, Stream, Predicate } from "effect";
 import { BackendError } from "./errors.js";
 import { acquirePoll } from "./poll.js";
+import {
+    intersectReadLimits,
+    requestedRows,
+    readBudget,
+    readLimitExceeded,
+    resolveReadLimits,
+    type ReadLimits,
+} from "./readLimits.js";
 import { referenceKeyHints } from "./referenceKeys.js";
 import { compileObjectSubset, objectSubset, resolveSubsetSnapshot } from "./subset.js";
 import type { BackendSnapshot, OntologyBackendService } from "./index.js";
 import type { Expression, OntologyIR } from "@party-stack/ontology-spec";
 import type { QueryDocument } from "@party-stack/ontology-spec";
-import type { AggregateQuery, Index, Query as StorageQuery } from "@party-stack/ontology-storage";
+import type { AggregateQuery, Index, Key, Query as StorageQuery } from "@party-stack/ontology-storage";
 import type {
     QueryReader as Reader,
     QueryExecutionOptions as ExecutionOptions,
@@ -71,18 +81,64 @@ export const aggregateSubset = (
         accuracy: query.accuracy,
     };
 };
+/** Hold a reader of exact rows to a budget. For a window the planner must
+ * evaluate locally, ask for one sentinel after the last affordable candidate.
+ * This never marks a shortened prefix as exhaustive. A fully pushed window
+ * or a named set of keys already has its own proof. */
+export function boundedReader(reader: QueryReader, limits?: ReadLimits): QueryReader {
+    if (!limits || (limits.maxUnboundedRows === Infinity && limits.maxOverfetchFactor === Infinity))
+        return reader;
+    const byType = new Map(reader.ir.objectTypes.map((type) => [type.name, type.primaryKey]));
+    return {
+        ...reader,
+        loadSubset(type, query, select, residualRows) {
+            const pk = byType.get(type);
+            if (!pk || query?.limit !== undefined)
+                return reader.loadSubset(type, query, select, residualRows);
+            const named = requestedRows(query, pk);
+            const budget = readBudget(limits, residualRows ?? named);
+            if (named <= budget || budget >= Number.MAX_SAFE_INTEGER)
+                return reader.loadSubset(type, query, select, residualRows);
+            // Propagate the exact probe size to demand acquisition. Neither
+            // speculative spare rows nor a second application of the factor fits.
+            return reader.loadSubset(type, { ...query, limit: budget + 1 }, select, budget + 1).pipe(
+                Effect.flatMap((rows) =>
+                    rows.length <= budget
+                        ? Effect.succeed(rows)
+                        : Effect.fail(
+                              readLimitExceeded({
+                                  operation: "query",
+                                  subject: "This read of " + type,
+                                  budget,
+                                  limits,
+                                  reason:
+                                      residualRows === undefined
+                                          ? "Narrow the filter or request an explicit window."
+                                          : "The filter or order must be evaluated locally.",
+                              })
+                          )
+                )
+            );
+        },
+    };
+}
+
 /** Finite query execution cannot interpret an incomplete subset as an absence. */
 const subsetReader = (
     ir: OntologyIR,
     group: QueryAdapter["group"],
-    read: (subset: ObjectSubset, select?: readonly string[]) => Effect.Effect<BackendSnapshot, BackendError>
+    read: (
+        subset: ObjectSubset,
+        select?: readonly string[],
+        requested?: number
+    ) => Effect.Effect<BackendSnapshot, BackendError>
 ): QueryReader => ({
     ir,
     ...(group && {
         aggregateSubset: (objectType, query) => group(aggregateSubset(objectType, query)),
     }),
-    loadSubset: (objectType, query, select) =>
-        read(objectSubset(objectType, query), select).pipe(
+    loadSubset: (objectType, query, select, requested) =>
+        read(objectSubset(objectType, query), select, requested).pipe(
             Effect.flatMap((snapshot) =>
                 resolveSubsetSnapshot(ir, objectSubset(objectType, query), snapshot)
             ),
@@ -102,29 +158,54 @@ const subsetReader = (
         ),
 });
 
+// Underreported counts must never grant more room than the rows we saw.
+const fetchedCount = (page: BackendSnapshot) => Math.max(page.rows.length, page.fetchedRows ?? 0);
+
 /**
  * Fills a window a provider answered from a looser filter (`scannedThrough`): asks again from
  * the last row read, doubling up to 4096 candidates at a time, until the request's own filter has matched
  * its whole window or the source has no more rows. The result covers the request exactly.
  */
-const fillWindow = (ir: OntologyIR, context: Record<string, unknown> | undefined, loadSubset: Scan) =>
+const fillWindow = (
+    ir: OntologyIR,
+    context: Record<string, unknown> | undefined,
+    fetch: (request: ObjectSubset, spent: number) => ReturnType<Scan>,
+    budget: number,
+    overLimit: () => BackendError
+) =>
     Effect.fnUntraced(function* (request: ObjectSubset, first: BackendSnapshot) {
         const compiled = yield* compileObjectSubset(ir, request, context);
         const query = compiled.query ?? {};
         const wanted = (query.offset ?? 0) + (query.limit ?? Infinity);
-        const rows = new Map(first.rows.map((row) => [row.key, row]));
-        const matching = () =>
-            evaluateQuery([...rows.values()], {
-                where: query.where,
-                orderBy: query.orderBy,
-                after: query.after,
-            }).length;
+        const rows = new Map<Key, BackendSnapshot["rows"][number]>();
+        // Compile the residual once per read. Examine each new candidate once, even
+        // when filling a sparse window takes hundreds of pages. A duplicate may
+        // replace a matching row with a nonmatch and must still spend its allowance.
+        const test = compileFilter(query.where);
+        const matched = new Set<Key>();
+        const accept = (page: BackendSnapshot) => {
+            for (const row of page.rows) {
+                rows.set(row.key, row);
+                if (test(row.value) && afterCursor(row, query)) matched.add(row.key);
+                else matched.delete(row.key);
+            }
+        };
+        accept(first);
+        // A page after `through` no longer carries the request's own cursor. A source that could
+        // not apply that one can answer this page exactly, and a full page is then not the last.
+        const reached = (page: BackendSnapshot, size: number) => {
+            const whole = page.fulfilledSubset && !page.fulfilledSubset.page;
+            if (!query.after || whole || page.rows.length < size) return undefined;
+            return cursorOf(evaluateQuery(page.rows, { orderBy: query.orderBy }).at(-1)!, query);
+        };
         let through = first.scannedThrough;
         let size = Math.max(1, first.rows.length);
-        let fetched = first.fetchedRows ?? first.rows.length;
+        let fetched = fetchedCount(first);
         let pages = 1;
-        let previous = query.after;
-        while (through && matching() < wanted) {
+        // The first page may have a broader seek than the logical request.
+        // Subsequent pages must always advance from the physical cursor.
+        let previous: typeof query.after;
+        while (through && matched.size < wanted) {
             if (
                 through.values.length !== (query.orderBy?.length ?? 0) ||
                 (previous && compareCursors(through, previous, query) <= 0)
@@ -138,11 +219,15 @@ const fillWindow = (ir: OntologyIR, context: Record<string, unknown> | undefined
                     })
                 );
             previous = through;
-            size = Math.min(size * 2, 4096);
-            const next = yield* loadSubset({
-                ...request,
-                page: { limit: size, after: { values: [...through.values], key: through.key } },
-            });
+            if (fetched >= budget) return yield* Effect.fail(overLimit());
+            size = Math.min(size * 2, 4096, budget - fetched);
+            const next = yield* fetch(
+                {
+                    ...request,
+                    page: { limit: size, after: { values: [...through.values], key: through.key } },
+                },
+                fetched
+            );
             if (!next.complete)
                 return yield* Effect.fail(
                     new BackendError({
@@ -152,9 +237,9 @@ const fillWindow = (ir: OntologyIR, context: Record<string, unknown> | undefined
                         message: "Incomplete candidate page.",
                     })
                 );
-            for (const row of next.rows) rows.set(row.key, row);
-            fetched += next.fetchedRows ?? next.rows.length;
-            through = next.scannedThrough;
+            accept(next);
+            fetched += fetchedCount(next);
+            through = next.scannedThrough ?? reached(next, size);
             pages++;
         }
         yield* Effect.annotateCurrentSpan({ windowPages: pages, windowFetchedRows: fetched });
@@ -168,26 +253,31 @@ export interface ObjectRead {
     readonly subset: ObjectSubset;
     readonly select?: readonly string[];
 }
-type Settings = { readonly inputs?: Record<string, unknown> };
+type ReadSettings = { readonly readLimits?: ReadLimits };
+type Settings = ReadSettings & { readonly inputs?: Record<string, unknown> };
 export type DocumentQuery = (
     document: QueryDocument,
     options?: Settings
 ) => Effect.Effect<Record<string, unknown>, BackendError>;
 export type Scan = (
     selection: ObjectSubset,
-    select?: readonly string[]
+    select?: readonly string[],
+    /** Remaining allowance for this physical read. The reader can fetch one
+     * extra row to detect overflow but must never publish a truncated result. */
+    allowance?: { readonly maxRows: number; readonly limits: ReadLimits }
 ) => Effect.Effect<BackendSnapshot, BackendError>;
+type SelectionQuery = (selection: ObjectSubset, settings?: ReadSettings) => ReturnType<Scan>;
 export interface BackendQuery {
     (document: QueryDocument, options?: Settings): Effect.Effect<Record<string, unknown>, BackendError>;
-    (selection: ObjectSubset): Effect.Effect<BackendSnapshot, BackendError>;
+    (selection: ObjectSubset, settings?: ReadSettings): Effect.Effect<BackendSnapshot, BackendError>;
 }
 
 /** Keep coverage metadata out of projected results, even for an identity projection. */
-export function queryHandler(execute: DocumentQuery, scan: Scan): BackendQuery {
+export function queryHandler(execute: DocumentQuery, scan: SelectionQuery): BackendQuery {
     function query(document: QueryDocument, options?: Settings): ReturnType<DocumentQuery>;
-    function query(selection: ObjectSubset): ReturnType<Scan>;
+    function query(selection: ObjectSubset, settings?: ReadSettings): ReturnType<Scan>;
     function query(request: QueryDocument | ObjectSubset, options?: Settings) {
-        return "from" in request ? scan(request) : execute(request, options);
+        return "from" in request ? scan(request, options) : execute(request, options);
     }
     return query;
 }
@@ -479,8 +569,11 @@ export function observeQuery(
  * counts from complete first pages, by shape, never literal values or rows.
  * A different literal can have a very different cost, so a hit only chooses
  * the first probe. A full probe invalidates a stale small estimate. */
-function planningReader(reader: QueryReader, { estimateRows, indexes }: QueryAdapter): QueryReader {
-    const counts = new Map<string, number>();
+function planningReader(
+    reader: QueryReader,
+    { estimateRows, indexes }: QueryAdapter,
+    counts: Map<string, number>
+): QueryReader {
     function indexedRows(where: StorageQuery["where"], index: Index): number | undefined {
         if (where?.kind === "and") {
             for (const term of where.value.expressions) {
@@ -506,8 +599,8 @@ function planningReader(reader: QueryReader, { estimateRows, indexes }: QueryAda
             }
             return counts.get(structuralQueryKey(document));
         },
-        loadSubset(type, scan, columns) {
-            const rows = reader.loadSubset(type, scan, columns);
+        loadSubset(type, scan, columns, requested) {
+            const rows = reader.loadSubset(type, scan, columns, requested);
             // Probes request whole rows. Ordinary projections need no key.
             if (columns || !scan?.limit || scan.after || scan.offset) return rows;
             return rows.pipe(
@@ -564,7 +657,16 @@ export function makeOntologyBackend(
         decisions.set(key, result);
         return result;
     };
-    const read: Scan = (subset, select) => {
+    const planScan: Scan = (subset, select, allowance) => {
+        const budget = allowance?.maxRows ?? Infinity;
+        const overLimit = () =>
+            readLimitExceeded({
+                operation: "query",
+                subject: "This read of " + subset.from.source.objectType,
+                budget,
+                limits: allowance!.limits,
+                reason: "The source needs more candidates to evaluate the requested filter, order or cursor.",
+            });
         for (const requested of candidates(subset)) {
             for (const columns of select ? [select, undefined] : [undefined]) {
                 const fragment = objectDocument(requested, columns);
@@ -578,12 +680,12 @@ export function makeOntologyBackend(
                 }
                 const load: Scan =
                     scan ??
-                    ((part) => {
+                    ((part, _, remaining) => {
                         if (!execute) return Effect.fail(unsupported("No object reader."));
                         const pk = ir.objectTypes.find(
                             (o) => o.name === part.from.source.objectType
                         )?.primaryKey;
-                        return execute(objectDocument(part, columns)).pipe(
+                        return execute(objectDocument(part, columns), { readLimits: remaining?.limits }).pipe(
                             Effect.flatMap(({ rows }): ReturnType<Scan> => {
                                 if (!pk || !Array.isArray(rows))
                                     return Effect.fail(unsupported("Missing query identity."));
@@ -608,7 +710,43 @@ export function makeOntologyBackend(
                             })
                         );
                     });
-                const fetch = (part: ObjectSubset) => load(part, columns);
+                // A widened physical shape still spends the logical request's budget.
+                // Even an adapter with default limits may be asked to read less.
+                // An unbounded read must prove exhaustion within one extra row.
+                const fetch = (part: ObjectSubset, spent = 0): ReturnType<Scan> => {
+                    if (!allowance) return load(part, columns);
+                    if (budget === Infinity) return load(part, columns, allowance);
+                    const remaining = budget - spent;
+                    if (remaining < 0) return Effect.fail(overLimit());
+                    const probe = part.page?.limit === undefined && remaining < Number.MAX_SAFE_INTEGER;
+                    const physical: ObjectSubset = probe
+                        ? { ...part, page: { ...part.page, limit: remaining + 1 } }
+                        : part;
+                    if (probe && support(objectDocument(physical, columns))?.execute === "unsupported")
+                        return Effect.fail(overLimit());
+                    return load(physical, columns, { limits: allowance.limits, maxRows: remaining }).pipe(
+                        Effect.flatMap((snapshot) => {
+                            const fetched = fetchedCount(snapshot);
+                            // A counting adapter may have used its single overflow probe
+                            // beyond the last required match. It owns that proof.
+                            if (
+                                fetched > remaining &&
+                                (!provider.readLimits ||
+                                    part.page?.limit === undefined ||
+                                    fetched > remaining + 1 ||
+                                    snapshot.scannedThrough)
+                            )
+                                return Effect.fail(overLimit());
+                            if (
+                                probe &&
+                                snapshot.fulfilledSubset &&
+                                equalValues(snapshot.fulfilledSubset, physical)
+                            )
+                                return Effect.succeed({ ...snapshot, fulfilledSubset: part });
+                            return Effect.succeed(snapshot);
+                        })
+                    );
+                };
                 if (requested !== subset)
                     return compileObjectSubset(ir, subset, context).pipe(
                         Effect.andThen(() => fetch(requested)),
@@ -620,7 +758,7 @@ export function makeOntologyBackend(
                 // Offset counts *matches*, never candidates. Request the prefix
                 // and let resolveSubsetSnapshot drop its first matching rows.
                 const prefix: ObjectSubset =
-                    decision?.execute === "inexact" && subset.page?.offset
+                    decision?.execute === "inexact" && subset.page?.offset && subset.page.limit !== 0
                         ? {
                               ...subset,
                               page: {
@@ -634,7 +772,7 @@ export function makeOntologyBackend(
                 return fetch(prefix).pipe(
                     Effect.flatMap((snapshot) =>
                         snapshot.scannedThrough
-                            ? fillWindow(ir, context, fetch)(prefix, snapshot)
+                            ? fillWindow(ir, context, fetch, budget, overLimit)(prefix, snapshot)
                             : Effect.succeed(snapshot)
                     ),
                     Effect.map((snapshot) =>
@@ -647,7 +785,38 @@ export function makeOntologyBackend(
         }
         return Effect.fail(unsupported("No supported object query."));
     };
-    const reader = planningReader(subsetReader(ir, group, read), { estimateRows, indexes });
+    const read = (
+        subset: ObjectSubset,
+        select: readonly string[] | undefined,
+        requested?: ReadLimits,
+        residualRows?: number
+    ): ReturnType<Scan> => {
+        const limits = intersectReadLimits(provider.readLimits, requested);
+        if (!limits || (limits.maxOverfetchFactor === Infinity && limits.maxUnboundedRows === Infinity))
+            return planScan(subset, select);
+        const valid = resolveReadLimits(limits);
+        if (valid instanceof BackendError) return Effect.fail(valid);
+        return compileObjectSubset(ir, subset, context).pipe(
+            Effect.flatMap(({ objectType, query }) => {
+                const pk = ir.objectTypes.find((o) => o.name === objectType)?.primaryKey;
+                if (!pk) return Effect.fail(unsupported("Unknown object type."));
+                if (query?.limit === 0) return Effect.succeed({ rows: [], complete: true, fetchedRows: 0 });
+                const asked = residualRows ?? requestedRows(query, pk);
+                const maxRows = readBudget(limits, asked);
+                return planScan(subset, select, { limits, maxRows });
+            })
+        );
+    };
+    const counts = new Map<string, number>();
+    const readerFor = (limits?: ReadLimits) =>
+        planningReader(
+            subsetReader(ir, group, (subset, columns, residualRows) =>
+                read(subset, columns, limits, residualRows)
+            ),
+            { estimateRows, indexes },
+            counts
+        );
+    const sharedReader = readerFor();
     const planWatch: Watch = (document) => {
         if (!watch) return;
         if (support(document)?.watch !== "unsupported") return watch(document);
@@ -664,9 +833,17 @@ export function makeOntologyBackend(
         }
         return;
     };
-    const run: DocumentQuery = (document, settings) =>
-        executeQuery(document, {
-            reader: group ? { ...reader, ...referenceKeyHints(run) } : reader,
+    const run: DocumentQuery = (document, settings) => {
+        const reader = settings?.readLimits ? readerFor(settings.readLimits) : sharedReader;
+        return executeQuery(document, {
+            reader: group
+                ? {
+                      ...reader,
+                      ...referenceKeyHints((query, options) =>
+                          run(query, { ...options, readLimits: settings?.readLimits })
+                      ),
+                  }
+                : reader,
             context,
             inputs: settings?.inputs,
             aggregation: "pushdown",
@@ -674,12 +851,16 @@ export function makeOntologyBackend(
                 execute &&
                 ((fragment, inputs) =>
                     (support(fragment)?.execute ?? "exact") === "exact"
-                        ? execute(fragment, { inputs })
+                        ? execute(fragment, {
+                              inputs,
+                              readLimits: intersectReadLimits(provider.readLimits, settings?.readLimits),
+                          })
                         : undefined),
         }).pipe(Effect.map((result) => result.value));
+    };
     return {
         ...provider,
         watch: watch && planWatch,
-        query: queryHandler(run, read),
+        query: queryHandler(run, (subset, settings) => read(subset, undefined, settings?.readLimits)),
     };
 }

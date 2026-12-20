@@ -56,6 +56,7 @@ export function makeRpcBackend(
         name: "protocol",
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
+        readLimits: description.readLimits,
         actionCapabilities: description.actionCapabilities,
 
         resolveActionParameters: description.resolveActionParameters
@@ -123,10 +124,10 @@ export function makeRpcBackend(
                       .pipe(Effect.mapError((cause) => classifyBackendFailure("remote.delivery", cause)))
             : undefined,
         query: queryHandler(
-            (document, settings) => operations.query(document, settings?.inputs),
-            (subset) =>
+            (document, settings) => operations.query(document, settings?.inputs, settings?.readLimits),
+            (subset, settings) =>
                 client
-                    .Query({ selection: subset })
+                    .Query({ selection: subset, readLimits: settings?.readLimits })
                     .pipe(
                         Effect.flatMap((answer) =>
                             "snapshot" in answer

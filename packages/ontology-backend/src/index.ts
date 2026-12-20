@@ -50,6 +50,18 @@ export {
 } from "./query.js";
 
 export { changePageOntology, queryChangePage, queryChanges } from "./changePage.js";
+import type { ReadLimits } from "./readLimits.js";
+export {
+    defaultReadLimits,
+    intersectReadLimits,
+    requestedRows,
+    namedRows,
+    readBudget,
+    readLimitExceeded,
+    ReadLimitsCodec,
+    resolveReadLimits,
+} from "./readLimits.js";
+export type { ReadLimits } from "./readLimits.js";
 
 export interface BackendSnapshot {
     /** Region represented by these rows, including any window already applied.
@@ -320,6 +332,12 @@ export interface OntologyBackendService {
      * its replicas sync whatever the device's links report.
      */
     readonly networks?: readonly string[];
+    /**
+     * The limits applied to each physical read (see `ReadLimits`). Live views of it
+     * default to them, over RPC too, and apply them to each query's own window, before any
+     * spare rows the replica adds. Omitted: the source holds reads to none.
+     */
+    readonly readLimits?: ReadLimits;
     /** Indexed bounded local maintenance; the backend owner schedules it. */
     readonly maintenance?: Effect.Effect<void, BackendError>;
     /** Query IR produces a projection. An object selection asks the same planner

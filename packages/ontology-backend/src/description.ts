@@ -1,5 +1,6 @@
 import { Schema, SchemaGetter } from "effect";
 import { protocolValueCodec } from "./protocol.js";
+import { ReadLimitsCodec } from "./readLimits.js";
 
 /** The authenticated binding and capabilities needed to reopen a protocol client. The definition
  * itself is served as meta ontology rows on the `meta` resource; the hashes identify it. */
@@ -26,6 +27,8 @@ const binding = {
     ),
     /** Watch RPC is enabled. The server plans each document at registration. */
     watch: Schema.optional(Schema.Boolean),
+    /** The limits the source holds its reads to (`OntologyBackendService.readLimits`). */
+    readLimits: Schema.optional(ReadLimitsCodec),
     /** The endpoint serves its system ontology (downloads and replica status) as the `system` resource. */
     system: Schema.optional(Schema.Boolean),
     /** The definition is also served as meta ontology rows on the `meta` resource. */

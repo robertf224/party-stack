@@ -1,4 +1,11 @@
-import { BackendError, classifyBackendFailure } from "@party-stack/ontology-backend";
+import {
+    BackendError,
+    classifyBackendFailure,
+    intersectReadLimits,
+    resolveReadLimits,
+    type ReadLimits,
+    queryHandler,
+} from "@party-stack/ontology-backend";
 import { executeAction, resolveReadActionParameters } from "@party-stack/ontology-backend/actions";
 import { referenceKeyHints } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
@@ -102,6 +109,8 @@ export interface ReplicaConfiguration {
     /** False acquires one-shot demand without background workers or new application outbox submissions. */
     readonly live?: boolean;
     readonly demand?: DemandPolicy;
+    /** Can further constrain the physical reads of this replica's backend. */
+    readonly readLimits?: Partial<ReadLimits>;
     readonly outbox?: {
         readonly retryPolicy?: { readonly maxRetries?: number; readonly retryDelayMs?: number };
         /** How long one attempt to send an action may take, attachment uploads included, in
@@ -240,7 +249,11 @@ export interface ReplicaService extends ReplicaReads {
          * continue. One-shot replicas and explicit complete reads await current coverage. */
         readonly acquire: (
             subset: ObjectSubset,
-            options?: { readonly localOnly?: boolean; readonly resultType?: "cached" | "complete" }
+            options?: {
+                readonly localOnly?: boolean;
+                readonly resultType?: "cached" | "complete";
+                readonly readLimits?: ReadLimits;
+            }
         ) => Effect.Effect<void, BackendError, Scope.Scope>;
     };
     readonly outbox: ReplicaOutbox;
@@ -310,7 +323,30 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             retryable: false,
             message: "Demand polling must be false or at least 100 milliseconds.",
         });
-    const { backend } = options;
+    const source = options.backend;
+    const requested =
+        options.readLimits &&
+        resolveReadLimits(options.readLimits, { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity });
+    if (requested instanceof BackendError) return yield* requested;
+    const limits = intersectReadLimits(source.readLimits, requested);
+    const backend: OntologyBackendService =
+        !requested || (requested.maxOverfetchFactor === Infinity && requested.maxUnboundedRows === Infinity)
+            ? source
+            : {
+                  ...source,
+                  readLimits: limits,
+                  query: queryHandler(
+                      (document, settings) =>
+                          source.query(document, {
+                              ...settings,
+                              readLimits: intersectReadLimits(limits, settings?.readLimits),
+                          }),
+                      (selection, settings) =>
+                          source.query(selection, {
+                              readLimits: intersectReadLimits(limits, settings?.readLimits),
+                          })
+                  ),
+              };
     const { speculative } = backend;
     const remoteAttachments = options.attachments ?? backend.attachments;
     const manager = options.blobs
@@ -750,11 +786,17 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             pins,
             acquire: Effect.fn("Replica.demand")(function* (
                 subset: ObjectSubset,
-                settings?: { readonly localOnly?: boolean; readonly resultType?: "cached" | "complete" }
+                settings?: {
+                    readonly localOnly?: boolean;
+                    readonly resultType?: "cached" | "complete";
+                    readonly readLimits?: ReadLimits;
+                }
             ) {
                 const scan = yield* compile(subset);
                 if (settings?.localOnly) return yield* engine.retainLocal(scan.objectType, scan.query);
-                yield* engine.demand(scan);
+                const bounds = settings?.readLimits && resolveReadLimits(settings.readLimits);
+                if (bounds instanceof BackendError) return yield* bounds;
+                yield* engine.demand(scan, bounds);
                 yield* engine.syncSubset(scan, {
                     resultType: settings?.resultType ?? (options.live === false ? "complete" : "cached"),
                 });

@@ -139,7 +139,7 @@ test.each(["committed", "speculative"] as const)(
                     const memory = yield* Memory.make();
                     const namespace = `capture-pk-${kind}`;
                     const baseName = JSON.stringify(["replica", namespace, "base:Item"]);
-                    const orderedReads: Query[] = [];
+                    const orderedReads: number[] = [];
                     const tables: TablesService = {
                         ...memory,
                         transaction: (body) =>
@@ -154,8 +154,21 @@ test.each(["committed", "speculative"] as const)(
                                                 !("select" in request) &&
                                                 request.name === baseName &&
                                                 query?.orderBy?.length
-                                            )
-                                                orderedReads.push(query);
+                                            ) {
+                                                // Measure what reached the codec. Tables now owns
+                                                // primary-key normalization for every consumer.
+                                                const index = orderedReads.push(0) - 1;
+                                                return Reflect.apply(target, receiver, [
+                                                    {
+                                                        ...request,
+                                                        decode: (value: string) => {
+                                                            orderedReads[index] = orderedReads[index]! + 1;
+                                                            return request.decode(value);
+                                                        },
+                                                    },
+                                                    query,
+                                                ]);
+                                            }
                                             return Reflect.apply(target, receiver, args);
                                         },
                                     }),
@@ -227,12 +240,8 @@ test.each(["committed", "speculative"] as const)(
                             .map((row) => row.id)
                     );
                     expect(orderedReads.length).toBeGreaterThan(0);
-                    expect(
-                        orderedReads.every(
-                            (query) =>
-                                query.orderBy?.length === 1 && query.orderBy[0]!.field.path[0] === "rank"
-                        )
-                    ).toBe(true);
+                    for (const decoded of orderedReads) expect(decoded).toBeLessThanOrEqual(52);
+                    expect(orderedReads.some((count) => count === 51)).toBe(true);
                     if (kind === "committed") expect((yield* replica.snapshotState).revision).toBe(revision);
                 })
             ).pipe(Effect.timeout("5 seconds"))

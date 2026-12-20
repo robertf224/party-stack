@@ -44,7 +44,10 @@ export interface QueryReader<E> {
         objectType: string,
         subset?: Scan,
         /** Finite reads only. Includes identity and every input needed for local rechecks. */
-        select?: readonly string[]
+        select?: readonly string[],
+        /** Original offset + limit if a residual prevented pushing the window.
+         * A ceiling for estimating work, never a license to truncate candidates. */
+        requestedRows?: number
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[], E>;
     /** Expected matching rows before a window. Advisory, cheap and local to
      * the reader. Estimates choose probes and cannot substitute for them. */
@@ -177,10 +180,11 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     const fetch = Effect.fnUntraced(function* (
         ref: QuerySource,
         scan: Scan = {},
-        select?: readonly string[]
+        select?: readonly string[],
+        requestedRows?: number
     ) {
         const reader = yield* attempt(() => source(ref));
-        return install(ref, reader, yield* reader.loadSubset(objectType(ref), scan, select));
+        return install(ref, reader, yield* reader.loadSubset(objectType(ref), scan, select, requestedRows));
     });
     const fetchGrouped = Effect.fnUntraced(function* (ref: QuerySource, scan: Scan, partition: Field) {
         const reader = yield* attempt(() => source(ref));
@@ -760,7 +764,15 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 after = { values: [], key: rows.at(-1)!.key };
             }
         } else {
-            const rows = joined ?? prefetched ?? (yield* fetch(q.from.source, scan, projection(q)))!;
+            const rows =
+                joined ??
+                prefetched ??
+                (yield* fetch(
+                    q.from.source,
+                    scan,
+                    projection(q),
+                    pushedPage || q.page?.limit === undefined ? undefined : keep
+                ))!;
             for (const row of rows) yield* accept(row);
         }
         yield* attempt(() => accepted.sort((a, b) => compare(a.order, a.row.key, b.order, b.row.key)));

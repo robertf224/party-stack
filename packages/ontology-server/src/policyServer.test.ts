@@ -715,7 +715,7 @@ test("HTTP cached-proxy views guard warm shared data independently for each prin
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    scan: owned.query,
+                    scan: (request) => owned.query(request),
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });
@@ -863,7 +863,7 @@ test("a token gateway replaces upstream context and policy, strips bindings and 
                     name: owned.name,
                     sourceId: owned.sourceId,
                     supportsIdempotency: true,
-                    scan: owned.query,
+                    scan: (request) => owned.query(request),
                     applyAction: owned.applyAction,
                     executeFunction: owned.executeFunction,
                 });

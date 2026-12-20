@@ -35,7 +35,7 @@ import {
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
-import { queryHandler } from "./query.js";
+import { boundedReader, queryHandler } from "./query.js";
 import { executeQuery } from "./query.js";
 import { actionReferenceIssues } from "./references.js";
 import { compileObjectSubset, compileSubscription } from "./subset.js";
@@ -929,18 +929,21 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                     (tx) =>
                         Effect.gen(function* () {
                             return (yield* executeQuery(document, {
-                                reader: {
-                                    ir: options.ir,
-                                    loadSubset: (type, scan) => tx.loadSubset(type, scan),
-                                    loadGroupedSubset: tx.loadGroupedSubset,
-                                },
+                                reader: boundedReader(
+                                    {
+                                        ir: options.ir,
+                                        loadSubset: (type, scan) => tx.loadSubset(type, scan),
+                                        loadGroupedSubset: tx.loadGroupedSubset,
+                                    },
+                                    settings?.readLimits
+                                ),
                                 context: yield* CurrentExecutionContext,
                                 inputs: settings?.inputs,
                             })).value;
                         }),
                     { ir: options.ir, document }
                 ),
-            (request) =>
+            (request, settings) =>
                 boundary(
                     Effect.gen(function* () {
                         const subset = yield* compileObjectSubset(
@@ -951,7 +954,10 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         yield* prepareSubsets([subset]);
                         return yield* storage.read((native) =>
                             Effect.gen(function* () {
-                                const rows = yield* read(native).loadSubset(subset.objectType, subset.query);
+                                const rows = yield* boundedReader(
+                                    { ir: options.ir, loadSubset: read(native).loadSubset },
+                                    settings?.readLimits
+                                ).loadSubset(subset.objectType, subset.query);
                                 return { rows, complete: true, cursor: cursor(yield* current) };
                             })
                         );

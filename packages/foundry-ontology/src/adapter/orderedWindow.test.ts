@@ -175,6 +175,8 @@ function foundry(rows: readonly Stored[], ordering: Ordering = {}, definition = 
                 ir: definition,
                 context: {},
                 watch: false,
+                // Reads with no row budget; `boundedWindow.test.ts` covers the default one.
+                maxUnboundedRows: Infinity,
                 submitAction: () => {
                     throw new Error("Unexpected action");
                 },
@@ -574,6 +576,7 @@ const check = async (scenario: typeof Scenario.Type) => {
     };
     const loaded = await f.load(query);
     if (JSON.stringify(loaded.keys) !== JSON.stringify(f.expected(query))) return false;
+    if (scenario.limit === 0) return f.fullRows() === 0;
     const bounded = loaded.raw.pushdown?.pagination === "source";
     if (
         bounded &&

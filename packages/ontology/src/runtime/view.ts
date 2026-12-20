@@ -1,4 +1,4 @@
-import { BackendError } from "@party-stack/ontology-backend";
+import { BackendError, resolveReadLimits, intersectReadLimits } from "@party-stack/ontology-backend";
 import { makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { inspectOutbox } from "@party-stack/ontology-replica/infrastructure";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
@@ -25,7 +25,7 @@ import type {
     LiveOntologyWrites,
 } from "../live/LiveOntology.js";
 import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from "../live/outbox/types.js";
-import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
+import type { ActionRequest, ActionReceipt, ReadLimits } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
 import type { OntologyIR, OntologyObject, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
@@ -89,6 +89,11 @@ export interface ReplicaViewOptions {
     readonly traces?: TraceStore;
     readonly parentDiagnostics?: LiveOntology["diagnostics"];
     readonly diagnosticLabel?: string;
+    readonly maxOverfetchFactor?: number;
+    readonly maxUnboundedRows?: number;
+    /** The source's own read limits, for each of the two the view does not set. Without them,
+     * the view's reads are unlimited unless it sets its own. */
+    readonly sourceReadLimits?: ReadLimits;
 }
 
 /** Materialize a scoped UI view over an existing replica; engine ownership is independent. */
@@ -98,6 +103,14 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     const services = yield* Runtime;
     const runtime = services;
     const { ir, context, replica } = options;
+    // Each limit the view leaves out is the source's own. A source that holds its reads to none
+    // leaves the view's reads unlimited too.
+    const requestedLimits = resolveReadLimits(
+        { maxOverfetchFactor: options.maxOverfetchFactor, maxUnboundedRows: options.maxUnboundedRows },
+        options.sourceReadLimits ?? { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity }
+    );
+    if (requestedLimits instanceof BackendError) return yield* requestedLimits;
+    const limits = intersectReadLimits(options.sourceReadLimits, requestedLimits)!;
     const schemas = compileEffectSchemas(ir);
     const actionReturns = schemas.actionReturnSchemas;
     const visiblePending = replica.outbox.entries;
@@ -134,6 +147,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                                     replica,
                                     objectType,
                                     localOnly,
+                                    ...limits,
                                     getKey: (row: OntologyObject) =>
                                         row[object.primaryKey] as string | number,
                                 }),

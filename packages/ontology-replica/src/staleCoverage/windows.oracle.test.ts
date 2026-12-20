@@ -28,6 +28,7 @@ const top = (limit: number, after?: number) => ({
 const fixture = Effect.fnUntraced(function* (settings: {
     serial?: boolean;
     headroom?: number;
+    readLimits?: { maxOverfetchFactor: number; maxUnboundedRows: number };
     latency?: number | ((load: number) => number);
     watch?: boolean;
     age?: number;
@@ -40,10 +41,12 @@ const fixture = Effect.fnUntraced(function* (settings: {
         group: "a",
     }));
     const loads: Query[] = [];
+    const allowances: (number | undefined)[] = [];
     const events = yield* PubSub.unbounded<SubsetWatchEvent>();
     const backend = makeOntologyBackend({
         ir,
         name: "window-oracle",
+        readLimits: settings.readLimits,
         sourceId: "window-oracle",
         supportsIdempotency: false,
         executeFunction: () => Effect.void,
@@ -53,10 +56,11 @@ const fixture = Effect.fnUntraced(function* (settings: {
                   watch: () => PubSub.subscribe(events).pipe(Effect.map(Stream.fromSubscription)),
               }
             : {}),
-        scan: (request) =>
+        scan: (request, _columns, allowance) =>
             Effect.gen(function* () {
                 const { query = {} } = yield* compileObjectSubset(ir, request);
                 loads.push(query);
+                allowances.push(allowance?.maxRows);
                 if (query.after && settings.decline === "unsupported")
                     return yield* new BackendError({
                         operation: "query",
@@ -107,13 +111,47 @@ const fixture = Effect.fnUntraced(function* (settings: {
     // A row the source drops without telling anyone.
     const drop = (index: number) => void source.splice(index, 1);
     const requests = () => loads.map(({ after, limit }) => [after?.key, limit]);
-    return { read, expected, loads, requests, move, drop, replica };
+    return { read, expected, loads, requests, move, drop, replica, allowances };
 });
 
 const same = (actual: unknown, expected: unknown) =>
     isDeepStrictEqual(actual, expected)
         ? Effect.void
         : Effect.fail(new Error(`Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`));
+
+it.effect("spare rows and a cursor suffix draw from the logical window's single allowance", () =>
+    Effect.gen(function* () {
+        const strict = yield* fixture({
+            headroom: 8,
+            readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: 0 },
+        });
+        yield* same(yield* strict.read(5), strict.expected(5));
+        yield* same(yield* strict.read(12), strict.expected(12));
+        yield* same(strict.requests(), [
+            [undefined, 5],
+            [key(4), 7],
+        ]);
+        yield* same(strict.allowances, [5, 7]);
+        const spare = yield* fixture({
+            headroom: 8,
+            readLimits: { maxOverfetchFactor: 1.2, maxUnboundedRows: 22 },
+        });
+        yield* same(yield* spare.read(10), spare.expected(10));
+        yield* same(yield* spare.read(20), spare.expected(20));
+        yield* same(spare.requests(), [
+            [undefined, 12],
+            [key(11), 10],
+        ]);
+        yield* same(spare.allowances, [12, 10]);
+        const partial = yield* fixture({
+            headroom: 1,
+            readLimits: { maxOverfetchFactor: 1.5, maxUnboundedRows: 100 },
+        });
+        yield* same(yield* partial.read(10), partial.expected(10));
+        yield* same(partial.requests(), [[undefined, 11]]);
+        yield* same(partial.allowances, [15]);
+    })
+);
 
 const growth = Schema.Struct({
     initial: Schema.Literals([4, 7, 10]),

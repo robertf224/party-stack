@@ -488,6 +488,7 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             resolveActionParameters: Boolean(
                                 operationOptions.backend?.resolveActionParameters || options.replica
                             ),
+                            readLimits: operationOptions.backend?.readLimits,
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: operationOptions.backend
