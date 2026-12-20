@@ -1,5 +1,4 @@
 import { fieldValues, type Query } from "@party-stack/ontology-storage";
-import { Schema, SchemaGetter } from "effect";
 import { BackendError } from "./errors.js";
 
 /**
@@ -17,14 +16,14 @@ import { BackendError } from "./errors.js";
  * query of several reads, a retry or a refresh can fetch more rows in all.
  */
 export interface ReadLimits {
-    /** At least 1. `Infinity` leaves only `maxUnboundedRows`. Default `Infinity`. */
+    /** At least 1. `Infinity` leaves only `maxUnboundedRows`. Default 2. */
     readonly maxOverfetchFactor: number;
     /** A nonnegative integer, or `Infinity` for none. Default 10,000. */
     readonly maxUnboundedRows: number;
 }
 
 /** No read fetches more than 10,000 rows unless it asks for more itself. */
-export const defaultReadLimits: ReadLimits = { maxOverfetchFactor: Infinity, maxUnboundedRows: 10_000 };
+export const defaultReadLimits: ReadLimits = { maxOverfetchFactor: 2, maxUnboundedRows: 10_000 };
 
 const invalid = (message: string) =>
     new BackendError({ operation: "readLimits", kind: "InvalidConfiguration", retryable: false, message });
@@ -52,7 +51,7 @@ export function resolveReadLimits(
     return { maxOverfetchFactor, maxUnboundedRows };
 }
 
-/** A view or an RPC caller can narrow, never relax, either dimension. */
+/** A reader using the same local planner can narrow, never relax, either dimension. */
 export function intersectReadLimits(
     source: ReadLimits | undefined,
     requested: ReadLimits | undefined
@@ -118,19 +117,3 @@ export const readLimitExceeded = (options: {
         retryable: options.retryable ?? false,
         message: `${options.subject} would fetch more than ${options.budget} rows (maxOverfetchFactor ${options.limits.maxOverfetchFactor}, maxUnboundedRows ${options.limits.maxUnboundedRows}). ${options.reason}`,
     });
-
-/** JSON has no Infinity: the wire carries none as `null`. */
-const orInfinity = (finite: Schema.Codec<number>) =>
-    Schema.NullOr(finite).pipe(
-        Schema.decodeTo(Schema.Number, {
-            decode: SchemaGetter.transform((value: number | null) => value ?? Infinity),
-            encode: SchemaGetter.transform((value: number) => (value === Infinity ? null : value)),
-        })
-    );
-/** `ReadLimits` on the wire, such as in a protocol description. */
-export const ReadLimitsCodec = Schema.Struct({
-    maxOverfetchFactor: orInfinity(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
-    maxUnboundedRows: orInfinity(
-        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }))
-    ),
-});

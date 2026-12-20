@@ -65,7 +65,6 @@ export {
     namedRows,
     readBudget,
     readLimitExceeded,
-    ReadLimitsCodec,
     resolveReadLimits,
 } from "./readLimits.js";
 export type { ReadLimits } from "./readLimits.js";
@@ -340,9 +339,8 @@ export interface OntologyBackendService {
      */
     readonly networks?: readonly string[];
     /**
-     * The limits applied to each physical read (see `ReadLimits`). Live views of it
-     * default to them, over RPC too, and apply them to each query's own window, before any
-     * spare rows the replica adds. Omitted: the source holds reads to none.
+     * Limits on physical reads by this planner. In-process readers can narrow them.
+     * Each side of an RPC plans its own reads independently.
      */
     readonly readLimits?: ReadLimits;
     /** Indexed bounded local maintenance; the backend owner schedules it. */

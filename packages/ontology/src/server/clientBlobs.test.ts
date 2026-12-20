@@ -14,8 +14,8 @@ import { Deferred, Effect, Fiber, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
-import { makeLiveOntology } from "../live/LiveOntology.js";
-import { makeReplicaLiveOntology } from "../runtime/live.js";
+import { makeOntologyReplica } from "../live/OntologyReplica.js";
+import { makeHostedReplicaView } from "../runtime/live.js";
 import type { BackendError } from "@party-stack/ontology-backend";
 
 const ir: OntologyIR = {
@@ -85,7 +85,7 @@ test("an owned RPC parent accepts locally staged child attachments through its c
                     namespace: "committed-child",
                     blobBytes: new MemoryBlobBytesStore(),
                 });
-                const child = yield* makeLiveOntology({
+                const child = yield* makeOntologyReplica({
                     ir,
                     client: Effect.succeed(client),
                     writes: { defaultVisibility: "optimistic", mutators },
@@ -181,7 +181,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     namespace: "parent",
                     blobBytes: parentBytes,
                 });
-                const parent = yield* makeReplicaLiveOntology({
+                const parent = yield* makeHostedReplicaView({
                     ir,
 
                     context: {},
@@ -206,7 +206,7 @@ test("a speculative client stages locally, transfers before acceptance, and stre
                     namespace: "child",
                     blobBytes: childBytes,
                 });
-                const child = yield* makeLiveOntology({
+                const child = yield* makeOntologyReplica({
                     ir,
                     client: Effect.succeed(client),
                     writes: { defaultVisibility: "optimistic", mutators },
@@ -304,7 +304,7 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     ...adaptSdkHandlers({ ir, mutators }),
                 }).pipe(Effect.provideService(Runtime, authorityRuntime));
                 const parentBytes = new MemoryBlobBytesStore();
-                const parent = yield* makeReplicaLiveOntology({
+                const parent = yield* makeHostedReplicaView({
                     ir,
                     context: {},
                     backend,
@@ -356,7 +356,7 @@ test("a speculative child sends staged bytes with its first submit instead of af
                     namespace: "first-submit-child",
                     blobBytes: new MemoryBlobBytesStore(),
                 });
-                const child = yield* makeLiveOntology({
+                const child = yield* makeOntologyReplica({
                     ir,
                     client: Effect.succeed(client),
                     writes: { defaultVisibility: "optimistic", mutators },

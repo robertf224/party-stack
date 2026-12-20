@@ -3,7 +3,7 @@ import { BackendError } from "@party-stack/ontology-backend";
 import { ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Option, Ref, Scope, Stream, SynchronizedRef } from "effect";
-import type { OntologyClient, OntologyServerClient } from "./rpc.js";
+import type { OntologyEndpoint, OntologyServerClient } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type {
@@ -50,7 +50,7 @@ const sameValue = (left: unknown, right: unknown) => {
  */
 const lazyMetaBackend = Effect.fnUntraced(function* (upstream: ReplicaUpstream, sourceId: string) {
     const scope = yield* Effect.scope;
-    const connected = yield* SynchronizedRef.make(Option.none<OntologyClient>());
+    const connected = yield* SynchronizedRef.make(Option.none<OntologyEndpoint>());
     const client = SynchronizedRef.modifyEffect(connected, (current) =>
         Option.isSome(current)
             ? Effect.succeed([current.value, current] as const)

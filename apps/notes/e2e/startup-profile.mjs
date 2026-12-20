@@ -143,7 +143,7 @@ await page.addInitScript(
                     globalThis.readBootTraces("start");
                     checkpoint("trace-store-observed");
                 } catch {
-                    // The provider has not committed its LiveOntology context yet.
+                    // The provider has not committed its OntologyReplica context yet.
                 }
             }
             requestAnimationFrame(sample);

@@ -10,8 +10,8 @@ import { MemoryRuntime, Runtime, RuntimePartition, Runtimes } from "@party-stack
 import { makeStorage, type SQLiteDatabase } from "@party-stack/sql-ontology-storage/sqlite";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { workerClient } from "./worker.js";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
 
@@ -129,9 +129,9 @@ const readThroughWorker = async (
             serverScope
         )
     );
-    const client = await createOntologyClient(workerClient(() => channel.port2));
+    const client = await createOntologyServerClient(workerClient(() => channel.port2));
     try {
-        const view = await createLiveOntology({ client, ontology: "accounts/one/local" });
+        const view = await createOntologyReplica({ client, ontology: "accounts/one/local" });
         try {
             // The first delivery carries an empty view; the app's queries arrive after it.
             await new Promise((resolve) => setTimeout(resolve, 300));

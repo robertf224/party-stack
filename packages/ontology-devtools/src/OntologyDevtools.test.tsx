@@ -17,11 +17,11 @@ import {
     OntologyDevtoolsTrigger,
     type OntologyDevtoolsPanelProps,
 } from "./index.js";
-import type { LiveOntology, OntologyIR, OntologyOutboxEntry } from "@party-stack/ontology";
+import type { OntologyReplica, OntologyIR, OntologyOutboxEntry } from "@party-stack/ontology";
 
 describe("createOntologyDevtoolsPlugin", () => {
     it("creates a composable TanStack Devtools plugin", () => {
-        const ontology = {} as LiveOntology;
+        const ontology = {} as OntologyReplica;
         const plugin = createOntologyDevtoolsPlugin({ ontology });
 
         expect(plugin.id).toBe("party-stack-ontology");
@@ -58,9 +58,9 @@ describe("createOntologyDevtoolsPlugin", () => {
     });
 
     it("forwards plugin metadata and related meta ontology", () => {
-        const metaOntology = {} as LiveOntology;
+        const metaOntology = {} as OntologyReplica;
         const plugin = createOntologyDevtoolsPlugin({
-            ontology: {} as LiveOntology,
+            ontology: {} as OntologyReplica,
             id: "custom-ontology",
             metaOntology,
             defaultOpen: true,

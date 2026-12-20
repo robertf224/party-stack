@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import type { CreateLiveOntologyOpts } from "@party-stack/ontology";
+import type { CreateOntologyReplicaOpts } from "@party-stack/ontology";
 
-export type OntologyViewOptions = Omit<CreateLiveOntologyOpts, "ir" | "backend" | "client" | "ontology">;
+export type OntologyViewOptions = Omit<CreateOntologyReplicaOpts, "ir" | "backend" | "client" | "ontology">;
 
 /** Primitive JSX props can change independently without reopening the view on
  * every parent render. Object-valued construction inputs retain normal identity semantics.

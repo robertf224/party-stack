@@ -2,7 +2,7 @@ import { StrictMode, Suspense, use, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { OntologyProvider, useAttachmentUrl, useOntology, useLiveSuspenseQuery } from "../src/index.js";
 import { OwnedValue } from "../src/resource.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 const params = new URL(location.href).searchParams;
 const state = {
@@ -41,7 +41,7 @@ const views = ["first", "second"].map(
             cleanup: async () => {
                 state.borrowedCloses++;
             },
-        }) as unknown as LiveOntology
+        }) as unknown as OntologyReplica
 );
 function Fallback({ attachment = false }: { attachment?: boolean }) {
     useLayoutEffect(() => {

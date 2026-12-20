@@ -16,7 +16,12 @@ import { FetchHttpClient } from "effect/http";
 import { RpcTest } from "effect/rpc";
 import { expect, test, vi } from "vite-plus/test";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
-import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs, type OntologyClient } from "./rpc.js";
+import {
+    makeOntologyProtocolClient,
+    ontologyRpcHandlers,
+    OntologyRpcs,
+    type OntologyEndpoint,
+} from "./rpc.js";
 import { makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
 import { makeOntologyWorkerClient, serveOntologyWorker } from "./rpcWorker.js";
 
@@ -83,7 +88,7 @@ test.each(["http", "worker"])(
                     const backend = provider(maintain);
                     const reads = vi.spyOn(backend, "query");
                     const server = { ir, enableRealtime: true, backend, authorize: () => Effect.void };
-                    const verify = Effect.fnUntraced(function* (client: OntologyClient) {
+                    const verify = Effect.fnUntraced(function* (client: OntologyEndpoint) {
                         expect(client.backend.speculative).toBeUndefined();
                         expect(client.backend.changes).toBeUndefined();
                         expect(client.backend.watch).toBeUndefined();
@@ -91,6 +96,7 @@ test.each(["http", "worker"])(
                         const child = yield* makeReplica({
                             backend: client.backend,
                             namespace: "results",
+                            readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: 3 },
                             ir,
                             tables: yield* Memory.make(),
                             live: false,

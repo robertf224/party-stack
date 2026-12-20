@@ -10,7 +10,11 @@ import { Deferred, Effect, Queue, Stream } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplicaOntologyView } from "../runtime/view.js";
-import { createLiveOntology, type CreateLiveOntologyOpts, type LiveQueryListener } from "./LiveOntology.js";
+import {
+    createOntologyReplica,
+    type CreateOntologyReplicaOpts,
+    type LiveQueryListener,
+} from "./OntologyReplica.js";
 import type { SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -80,8 +84,8 @@ type Load = { objectType: string; limit?: number };
 /** A live view over a source that counts its loads, reports its changes, and can be held. */
 const open = async (
     initial: readonly Edit[],
-    runtime?: CreateLiveOntologyOpts["runtime"],
-    limits?: Pick<CreateLiveOntologyOpts, "maxOverfetchFactor" | "maxUnboundedRows">
+    runtime?: CreateOntologyReplicaOpts["runtime"],
+    limits?: Pick<CreateOntologyReplicaOpts, "maxOverfetchFactor" | "maxUnboundedRows">
 ) => {
     const rows: Record<string, Map<string, Task | Project>> = { Task: new Map(), Project: new Map() };
     for (const { objectType, value } of initial) rows[objectType]!.set(value.id, value);
@@ -175,7 +179,7 @@ const open = async (
             })
         ),
     });
-    const live = await createLiveOntology({
+    const live = await createOntologyReplica({
         ir,
         backend: {
             ...backend,
@@ -1301,7 +1305,7 @@ test("the diagnostic plan reports the actual canonical leases for unfiltered and
         await expect.poll(() => list.getSnapshot().status).toBe("ready");
         const snapshot = list.getSnapshot();
         expect(f.live.diagnostics!.queryPlan!(snapshot)?.demands).toEqual([
-            { objectType: "Task", query: {} },
+            { objectType: "Task", query: { limit: 10_001 } },
         ]);
         expect(second.live.diagnostics!.queryPlan!(snapshot)).toBeUndefined();
         const local = f.live.liveQuery(query.from({ task: "Task" }), { readFrom: "local" });

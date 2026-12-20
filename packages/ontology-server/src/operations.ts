@@ -2,8 +2,6 @@ import {
     BackendError,
     classifyBackendFailure,
     BackendSnapshotSchema,
-    ReadLimitsCodec,
-    type ReadLimits,
     BackendChangePageSchema,
     ValidationReportSchema,
     ActionReceiptSchema,
@@ -89,11 +87,9 @@ const HelperRpcs = RpcGroup.make(
             Schema.Struct({
                 document: protocolValueCodec(QueryDocumentSchema),
                 inputs: Schema.optional(protocolValueCodec(Parameters)),
-                readLimits: Schema.optional(ReadLimitsCodec),
             }),
             Schema.Struct({
                 selection: protocolValueCodec(ObjectSubsetSchema),
-                readLimits: Schema.optional(ReadLimitsCodec),
             }),
         ]),
         success: protocolValueCodec(
@@ -334,11 +330,10 @@ export const ontologyOperationHandlers = <R>(
                     return {
                         value: yield* options.backend.query(request.document, {
                             inputs: request.inputs,
-                            readLimits: request.readLimits,
                         }),
                     };
                 const subset = request.selection;
-                const snapshot = yield* options.backend.query(subset, { readLimits: request.readLimits });
+                const snapshot = yield* options.backend.query(subset);
                 const ir = options.ir ?? options.replica?.ir;
                 const objectType = ir?.objectTypes.find(
                     (type) => type.name === subset.from.source.objectType
@@ -577,8 +572,7 @@ export interface ProtocolAttachments {
 export interface OntologyOperationsClient {
     readonly query: (
         document: import("@party-stack/ontology-spec").QueryDocument,
-        inputs?: Record<string, unknown>,
-        readLimits?: ReadLimits
+        inputs?: Record<string, unknown>
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
     /** Portable plaintext; the view decodes it against its ontology definition. Cache policy runs at the owner. */
     readonly decrypt: (
@@ -810,8 +804,8 @@ export const makeOntologyOperationsClient = Effect.fnUntraced(function* (
             client.AttachmentMetadata({ attachment, select: opts?.select }).pipe(Effect.mapError(failure)),
     };
     return {
-        query: (document, inputs, readLimits) =>
-            client.Query({ document, inputs, readLimits }).pipe(
+        query: (document, inputs) =>
+            client.Query({ document, inputs }).pipe(
                 Effect.mapError(failure),
                 Effect.flatMap((answer) =>
                     "value" in answer ? Effect.succeed(answer.value) : missing("Query")

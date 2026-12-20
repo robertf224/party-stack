@@ -1,16 +1,16 @@
-import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
+import { createOntologyReplica, createOntologyServerClient } from "@party-stack/ontology";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
 import { workerClient } from "@party-stack/ontology/worker";
 import { webRuntime } from "@party-stack/web-runtime";
 import { clientId, redirectUrl, useDevelopmentCredentials } from "./salesforce-config";
 import type { SalesforceTaskManagerOntology } from "../ontology/generated/types";
-import type { LiveOntology, MetaOntology } from "@party-stack/ontology";
+import type { OntologyReplica, MetaOntology } from "@party-stack/ontology";
 import type { AccountRef } from "@party-stack/ontology/authentication";
 
 const runtime = webRuntime({ storage: "memory" });
 let clients: Promise<Awaited<ReturnType<typeof openClients>>> | undefined;
 async function openClients() {
-    const client = await createOntologyClient(
+    const client = await createOntologyServerClient(
         workerClient(
             () =>
                 new SharedWorker(new URL("./salesforce.worker.ts", import.meta.url), {
@@ -39,8 +39,8 @@ function getClients() {
 }
 let current: SalesforceOntologies | undefined;
 export interface SalesforceOntologies {
-    data: LiveOntology<SalesforceTaskManagerOntology>;
-    meta: LiveOntology<MetaOntology>;
+    data: OntologyReplica<SalesforceTaskManagerOntology>;
+    meta: OntologyReplica<MetaOntology>;
     userId: string;
 }
 async function openOntologies(connection: AccountRef): Promise<SalesforceOntologies> {
@@ -52,13 +52,13 @@ async function openOntologies(connection: AccountRef): Promise<SalesforceOntolog
     }[connection.kind];
     const key = `${objectType}/${encodeURIComponent(connection.id)}`;
     const opened = await Promise.allSettled([
-        createLiveOntology<SalesforceTaskManagerOntology>({
+        createOntologyReplica<SalesforceTaskManagerOntology>({
             client,
             ontology: `data/${key}`,
             runtime,
             writes: { defaultVisibility: "optimistic" },
         }),
-        createLiveOntology<MetaOntology>({ client, ontology: `metadata/${key}`, runtime }),
+        createOntologyReplica<MetaOntology>({ client, ontology: `metadata/${key}`, runtime }),
     ]);
     if (opened[0].status === "rejected" || opened[1].status === "rejected") {
         await Promise.allSettled(

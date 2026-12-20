@@ -1,14 +1,14 @@
 // Run against the Notes preview. Creates isolated folders and archives them on exit.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL.");
-const sdk = await createLiveOntology({
+const sdk = await createOntologyReplica({
     client: httpClient(process.argv[3] ?? "http://127.0.0.1:5173/api/ontology/rpc"),
 });
 const browser = await chromium.launch();

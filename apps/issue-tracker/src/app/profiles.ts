@@ -6,10 +6,10 @@ import { authentication, openIssueOntology } from "./sharedOntology";
 import { FOUNDRY_CLIENT_ID, FOUNDRY_REDIRECT_URL } from "./trackerConfig";
 import type { IssueTrackerOntology } from "../ontology/generated/types";
 import type { ConnectionState } from "@party-stack/connect";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 import type { AccountRef } from "@party-stack/ontology/authentication";
 export type ProfileKind = "foundry" | "sqlite";
-export type TrackerOntology = LiveOntology<IssueTrackerOntology>;
+export type TrackerOntology = OntologyReplica<IssueTrackerOntology>;
 
 export interface ConnectedProfile {
     id: string;

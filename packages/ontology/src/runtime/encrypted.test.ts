@@ -17,7 +17,7 @@ import { expect, test, vi } from "vite-plus/test";
 import { makeReplicaDecryption } from "../../../ontology-replica/lib/decrypt.js";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../../ontology-replica/lib/service.js";
-import { createLiveOntology } from "../live/LiveOntology.js";
+import { createOntologyReplica } from "../live/OntologyReplica.js";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { Encrypted } from "@party-stack/ontology-spec/values";
 const ir: OntologyIR = {
@@ -290,9 +290,9 @@ test("interrupting remote decryption cannot cache a value", async () => {
     );
 });
 
-test("LiveOntology decorates encrypted sources and only decrypts explicitly", async () => {
+test("OntologyReplica decorates encrypted sources and only decrypts explicitly", async () => {
     const call = vi.fn(() => Effect.succeed({ value: wire, ciphertext: handle.ciphertext }));
-    const live = await createLiveOntology({
+    const live = await createOntologyReplica({
         ir,
         backend: Effect.succeed(
             makeOntologyBackend({

@@ -912,6 +912,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     );
     return {
         name: "owned",
+        networks: [],
         storage: trustedStorage,
         sourceId: source,
         maintenance,

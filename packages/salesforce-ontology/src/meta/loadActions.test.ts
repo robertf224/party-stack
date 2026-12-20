@@ -1,4 +1,4 @@
-import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
 import { eq, ilike } from "@party-stack/ontology/query";
 import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { Effect } from "effect";
@@ -17,7 +17,7 @@ describe("Salesforce ActionType metadata queries", () => {
             })
         );
         const describeStandardAction = vi.fn().mockReturnValue(Effect.fail(apiError(404, "NOT_FOUND")));
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     listFlowActions: Effect.suspend(() => listFlowActions()),
@@ -88,7 +88,7 @@ describe("Salesforce ActionType metadata queries", () => {
         );
         const describeFlowAction = vi.fn();
         const describeStandardAction = vi.fn();
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     listFlowActions: Effect.suspend(() => listFlowActions()),
@@ -157,7 +157,7 @@ describe("Salesforce ActionType metadata queries", () => {
                 ],
             })
         );
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     describeFlowAction,

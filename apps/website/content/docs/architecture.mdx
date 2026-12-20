@@ -147,7 +147,7 @@ In a shared-worker app, the components are arranged like this:
 
 ```text
 Browser tab
-  React → LiveOntology → memory replica → ontology server client
+  React → OntologyReplica → memory replica → ontology server client
                                              │
                                       MessagePort RPC
                                              │
@@ -199,7 +199,16 @@ HTTP/1 can exhaust the browser's per-origin connection limit and queue later
 queries indefinitely. Worker clients use a MessagePort and do not consume HTTP
 connections for tab-to-worker calls.
 
-`LiveOntology` exposes typed reads, actions and subscriptions over a local
+`createOntologyServerClient` opens a shared transport. The server can declare a
+route such as `documents/:id`. Selecting `documents/42` gives the caller an
+`OntologyEndpoint` with a bound backend and definition. The SDK can select it
+while opening a typed replica.
+
+```ts
+const ontology = await createOntologyReplica({ client, ontology: "documents/42" });
+```
+
+`OntologyReplica` exposes typed reads, actions and subscriptions over a local
 replica. A subscription holds demand until its last reader leaves.
 
 ## Authentication in an app
@@ -229,7 +238,7 @@ states.
 `OntologyEnvironmentProvider` owns or borrows one server client and supplies default
 view settings. `OntologyProvider` selects a named target or accepts a direct backend,
 opens the local view, and closes it on selection change or unmount. A supplied
-existing `LiveOntology` is borrowed instead. Hooks use the current view to
+existing `OntologyReplica` is borrowed instead. Hooks use the current view to
 execute queries built with the generated query builder.
 
 `AuthenticationProvider` combines a normal Connect ontology view with the command client.

@@ -73,7 +73,6 @@ export function makeRpcBackend(
         name: "protocol",
         sourceId: description.sourceId,
         supportsIdempotency: description.supportsIdempotency,
-        readLimits: description.readLimits,
         actionCapabilities: description.actionCapabilities,
 
         resolveActionParameters: description.resolveActionParameters
@@ -129,7 +128,6 @@ export function makeRpcBackend(
                         kind: "result",
                         document,
                         inputs: settings?.inputs,
-                        readLimits: settings?.readLimits,
                     })
                     .pipe(
                         Stream.mapError((cause) => classifyBackendFailure("remote.liveQuery", cause)),
@@ -161,10 +159,10 @@ export function makeRpcBackend(
         ),
         acknowledgeDelivery,
         query: queryHandler(
-            (document, settings) => operations.query(document, settings?.inputs, settings?.readLimits),
-            (subset, settings) =>
+            (document, settings) => operations.query(document, settings?.inputs),
+            (subset) =>
                 client
-                    .Query({ selection: subset, readLimits: settings?.readLimits })
+                    .Query({ selection: subset })
                     .pipe(
                         Effect.flatMap((answer) =>
                             "snapshot" in answer

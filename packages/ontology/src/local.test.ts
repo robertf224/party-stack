@@ -8,9 +8,9 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { INTERNET, makeNetworkLinks, MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
 import { observe } from "./live/observe.test-support.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { systemQuery } from "./live/pins.js";
 import { localClient } from "./local.js";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
@@ -67,9 +67,9 @@ test("localClient lazily owns a server and opens an SDK memory view over its man
     });
     const transport = localClient(server);
     expect(opened).toBe(0);
-    const client = await createOntologyClient(transport);
+    const client = await createOntologyServerClient(transport);
     try {
-        const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo" });
         try {
             expect(
                 await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
@@ -110,10 +110,10 @@ test("closing a local client leaves a borrowed server usable", async () => {
                 owner
             )
         );
-        const first = await createOntologyClient(localClient(server, { ontology: "items" }));
+        const first = await createOntologyServerClient(localClient(server, { ontology: "items" }));
         await first.cleanup();
         expect(closed).toBe(false);
-        const second = await createOntologyClient(localClient(server, { ontology: "items" }));
+        const second = await createOntologyServerClient(localClient(server, { ontology: "items" }));
         try {
             const rows = await Effect.runPromise(
                 Effect.scoped(
@@ -145,7 +145,7 @@ test("a failed local server factory releases its partial acquisition immediately
         yield* Effect.addFinalizer(() => Effect.sync(() => (closed = true)));
         return yield* failure;
     });
-    await expect(createOntologyClient(localClient(server))).rejects.toBe(failure);
+    await expect(createOntologyServerClient(localClient(server))).rejects.toBe(failure);
     expect(closed).toBe(true);
 });
 
@@ -178,9 +178,9 @@ test("a view over a server on the same device syncs while the device's internet 
             })
         )
     );
-    const client = await createOntologyClient(localClient(server));
+    const client = await createOntologyServerClient(localClient(server));
     try {
-        const live = await createLiveOntology({ client, ontology: "workspaces/demo", runtime: offline });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo", runtime: offline });
         try {
             expect(
                 await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
@@ -220,15 +220,16 @@ test("a view reads its serving replica's status from the server's system ontolog
                 "workspaces/demo": {
                     kind: "replica",
                     definition: { kind: "static", ir },
-                    backend: yield* makeBackend(),
+                    // Model a network source with the in-memory fixture.
+                    backend: { ...(yield* makeBackend()), networks: [INTERNET] },
                     dangerouslyAllowInternalAccess: true,
                 },
             },
         }).pipe(Effect.provideContext(platform));
     });
-    const client = await createOntologyClient(localClient(server));
+    const client = await createOntologyServerClient(localClient(server));
     try {
-        const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
+        const live = await createOntologyReplica({ client, ontology: "workspaces/demo" });
         try {
             const status = await observe(live.system.liveQuery(systemQuery.from({ replica: "Replica" })));
             const replicaRow = async (reachable: boolean) => {

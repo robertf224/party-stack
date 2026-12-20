@@ -1,5 +1,5 @@
 import {
-    createLiveOntology,
+    createOntologyReplica,
     o,
     type OntologyIR,
     type OntologyMutatorRegistry,
@@ -214,7 +214,7 @@ async function runSchemaCreation(database: SQLiteDatabase): Promise<void> {
 }
 
 async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -253,7 +253,7 @@ async function runActionsAndContext(database: SQLiteDatabase): Promise<void> {
 }
 
 async function runHandlers(database: SQLiteDatabase): Promise<void> {
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -290,7 +290,7 @@ async function runHandlers(database: SQLiteDatabase): Promise<void> {
 }
 
 async function runInlineAttachments(database: SQLiteDatabase): Promise<void> {
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -395,7 +395,7 @@ async function runExternalAttachments(database: SQLiteDatabase): Promise<void> {
     const storage = {
         external: { bytes },
     } satisfies SQLiteAttachmentStorageOptions;
-    const ontology = await createLiveOntology({
+    const ontology = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,
@@ -426,7 +426,7 @@ async function runExternalAttachments(database: SQLiteDatabase): Promise<void> {
     }
 
     const delayedBytes = new DelayedAttachmentBytesStore();
-    const delayed = await createLiveOntology({
+    const delayed = await createOntologyReplica({
         ir: conformanceIR,
         backend: makeSQLiteTestBackend({
             ir: conformanceIR,

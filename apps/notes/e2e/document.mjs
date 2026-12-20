@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
-const sdk = await createLiveOntology({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const ids = [crypto.randomUUID(), crypto.randomUUID()];
 const attachmentId = crypto.randomUUID();
 let attachmentCreated = false;

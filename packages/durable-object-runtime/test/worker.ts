@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { beforeCommit, Table } from "@party-stack/ontology-storage/tables";
@@ -42,7 +42,7 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                 database: this.database,
                 name: "sqlite",
             });
-            const ontology = await createLiveOntology({
+            const ontology = await createOntologyReplica({
                 ir: sqliteOntologyConformanceIR,
                 backend: binding,
             });
@@ -62,7 +62,7 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
 
     withOntology<A>(
         inline: boolean,
-        body: (ontology: Awaited<ReturnType<typeof createLiveOntology>>) => Promise<A>
+        body: (ontology: Awaited<ReturnType<typeof createOntologyReplica>>) => Promise<A>
     ) {
         const state = this.ctx;
         const bucket = this.env.BLOBS;
@@ -88,7 +88,7 @@ export class DurableObjectOntologyTest extends DurableObject<TestEnvironment> {
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.acquireRelease(
                             Effect.promise(() =>
-                                createLiveOntology({
+                                createOntologyReplica({
                                     ir: sqliteOntologyConformanceIR,
                                     backend: Effect.succeed(backend),
                                     context: { user: "fixture" },

@@ -1,4 +1,4 @@
-import { createLiveOntology, type OntologyIR } from "@party-stack/ontology";
+import { createOntologyReplica, type OntologyIR } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { queryBuilder } from "@party-stack/ontology/query";
 import { Effect } from "effect";
@@ -30,7 +30,7 @@ const preview = builder.fragment("Note", (row) => ({ meta: { label: row.id } }))
 const notes = builder.from({ note: "Note" }).select(({ note }) => ({ id: note.id, card: preview(note) }));
 
 test("one shared result attributes nested fields only to committed instances with that exact object and view", async () => {
-    const live = await createLiveOntology<Definition>({
+    const live = await createOntologyReplica<Definition>({
         ir,
         backend: makeOwnedBackend({ ir }).pipe(
             Effect.tap((backend) => backend.storage.transaction((tx) => tx.put("Note", { id: "one" })))
@@ -76,7 +76,7 @@ test("one shared result attributes nested fields only to committed instances wit
 });
 
 test("named roots attribute children only to their own type, without inspecting opaque values", async () => {
-    const live = await createLiveOntology<Definition>({
+    const live = await createOntologyReplica<Definition>({
         ir,
         backend: makeOwnedBackend({ ir }).pipe(
             Effect.tap((backend) =>

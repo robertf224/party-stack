@@ -1,4 +1,4 @@
-import type { LiveOntologyWriteVisibility } from "../LiveOntology.js";
+import type { OntologyReplicaWriteVisibility } from "../OntologyReplica.js";
 import type { OntologyActionRequest } from "../outbox/types.js";
 import type { OntologyApplyActionResult } from "./types.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
@@ -7,21 +7,21 @@ import type { Uncertain } from "@party-stack/ontology-spec/utils";
 import type { ValidationIssue } from "@party-stack/ontology-spec/utils";
 import type { Result } from "@party-stack/ontology-spec/values";
 
-export interface LiveOntologyActionOptions {
+export interface OntologyReplicaActionOptions {
     idempotencyKey?: string;
     /** Portable inputs supplied by a forwarding ontology. */
     replay?: NonNullable<ActionRequest["replay"]>;
-    visibility?: LiveOntologyWriteVisibility;
+    visibility?: OntologyReplicaWriteVisibility;
     /** How long one attempt to send this action may take, in milliseconds, overriding the
      * replica's `outbox.timeoutMs`. */
     timeoutMs?: number;
 }
 
-export interface LiveOntologyActionDraftValidationOptions<Parameters extends Record<string, unknown>> {
+export interface OntologyReplicaActionDraftValidationOptions<Parameters extends Record<string, unknown>> {
     knownParameters?: readonly (keyof Parameters)[];
 }
 
-export type LiveOntologyAction<
+export type OntologyReplicaAction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
     Input extends Record<string, unknown> = Parameters,
@@ -29,16 +29,16 @@ export type LiveOntologyAction<
     /** Queue in the replica's outbox, including offline. Visibility controls prediction;
      * the Promise resolves after authoritative confirmation and local reconciliation.
      */
-    (parameters: Input, options?: LiveOntologyActionOptions): Promise<OntologyApplyActionResult<Return>>;
+    (parameters: Input, options?: OntologyReplicaActionOptions): Promise<OntologyApplyActionResult<Return>>;
     resolveParameters(parameters: Partial<Parameters>): Promise<Partial<Parameters>>;
     validate(parameters: Parameters): Promise<Uncertain<Result<void, readonly ValidationIssue[]>>>;
     validateDraft(
         parameters: Partial<Parameters>,
-        options?: LiveOntologyActionDraftValidationOptions<Parameters>
+        options?: OntologyReplicaActionDraftValidationOptions<Parameters>
     ): Promise<Uncertain<Result<void, readonly ValidationIssue[]>>>;
 };
 
-export function createLiveOntologyAction(options: {
+export function createOntologyReplicaAction(options: {
     action: OntologyIR["actionTypes"][number];
     resolveParameters: (
         name: string,
@@ -46,7 +46,7 @@ export function createLiveOntologyAction(options: {
     ) => Promise<Record<string, unknown>>;
     submit(
         request: OntologyActionRequest,
-        options?: LiveOntologyActionOptions
+        options?: OntologyReplicaActionOptions
     ): Promise<OntologyApplyActionResult>;
     validate(
         actionTypeName: string,
@@ -55,10 +55,10 @@ export function createLiveOntologyAction(options: {
     validateDraft(
         actionTypeName: string,
         parameters: Record<string, unknown>,
-        validationOptions?: LiveOntologyActionDraftValidationOptions<Record<string, unknown>>
+        validationOptions?: OntologyReplicaActionDraftValidationOptions<Record<string, unknown>>
     ): Promise<Uncertain<Result<void, readonly ValidationIssue[]>>>;
-}): LiveOntologyAction {
-    const apply: LiveOntologyAction = async (providedParameters, executionOptions) => {
+}): OntologyReplicaAction {
+    const apply: OntologyReplicaAction = async (providedParameters, executionOptions) => {
         const idempotencyKey = executionOptions?.idempotencyKey ?? crypto.randomUUID();
         return options.submit(
             {

@@ -18,7 +18,7 @@ import { and, eq, queryBuilder, compileQuery, isTypedQuery } from "@party-stack/
 import { Runtime } from "@party-stack/runtime";
 import { Effect, Fiber, Scope, Schema } from "effect";
 import { makeLiveQuery } from "./liveQuery.js";
-import type { LiveOntology, LiveQuery } from "./LiveOntology.js";
+import type { OntologyReplica, LiveQuery } from "./OntologyReplica.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery, QueryInputs } from "@party-stack/ontology-spec/query";
@@ -100,7 +100,7 @@ export interface OntologyPins {
  */
 export interface OntologySystem {
     /** Query this view's control replica, including redacted PendingAction rows. */
-    readonly liveQuery: LiveOntology["liveQuery"];
+    readonly liveQuery: OntologyReplica["liveQuery"];
     readonly actions: {
         readonly updatePins: (parameters: {
             readonly change: {

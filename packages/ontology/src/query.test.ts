@@ -7,9 +7,9 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
 import { observe } from "./live/observe.test-support.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { definePin } from "./live/pins.js";
 import { localClient } from "./local.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -116,10 +116,10 @@ const taskServer = () =>
         }).pipe(Effect.provideContext(platform));
     });
 
-test("LiveOntology.query runs a grouped query once through its server, without syncing rows", async () => {
-    const client = await createOntologyClient(localClient(taskServer()));
+test("OntologyReplica.query runs a grouped query once through its server, without syncing rows", async () => {
+    const client = await createOntologyServerClient(localClient(taskServer()));
     try {
-        const live = await createLiveOntology({ client, ontology: "tasks" });
+        const live = await createOntologyReplica({ client, ontology: "tasks" });
         try {
             const result = await live.query(
                 {
@@ -248,9 +248,9 @@ test("LiveOntology.query runs a grouped query once through its server, without s
 });
 
 test("the same typed relationship filter runs at the source, in a view and as a server download", async () => {
-    const client = await createOntologyClient(localClient(taskServer()));
+    const client = await createOntologyServerClient(localClient(taskServer()));
     try {
-        const live = await createLiveOntology({ client, ontology: "tasks" });
+        const live = await createOntologyReplica({ client, ontology: "tasks" });
         try {
             const query = queryBuilder<TasksOntology>();
             const tasks = query({ inputs: { city: o.string({}) } })

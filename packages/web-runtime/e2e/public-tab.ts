@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { queryBuilder } from "@party-stack/ontology/query";
 import { workerClient } from "@party-stack/ontology/worker";
 import { Effect } from "effect";
@@ -6,7 +6,7 @@ import { webRuntime } from "../src/index.js";
 import type { OntologyDefinition } from "@party-stack/ontology";
 
 const scope = new URL(location.href).searchParams.get("scope")!;
-const ontology = await createLiveOntology({
+const ontology = await createOntologyReplica({
     client: workerClient(() => {
         const url = new URL("./public-owner.worker.ts", import.meta.url);
         url.searchParams.set("scope", scope);

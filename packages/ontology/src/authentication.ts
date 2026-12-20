@@ -6,7 +6,7 @@ import { Effect, Exit, Fiber, Layer, Scope } from "effect";
 import type { AccountRef } from "@party-stack/connect";
 import type { ConnectOntology } from "@party-stack/connect/spec";
 import type { BackendError } from "@party-stack/ontology-backend";
-import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
+import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { RuntimesLayer } from "@party-stack/runtime";
 
 /** Typed queries for the connected account and configuration view.
@@ -17,7 +17,7 @@ export type { AccountRef, AccountSummary } from "@party-stack/connect";
 export interface AuthenticationClientOptions {
     readonly client:
         | OntologyServerClient
-        | Effect.Effect<OntologyClient | OntologyServerClient, BackendError, Scope.Scope>;
+        | Effect.Effect<OntologyEndpoint | OntologyServerClient, BackendError, Scope.Scope>;
     readonly ontology?: string;
     readonly runtime?: RuntimesLayer;
 }

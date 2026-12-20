@@ -41,7 +41,7 @@ The TanStack Start app lives entirely in this package and opens Salesforce
 through a SharedWorker running Connect and the data/metadata ontology routes.
 Tabs use a memory runtime; the worker persists data in IndexedDB and attachment
 bytes in OPFS. Sign-in uses OAuth PKCE in the tab. It reads
-`Task` and `User` through the generated `LiveOntology`; create, update, and
+`Task` and `User` through the generated `OntologyReplica`; create, update, and
 delete use the generated `createTask`, `updateTask`, and `deleteTask` actions.
 The metadata panel searches the live meta ontology and batch-loads complete
 action definitions through the Composite API.

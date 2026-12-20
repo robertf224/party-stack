@@ -1,13 +1,13 @@
 // Desktop deletion regression, with detailed capture for root remounts and splash returns.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
 if (!base) throw new Error("Pass the Notes preview URL and optional HTTP RPC URL.");
-const sdk = await createLiveOntology({
+const sdk = await createOntologyReplica({
     client: httpClient(process.argv[3] ?? "http://127.0.0.1:5176/api/ontology/rpc"),
 });
 const browser = await chromium.launch(

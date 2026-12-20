@@ -7,9 +7,9 @@ import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
 import { observe } from "./live/observe.test-support.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
 import type { BackendError, SubsetWatchEvent } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -95,8 +95,8 @@ const open = async () => {
             },
         }).pipe(Effect.provideContext(platform));
     });
-    const client = await createOntologyClient(localClient(server));
-    const live = await createLiveOntology({ client, ontology: "tasks" });
+    const client = await createOntologyServerClient(localClient(server));
+    const live = await createOntologyReplica({ client, ontology: "tasks" });
     const tasks = queryBuilder<{ objectTypes: { Task: Task }; actionTypes: {}; functions: {} }>()
         .from({ task: "Task" })
         .orderBy(({ task }) => task.rank, "asc", "last")

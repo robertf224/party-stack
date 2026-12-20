@@ -31,7 +31,7 @@ export const makeFoundryBackend = Effect.fnUntraced(function* (options: {
     context: Record<string, unknown>;
     users?: FoundryUsersIntegration;
     watch?: boolean;
-    /** See `FoundryOntologyBackendOptions.maxOverfetchFactor`. Default `Infinity`. */
+    /** See `FoundryOntologyBackendOptions.maxOverfetchFactor`. Default 2. */
     maxOverfetchFactor?: number;
     /** See `FoundryOntologyBackendOptions.maxUnboundedRows`. Default 10,000. */
     maxUnboundedRows?: number;

@@ -12,8 +12,8 @@ import { asRuntimeLayer } from "@party-stack/runtime/testing";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { createLiveOntology } from "./LiveOntology.js";
 import { observe } from "./observe.test-support.js";
+import { createOntologyReplica } from "./OntologyReplica.js";
 import type { attachment } from "@party-stack/ontology-spec/values";
 
 const ir: OntologyIR = {
@@ -26,10 +26,11 @@ const ir: OntologyIR = {
     ],
 };
 const native = (
-    overrides: Partial<OntologyBackendService> & import("@party-stack/ontology-backend").QueryAdapter = {}
+    overrides: Partial<OntologyBackendService> & import("@party-stack/ontology-backend").QueryAdapter = {},
+    definition: OntologyIR = ir
 ): OntologyBackendService =>
     makeOntologyBackend({
-        ir,
+        ir: definition,
         name: "test",
         sourceId: "test",
         supportsIdempotency: true,
@@ -50,7 +51,7 @@ const platform = (online = true) => {
     };
 };
 
-describe("native LiveOntology construction", () => {
+describe("native OntologyReplica construction", () => {
     it("typed action calls accept File inputs and providers receive handles with staged uploads", async () => {
         type UploadDefinition = {
             objectTypes: {};
@@ -94,7 +95,7 @@ describe("native LiveOntology construction", () => {
                     return { operationId: action.id, outcome: "committed" as const, affected: [] };
                 }),
         });
-        const live = await createLiveOntology<UploadDefinition>({
+        const live = await createOntologyReplica<UploadDefinition>({
             ir: uploadIR,
             backend: Effect.succeed(backend),
             runtime: asRuntimeLayer(() => platform()),
@@ -119,24 +120,25 @@ describe("native LiveOntology construction", () => {
         const loadSubset = vi.fn(() =>
             Effect.succeed({ complete: true, rows: [{ key: "one", value: { id: "one", title: "Loaded" } }] })
         );
-        const live = await createLiveOntology({
-            ir: {
-                ...ir,
-                objectTypes: [
-                    {
-                        name: "Note",
-                        displayName: "Note",
-                        pluralDisplayName: "Notes",
-                        primaryKey: "id",
-                        properties: ["id", "title"].map((name) => ({
-                            name,
-                            displayName: name,
-                            type: o.string({}),
-                        })),
-                    },
-                ],
-            },
-            backend: adapter(native({ scan: loadSubset })),
+        const notesIR: OntologyIR = {
+            ...ir,
+            objectTypes: [
+                {
+                    name: "Note",
+                    displayName: "Note",
+                    pluralDisplayName: "Notes",
+                    primaryKey: "id",
+                    properties: ["id", "title"].map((name) => ({
+                        name,
+                        displayName: name,
+                        type: o.string({}),
+                    })),
+                },
+            ],
+        };
+        const live = await createOntologyReplica({
+            ir: notesIR,
+            backend: adapter(native({ scan: loadSubset }, notesIR)),
             runtime: asRuntimeLayer(() => platform()),
         });
         const notes = queryBuilder<{
@@ -158,7 +160,7 @@ describe("native LiveOntology construction", () => {
         expect(cached.getSnapshot().status).toBe("loading");
     });
     it("outbox edits preserve replay and Temporal values and report missing entries with a typed error", async () => {
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir: {
                 ...ir,
                 actionTypes: [
@@ -209,7 +211,7 @@ describe("native LiveOntology construction", () => {
     });
     it("delegates functions through Replica and preserves logical Temporal results", async () => {
         const executeFunction = vi.fn(() => Effect.succeed(Temporal.Instant.from("2026-11-03T12:00:00Z")));
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir: {
                 ...ir,
                 functions: [{ ...ir.functions[0]!, returnType: o.timestamp({}) }],
@@ -228,7 +230,7 @@ describe("native LiveOntology construction", () => {
         }
     });
     it("decodes authoritative action results after confirmation", async () => {
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir: { ...ir, actionTypes: [{ ...ir.actionTypes[0]!, returnType: o.timestamp({}) }] },
             runtime: asRuntimeLayer(() => platform()),
             backend: adapter(
@@ -257,7 +259,7 @@ describe("native LiveOntology construction", () => {
             Effect.succeed({ ...parameters, title: `prefill-${name}` })
         );
         const applyAction = vi.fn(() => Effect.die("must not submit"));
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             runtime: asRuntimeLayer(() => platform()),
             backend: adapter(native({ resolveActionParameters: resolve, applyAction })),
@@ -278,7 +280,7 @@ describe("native LiveOntology construction", () => {
         const released = vi.fn();
         const runtime = platform();
         const context = { user: "user-42" };
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             context,
             id: "ontology-a",
@@ -308,7 +310,7 @@ describe("native LiveOntology construction", () => {
         const runtime = platform();
         const cleanupRuntime = vi.fn();
         await expect(
-            createLiveOntology({
+            createOntologyReplica({
                 ir,
                 backend: Effect.sync(openBackend),
                 runtime: asRuntimeLayer(() => ({
@@ -332,7 +334,7 @@ describe("native LiveOntology construction", () => {
         const cleanup = vi.fn();
         const cleanupRuntime = vi.fn();
         await expect(
-            createLiveOntology({
+            createOntologyReplica({
                 ir,
                 runtime: asRuntimeLayer(() => ({ ...runtime, cleanup: cleanupRuntime })),
                 backend: Effect.acquireRelease(Effect.void, () => Effect.sync(cleanup)).pipe(
@@ -356,7 +358,7 @@ describe("native LiveOntology construction", () => {
     it("queued writes survive cancelling an observation and can later be awaited by ID", async () => {
         const runtime = platform(false);
         const applyAction = vi.fn(native().applyAction);
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             backend: adapter(native({ applyAction })),
             runtime: asRuntimeLayer(() => runtime),
@@ -394,7 +396,7 @@ describe("native LiveOntology construction", () => {
                 value: { kind: "ok" as const, value: undefined },
             })
         );
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             backend: adapter(native({ applyAction, validateAction: validate })),
         });
@@ -408,7 +410,7 @@ describe("native LiveOntology construction", () => {
         } finally {
             await live.cleanup();
         }
-        const other = await createLiveOntology({ ir, backend: adapter() });
+        const other = await createOntologyReplica({ ir, backend: adapter() });
         try {
             expect(await other.actions.save!.validate({})).toEqual({ certain: false });
         } finally {
@@ -421,7 +423,7 @@ describe("native LiveOntology construction", () => {
         async (visibility) => {
             const runtime = platform(false);
             const applyAction = vi.fn(native().applyAction);
-            const live = await createLiveOntology({
+            const live = await createOntologyReplica({
                 ir,
                 runtime: asRuntimeLayer(() => runtime),
                 backend: adapter(native({ applyAction })),
@@ -464,7 +466,7 @@ describe("native LiveOntology construction", () => {
             issues: [{ path: ["project"], code: "InvalidObjectReference", message: "Choose a valid value." }],
         });
         const applyAction = vi.fn(() => Effect.fail(failure));
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             runtime: asRuntimeLayer(() => platform()),
             backend: adapter(native({ applyAction })),

@@ -126,7 +126,8 @@ different shape for watching than for reading.
 A source can set `readLimits: { maxOverfetchFactor: 1.5, maxUnboundedRows: 5000 }`.
 A 20-row window then has a 30-candidate budget. Spare rows fit inside it.
 A read with no limit may fetch up to 5,000 rows, except for an explicit set
-of named keys. A caller can tighten either limit, including over RPC.
+of named keys. A local reader can tighten either limit. RPC clients and servers
+choose budgets independently for the reads they plan.
 
 A scan that issues several requests must share `allowance.maxRows` across
 them and count rows before local filtering, including failed sort attempts.

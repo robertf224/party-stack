@@ -247,9 +247,9 @@ export const makeFoundryBackend = Effect.fn("FoundryBackend.make")(function* (op
     ir: OntologyIR;
     context: Record<string, unknown>;
     watch?: boolean;
-    /** How many rows one object read may fetch (see `ReadLimits`). Default `Infinity`. */
+    /** How many rows one object read may fetch (see `ReadLimits`). Default 2. */
     maxOverfetchFactor?: number;
-    /** Default 10,000. `Infinity`, with `maxOverfetchFactor` left at `Infinity`, holds reads to no limit. */
+    /** Default 10,000. `Infinity`, with `maxOverfetchFactor` set to `Infinity`, holds reads to no limit. */
     maxUnboundedRows?: number;
     users?: {
         objectType: string;

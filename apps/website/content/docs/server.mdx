@@ -374,7 +374,7 @@ a prediction that no longer applies is dropped (the action is still sent), and s
 failures follow the outbox's `failureStrategy`. Completed receipts, submission
 identities, keys, and every pin's desired query survive; pins reacquire their data
 afterward. A bundled `ir` remains a fixed contract and is never silently replaced.
-A `LiveOntology` view keeps the definition it opened with. `live.definition.get()` reports
+A `OntologyReplica` view keeps the definition it opened with. `live.definition.get()` reports
 `"stale"` once the server's definition changes (and `live.definition.subscribe` notifies);
 `OntologyProvider` closes an owned view and opens it again under the new definition. The
 reopened view clears only the changed types, and the server resends only those.

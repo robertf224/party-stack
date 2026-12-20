@@ -1,4 +1,4 @@
-import { makeLiveOntology } from "@party-stack/ontology";
+import { makeOntologyReplica } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { compileQuery } from "@party-stack/ontology/query";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
@@ -35,7 +35,7 @@ test("the board follows the newest tasks when an edit displaces a row from its w
                     });
                 yield* put("first", 1);
                 yield* put("second", 2);
-                const view = yield* makeLiveOntology<SalesforceTaskManagerOntology>({
+                const view = yield* makeOntologyReplica<SalesforceTaskManagerOntology>({
                     id: "board",
                     ir: ontology,
                     backend,

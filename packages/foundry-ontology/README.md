@@ -90,8 +90,8 @@ the React hooks. Use `metaQuery` from `@party-stack/ontology` for metadata
 and `foundryPlatformQuery` from `@party-stack/foundry-ontology/platform/query`
 for the platform ontology.
 
-See [read limits](#read-limits) for how many rows one read may fetch, which is 10,000 by
-default.
+See [read limits](#read-limits) for how the default factor of 2 and ceiling of 10,000
+bound candidate reads.
 
 The Foundry backend uses the scoped Effect object-set watcher. Watch messages are
 invalidation hints; Replica refreshes the affected demand. They do not establish a
@@ -109,7 +109,7 @@ not start interactive authentication.
 Every object and user read of `makeFoundryBackend` and `makeFoundryOntologyBackend` has a row
 budget (see `ReadLimits` and [the live view's guide](../ontology/read-limits.md)):
 
-- `maxOverfetchFactor` (default `Infinity`): a read with a limit may fetch this many times its
+- `maxOverfetchFactor` (default 2): a read with a limit may fetch this many times its
   `offset + limit` to apply a filter, sort or cursor Foundry cannot. At least 1.
 - `maxUnboundedRows` (default 10,000): no read fetches more than this many rows unless it asks
   for more itself, and a read without a limit fetches up to this many.
@@ -119,7 +119,7 @@ naming properties and operators, never the values compared. The adapter requests
 past the budget to detect overflow. The Admin Users endpoint can send a larger page than requested
 (see below). A server that projects its errors replaces the message.
 
-Live views of the backend default to the same limits, over RPC too. To read every row as before,
+Direct replicas inherit these limits. RPC clients plan their own reads. To read every row,
 set both limits to `Infinity`. One-time queries, pins (downloads) and policy evaluation are reads
 too: a pin of a larger set needs a larger `maxUnboundedRows`.
 

@@ -24,9 +24,9 @@ import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { makeOntologyServer, ontologyServerDispatch, selectOntology } from "./routing.js";
 import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs } from "./rpc.js";
 import { makeOntologyHttpBackend, makeOntologyHttpClient, makeOntologyHttpHandler } from "./rpcHttp.js";
-import type { OntologyClient } from "./rpc.js";
+import type { OntologyEndpoint } from "./rpc.js";
 
-const speculativeSource = (connection: OntologyClient) => {
+const speculativeSource = (connection: OntologyEndpoint) => {
     if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
     return connection.backend.speculative;
 };

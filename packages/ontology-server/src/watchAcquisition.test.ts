@@ -3,10 +3,12 @@ import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
+import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
 import { expect, test } from "vite-plus/test";
+import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { makeOntologyProtocolClient, ontologyRpcHandlers, OntologyRpcs } from "./rpc.js";
 import { acquireRpcWatch } from "./rpcWatch.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
@@ -49,13 +51,13 @@ const connect = Effect.fnUntraced(function* (backend: OntologyBackendService) {
     return yield* makeOntologyProtocolClient(client);
 });
 
-test("RPC plans physical reads under the tighter caller and source limits", () =>
+test("RPC keeps server scan budgets private and independent of caller settings", () =>
     Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const calls: Array<number | undefined> = [];
                 const source = yield* owned;
-                const { backend } = yield* connect(
+                const { backend, description } = yield* connect(
                     makeOntologyBackend({
                         name: "bounded",
                         sourceId: "bounded",
@@ -77,7 +79,8 @@ test("RPC plans physical reads under the tighter caller and source limits", () =
                         supportsIdempotency: true,
                     })
                 );
-                expect(backend.readLimits).toEqual({ maxOverfetchFactor: Infinity, maxUnboundedRows: 4 });
+                expect(description).not.toHaveProperty("readLimits");
+                expect(backend.readLimits).toBeUndefined();
                 for (const maxUnboundedRows of [2, Infinity]) {
                     const settings = { readLimits: { maxOverfetchFactor: Infinity, maxUnboundedRows } };
                     const selection = objectSubset("Item");
@@ -92,7 +95,71 @@ test("RPC plans physical reads under the tighter caller and source limits", () =
                 // An explicit window is allowed to ask for more than the unbounded ceiling.
                 const exact = yield* backend.query(objectSubset("Item", { limit: 5 }));
                 expect(exact.rows).toHaveLength(5);
-                expect(calls).toEqual([3, 3, 5, 5, 5]);
+                expect(calls).toEqual([5, 5, 5, 5, 5]);
+            })
+        )
+    ));
+
+test("an RPC query may scan more on the server than a replica can pull to compute the same order", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const source = yield* owned;
+                const calls: Array<number | undefined> = [];
+                const { backend } = yield* connect(
+                    makeOntologyBackend({
+                        name: "remote-order",
+                        sourceId: "remote-order",
+                        ir,
+                        readLimits: { maxOverfetchFactor: 8, maxUnboundedRows: 10_000 },
+                        scan: (request) =>
+                            Effect.sync(() => {
+                                const limit = request.page?.limit;
+                                calls.push(limit);
+                                return {
+                                    complete: true,
+                                    rows: Array.from({ length: 400 }, (_, i) => String(1000 + i))
+                                        .slice(0, limit)
+                                        .map((key) => ({ key, value: { id: key } })),
+                                };
+                            }),
+                        applyAction: source.applyAction,
+                        executeFunction: source.executeFunction,
+                        supportsIdempotency: true,
+                    })
+                );
+                const replica = yield* makeReplica({
+                    ir,
+                    backend,
+                    namespace: "budget",
+                    tables: yield* Memory.make(),
+                    live: false,
+                });
+                const document = {
+                    select: [
+                        q.sub("items", {
+                            from: { binding: "i", source: { objectType: "Item" } },
+                            orderBy: [
+                                {
+                                    expression: q.concat(q.field("i", "id"), q.literal("!")),
+                                    direction: "desc",
+                                },
+                            ],
+                            page: { limit: 50 },
+                            select: [q.selectField("id", q.field("i", "id"))],
+                        }),
+                    ],
+                };
+                const answer = yield* replica.query(document);
+                expect(answer.items).toEqual(
+                    Array.from({ length: 50 }, (_, i) => ({ id: String(1399 - i) }))
+                );
+                expect(yield* Effect.flip(replica.query(document, { readFrom: "replica" }))).toMatchObject({
+                    kind: "NotImplemented",
+                    retryable: false,
+                });
+                // Each planner uses its own allowance plus a single sentinel.
+                expect(calls).toEqual([401, 101]);
             })
         )
     ));

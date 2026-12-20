@@ -7,14 +7,14 @@ import {
     OntologyRpcs,
 } from "./rpc.js";
 import type { OntologyServer } from "./routing.js";
-import type { OntologyServerClient, OntologyClientOptions } from "./rpc.js";
+import type { OntologyServerClient, OntologyEndpointOptions } from "./rpc.js";
 import type { Scope } from "effect";
 
 /** Connect to a borrowed server in the same JavaScript runtime. The connection
  * owns its RPC requests and subscriptions; closing it never closes the server.
  * Local routes use their trusted context binding, like worker routes.
  */
-export const makeOntologyLocalClient = Effect.fn("OntologyClient.local")(function* <R>(
+export const makeOntologyLocalClient = Effect.fn("OntologyServerClient.local")(function* <R>(
     server: OntologyServer<R>,
     options?: { readonly ontology?: string }
 ): Effect.fn.Return<OntologyServerClient, never, R | Scope.Scope> {
@@ -30,9 +30,9 @@ export const makeOntologyLocalClient = Effect.fn("OntologyClient.local")(functio
     const rpc = client.client;
     const context = yield* Effect.context<R>();
     return {
-        ontology: Effect.fn("OntologyClient.select")(function* (
+        ontology: Effect.fn("OntologyServerClient.select")(function* (
             selected?: string,
-            clientOptions?: OntologyClientOptions
+            clientOptions?: OntologyEndpointOptions
         ) {
             const name = selected ?? options?.ontology;
             return yield* makeTrustedOntologyProtocolClient(

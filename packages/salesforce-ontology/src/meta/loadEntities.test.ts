@@ -1,4 +1,4 @@
-import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
 import { eq } from "@party-stack/ontology/query";
 import { make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { Effect } from "effect";
@@ -34,7 +34,7 @@ describe("Salesforce ObjectType metadata queries", () => {
     it("pushes exact names into describeSObject without loading the org", async () => {
         const describeGlobal = vi.fn();
         const describeSObject = vi.fn().mockReturnValue(Effect.succeed(taskDescribe()));
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     describeGlobal: Effect.suspend(() => describeGlobal()),
@@ -82,7 +82,7 @@ describe("Salesforce ObjectType metadata queries", () => {
             })
         );
         const describeSObject = vi.fn().mockReturnValue(Effect.succeed(taskDescribe()));
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     describeGlobal: Effect.suspend(() => describeGlobal()),

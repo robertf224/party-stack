@@ -2,10 +2,10 @@ import { defineOntology, o, type Infer, type OntologyIR } from "@party-stack/ont
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 import { makeReplicaAttachments } from "../../../../ontology-replica/lib/attachments/service.js";
-import { createLiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
+import { createOntologyReplicaAttachments } from "./createOntologyReplicaAttachments.js";
 import type { BlobManagerService } from "../../../../ontology-replica/lib/attachments/manager.js";
-import type { LiveOntology } from "../LiveOntology.js";
-import type { LiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
+import type { OntologyReplica } from "../OntologyReplica.js";
+import type { OntologyReplicaAttachments } from "./createOntologyReplicaAttachments.js";
 import type { AttachmentMetadataField } from "./types.js";
 import type * as v from "@party-stack/ontology-spec/values";
 
@@ -19,7 +19,7 @@ const testAttachments = async (options: { ir: OntologyIR; blobManager: BlobManag
     const attachments = await Effect.runPromise(
         Scope.provide(makeReplicaAttachments({ ir: options.ir, manager: options.blobManager }), scope)
     );
-    return createLiveOntologyAttachments({ attachments, scope, run: (work) => Effect.runPromise(work) });
+    return createOntologyReplicaAttachments({ attachments, scope, run: (work) => Effect.runPromise(work) });
 };
 
 describe("attachment metadata", () => {
@@ -47,7 +47,7 @@ describe("attachment metadata", () => {
                 };
             };
         };
-        const attachments = undefined as unknown as LiveOntologyAttachments<TestOntology>;
+        const attachments = undefined as unknown as OntologyReplicaAttachments<TestOntology>;
 
         const check = async () => {
             const image = await attachments.create(new Blob(), {
@@ -133,7 +133,7 @@ describe("attachment metadata", () => {
         type Definition = Infer<typeof ir>;
         type Page = v.attachment<"image/png">;
         expectTypeOf<Definition["functions"]["scan"]["parameters"]["pages"]>().toEqualTypeOf<Page[]>();
-        const check = async (live: LiveOntology<Definition>, file: File, blob: Blob) => {
+        const check = async (live: OntologyReplica<Definition>, file: File, blob: Blob) => {
             const page = await live.attachments.create(file, {
                 target: { kind: "functionParameter", function: "scan", parameter: "pages" },
             });

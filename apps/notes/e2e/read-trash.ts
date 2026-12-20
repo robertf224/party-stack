@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { eq } from "@party-stack/ontology/query";
 import { notesOptions } from "../src/notes/options";
 import { query } from "../src/ontology/generated/query";
@@ -6,7 +6,7 @@ import type { NotesOntology } from "../src/ontology/generated/types";
 
 /** A clean, isolated tab view. Only the worker cache is shared with the UI. */
 export async function openTrashBenchmark() {
-    const tab = await createLiveOntology<NotesOntology>(notesOptions);
+    const tab = await createOntologyReplica<NotesOntology>(notesOptions);
     const trash = query.from({ note: "Note" }).where(({ note }) => eq(note.trashed, true));
     try {
         return {

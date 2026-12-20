@@ -1,4 +1,4 @@
-import type { LiveQuery } from "./LiveOntology.js";
+import type { LiveQuery } from "./OntologyReplica.js";
 
 /** Subscribe for this test view's lifetime, including the initial delivery.
  * Reading before it arrives must never masquerade as an empty result. */

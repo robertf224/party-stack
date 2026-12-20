@@ -7,17 +7,17 @@ import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { Schema } from "effect";
 import { Effect, Scope, Fiber } from "effect";
-import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
+import { createOntologyReplicaAction } from "../live/actions/createOntologyReplicaAction.js";
 import { makeLiveQuery, makeQueryHandle } from "../live/liveQuery.js";
 import { makeOntologyPins } from "../live/pins.js";
 import type { OntologyApplyActionResult } from "../live/actions/types.js";
-import type { LiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
+import type { OntologyReplicaAttachments } from "../live/attachments/createOntologyReplicaAttachments.js";
 import type {
-    LiveOntology,
-    LiveOntologyCallOptions,
-    LiveOntologyQueryOptions,
-    LiveOntologyWrites,
-} from "../live/LiveOntology.js";
+    OntologyReplica,
+    OntologyReplicaCallOptions,
+    OntologyReplicaQueryOptions,
+    OntologyReplicaWrites,
+} from "../live/OntologyReplica.js";
 import type { OntologyOutbox, OntologyOutboxEntry, OntologyActionRequest } from "../live/outbox/types.js";
 import type { ActionRequest, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction, ReplicaService } from "@party-stack/ontology-replica";
@@ -71,28 +71,28 @@ const actionResult = (receipt: ActionReceipt): OntologyApplyActionResult => ({
 export interface ReplicaViewOptions {
     readonly ir: OntologyIR;
     readonly context: Record<string, unknown>;
-    readonly writes?: LiveOntologyWrites;
+    readonly writes?: OntologyReplicaWrites;
     readonly replica: ReplicaService;
-    readonly attachments: LiveOntologyAttachments;
+    readonly attachments: OntologyReplicaAttachments;
     readonly systemBackend?: Effect.Effect<
         import("@party-stack/ontology-backend").OntologyBackendService,
         BackendError,
         Scope.Scope
     >;
     readonly traces?: TraceStore;
-    readonly parentDiagnostics?: LiveOntology["diagnostics"];
+    readonly parentDiagnostics?: OntologyReplica["diagnostics"];
     readonly diagnosticLabel?: string;
 }
 
 /** Materialize a scoped UI view over an existing replica; engine ownership is independent. */
 export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     options: ReplicaViewOptions
-): Effect.fn.Return<Omit<LiveOntology, "cleanup" | "definition">, BackendError, Runtime | Scope.Scope> {
+): Effect.fn.Return<Omit<OntologyReplica, "cleanup" | "definition">, BackendError, Runtime | Scope.Scope> {
     const { ir, context, replica } = options;
     const schemas = compileEffectSchemas(ir);
     const actionReturns = schemas.actionReturnSchemas;
     const visiblePending = replica.outbox.entries;
-    const plans = new WeakMap<object, import("../live/LiveOntology.js").LiveQueryPlan>();
+    const plans = new WeakMap<object, import("../live/OntologyReplica.js").LiveQueryPlan>();
     const replicaMonitor = yield* makeReplicaMonitor(replica.status.changes);
     const owner = yield* Effect.scope;
     const captured = yield* Effect.context<Runtime>();
@@ -190,7 +190,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     const actions = Object.fromEntries(
         ir.actionTypes.map((action) => [
             action.name,
-            createLiveOntologyAction({
+            createOntologyReplicaAction({
                 action,
                 resolveParameters: (name, parameters) =>
                     run(replica.actions.resolveParameters(name, parameters)),
@@ -255,7 +255,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
         query: (async (
             query: QueryDocument | AnyTypedQuery | Record<string, AnyTypedQuery>,
-            settings?: LiveOntologyQueryOptions
+            settings?: OntologyReplicaQueryOptions
         ) => {
             const typed = isTypedQuery(query) ? compileQuery(query, { ir: replica.ir }) : undefined;
             const result = await run(
@@ -268,11 +268,11 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                 settings?.signal
             );
             return typed ? typed.unwrap(result) : result;
-        }) as LiveOntology["query"],
+        }) as OntologyReplica["query"],
         functions: Object.fromEntries(
             ir.functions.map((query) => [
                 query.name,
-                (parameters: Record<string, unknown>, settings?: LiveOntologyCallOptions) =>
+                (parameters: Record<string, unknown>, settings?: OntologyReplicaCallOptions) =>
                     run(replica.executeFunction(query.name, parameters), settings?.signal),
             ])
         ),

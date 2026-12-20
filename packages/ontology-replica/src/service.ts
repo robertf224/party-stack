@@ -335,13 +335,19 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
             message: "Demand polling must be false or at least 100 milliseconds.",
         });
     const source = options.backend;
-    const requested =
-        options.readLimits &&
-        resolveReadLimits(options.readLimits, { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity });
+    // Budget candidate rows where they are consumed. An RPC source exposes no
+    // upstream policy. On-device stores and workers need no network allowance.
+    const requested = resolveReadLimits(
+        options.readLimits,
+        source.readLimits ??
+            (source.networks?.length === 0
+                ? { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity }
+                : undefined)
+    );
     if (requested instanceof BackendError) return yield* requested;
     const limits = intersectReadLimits(source.readLimits, requested);
     const backend: OntologyBackendService =
-        !requested || (requested.maxOverfetchFactor === Infinity && requested.maxUnboundedRows === Infinity)
+        requested.maxOverfetchFactor === Infinity && requested.maxUnboundedRows === Infinity
             ? source
             : {
                   ...source,

@@ -214,14 +214,14 @@ export interface FoundryOntologyBackendOptions {
     /**
      * How many rows one object read may fetch, as a multiple of the `offset + limit` it asks for,
      * to apply a filter, sort or cursor Foundry cannot. At least 1; never more than
-     * `maxUnboundedRows` unless the read asks for more. Default `Infinity`. See `ReadLimits`.
+     * `maxUnboundedRows` unless the read asks for more. Default 2. See `ReadLimits`.
      */
     maxOverfetchFactor?: number;
     /**
      * How many rows one object read without a limit may fetch, or with one when Foundry cannot
      * sort it. A read that needs more fails with `NotImplemented`. Default 10,000. `Infinity`, with
-     * `maxOverfetchFactor` left at `Infinity`, reads every row as before. Live views of this
-     * backend default to both limits, over RPC too.
+     * `maxOverfetchFactor` set to `Infinity`, reads every row as before. Replicas using this
+     * adapter directly inherit both limits.
      */
     maxUnboundedRows?: number;
     context?: Record<string, unknown>;

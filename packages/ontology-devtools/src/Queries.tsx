@@ -8,7 +8,7 @@ import { QueryPills } from "./QueryPills.js";
 import { QueryPushdown } from "./QueryPushdown.js";
 import { QueryDocumentView } from "./QueryView.js";
 import { demandId, queryLoads, type ReplicationLoad } from "./replicationActivity.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 const noOwners: readonly DemandOwner[] = [];
 const serverRevision = () => 0;
@@ -47,7 +47,7 @@ export function QueryLoadStats({
     );
 }
 
-export function Queries({ ontology }: { ontology: LiveOntology }) {
+export function Queries({ ontology }: { ontology: OntologyReplica }) {
     useSyncExternalStore(subscribeAttribution, attributionRevision, serverRevision);
     const [highlighted, highlight] = useState<string>();
     const { status, error } = useReplicaStatus(ontology.diagnostics);

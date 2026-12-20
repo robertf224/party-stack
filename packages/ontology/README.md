@@ -16,7 +16,14 @@ IR bootstrap and meta-model generation delegate to that package. Its standalone
 factory. See [ontology-spec](../ontology-spec/README.md) for the package boundary
 and generation commands.
 
-A live ontology composes a backend with a replica. Use `ontology.query` for
+`OntologyReplica<Definition>` is the typed SDK for a replica. Open one with
+`createOntologyReplica({ ir, backend })` or `makeOntologyReplica` in an Effect scope.
+For remote access, `createOntologyServerClient` owns a shared transport.
+`createOntologyReplica({ client, ontology: "documents/42" })` selects an
+`OntologyEndpoint` on that transport and opens a local replica. Close replicas
+with `await ontology.cleanup()` before closing the shared client.
+
+Use `ontology.query` for
 one result and `ontology.liveQuery` for a maintained snapshot. Both accept
 typed queries and raw query documents. The replica itself produces changes,
 so a consumer can maintain its own result without diffing arrays.

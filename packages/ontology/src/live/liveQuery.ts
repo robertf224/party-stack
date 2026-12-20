@@ -10,13 +10,13 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Fiber, Stream } from "effect";
 import { fragmentPlan } from "./fragments.js";
 import type {
-    LiveOntology,
+    OntologyReplica,
     LiveQuery,
     LiveQueryListener,
     LiveQueryPlan,
     LiveQuerySnapshot,
     LiveQueryOptions,
-} from "./LiveOntology.js";
+} from "./OntologyReplica.js";
 import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
@@ -38,7 +38,7 @@ export function makeLiveQuery(
     context: Context.Context<never>,
     ir: () => OntologyIR,
     diagnostics?: WeakMap<object, LiveQueryPlan>
-): LiveOntology["liveQuery"] {
+): OntologyReplica["liveQuery"] {
     const active = new Map<string, LiveQuery<unknown>>();
     const create = function <Result>(
         query: QueryDocument | AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>,
@@ -80,7 +80,7 @@ export function makeLiveQuery(
         };
         return open(document, typed?.single === true, unwrap, fragments) as LiveQuery<Result>;
     };
-    return create as LiveOntology["liveQuery"];
+    return create as OntologyReplica["liveQuery"];
 }
 
 /** A scoped projection over a batch stream. Keep private sources, such as the

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 import { setFolderDownload } from "./downloads.mjs";
 
 const base = process.argv[2];
-const sdk = await createLiveOntology({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const id = crypto.randomUUID();
 const testFolder = { id: crypto.randomUUID(), name: `Responsive ${Date.now()}`, color: "#829bbc" };
 let folderCreated = false;

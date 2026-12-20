@@ -15,11 +15,11 @@ pnpm add @party-stack/ontology
 ```
 
 ```ts
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { queryBuilder } from "@party-stack/ontology/query";
 
-const ontology = await createLiveOntology({
+const ontology = await createOntologyReplica({
     client: httpClient("https://example.com/api/ontology/rpc"),
     writes: { defaultVisibility: "optimistic" },
 });

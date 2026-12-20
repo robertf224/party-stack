@@ -1,4 +1,4 @@
-import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
 import { eq } from "@party-stack/ontology/query";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeFoundryMetadataBackend } from "./backend.js";
@@ -66,7 +66,7 @@ beforeEach(() => {
 describe("Foundry ObjectType metadata queries", () => {
     it("pushes a live ObjectType RID query into the bounded provider lookup", async () => {
         mocks.getByRidBatch.mockResolvedValue({ data: [objectType()] });
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeFoundryMetadataBackend({ client }),
         });
 

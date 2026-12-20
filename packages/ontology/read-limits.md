@@ -1,8 +1,8 @@
 # Read limits
 
-A live query normally asks its source for the first `offset + limit` rows. When the source cannot
+A replica normally asks its source for the first `offset + limit` rows. When the source cannot
 apply its sort or filter, or when the query has no limit, the
-view has to load every row the filter matches and answer the query itself. Two numbers say how
+planner may need more candidates to answer the query. Two numbers say how
 many rows one read may load:
 
 - `maxOverfetchFactor`: a read with a limit may load this many times its `offset + limit`. At
@@ -18,7 +18,7 @@ rows. To tell, it loads one row past its budget. A list that outgrows its budget
 reports a [query error](#errors).
 
 ```ts
-const ontology = await createLiveOntology({
+const ontology = await createOntologyReplica({
     ir,
     backend,
     maxOverfetchFactor: 1.5,
@@ -26,16 +26,24 @@ const ontology = await createLiveOntology({
 });
 ```
 
-## Defaults
+## Where the budget applies
 
-Each limit defaults to the source's own `readLimits`, over RPC too. A
-[Foundry backend](../foundry-ontology/README.md#read-limits) holds reads to
-`maxOverfetchFactor: Infinity` and `maxUnboundedRows: 10_000` unless configured otherwise, so
-views of it do the same. A source that declares no limits, such as owned storage, leaves its views
-unlimited unless they set their own.
+Remote reads default to a factor of 2 and a ceiling of 10,000. A replica uses its
+direct adapter's declared limits when available. In that planner a view can tighten
+either dimension. On-device sources (`networks: []`), including an owned store or
+a worker, have no default network budget. Explicit limits still apply. Set both
+values to `Infinity` to opt out where the adapter permits it.
 
-A caller or view can narrow either limit. If the backend sets a stricter limit, it wins.
-To opt out entirely, set both limits to `Infinity` at every layer that applies them.
+Each side of an RPC chooses its own budget. Neither the description nor a query or
+subscription request carries the other side's settings. An explicit page in the
+query still describes the rows the caller wants.
+
+For example, the server can allow a factor of 8 while the device uses 2. Given a
+computed order and a limit of 50, a committed query may examine 400 candidates on
+the server and send the best 50. If the replica must instead sort locally, it can
+pull 100 candidates and one overflow probe. If the 101st exists and all candidates
+are needed, the replica reports an error. A server-side query remains subject to
+the server's own policy even when the device sets both values to `Infinity`.
 
 ## What a live query loads
 
@@ -72,7 +80,7 @@ in an error boundary. Start a new subscription after correcting the query or bud
 
 ## One-time reads, pins and other reads
 
-`ontology.query` and `ontology.liveQuery` share the replica's read limits. A query with
+Pull-through `ontology.query` and `ontology.liveQuery` share the replica’s read limits. A query with
 `readFrom: "local"` reads resident rows only.
 A source applies its own limits to each read that reaches it, including downloads and policy
 queries. A pin of more than `maxUnboundedRows` unnamed rows needs a larger budget.

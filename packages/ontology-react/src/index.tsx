@@ -5,7 +5,7 @@ export { useLiveQuery, useLiveSuspenseQuery, useFragment, useListFragment } from
 import { QueryResourcesContext, type QueryResources } from "./queryResources.js";
 export { useReplicaStatus } from "./replicaStatus.js";
 
-import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
+import { createOntologyReplica, createOntologyServerClient } from "@party-stack/ontology";
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
 import { Effect } from "effect";
 import { createContext, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -15,8 +15,8 @@ import { OwnedResource, OwnedResourceLease, OwnedValue } from "./resource.js";
 import type { AttachmentPromiseCache } from "./attachmentPromiseCache.js";
 import type { OntologyViewOptions } from "./options.js";
 import type {
-    CreateLiveOntologyOpts,
-    LiveOntology,
+    CreateOntologyReplicaOpts,
+    OntologyReplica,
     OntologyDefinition,
     OntologyIR,
     OntologyServerClient,
@@ -47,7 +47,7 @@ export function OntologyEnvironmentProvider({
 }: OntologyEnvironmentProviderProps) {
     const defaults = useViewOptions(props);
     const open = useMemo(
-        () => (Effect.isEffect(client) ? () => createOntologyClient(client) : undefined),
+        () => (Effect.isEffect(client) ? () => createOntologyServerClient(client) : undefined),
         [client]
     );
     return open ? (
@@ -69,7 +69,7 @@ function OpeningEnvironmentValue({
     defaults,
     children,
 }: {
-    readonly promise: ReturnType<typeof createOntologyClient>;
+    readonly promise: ReturnType<typeof createOntologyServerClient>;
     readonly defaults: OntologyViewOptions;
     readonly children?: ReactNode;
 }) {
@@ -110,7 +110,7 @@ export function useOntologyEnvironment() {
 }
 
 type ConstructedOntologyOptions =
-    | CreateLiveOntologyOpts
+    | CreateOntologyReplicaOpts
     | (OntologyViewOptions & {
           readonly ontology?: string;
           readonly ir?: OntologyIR;
@@ -119,7 +119,7 @@ type ConstructedOntologyOptions =
       });
 export type OntologyProviderProps<Definition extends OntologyDefinition> = {
     readonly children?: ReactNode;
-} & ({ readonly ontology: LiveOntology<Definition> } | ConstructedOntologyOptions);
+} & ({ readonly ontology: OntologyReplica<Definition> } | ConstructedOntologyOptions);
 
 /** Existing views are borrowed. Construction props inherit environment defaults;
  * an explicit backend/client overrides the environment's transport. Owned views
@@ -147,7 +147,7 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
     const client = props.client ?? environment?.client;
     const ir = props.ir;
     const ontology = props.ontology;
-    const options = useMemo<CreateLiveOntologyOpts>(() => {
+    const options = useMemo<CreateOntologyReplicaOpts>(() => {
         const settings = { ...defaults, ...overrides };
         if (backend) return { ...settings, ir: ir!, backend };
         if (!client) throw new Error("Supply a backend, a client, or an OntologyEnvironmentProvider.");
@@ -160,7 +160,7 @@ function ConstructedProvider<Definition extends OntologyDefinition>({
     const open = useMemo(
         () => async () => {
             await closing.current?.catch(() => {});
-            const ontology = await createLiveOntology<Definition>(options);
+            const ontology = await createOntologyReplica<Definition>(options);
             const resources = makeViewResources();
             let closed: Promise<void> | undefined;
             let reopening = false;
@@ -211,7 +211,7 @@ function BorrowedViewProvider<Definition extends OntologyDefinition>({
     ontology,
     children,
 }: {
-    readonly ontology: LiveOntology<Definition>;
+    readonly ontology: OntologyReplica<Definition>;
     readonly children?: ReactNode;
 }) {
     const client = useSyncExternalStore(subscribeClient, clientSnapshot, serverSnapshot);
@@ -236,13 +236,13 @@ function ViewProvider<Definition extends OntologyDefinition>({
     queries,
     children,
 }: {
-    readonly ontology: LiveOntology<Definition>;
+    readonly ontology: OntologyReplica<Definition>;
     readonly attachments?: AttachmentPromiseCache;
     readonly queries?: QueryResources;
     readonly children?: ReactNode;
 }) {
     return (
-        <OntologyContext value={ontology as unknown as LiveOntology}>
+        <OntologyContext value={ontology as unknown as OntologyReplica}>
             <AttachmentResourcesContext value={attachments}>
                 <QueryResourcesContext value={queries}>{children}</QueryResourcesContext>
             </AttachmentResourcesContext>

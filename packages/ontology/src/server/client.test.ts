@@ -14,8 +14,8 @@ import { makeTestRuntime } from "@party-stack/runtime/testing";
 import { Effect, Layer, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
 import { expect, test, expectTypeOf } from "vite-plus/test";
-import { createLiveOntology } from "../live/LiveOntology.js";
-import type { OntologyClient, OntologyDescription } from "@party-stack/ontology-server/rpc";
+import { createOntologyReplica } from "../live/OntologyReplica.js";
+import type { OntologyEndpoint, OntologyDescription } from "@party-stack/ontology-server/rpc";
 
 const ir: OntologyIR = {
     types: [],
@@ -38,7 +38,7 @@ const ir: OntologyIR = {
 
 test("framework composition retains platform/transport after acquisition, confirms actions, and closes both", async () => {
     const released: string[] = [];
-    let parent: OntologyClient | undefined;
+    let parent: OntologyEndpoint | undefined;
     const requests: string[] = [];
     const runtime = Layer.effect(
         Runtime,
@@ -97,7 +97,7 @@ test("framework composition retains platform/transport after acquisition, confir
         parent = yield* makeOntologyProtocolClient(client);
         return parent;
     });
-    const live = await createLiveOntology<{
+    const live = await createOntologyReplica<{
         context: { user: string };
         objectTypes: { Counter: { id: string; count: number } };
         actionTypes: { increment: { parameters: Record<string, never> } };
@@ -189,7 +189,7 @@ test("automatic client namespaces separate sources under the declared context ow
             context,
             supportsIdempotency: false,
         };
-        return createLiveOntology({
+        return createOntologyReplica({
             runtime: Runtimes.layer(runtime),
             id,
             client: Effect.succeed({
@@ -202,7 +202,7 @@ test("automatic client namespaces separate sources under the declared context ow
                 sourceId,
                 ir: definition,
                 context,
-                operations: {} as OntologyClient["operations"],
+                operations: {} as OntologyEndpoint["operations"],
                 backend: makeOntologyBackend({
                     ir: definition,
                     name: sourceId,
@@ -261,6 +261,8 @@ test("failed description closes the partial transport before platform acquisitio
         );
         return yield* failure;
     });
-    await expect(createLiveOntology({ ir, runtime: Runtimes.layer(runtime), client })).rejects.toBe(failure);
+    await expect(createOntologyReplica({ ir, runtime: Runtimes.layer(runtime), client })).rejects.toBe(
+        failure
+    );
     expect(released).toEqual(["transport"]);
 });

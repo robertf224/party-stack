@@ -1,8 +1,8 @@
 import { makeReplica } from "@party-stack/ontology-replica";
 import { Effect, Fiber } from "effect";
-import { createLiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
+import { createOntologyReplicaAttachments } from "../live/attachments/createOntologyReplicaAttachments.js";
 import { actionMutators } from "./transactions.js";
-import type { LiveOntology, LiveOntologyWrites } from "../live/LiveOntology.js";
+import type { OntologyReplica, OntologyReplicaWrites } from "../live/OntologyReplica.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
 import type { BackendError, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ReplicaOptions, ReplicaService } from "@party-stack/ontology-replica";
@@ -14,7 +14,7 @@ interface ReplicaHostCommonOptions {
     readonly live?: boolean;
     readonly ir: OntologyIR;
     readonly context: Record<string, unknown>;
-    readonly writes?: LiveOntologyWrites;
+    readonly writes?: OntologyReplicaWrites;
     readonly authentication?: ConnectionMonitor;
     readonly cache?: ReplicaOptions["cache"];
     readonly demand?: ReplicaOptions["demand"];
@@ -30,7 +30,7 @@ export type ReplicaHostOptions = ReplicaHostCommonOptions & {
 export interface ReplicaHostService {
     readonly replica: ReplicaService;
     readonly backend: OntologyBackendService;
-    readonly attachments: LiveOntology["attachments"];
+    readonly attachments: OntologyReplica["attachments"];
 }
 
 /** Application facade: adapt authoring types and SDK promises around the native scoped host. */
@@ -68,6 +68,6 @@ export const makeReplicaHost = Effect.fn("OntologyHost.open")(function* (
     return {
         replica,
         backend,
-        attachments: createLiveOntologyAttachments({ attachments: replica.attachments, run, scope }),
+        attachments: createOntologyReplicaAttachments({ attachments: replica.attachments, run, scope }),
     };
 });

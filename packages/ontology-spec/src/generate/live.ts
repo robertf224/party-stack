@@ -17,13 +17,13 @@ export function generateLive(ir: OntologyIR, opts: GenerateLiveOpts): string {
     sourceFile.addImportDeclaration({
         moduleSpecifier: opts.ontologyRuntimeImportPath,
         namedImports: [
-            { name: "createLiveOntology" },
+            { name: "createOntologyReplica" },
             {
-                name: "LiveOntologyFactoryOptions",
+                name: "OntologyReplicaFactoryOptions",
                 isTypeOnly: true,
             },
             {
-                name: "LiveOntology",
+                name: "OntologyReplica",
                 isTypeOnly: true,
             },
         ],
@@ -44,11 +44,11 @@ export function generateLive(ir: OntologyIR, opts: GenerateLiveOpts): string {
         parameters: [
             {
                 name: "opts",
-                type: `LiveOntologyFactoryOptions<${opts.ontologyTypeName}Context>`,
+                type: `OntologyReplicaFactoryOptions<${opts.ontologyTypeName}Context>`,
             },
         ],
-        returnType: `Promise<LiveOntology<${opts.ontologyTypeName}>>`,
-        statements: `return createLiveOntology<${opts.ontologyTypeName}, ${opts.ontologyTypeName}Context>({
+        returnType: `Promise<OntologyReplica<${opts.ontologyTypeName}>>`,
+        statements: `return createOntologyReplica<${opts.ontologyTypeName}, ${opts.ontologyTypeName}Context>({
             ...opts,
             ir: ${ontologyImportName},
         });`,

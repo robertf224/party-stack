@@ -8,12 +8,12 @@ import { Effect, Exit, Scope, Tracer, Stream } from "effect";
 import { makeLiveDefinition } from "./definition.js";
 import { makeReplicaResource } from "./live.js";
 import { makeReplicaOntologyView } from "./view.js";
-import type { LiveOntologyOptions, LiveOntology, OntologyDefinition } from "../live/LiveOntology.js";
+import type { OntologyReplicaOptions, OntologyReplica, OntologyDefinition } from "../live/OntologyReplica.js";
 /** Native acquisition. Runtime, backend, collections and replica fibers share the caller's Scope. */
 export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
     Ontology extends OntologyDefinition = OntologyDefinition,
     Context extends Record<string, unknown> = Record<string, unknown>,
->(opts: LiveOntologyOptions<Context>) {
+>(opts: OntologyReplicaOptions<Context>) {
     const scope = yield* Scope.fork(yield* Effect.scope);
     const opened = Effect.gen(function* () {
         // Close views/replication first, then transport, then local platform storage.
@@ -154,7 +154,7 @@ export const makeOntologyResource = Effect.fn("Ontology.acquire")(function* <
                                     ...view,
                                     definition,
                                     cleanup: () => Effect.runPromise(close),
-                                }) as LiveOntology<Ontology>
+                                }) as OntologyReplica<Ontology>
                         )
                     )
                 );

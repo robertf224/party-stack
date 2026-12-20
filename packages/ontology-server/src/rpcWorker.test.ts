@@ -15,14 +15,14 @@ import { expect, test, vi } from "vite-plus/test";
 import { replicaController } from "../../ontology-replica/lib/internal.js";
 import { makeReplica } from "../../ontology-replica/lib/service.js";
 import { makeOntologyWorkerClient, serveOntologyWorker, serveOpenedOntologyWorker } from "./rpcWorker.js";
-import type { OntologyClient } from "./rpc.js";
+import type { OntologyEndpoint } from "./rpc.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
-const speculativeSource = (connection: OntologyClient) => {
+const speculativeSource = (connection: OntologyEndpoint) => {
     if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
     return connection.backend.speculative;
 };
-const holdSelection = Effect.fnUntraced(function* (client: OntologyClient) {
+const holdSelection = Effect.fnUntraced(function* (client: OntologyEndpoint) {
     const parent = speculativeSource(client);
     const subscription = yield* client.backend.liveQuery!(objectDocument(objectSubset("Counter")), {
         delivery: { client: { session: yield* parent.openClient(), generation: 1 } },

@@ -1,6 +1,6 @@
 import { makeConnectManager, acquireConfiguredConnection } from "@party-stack/connect";
 import { nodeRuntime } from "@party-stack/node-runtime";
-import { makeLiveOntology } from "@party-stack/ontology";
+import { makeOntologyReplica } from "@party-stack/ontology";
 import { Runtime, Runtimes } from "@party-stack/runtime";
 import { makeSalesforceServiceConnector } from "@party-stack/salesforce-ontology";
 import { makeSalesforceBackend } from "@party-stack/salesforce-ontology/connect";
@@ -58,7 +58,7 @@ await Effect.runPromise(
                 ir: ontology,
                 context,
             });
-            const live = yield* makeLiveOntology<SalesforceTaskManagerOntology>({
+            const live = yield* makeOntologyReplica<SalesforceTaskManagerOntology>({
                 id: SALESFORCE_TASK_MANAGER_ONTOLOGY_ID,
                 ir: ontology,
                 context,

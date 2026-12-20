@@ -1,17 +1,17 @@
 // Auto-generated file - do not edit manually
 
 import {
-    createLiveOntology,
-    type LiveOntologyFactoryOptions,
-    type LiveOntology,
+    createOntologyReplica,
+    type OntologyReplicaFactoryOptions,
+    type OntologyReplica,
 } from "@party-stack/ontology";
 import ontology from "../ontology";
 import type { NotesOntology, NotesOntologyContext } from "./types";
 
-export async function createNotesLiveOntology(
-    opts: LiveOntologyFactoryOptions<NotesOntologyContext>
-): Promise<LiveOntology<NotesOntology>> {
-    return createLiveOntology<NotesOntology, NotesOntologyContext>({
+export async function createNotesOntologyReplica(
+    opts: OntologyReplicaFactoryOptions<NotesOntologyContext>
+): Promise<OntologyReplica<NotesOntology>> {
+    return createOntologyReplica<NotesOntology, NotesOntologyContext>({
         ...opts,
         ir: ontology,
     });

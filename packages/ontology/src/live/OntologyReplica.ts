@@ -12,32 +12,35 @@ export type { OntologyDefinition } from "@party-stack/ontology-spec";
 import { MemoryRuntime, Runtimes, type RuntimesLayer } from "@party-stack/runtime";
 import { Effect, Exit, Scope, Layer } from "effect";
 import { makeOntologyResource } from "../runtime/resource.js";
-import type { LiveOntologyAction } from "./actions/createLiveOntologyAction.js";
-import type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
+import type { OntologyReplicaAction } from "./actions/createOntologyReplicaAction.js";
+import type { OntologyReplicaAttachments } from "./attachments/createOntologyReplicaAttachments.js";
 import type { OntologyMutatorRegistry } from "./mutators/types.js";
 import type { OntologyOutbox } from "./outbox/types.js";
 import type { OntologyPins, OntologySystem } from "./pins.js";
 import type { ConnectionMonitor } from "@party-stack/connect";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { BackendError } from "@party-stack/ontology-backend";
-import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology-server/rpc";
+import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology-server/rpc";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery, QueryInputs, QueryResult } from "@party-stack/ontology-spec/query";
 import type { Runtime } from "@party-stack/runtime";
 
-export type { LiveOntologyAction, LiveOntologyActionOptions } from "./actions/createLiveOntologyAction.js";
-export type { LiveOntologyAttachments } from "./attachments/createLiveOntologyAttachments.js";
+export type {
+    OntologyReplicaAction,
+    OntologyReplicaActionOptions,
+} from "./actions/createOntologyReplicaAction.js";
+export type { OntologyReplicaAttachments } from "./attachments/createOntologyReplicaAttachments.js";
 
-export type LiveOntologyWriteVisibility = "confirmed" | "optimistic";
+export type OntologyReplicaWriteVisibility = "confirmed" | "optimistic";
 
-export type LiveOntologyOutboxFailureStrategy = "pause" | "discard-all";
+export type OntologyReplicaOutboxFailureStrategy = "pause" | "discard-all";
 
-export type LiveOntologyOutboxOptions = NonNullable<ReplicaConfiguration["outbox"]>;
+export type OntologyReplicaOutboxOptions = NonNullable<ReplicaConfiguration["outbox"]>;
 
-export interface LiveOntologyWrites {
-    defaultVisibility?: LiveOntologyWriteVisibility;
+export interface OntologyReplicaWrites {
+    defaultVisibility?: OntologyReplicaWriteVisibility;
     mutators?: OntologyMutatorRegistry;
-    outbox?: LiveOntologyOutboxOptions;
+    outbox?: OntologyReplicaOutboxOptions;
 }
 
 type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
@@ -46,14 +49,14 @@ type OntologyContext<Ontology extends OntologyDefinition> = Ontology extends {
     ? Context
     : Record<string, unknown>;
 
-export interface LiveOntologyCallOptions {
+export interface OntologyReplicaCallOptions {
     /** Aborting stops waiting and cancels the call at its source, where the source can. */
     readonly signal?: AbortSignal;
 }
-export type LiveOntologyFunction<
+export type OntologyReplicaFunction<
     Parameters extends Record<string, unknown> = Record<string, unknown>,
     Return = unknown,
-> = (parameters: Parameters, options?: LiveOntologyCallOptions) => Promise<Return>;
+> = (parameters: Parameters, options?: OntologyReplicaCallOptions) => Promise<Return>;
 
 type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call extends {
     inputParameters: infer Input extends Record<string, unknown>;
@@ -61,16 +64,16 @@ type CallInputs<Call extends { parameters: Record<string, unknown> }> = Call ext
     ? Input
     : Call["parameters"];
 
-export type LiveOntologyActions<ActionTypes extends OntologyDefinition["actionTypes"]> = {
-    [ActionTypeName in keyof ActionTypes]: LiveOntologyAction<
+export type OntologyReplicaActions<ActionTypes extends OntologyDefinition["actionTypes"]> = {
+    [ActionTypeName in keyof ActionTypes]: OntologyReplicaAction<
         ActionTypes[ActionTypeName]["parameters"],
         ActionTypes[ActionTypeName] extends { returnType: infer Return } ? Return : unknown,
         CallInputs<ActionTypes[ActionTypeName]>
     >;
 };
 
-export type LiveOntologyFunctions<Functions extends OntologyDefinition["functions"]> = {
-    [FunctionName in keyof Functions]: LiveOntologyFunction<
+export type OntologyReplicaFunctions<Functions extends OntologyDefinition["functions"]> = {
+    [FunctionName in keyof Functions]: OntologyReplicaFunction<
         CallInputs<Functions[FunctionName]>,
         Functions[FunctionName]["returnType"]
     >;
@@ -103,7 +106,7 @@ export interface DecryptOptions {
     readonly cache?: boolean;
     readonly signal?: AbortSignal;
 }
-export interface LiveOntologyDefinitionStatus {
+export interface OntologyReplicaDefinitionStatus {
     /**
      * `"stale"`: the server now has a different definition than the one this view opened with.
      * The view keeps working against cached data, but new rows and changed types need a reopen.
@@ -113,18 +116,18 @@ export interface LiveOntologyDefinitionStatus {
     readonly error?: BackendError;
 }
 /** Synchronous status for UI stores (`useSyncExternalStore`). */
-export interface LiveOntologyDefinition {
-    readonly get: () => LiveOntologyDefinitionStatus;
+export interface OntologyReplicaDefinition {
+    readonly get: () => OntologyReplicaDefinitionStatus;
     /** Calls `listener` when the status changes; returns an unsubscribe function. */
     readonly subscribe: (listener: () => void) => () => void;
 }
-export interface LiveOntologyQueryOptions extends LiveQueryOptions {
+export interface OntologyReplicaQueryOptions extends LiveQueryOptions {
     readonly signal?: AbortSignal;
 }
 /** A typed query's options: its inputs are required, and typed, when it reads any. */
-export type LiveOntologyTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
-    ? [options?: Omit<LiveOntologyQueryOptions, "inputs">]
-    : [options: Omit<LiveOntologyQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
+export type OntologyReplicaTypedQueryOptions<Q> = [QueryInputs<Q>] extends [never]
+    ? [options?: Omit<OntologyReplicaQueryOptions, "inputs">]
+    : [options: Omit<OntologyReplicaQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 export type QueryProgress = import("@party-stack/ontology-replica").QueryProgress;
 export type LiveQueryOptions = import("@party-stack/ontology-replica").ReplicaLiveQueryOptions;
 export type LiveQuerySnapshot<Result> =
@@ -178,18 +181,18 @@ export type LiveTypedOptions<Q> = [QueryInputs<Q>] extends [never]
     ? [options?: Omit<LiveQueryOptions, "inputs">]
     : [options: Omit<LiveQueryOptions, "inputs"> & { readonly inputs: QueryInputs<Q> }];
 
-export type LiveOntologyDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
+export type OntologyReplicaDecrypt = <A>(value: Encrypted<A>, options?: DecryptOptions) => Promise<A>;
 
-export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefinition> {
+export interface OntologyReplica<Ontology extends OntologyDefinition = OntologyDefinition> {
     readonly ir: OntologyIR;
     /** Whether the server still serves `ir`. Reopen the view when it becomes stale. */
-    readonly definition: LiveOntologyDefinition;
+    readonly definition: OntologyReplicaDefinition;
     readonly context: OntologyContext<Ontology>;
     traces?: TraceStore;
     diagnostics?: OntologyDiagnostics;
     readonly replica: ReplicaService;
-    actions: LiveOntologyActions<Ontology["actionTypes"]>;
-    functions: LiveOntologyFunctions<Ontology["functions"]>;
+    actions: OntologyReplicaActions<Ontology["actionTypes"]>;
+    functions: OntologyReplicaFunctions<Ontology["functions"]>;
     /**
      * Run once. By default, read committed results directly without caching. Use
      * readFrom "replica" for visible rows with pull-through, or "local" to inspect
@@ -202,9 +205,9 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     query: {
         <const Q extends AnyTypedQuery | Readonly<Record<string, AnyTypedQuery>>>(
             query: Q,
-            ...options: LiveOntologyTypedQueryOptions<Q>
+            ...options: OntologyReplicaTypedQueryOptions<Q>
         ): Promise<QueryResult<Q>>;
-        (document: QueryDocument, options?: LiveOntologyQueryOptions): Promise<Record<string, unknown>>;
+        (document: QueryDocument, options?: OntologyReplicaQueryOptions): Promise<Record<string, unknown>>;
     };
     /**
      * Keep a typed query, a record of queries or a query document current on this replica.
@@ -223,12 +226,12 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
         ): LiveQuery<QueryResult<Q>>;
         (document: QueryDocument, options?: LiveQueryOptions): LiveQuery<Record<string, unknown>>;
     };
-    attachments: LiveOntologyAttachments<Ontology>;
+    attachments: OntologyReplicaAttachments<Ontology>;
     /** Explicit decryption of a top-level encrypted property handle. Ordinary queries never decrypt.
      * A provider that only decrypts the property's current value may return a newer value than this
      * handle; without identity evidence that response is never cached, even with cache:true.
      */
-    decrypt: LiveOntologyDecrypt;
+    decrypt: OntologyReplicaDecrypt;
     outbox: OntologyOutbox;
     /** Named offline downloads: bind a family with `pins({ name, query, attachments })`. */
     readonly pins: OntologyPins;
@@ -238,14 +241,14 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     cleanup: () => Promise<void>;
 }
 
-interface LiveOntologySettings<Context extends Record<string, unknown>> {
+interface OntologyReplicaSettings<Context extends Record<string, unknown>> {
     id?: string;
     live?: boolean;
     /** Opt-in devtools trace history or a live-only diagnostic feed. */
     traceRecording?: TraceRecordingMode;
     demand?: DemandPolicy;
     cache?: ReplicaOptions["cache"];
-    writes?: LiveOntologyWrites;
+    writes?: OntologyReplicaWrites;
     context?: Context;
     authentication?: ConnectionMonitor;
     label?: string;
@@ -259,15 +262,14 @@ interface LiveOntologySettings<Context extends Record<string, unknown>> {
      * How many rows a pull-through query may load to answer itself, as a multiple of its own
      * `offset + limit`, when the source cannot apply its sort or filter. At least 1; never more
      * than `maxUnboundedRows` unless the query asks for more. A query that needs more fails with
-     * `NotImplemented`. Defaults to the source's own `readLimits` (over RPC too), else `Infinity`.
+     * `NotImplemented`. Defaults to 2 for remote reads unless the direct adapter declares a budget.
      */
     maxOverfetchFactor?: number;
     /**
      * How many rows a pull-through query may load when it has no limit, or none the source
-     * can apply. A nonnegative integer, or `Infinity` to load every matching row. Defaults to the
-     * source's own `readLimits` (over RPC too), such as a Foundry backend's 10,000, else
-     * `Infinity`. Rows named by primary key and windows the source sorts and filters itself
-     * always load. See `read-limits.md`.
+     * can apply. A nonnegative integer, or `Infinity` to load every matching row. Remote reads default
+     * to 10,000 unless the direct adapter declares a budget. Local sources default to
+     * unlimited reads. A server plans its own upstream reads. See `read-limits.md`.
      */
     maxUnboundedRows?: number;
     /** Attach parent diagnostics, including for committed-only clients.
@@ -278,7 +280,7 @@ interface LiveOntologySettings<Context extends Record<string, unknown>> {
 
 interface BackendOntologyOptions<
     Context extends Record<string, unknown>,
-> extends LiveOntologySettings<Context> {
+> extends OntologyReplicaSettings<Context> {
     ir: OntologyIR;
     /** Borrow an acquired backend, or acquire one in the view's Scope with its Runtime. */
     backend:
@@ -289,43 +291,43 @@ interface BackendOntologyOptions<
 }
 interface ClientOntologyOptions<
     Context extends Record<string, unknown>,
-> extends LiveOntologySettings<Context> {
+> extends OntologyReplicaSettings<Context> {
     /** Defaults to the authenticated server definition. Supply IR to verify it matches this client. */
     ir?: OntologyIR;
     client:
         | OntologyServerClient
-        | Effect.Effect<OntologyClient | OntologyServerClient, BackendError, Scope.Scope>;
+        | Effect.Effect<OntologyEndpoint | OntologyServerClient, BackendError, Scope.Scope>;
     /** Select a target on a shared server client; omission selects a single-ontology endpoint. */
     ontology?: string;
     backend?: never;
 }
-export type LiveOntologyOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
+export type OntologyReplicaOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
     | BackendOntologyOptions<Context>
     | ClientOntologyOptions<Context>;
 
-export type CreateLiveOntologyOpts<Context extends Record<string, unknown> = Record<string, unknown>> =
-    LiveOntologyOptions<Context> & { runtime?: RuntimesLayer };
+export type CreateOntologyReplicaOpts<Context extends Record<string, unknown> = Record<string, unknown>> =
+    OntologyReplicaOptions<Context> & { runtime?: RuntimesLayer };
 
 /** Generated factories supply their IR while preserving the backend/client choice. */
-export type LiveOntologyFactoryOptions<Context extends Record<string, unknown> = Record<string, unknown>> = (
-    | Omit<BackendOntologyOptions<Context>, "ir">
-    | Omit<ClientOntologyOptions<Context>, "ir">
-) & { runtime?: RuntimesLayer };
+export type OntologyReplicaFactoryOptions<Context extends Record<string, unknown> = Record<string, unknown>> =
+    (Omit<BackendOntologyOptions<Context>, "ir"> | Omit<ClientOntologyOptions<Context>, "ir">) & {
+        runtime?: RuntimesLayer;
+    };
 
-/** SDK acquisition materializes collections only for callers requesting a view. */
-export const makeLiveOntology = Effect.fn("Ontology.make")(function* <
+/** Open the typed SDK view for the lifetime of the current Effect scope. */
+export const makeOntologyReplica = Effect.fn("Ontology.make")(function* <
     Ontology extends OntologyDefinition = OntologyDefinition,
     Context extends Record<string, unknown> = Record<string, unknown>,
->(opts: LiveOntologyOptions<Context>) {
+>(opts: OntologyReplicaOptions<Context>) {
     const resource = yield* makeOntologyResource<Ontology, Context>(opts);
     return yield* resource.view;
 });
 
 /** UI/SDK boundary; the native service above owns all implementation and cleanup. */
-export async function createLiveOntology<
+export async function createOntologyReplica<
     Ontology extends OntologyDefinition = OntologyDefinition,
     Context extends Record<string, unknown> = Record<string, unknown>,
->(opts: CreateLiveOntologyOpts<Context>): Promise<LiveOntology<Ontology>> {
+>(opts: CreateOntologyReplicaOpts<Context>): Promise<OntologyReplica<Ontology>> {
     const scope = Effect.runSync(Scope.make());
     try {
         const context = await Effect.runPromise(
@@ -333,7 +335,7 @@ export async function createLiveOntology<
         );
         const live = await Effect.runPromise(
             Scope.provide(
-                makeLiveOntology<Ontology, Context>(opts).pipe(Effect.provideContext(context)),
+                makeOntologyReplica<Ontology, Context>(opts).pipe(Effect.provideContext(context)),
                 scope
             )
         );

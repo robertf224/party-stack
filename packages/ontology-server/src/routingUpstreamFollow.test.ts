@@ -12,7 +12,7 @@ import { Effect, Fiber } from "effect";
 import { expect, test } from "vite-plus/test";
 import { makeOntologyServer } from "./routing.js";
 import { makeOntologyLocalClient } from "./rpcLocal.js";
-import type { OntologyClient, OntologyServerClient } from "./rpc.js";
+import type { OntologyEndpoint, OntologyServerClient } from "./rpc.js";
 import type { PendingAction } from "@party-stack/ontology-backend/protocol";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -98,7 +98,7 @@ const setup = Effect.fnUntraced(function* (bundled = false) {
         },
     });
     const transport = yield* makeOntologyLocalClient(remote);
-    let acquired: OntologyClient | undefined;
+    let acquired: OntologyEndpoint | undefined;
     let describes = 0;
     const upstream: OntologyServerClient = {
         ontology: (_name, options) =>

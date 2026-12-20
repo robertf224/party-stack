@@ -13,16 +13,16 @@ export type {
     Function as MetaFunction,
 } from "@party-stack/ontology-spec/meta";
 export { query as metaQuery } from "./meta/generated/query.js";
-export { createMetaLiveOntology } from "./meta/generated/live.js";
+export { createMetaOntologyReplica } from "./meta/generated/live.js";
 export * from "./runtime/index.js";
-export { createOntologyClient } from "./client.js";
+export { createOntologyServerClient } from "./client.js";
 export type {
     OntologyServerClient,
-    OntologyClient,
-    OntologyClientOptions,
+    OntologyEndpoint,
+    OntologyEndpointOptions,
     OntologyDescription,
-    OntologyClientDefinition,
-    OntologyClientDefinitionStatus,
+    OntologyEndpointDefinition,
+    OntologyEndpointDefinitionStatus,
 } from "@party-stack/ontology-server/rpc";
 
 export type { BackendError } from "@party-stack/ontology-backend";

@@ -1,4 +1,4 @@
-import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { eq, field, inArray, or } from "@party-stack/ontology-storage";
 import { eq as dbEq } from "@party-stack/ontology/query";
@@ -66,7 +66,7 @@ describe("Foundry ActionType metadata ID queries", () => {
             ],
             nextPageToken: undefined,
         });
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeFoundryMetadataBackend({ client }),
         });
 
@@ -148,12 +148,21 @@ describe("Foundry ActionType metadata ID queries", () => {
         }
     );
 
-    it("keeps paged, ordered and mixed predicates on action search", async () => {
+    it("uses the RID batch when a page covers every named action", async () => {
+        mocks.getByRidBatch.mockResolvedValue({ data: [] });
+        const backend = makeFoundryMetadataBackend({ client });
+        const where = inArray(field("id"), ["edit", "add", "edit"]);
+        await Effect.runPromise(backend.query(objectSubset("ActionType", { where, limit: 2 })));
+        expect(mocks.getByRidBatch).toHaveBeenCalledTimes(1);
+        expect(mocks.searchActionTypes).not.toHaveBeenCalled();
+    });
+
+    it("keeps partial pages, ordered and mixed predicates on action search", async () => {
         mocks.searchActionTypes.mockResolvedValue({ data: [] });
         const where = eq(field("id"), "edit-task-rid");
         const backend = makeFoundryMetadataBackend({ client });
         for (const query of [
-            { where, limit: 1 },
+            { where: inArray(field("id"), ["edit", "add"]), limit: 1 },
             { where, orderBy: [{ field: field("displayName") }] },
             { where: or(where, eq(field("name"), "otherAction")) },
         ]) {
@@ -234,7 +243,7 @@ describe("Foundry ActionType metadata ID queries", () => {
                 },
             ],
         });
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeFoundryMetadataBackend({
                 client,
             }),

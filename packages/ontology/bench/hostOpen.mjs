@@ -11,8 +11,8 @@ import { contextPartition } from "@party-stack/ontology-spec/utils";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Schema, Scope, Tracer } from "effect";
-import { createOntologyClient } from "../lib/client.js";
-import { createLiveOntology } from "../lib/live/LiveOntology.js";
+import { createOntologyServerClient } from "../lib/client.js";
+import { createOntologyReplica } from "../lib/live/OntologyReplica.js";
 import { localClient } from "../lib/local.js";
 
 const spans = new Map();
@@ -80,11 +80,11 @@ const server = makeOntologyServer({
 }).pipe(Effect.provideContext(platform), Effect.withTracer(tracer));
 
 for (const run of ["first launch", "restart"]) {
-    const client = await createOntologyClient(localClient(server).pipe(Effect.withTracer(tracer)));
+    const client = await createOntologyServerClient(localClient(server).pipe(Effect.withTracer(tracer)));
     for (const view of ["view", "second view"]) {
         spans.clear();
         started = now();
-        const live = await createLiveOntology({ client, ontology: "host" });
+        const live = await createOntologyReplica({ client, ontology: "host" });
         console.log(`${run} ${view}: ${(now() - started).toFixed(0)} ms`);
         if (process.env.SPANS)
             for (const [name, s] of [...spans].sort((a, b) => b[1].ms - a[1].ms).slice(0, 12))

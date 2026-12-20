@@ -18,6 +18,8 @@
 "@party-stack/salesforce-ontology": minor
 ---
 
+Rename the SDK view from `LiveOntology` to `OntologyReplica`. Use `createOntologyReplica` for promises or `makeOntologyReplica` in an Effect scope. Regenerate typed factories. Rename `createOntologyClient` to `createOntologyServerClient` for a shared transport. Its `ontology(name)` now returns an `OntologyEndpoint` (formerly `OntologyClient`).
+
 Pass one backend to replicas, registrations and hosts. A client now exposes parent sessions and pending-action handoff through `client.backend.speculative`. Pass `backend: client.backend` and remove the separate `source` option. Backend factories return the backend directly. Provide `ReplicaUpstream` with `{ backend, authentication? }` and omit `kind`.
 
 This removes `OntologySource`, `ReplicaConnection` and `client.replication`. Use `SpeculativeReplication` for the optional session operations. Private ports can pass `replica`, `enableRealtime: true`, `dangerouslyAllowInternalAccess: true` and `authorize` to `serveOntologyWorker` to serve child sessions without exposing upstream queries. Workers enforcing a policy require a projected backend. Check `client.backend.speculative` for session support. Protocol discovery describes optional operations such as `watch`, `delivery`, `changes` and `speculative`. Call `query` directly. Session-only endpoints return `NotImplemented` for finite queries.

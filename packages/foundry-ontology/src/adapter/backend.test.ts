@@ -61,6 +61,7 @@ test("native snapshots stay native with a users integration, and watcher resourc
         const backend = await Effect.runPromise(
             Scope.provide(
                 makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {
                         baseUrl: "https://foundry.example",
@@ -154,6 +155,7 @@ test("native action submission returns complete identity targets without opening
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -184,6 +186,7 @@ test("identity subsets use the shared search path with an IN predicate and propa
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
                     ir,
@@ -246,6 +249,7 @@ test("an action that returns no edits affects nothing, so nothing is read back",
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -273,6 +277,7 @@ test("large-scale action receipts identify a type without pretending to enumerat
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -300,6 +305,7 @@ test("a denied or QoS-limited watcher fails explicitly so Replica can fall back 
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -341,6 +347,7 @@ test("HTTP reads and watches use the same conservative subset filter, rechecked 
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
                     ir,
@@ -460,6 +467,7 @@ test("invalid subset windows fail in the typed channel before provider IO", asyn
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -499,6 +507,7 @@ test.each([
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -525,6 +534,7 @@ test("a receipt-key decoding failure is a typed unknown outcome, not a defect", 
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -562,6 +572,7 @@ test("malformed snapshot keys fail before publishing complete coverage", async (
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: {} as OntologyClient,
                     ir,
@@ -769,6 +780,7 @@ test("reads ask for hints only when a filter needs them, then send a Selectable 
         Effect.scoped(
             Effect.gen(function* () {
                 const backend = yield* makeFoundryBackend({
+                    maxOverfetchFactor: Infinity,
                     maxUnboundedRows: Infinity,
                     client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
                     ir: structIr,
@@ -814,6 +826,7 @@ test("reads ask for hints only when a filter needs them, then send a Selectable 
             Effect.scoped(
                 Effect.gen(function* () {
                     const backend = yield* makeFoundryBackend({
+                        maxOverfetchFactor: Infinity,
                         maxUnboundedRows: Infinity,
                         client: { ontologyRid: "ontology", fetch: vi.fn() } as unknown as OntologyClient,
                         ir: structIr,

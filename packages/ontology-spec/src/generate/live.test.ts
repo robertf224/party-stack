@@ -16,12 +16,12 @@ describe("generateLive", () => {
                 ontologyTypesImportPath: "./types.js",
                 ontologyRuntimeImportPath: "@party-stack/ontology",
                 ontologyTypeName: "ExampleOntology",
-                outputFactoryName: "createExampleLiveOntology",
+                outputFactoryName: "createExampleOntologyReplica",
             }
         );
 
         expect(output).toContain(
-            'import { createLiveOntology, type LiveOntologyFactoryOptions, type LiveOntology } from "@party-stack/ontology";'
+            'import { createOntologyReplica, type OntologyReplicaFactoryOptions, type OntologyReplica } from "@party-stack/ontology";'
         );
         expect(output.match(/from "@party-stack\/ontology";/g)).toHaveLength(1);
     });

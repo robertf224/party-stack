@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vite-plus/test";
 import { AuthenticationProvider } from "./authentication.js";
 import { OntologyProvider, OntologyEnvironmentProvider, useOntology, useLiveQuery } from "./index.js";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 test("a borrowed ontology supplies a snapshot during SSR without acquiring demand", () => {
     const snapshot = { status: "ready", data: { tasks: [] }, completeness: "complete" } as const;
@@ -14,7 +14,7 @@ test("a borrowed ontology supplies a snapshot during SSR without acquiring deman
                 throw Error("SSR subscribed");
             },
         }),
-    } as unknown as LiveOntology;
+    } as unknown as OntologyReplica;
     function Child() {
         expect(useOntology()).toBe(ontology);
         expect(useLiveQuery({ select: [] })).toBe(snapshot);

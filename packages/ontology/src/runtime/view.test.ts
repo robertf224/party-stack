@@ -13,7 +13,7 @@ import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { makeReplica as makeNativeReplica } from "../../../ontology-replica/lib/service.js";
 import { observe } from "../live/observe.test-support.js";
 import { makeReplicaOntologyView } from "./view.js";
-import type { LiveOntology } from "../live/LiveOntology.js";
+import type { OntologyReplica } from "../live/OntologyReplica.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
@@ -72,7 +72,7 @@ test("SDK commands start local work before returning their Promise and never run
                     makeReplicaOntologyView({
                         ir,
                         context: {},
-                        attachments: {} as LiveOntology["attachments"],
+                        attachments: {} as OntologyReplica["attachments"],
                         replica: {
                             ...replica,
                             actions: {
@@ -179,7 +179,7 @@ test.each(["incremental", "snapshot"] as const)(
                             ...child,
                             syncOnce: Effect.die("Outbox controls must not run a bridge sync pass."),
                         },
-                        attachments: {} as LiveOntology["attachments"],
+                        attachments: {} as OntologyReplica["attachments"],
                     }).pipe(Effect.provideService(Runtime, runtime));
                     yield* Effect.promise(async () => {
                         const entries = await observe(view.outbox.entries);
@@ -293,7 +293,7 @@ test.each(["pause", "discard-all"] as const)(
                         ir,
                         context: {},
                         replica: child,
-                        attachments: {} as LiveOntology["attachments"],
+                        attachments: {} as OntologyReplica["attachments"],
                     }).pipe(Effect.provideService(Runtime, runtime));
                     yield* replicaController(child).retainActions();
                     const enqueue = Effect.fnUntraced(function* (id: string) {
@@ -451,7 +451,7 @@ test("memory views await durable owner acceptance, inspect shared actions and su
                                 context: {},
                                 replica,
                                 writes: { defaultVisibility: "optimistic" },
-                                attachments: {} as LiveOntology["attachments"],
+                                attachments: {} as OntologyReplica["attachments"],
                             }).pipe(Effect.provideService(Runtime, runtime));
                             return { replica, view };
                         }),

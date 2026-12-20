@@ -326,7 +326,7 @@ later starts work offline; the first open of a new ontology reads its definition
 Foundry. When the definition changes, or Foundry rejects a request for referencing
 something it no longer knows, the replica reopens under the new definition behind the same
 handle. It clears only the object types whose contract changed and keeps queued actions.
-Views built on a `LiveOntology` see the new definition when they open it again.
+Views built on a `OntologyReplica` see the new definition when they open it again.
 
 The persistent runtime belongs to the device server. `uiRuntime` keeps React
 views in memory while preserving Expo's native browser-authentication capability.

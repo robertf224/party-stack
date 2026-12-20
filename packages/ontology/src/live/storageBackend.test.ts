@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import {
-    createLiveOntology,
+    createOntologyReplica,
     o,
     type OntologyIR,
     type OntologyMutatorRegistry,
@@ -11,7 +11,7 @@ import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { makeSQLiteTestBackend } from "../testing/sqliteBackend.js";
-import type { LiveOntology } from "./LiveOntology.js";
+import type { OntologyReplica } from "./OntologyReplica.js";
 
 interface TestDatabase {
     close: () => void;
@@ -270,7 +270,7 @@ const ir: OntologyIR = {
     ],
 };
 
-describe("SQLite LiveOntology MVP acceptance", () => {
+describe("SQLite OntologyReplica MVP acceptance", () => {
     const databases: TestDatabase[] = [];
     const ontologies: Array<{ cleanup: () => Promise<void> }> = [];
 
@@ -297,7 +297,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
             name: opts?.name ?? "test",
             context: opts?.context,
         });
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
             context: opts?.context,
@@ -316,7 +316,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         functions: {};
     }>();
     async function readObjectById(
-        ontology: LiveOntology,
+        ontology: OntologyReplica,
         type: "Note" | "Author" | "NoteAttachment",
         id: string
     ) {
@@ -414,7 +414,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
         await ontology.cleanup();
         ontologies.splice(ontologies.indexOf(ontology), 1);
 
-        const reloadedOntology = await createLiveOntology({
+        const reloadedOntology = await createOntologyReplica({
             ir,
             backend: makeSQLiteTestBackend({
                 ir: ir,
@@ -448,7 +448,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
                 return note?.title;
             },
         } satisfies OntologyFunctionRegistry;
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: makeSQLiteTestBackend({
                 ir,
@@ -486,7 +486,7 @@ describe("SQLite LiveOntology MVP acceptance", () => {
 
     it("rejects non-declarative actions without a mutator", async () => {
         const database = createDatabase();
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: makeSQLiteTestBackend({
                 ir,

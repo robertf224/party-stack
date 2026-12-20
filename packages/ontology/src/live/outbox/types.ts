@@ -1,4 +1,4 @@
-import type { LiveQuery } from "../LiveOntology.js";
+import type { LiveQuery } from "../OntologyReplica.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 
 export type OntologyOutboxStatus = import("@party-stack/ontology-backend/protocol").PendingAction["state"];

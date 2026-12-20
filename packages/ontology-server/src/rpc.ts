@@ -1,9 +1,4 @@
-import {
-    BackendError,
-    classifyBackendFailure,
-    ReadLimitsCodec,
-    type LiveQueryBatch,
-} from "@party-stack/ontology-backend";
+import { BackendError, classifyBackendFailure, type LiveQueryBatch } from "@party-stack/ontology-backend";
 import {
     ClientLeaseSchema,
     ClientSessionSchema,
@@ -91,7 +86,6 @@ const ReplicaRpcs = RpcGroup.make(
                 kind: Schema.Literal("result"),
                 document: QueryDocumentCodec,
                 inputs: Schema.optional(protocolValueCodec(Schema.Record(Schema.String, Schema.Unknown))),
-                readLimits: Schema.optional(ReadLimitsCodec),
             }),
             Schema.Struct({
                 kind: Schema.Literal("retained"),
@@ -175,7 +169,7 @@ export const makeTracedRpcClientNoSerialization = <Rpcs extends Rpc.Any, E>(
 export const makeOntologyRpcClient = makeTracedRpcClient(OntologyRpcs);
 
 export type { OntologyDescription } from "@party-stack/ontology-backend/description";
-export interface OntologyClientOptions {
+export interface OntologyEndpointOptions {
     /** @internal The networks the transport reaches the server on, for the client's backends
      * (`OntologyBackendService.networks`). A transport on the same device is on none. */
     readonly networks?: readonly string[];
@@ -195,14 +189,14 @@ export interface OntologyClientOptions {
     /** Notification only. Coordinate replacement outside this client scope. */
     readonly onIncompatible?: (error: BackendError) => Effect.Effect<void>;
 }
-export interface OntologyClientDefinitionStatus {
+export interface OntologyEndpointDefinitionStatus {
     readonly status: "retained" | "current" | "incompatible";
     readonly refreshing: boolean;
     readonly error?: BackendError;
 }
-export interface OntologyClientDefinition {
-    readonly get: Effect.Effect<OntologyClientDefinitionStatus>;
-    readonly changes: Stream.Stream<OntologyClientDefinitionStatus>;
+export interface OntologyEndpointDefinition {
+    readonly get: Effect.Effect<OntologyEndpointDefinitionStatus>;
+    readonly changes: Stream.Stream<OntologyEndpointDefinitionStatus>;
     /** Explicit, coalesced metadata acquisition. Never required before ordinary operations. */
     readonly refresh: Effect.Effect<OntologyDescription, BackendError>;
 }
@@ -211,14 +205,15 @@ export interface OntologyClientDefinition {
 export interface OntologyServerClient {
     readonly ontology: (
         name?: string,
-        options?: OntologyClientOptions
-    ) => Effect.Effect<OntologyClient, BackendError, Scope.Scope>;
+        options?: OntologyEndpointOptions
+    ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>;
 }
 
-export interface OntologyClient {
+/** One route resolved for a concrete address and authenticated caller. */
+export interface OntologyEndpoint {
     /** The accepted description used to construct this binding's fixed capabilities. */
     readonly description: OntologyDescription;
-    readonly definition: OntologyClientDefinition;
+    readonly definition: OntologyEndpointDefinition;
     readonly sourceId: string;
     readonly definitionHash?: string;
     readonly ir?: import("@party-stack/ontology-spec").OntologyIR;
@@ -505,7 +500,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                             resolveActionParameters: Boolean(
                                 operationOptions.backend?.resolveActionParameters || options.replica
                             ),
-                            readLimits: operationOptions.backend?.readLimits,
                             system: Boolean(options.replica),
                             meta: Boolean(options.ir),
                             attachments: operationOptions.backend
@@ -545,7 +539,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         if (!backend) return yield* unavailableDelivery();
                         return liveQuery(backend, options.ir ?? options.replica?.ir, document, {
                             inputs: request.inputs,
-                            readLimits: request.readLimits,
                         });
                     }
                     const { client, resume } = request;
@@ -882,13 +875,13 @@ const checkBootstrapBinding = (accepted: OntologyDescription, fresh: OntologyDes
             });
     });
 
-const definitionFailure: unique symbol = Symbol("OntologyClient.definitionFailure");
-interface InternalDefinition extends OntologyClientDefinition {
+const definitionFailure: unique symbol = Symbol("OntologyEndpoint.definitionFailure");
+interface InternalDefinition extends OntologyEndpointDefinition {
     readonly [definitionFailure]: (error: BackendError) => Effect.Effect<void>;
 }
 /** HTTP byte operations use the same incompatibility notification as typed RPC. */
-export const observeOntologyClientFailure = <A, R>(
-    client: OntologyClient,
+export const observeOntologyEndpointFailure = <A, R>(
+    client: OntologyEndpoint,
     work: Effect.Effect<A, BackendError, R>
 ) =>
     work.pipe(
@@ -906,10 +899,10 @@ const makeDefinitionClient = Effect.fnUntraced(function* (
     raw: OntologyRpcClient,
     description: OntologyDescription,
     ir: import("@party-stack/ontology-spec").OntologyIR | undefined,
-    options: OntologyClientOptions | undefined
+    options: OntologyEndpointOptions | undefined
 ) {
     const scope = yield* Effect.scope;
-    const state = yield* SubscriptionRef.make<OntologyClientDefinitionStatus>({
+    const state = yield* SubscriptionRef.make<OntologyEndpointDefinitionStatus>({
         status: options?.description ? "retained" : "current",
         refreshing: false,
     });
@@ -1067,8 +1060,8 @@ const readDefinition = Effect.fnUntraced(function* (
     described: OntologyDescription,
     open: (
         client: OntologyRpcClient,
-        options?: OntologyClientOptions
-    ) => Effect.Effect<OntologyClient, BackendError, Scope.Scope>
+        options?: OntologyEndpointOptions
+    ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>
 ) {
     let description = described;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1098,7 +1091,7 @@ const readDefinition = Effect.fnUntraced(function* (
  */
 const watchDefinition = (
     definition: InternalDefinition,
-    metaBackend: NonNullable<OntologyClient["metaBackend"]>
+    metaBackend: NonNullable<OntologyEndpoint["metaBackend"]>
 ): InternalDefinition => {
     // Every client watching a route sees its change at once; spread their checks (a Describe and
     // a definition read each) over a couple of seconds.
@@ -1133,9 +1126,9 @@ const watchDefinition = (
 const makeProtocolClient = (accept: AcceptDescription) => {
     const open: (
         client: OntologyRpcClient,
-        options?: OntologyClientOptions
-    ) => Effect.Effect<OntologyClient, BackendError, Scope.Scope> = Effect.fn("RemoteOntology.protocol")(
-        function* (client: OntologyRpcClient, options?: OntologyClientOptions) {
+        options?: OntologyEndpointOptions
+    ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope> = Effect.fn("RemoteOntology.protocol")(
+        function* (client: OntologyRpcClient, options?: OntologyEndpointOptions) {
             return yield* openProtocolClient(client, options, accept, open);
         }
     );
@@ -1152,13 +1145,13 @@ export const makeTrustedOntologyProtocolClient = makeProtocolClient(Effect.succe
 
 const openProtocolClient = Effect.fnUntraced(function* (
     client: OntologyRpcClient,
-    options: OntologyClientOptions | undefined,
+    options: OntologyEndpointOptions | undefined,
     accept: AcceptDescription,
     open: (
         client: OntologyRpcClient,
-        options?: OntologyClientOptions
-    ) => Effect.Effect<OntologyClient, BackendError, Scope.Scope>
-): Effect.fn.Return<OntologyClient, BackendError, Scope.Scope> {
+        options?: OntologyEndpointOptions
+    ) => Effect.Effect<OntologyEndpoint, BackendError, Scope.Scope>
+): Effect.fn.Return<OntologyEndpoint, BackendError, Scope.Scope> {
     const base = client;
     if (options?.resource) client = selectResource(client, options.resource);
     // Serialized RPC clients already decoded Describe with its success schema, and

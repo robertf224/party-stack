@@ -10,7 +10,7 @@
  * route opens: `{ kind: "replica", definition: { kind: "dynamic", meta }, onDefinitionChange:
  * "reset" }` on the chosen storage (SQLite mimics the Expo bridge: synchronous statements,
  * prepared per call, inside a native exclusive transaction), and a UI view opens a memory child
- * of it through `localClient` and `makeLiveOntology`. `--reopen` opens it again over the same
+ * of it through `localClient` and `makeOntologyReplica`. `--reopen` opens it again over the same
  * SQLite files, as an app restart does.
  *
  * It reports when the view is ready and when work stops, spans aggregated by name, and thread
@@ -38,8 +38,8 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 // This package's own modules run from its build; checks run before it, so take their types from
 // the sources and load the built modules by path.
 const built = <A>(path: string) => import(new URL(`../lib/${path}`, import.meta.url).href) as Promise<A>;
-const { makeLiveOntology } =
-    await built<typeof import("../src/live/LiveOntology.js")>("live/LiveOntology.js");
+const { makeOntologyReplica } =
+    await built<typeof import("../src/live/OntologyReplica.js")>("live/OntologyReplica.js");
 const { localClient } = await built<typeof import("../src/local.js")>("local.js");
 
 const { values: args } = parseArgs({
@@ -152,7 +152,7 @@ const openRoute = async (label: string) => {
     const view = await run(
         Effect.gen(function* () {
             const client = yield* localClient(server, { ontology: "host" });
-            return yield* makeLiveOntology({ client }).pipe(
+            return yield* makeOntologyReplica({ client }).pipe(
                 Effect.provide(Runtimes.layer(MemoryRuntime.layer))
             );
         })

@@ -7,8 +7,8 @@ import { collectByteBlob } from "@party-stack/ontology-storage/blobs";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Layer } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
 import { workerClient } from "./worker.js";
 import type { attachment } from "@party-stack/ontology-spec/values";
@@ -106,11 +106,11 @@ const worker = Effect.gen(function* () {
 
 for (const transport of ["local", "worker"] as const) {
     test(`a ${transport} replica forwards inline files and reusable handles without reordering`, async () => {
-        const client = await createOntologyClient(
+        const client = await createOntologyServerClient(
             transport === "local" ? localClient(serve(readPages)) : worker
         );
         try {
-            const live = await createLiveOntology({ client, ontology: "visits" });
+            const live = await createOntologyReplica({ client, ontology: "visits" });
             try {
                 const { attachment } = await live.attachments.create(page(1, 2, 3), { target });
                 const file = new File([new Uint8Array(135000)], "page.png", { type: "image/png" });
@@ -129,7 +129,7 @@ for (const transport of ["local", "worker"] as const) {
 }
 
 test("the attachment target checks a file against the parameter's attachment type", async () => {
-    const live = await createLiveOntology({ ir, backend: Effect.succeed(provider(readPages)) });
+    const live = await createOntologyReplica({ ir, backend: Effect.succeed(provider(readPages)) });
     try {
         await expect(
             live.attachments.create(new Blob([new Uint8Array([1])], { type: "image/jpeg" }), { target })
@@ -149,9 +149,9 @@ test("aborting a function call interrupts it at the server", async () => {
             Effect.andThen(Effect.never),
             Effect.onInterrupt(() => Effect.sync(() => (interrupted = true)))
         );
-    const client = await createOntologyClient(localClient(serve(slow)));
+    const client = await createOntologyServerClient(localClient(serve(slow)));
     try {
-        const live = await createLiveOntology({ client, ontology: "visits" });
+        const live = await createOntologyReplica({ client, ontology: "visits" });
         try {
             const controller = new AbortController();
             const call = live.functions.readPages!(

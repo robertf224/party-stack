@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { createLiveOntology, o, type OntologyIR } from "@party-stack/ontology";
+import { createOntologyReplica, o, type OntologyIR } from "@party-stack/ontology";
 import { queryHandler } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
@@ -58,7 +58,7 @@ await Effect.runPromise(
 await Effect.runPromise(backend.applyAction({ id: "seed", name: "seed", parameters: {} }));
 let loads = 0;
 const fixtureTraces = createTraceCapture();
-const ontology = await createLiveOntology<Definition>({
+const ontology = await createOntologyReplica<Definition>({
     id: "attribution-fixture",
     ir,
     runtime: Runtimes.layer(MemoryRuntime.layer),

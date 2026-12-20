@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
-const sdk = await createLiveOntology({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
+const sdk = await createOntologyReplica({ client: httpClient("http://localhost:5173/api/ontology/rpc") });
 const id = crypto.randomUUID();
 const browser = await chromium.launch();
 try {

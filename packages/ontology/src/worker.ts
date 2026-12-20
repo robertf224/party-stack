@@ -9,7 +9,7 @@ import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { TraceRecording } from "@party-stack/runtime/tracing";
 import { Effect, Fiber } from "effect";
 import { makeOntologyResource } from "./runtime/resource.js";
-import type { CreateLiveOntologyOpts } from "./live/LiveOntology.js";
+import type { CreateOntologyReplicaOpts } from "./live/OntologyReplica.js";
 
 export interface WorkerClientOptions {
     /** Worker transport startup deadline; does not limit ontology/backend initialization. */
@@ -38,7 +38,7 @@ export const workerClient = Effect.fnUntraced(function* (
  * composition uses ontology-server/rpc/worker directly with an Effect entrypoint.
  */
 export function serveOntologyWorker<Context extends Record<string, unknown> = Record<string, unknown>>(
-    options: CreateLiveOntologyOpts<Context> & { readonly enableRealtime?: boolean }
+    options: CreateOntologyReplicaOpts<Context> & { readonly enableRealtime?: boolean }
 ) {
     const server = Effect.gen(function* () {
         const resource = yield* makeOntologyResource({

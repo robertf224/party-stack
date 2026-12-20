@@ -9,10 +9,10 @@ import { evaluateQuery } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, PubSub, Scope, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { createOntologyClient } from "./client.js";
-import { createLiveOntology } from "./live/LiveOntology.js";
+import { createOntologyServerClient } from "./client.js";
+import { createOntologyReplica } from "./live/OntologyReplica.js";
 import { localClient } from "./local.js";
-import type { LiveOntology } from "./live/LiveOntology.js";
+import type { OntologyReplica } from "./live/OntologyReplica.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -65,7 +65,7 @@ const editableMetadata = (initial: OntologyIR) =>
         return { backend, edit };
     });
 
-const stale = (live: LiveOntology) =>
+const stale = (live: OntologyReplica) =>
     new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error("The view never became stale.")), 10_000);
         const check = () => {
@@ -133,9 +133,9 @@ test("an idle view over a replica that follows its definition becomes stale, and
                 owner
             )
         );
-        const client = await createOntologyClient(localClient(server, { ontology: "items" }));
+        const client = await createOntologyServerClient(localClient(server, { ontology: "items" }));
         try {
-            const live = await createLiveOntology({ client });
+            const live = await createOntologyReplica({ client });
             try {
                 expect(
                     await live.query(queryBuilder<OntologyDefinition>().from({ item: "Item" }), {
@@ -155,7 +155,7 @@ test("an idle view over a replica that follows its definition becomes stale, and
             } finally {
                 await live.cleanup();
             }
-            const reopened = await createLiveOntology({ client });
+            const reopened = await createOntologyReplica({ client });
             try {
                 expect(reopened.ir.objectTypes[0]!.properties.map((property) => property.name)).toEqual([
                     "id",

@@ -6,8 +6,8 @@ import { asRuntimeLayer } from "@party-stack/runtime/testing";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { makeReplicaAttachments } from "../../../../ontology-replica/lib/attachments/service.js";
-import { createLiveOntology } from "../LiveOntology.js";
-import { createLiveOntologyAttachments } from "./createLiveOntologyAttachments.js";
+import { createOntologyReplica } from "../OntologyReplica.js";
+import { createOntologyReplicaAttachments } from "./createOntologyReplicaAttachments.js";
 import type { BlobManagerService } from "../../../../ontology-replica/lib/attachments/manager.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
@@ -58,10 +58,10 @@ const testAttachments = async (options: { ir: OntologyIR; blobManager: BlobManag
     const attachments = await Effect.runPromise(
         Scope.provide(makeReplicaAttachments({ ir: options.ir, manager: options.blobManager }), scope)
     );
-    return createLiveOntologyAttachments({ attachments, scope, run: (work) => Effect.runPromise(work) });
+    return createOntologyReplicaAttachments({ attachments, scope, run: (work) => Effect.runPromise(work) });
 };
 
-describe("createLiveOntologyAttachments", () => {
+describe("createOntologyReplicaAttachments", () => {
     it("creates attachments with an existing opaque id", async () => {
         const stage = vi.fn(() => Effect.void);
         const attachments = await testAttachments({
@@ -236,7 +236,7 @@ describe("createLiveOntologyAttachments", () => {
                 },
             })
         );
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
             runtime: asRuntimeLayer(() => runtime),
@@ -284,7 +284,7 @@ describe("createLiveOntologyAttachments", () => {
                 executeFunction: () => Effect.die("Unexpected query"),
             })
         );
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
             runtime: asRuntimeLayer(() => runtime),
@@ -316,7 +316,7 @@ describe("createLiveOntologyAttachments", () => {
                 executeFunction: () => Effect.die("Unexpected query"),
             })
         );
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir,
             backend: backendAdapter,
             runtime: asRuntimeLayer(() => runtime),
@@ -360,7 +360,7 @@ describe("createLiveOntologyAttachments", () => {
                 executeFunction: () => Effect.die("Unexpected query"),
             })
         );
-        const ontology = await createLiveOntology({
+        const ontology = await createOntologyReplica({
             ir: actionIr,
             backend: backendAdapter,
             runtime: asRuntimeLayer(() => runtime),

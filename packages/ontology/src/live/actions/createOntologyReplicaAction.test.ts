@@ -3,7 +3,7 @@ import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { createLiveOntologyAction } from "./createLiveOntologyAction.js";
+import { createOntologyReplicaAction } from "./createOntologyReplicaAction.js";
 import type { OntologyActionRequest } from "../outbox/types.js";
 
 const action: OntologyIR["actionTypes"][number] = {
@@ -154,7 +154,7 @@ const ir: OntologyIR = {
     functions: [],
 };
 
-const liveAction = createLiveOntologyAction({
+const liveAction = createOntologyReplicaAction({
     action,
     resolveParameters: (name, parameters) =>
         Effect.runPromise(
@@ -174,7 +174,7 @@ const liveAction = createLiveOntologyAction({
     validateDraft: vi.fn(),
 });
 
-describe("LiveOntologyAction.resolveParameters", () => {
+describe("OntologyReplicaAction.resolveParameters", () => {
     it("resolves defaults from partial parameters", async () => {
         const resolved = await liveAction.resolveParameters({
             entries: [{ code: "alpha" }],
@@ -212,13 +212,13 @@ describe("LiveOntologyAction.resolveParameters", () => {
     });
 });
 
-describe("LiveOntologyAction submission", () => {
+describe("OntologyReplicaAction submission", () => {
     it("submits provided parameters without resolving defaults", async () => {
         const submit = vi.fn((request: OntologyActionRequest) => {
             void request;
             return Promise.resolve({});
         });
-        const actionWithDefaults = createLiveOntologyAction({
+        const actionWithDefaults = createOntologyReplicaAction({
             action,
             resolveParameters: vi.fn(),
             submit,

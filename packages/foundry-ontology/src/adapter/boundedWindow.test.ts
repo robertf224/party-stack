@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { readBudget } from "@party-stack/ontology-backend";
 import { objectSubset, resolveSubsetSnapshot } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
@@ -264,6 +264,7 @@ beforeEach(() => {
 afterEach(() => void vi.restoreAllMocks());
 /** No read may fetch more rows than it asks for. */
 const exact = { maxOverfetchFactor: 1, maxUnboundedRows: 0 };
+const ceilingOnly = { maxOverfetchFactor: Infinity };
 
 /** Every other title ends in "x". */
 const marked = () =>
@@ -300,8 +301,8 @@ test.each([
     "%s is answered from a bounded read within the budget, and fails past it saying what to change",
     async (_name, shape, reason) => {
         const query = { ...(shape as Query), limit: 5 };
-        // 50 rows fit the default budget of 10,000.
-        const fits = foundry(marked());
+        // A factor of ten allows all 50 rows for this window of five.
+        const fits = foundry(marked(), { limits: { maxOverfetchFactor: 10 } });
         expect(await fits.load(query)).toEqual(fits.expected(query));
         expect(fits.read()).toBeLessThanOrEqual(50);
 
@@ -316,7 +317,7 @@ test.each([
     }
 );
 test("a sort Foundry rejects is read by primary key within the budget and sorted here", async () => {
-    const f = foundry(tasks(50), { unsortable: ["title"] });
+    const f = foundry(tasks(50), { unsortable: ["title"], limits: ceilingOnly });
     const query = { orderBy: [by("title", { direction: "desc" })], limit: 5 };
     expect(await f.load(query)).toEqual(f.expected(query));
     // Foundry rejected the first request, which asked for five rows by title.
@@ -324,7 +325,10 @@ test("a sort Foundry rejects is read by primary key within the budget and sorted
     expect(f.requests.map((request) => [request.pageSize, request.orderBy])).toEqual([
         [10_000, { fields: [{ field: "id", direction: "asc" }] }],
     ]);
-    const tight = foundry(tasks(50), { unsortable: ["title"], limits: { maxUnboundedRows: 20 } });
+    const tight = foundry(tasks(50), {
+        unsortable: ["title"],
+        limits: { ...ceilingOnly, maxUnboundedRows: 20 },
+    });
     const error = await failure(tight.load(query));
     expect(error).toMatchObject(refused);
     expect(String(error)).toContain('Foundry cannot sort by "title"');
@@ -439,7 +443,7 @@ test("a window Foundry sorts and filters reads its own rows by first pages, howe
 });
 
 test("without limits a wider window reads continuations, which can return more rows than were left", async () => {
-    const f = foundry(tasks(25_000), { limits: { maxUnboundedRows: Infinity } });
+    const f = foundry(tasks(25_000), { limits: { ...ceilingOnly, maxUnboundedRows: Infinity } });
     expect(await f.load({ orderBy: [by("title")], limit: 10_001 })).toHaveLength(10_001);
     expect(f.requests.map((request) => [request.pageSize, request.returned])).toEqual([
         [10_000, 10_000],
@@ -455,10 +459,11 @@ test("the overfetch factor bounds an approximate filter, and maxUnboundedRows ca
         [{ maxOverfetchFactor: 2 }, false],
         [{ maxOverfetchFactor: 11 }, true],
         [{ maxOverfetchFactor: 11, maxUnboundedRows: 20 }, false],
-        [{}, true],
+        [{}, false],
+        [ceilingOnly, true],
     ] as const) {
         const f = foundry(tasks(100), { limits });
-        const budget = readBudget({ maxOverfetchFactor: Infinity, maxUnboundedRows: 10_000, ...limits }, 4);
+        const budget = readBudget({ maxOverfetchFactor: 2, maxUnboundedRows: 10_000, ...limits }, 4);
         const outcome = await f.load(query).then(
             (keys) => keys,
             (error: unknown) => String(error)
@@ -574,7 +579,7 @@ test("a page after an emoji reads the rows before it again within the budget, or
         [{ values: ["b"], key: "\u{1F600}" }, "id"],
     ] as const) {
         const query = { orderBy: order, after, limit: 1 };
-        const f = foundry(symbols);
+        const f = foundry(symbols, { limits: { maxOverfetchFactor: 6 } });
         expect(await f.load(query)).toEqual(f.expected(query));
         const tight = foundry(symbols, { limits: exact });
         const error = await failure(tight.load(query));
@@ -600,7 +605,7 @@ test("a page after an emoji reads the rows before it again within the budget, or
 });
 
 test("without limits a page after an emoji reads the rows before it again, says so once, and is right", async () => {
-    const f = foundry(symbols, { limits: { maxUnboundedRows: Infinity } });
+    const f = foundry(symbols, { limits: { ...ceilingOnly, maxUnboundedRows: Infinity } });
     const warnings: string[] = [];
     const logger = Logger.make(({ message }) => void warnings.push(String(message)));
     const load = async (query: Query) => {
@@ -746,7 +751,7 @@ test("a missing hint only makes a read retryable when that hint could help it fi
     expect(mocks.type).toHaveBeenCalledTimes(2);
 
     // If the candidate rows fit, they can still be checked locally.
-    const roomy = foundry(staffed());
+    const roomy = foundry(staffed(), { limits: { maxOverfetchFactor: 8 } });
     mocks.type.mockRejectedValueOnce({ statusCode: 503 });
     expect(await roomy.load(query)).toEqual(roomy.expected(query));
 
@@ -766,7 +771,7 @@ test("a failed metadata lookup preserves an authentication error on a refused re
 
 test("a struct field Foundry cannot compare exactly is read as a superset within the budget", async () => {
     const query = { where: eq(status, "Open"), orderBy: [by("title")], limit: 5 };
-    const f = foundry(staffed());
+    const f = foundry(staffed(), { limits: { maxOverfetchFactor: 8 } });
     mocks.type.mockResolvedValue(hinted(false));
     expect(await f.load(query)).toEqual(f.expected(query));
     const tight = foundry(staffed(), { limits: { maxOverfetchFactor: 2 } });
@@ -793,7 +798,7 @@ test("users are listed, searched and looked up within the budget, and the read f
     const page = (data: unknown[]) => ({ data });
     mocks.list.mockImplementation(async () => page(directory(5)));
     mocks.search.mockImplementation(async () => page(directory(5)));
-    const fits = foundry([], { users: users() });
+    const fits = foundry([], { users: users(), limits: { maxOverfetchFactor: 3 } });
     expect(await fits.load({}, "User")).toHaveLength(5);
     expect(await fits.load({ where: ilike(field("username"), "u%"), limit: 2 }, "User")).toHaveLength(2);
     // Sorted here, since every row it could return is read.
@@ -864,7 +869,7 @@ test.each([undefined, 0])(
         expect(loadSubset.mock.calls[0]![3]).toEqual({ maxRows: 3 });
         const open = foundry([], {
             users: { objectType: "User", loadSubset },
-            limits: { maxUnboundedRows: Infinity },
+            limits: { ...ceilingOnly, maxUnboundedRows: Infinity },
         });
         expect(await open.load({}, "User")).toHaveLength(5);
         expect(loadSubset.mock.calls[1]![3]).toBeUndefined();
@@ -891,7 +896,7 @@ test("the public Foundry constructors pass their limits on to reads and to the u
             })
         );
     expect(await Effect.runPromise(read({ maxUnboundedRows: 7 }))).toEqual({
-        maxOverfetchFactor: Infinity,
+        maxOverfetchFactor: 2,
         maxUnboundedRows: 7,
     });
     expect(loadSubset.mock.calls.at(-1)).toContainEqual({ maxRows: 7 });
@@ -915,8 +920,8 @@ const lexical = taskQuery.orderBy(({ task }) => task.title, "asc", "last").limit
 const computed = taskQuery.orderBy(({ task }) => concat(task.title, "!"), "asc", "last").limit(5);
 
 test("a replica sends direct orders to Foundry and evaluates a computed order over bounded candidates", async () => {
-    const f = foundry(tasks(500));
-    const live = await createLiveOntology({ ir, backend: f.backend });
+    const f = foundry(tasks(500), { limits: { maxOverfetchFactor: Infinity } });
+    const live = await createOntologyReplica({ ir, backend: f.backend });
     try {
         expect(await live.query(lexical, { readFrom: "replica" })).toHaveLength(5);
         expect(f.requests.map((request) => request.pageSize)).toEqual([9]);
@@ -930,7 +935,7 @@ test("a replica sends direct orders to Foundry and evaluates a computed order ov
 });
 test("a pull-through query respects the source budget for computed predicates and orders", async () => {
     const f = foundry(tasks(500), { limits: { maxUnboundedRows: 100 } });
-    const live = await createLiveOntology({ ir, backend: f.backend });
+    const live = await createOntologyReplica({ ir, backend: f.backend });
     try {
         const predicate = taskQuery
             .where(({ task }) => same(concat(task.title, "!"), "title 00001!"))

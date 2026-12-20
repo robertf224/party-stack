@@ -7,7 +7,7 @@ import {
     resolveQuerySources,
 } from "@party-stack/ontology-spec/query/ir";
 import { batchCorrelation } from "@party-stack/ontology-storage/query";
-import type { FragmentRef, LiveQuery } from "./LiveOntology.js";
+import type { FragmentRef, LiveQuery } from "./OntologyReplica.js";
 import type { LiveQueryBatch } from "@party-stack/ontology-replica";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { Key } from "@party-stack/ontology-storage";

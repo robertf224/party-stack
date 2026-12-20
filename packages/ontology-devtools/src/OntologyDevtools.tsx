@@ -76,7 +76,7 @@ export { OntologyIcon } from "./OntologyIcons.js";
 import type { OntologyDevtoolsPanelProps } from "./types.js";
 import type {
     AttachmentMetadata,
-    LiveOntology,
+    OntologyReplica,
     OntologyDefinition,
     OntologyIR,
     OntologyOutbox,
@@ -571,7 +571,13 @@ function isAttachment(value: unknown): value is v.attachment {
     return typeof value === "object" && value !== null && "id" in value && typeof value.id === "string";
 }
 
-function AttachmentPreview({ attachment, ontology }: { attachment: v.attachment; ontology: LiveOntology }) {
+function AttachmentPreview({
+    attachment,
+    ontology,
+}: {
+    attachment: v.attachment;
+    ontology: OntologyReplica;
+}) {
     const portal = usePanelPortal();
     const [preview, setPreview] = useState<{
         metadata: AttachmentMetadata;
@@ -647,7 +653,7 @@ const PropertyValuePreview = memo(function PropertyValuePreview({
     value,
 }: {
     ir: OntologyIR;
-    ontology: LiveOntology;
+    ontology: OntologyReplica;
     type: TypeDef;
     value: unknown;
 }) {
@@ -751,7 +757,7 @@ function ObjectTable({
     pageSize,
 }: {
     objectType: ObjectTypeDef;
-    ontology: LiveOntology;
+    ontology: OntologyReplica;
     pageSize: number;
 }) {
     const portal = usePanelPortal();
@@ -1152,7 +1158,7 @@ const ObjectsView = memo(function ObjectsView({
     ontology,
     pageSize = 50,
 }: {
-    ontology: LiveOntology;
+    ontology: OntologyReplica;
     pageSize?: number;
 }) {
     const objectTypes = ontology.ir.objectTypes;

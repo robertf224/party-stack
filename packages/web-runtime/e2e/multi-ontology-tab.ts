@@ -1,4 +1,4 @@
-import { createLiveOntology, createOntologyClient, definePin } from "@party-stack/ontology";
+import { createOntologyReplica, createOntologyServerClient, definePin } from "@party-stack/ontology";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
 import { queryBuilder } from "@party-stack/ontology/query";
 import * as q from "@party-stack/ontology/query/ir";
@@ -6,14 +6,14 @@ import { workerClient } from "@party-stack/ontology/worker";
 import { Effect } from "effect";
 import * as WebRuntime from "../src/WebRuntime.js";
 import type { OntologyDefinition } from "@party-stack/ontology";
-import type { LiveOntology } from "@party-stack/ontology";
+import type { OntologyReplica } from "@party-stack/ontology";
 
 // Only the SharedWorker may open persistent storage.
 indexedDB.open = () => {
     throw new Error("A page attempted to open persistent tables.");
 };
 const namespace = new URL(location.href).searchParams.get("scope")!;
-const client = await createOntologyClient(
+const client = await createOntologyServerClient(
     workerClient(
         () =>
             new SharedWorker(new URL("./multi-ontology-owner.worker.ts", import.meta.url), {
@@ -35,7 +35,7 @@ const selected = async () => {
     return row;
 };
 const open = async (ontologyId: string) =>
-    createLiveOntology({
+    createOntologyReplica({
         client,
         ontology: `counters/${encodeURIComponent((await selected()).id)}/${ontologyId}`,
         runtime: WebRuntime.webRuntime({ storage: "memory" }),
@@ -51,7 +51,7 @@ const command = (name: string, parameters: Record<string, unknown>) =>
         )
     );
 const traceSubscriptions: (() => void)[] = [];
-const tracingViews = new Map<string, LiveOntology>();
+const tracingViews = new Map<string, OntologyReplica>();
 const counters = definePin("counters", {
     query: {
         select: [
@@ -170,7 +170,7 @@ if (connections)
                 await live.cleanup();
             }
         },
-        download: async (attachment: Parameters<LiveOntology["attachments"]["blob"]>[0]) => {
+        download: async (attachment: Parameters<OntologyReplica["attachments"]["blob"]>[0]) => {
             const live = await open("first-ontology");
             try {
                 const blob = await live.attachments.blob(attachment);

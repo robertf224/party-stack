@@ -13,7 +13,7 @@ import {
     makeOntologyRpcClient,
 } from "./rpc.js";
 import type { OntologyServer } from "./routing.js";
-import type { OntologyRpcServerOptions, OntologyServerClient, OntologyClientOptions } from "./rpc.js";
+import type { OntologyRpcServerOptions, OntologyServerClient, OntologyEndpointOptions } from "./rpc.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { TraceStore } from "@party-stack/runtime/tracing";
@@ -89,7 +89,7 @@ export const serveOntologyWorker = Effect.fn("OntologyServer.serveWorker")(funct
 /** The platform spawner supplies one Worker, SharedWorker or MessagePort.
  * The enclosing scope owns RPC requests, streams and the connection lifetime.
  */
-export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(function* (options?: {
+export const makeOntologyWorkerClient = Effect.fn("OntologyServerClient.worker")(function* (options?: {
     /** Worker transport startup deadline; does not limit ontology/backend initialization. */
     readonly connectionTimeoutMs?: number;
     readonly ontology?: string;
@@ -179,9 +179,9 @@ export const makeOntologyWorkerClient = Effect.fn("OntologyClient.worker")(funct
             );
             const rpc = yield* makeOntologyRpcClient.pipe(Effect.provideContext(transport));
             return {
-                ontology: Effect.fn("OntologyClient.select")(function* (
+                ontology: Effect.fn("OntologyServerClient.select")(function* (
                     selected?: string,
-                    clientOptions?: OntologyClientOptions
+                    clientOptions?: OntologyEndpointOptions
                 ) {
                     const name = selected ?? options?.ontology;
                     const client = name === undefined ? rpc : selectOntology(rpc, name);

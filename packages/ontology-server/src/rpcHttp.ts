@@ -35,14 +35,14 @@ import {
     ontologyRpcHandlers,
     OntologyRpcs,
     makeOntologyRpcClient,
-    observeOntologyClientFailure,
+    observeOntologyEndpointFailure,
 } from "./rpc.js";
 import type { OntologyServer } from "./routing.js";
 import type {
     OntologyRpcServerOptions,
     OntologyServerClient,
-    OntologyClient,
-    OntologyClientOptions,
+    OntologyEndpoint,
+    OntologyEndpointOptions,
 } from "./rpc.js";
 import type { Scope } from "effect";
 
@@ -155,7 +155,7 @@ export const makeOntologyHttpHandler = Effect.fn("RemoteOntology.httpHandler")(f
 /** Supply an Effect HttpClient with the desired authentication and fetch policy.
  * NDJSON keeps demand and invalidation subscriptions streaming until cancellation.
  */
-export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function* (options: {
+export const makeOntologyHttpClient = Effect.fn("OntologyServerClient.http")(function* (options: {
     readonly url: string;
     readonly ontology?: string;
 }): Effect.fn.Return<OntologyServerClient, BackendError, HttpClient.HttpClient | Scope.Scope> {
@@ -200,11 +200,11 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
         Effect.provideService(HttpClient.HttpClient, http)
     );
     return {
-        ontology: Effect.fn("OntologyClient.select")(
+        ontology: Effect.fn("OntologyServerClient.select")(
             function* (
                 selected?: string,
-                clientOptions?: OntologyClientOptions
-            ): Effect.fn.Return<OntologyClient, BackendError, HttpClient.HttpClient | Scope.Scope> {
+                clientOptions?: OntologyEndpointOptions
+            ): Effect.fn.Return<OntologyEndpoint, BackendError, HttpClient.HttpClient | Scope.Scope> {
                 const name = selected ?? options.ontology;
                 const client = yield* makeOntologyProtocolClient(
                     name ? selectOntology(rpc, name) : rpc,
@@ -226,7 +226,7 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                 );
                 const executeFunction: typeof client.backend.executeFunction = (name, parameters, files) =>
                     files?.length
-                        ? observeOntologyClientFailure(
+                        ? observeOntologyEndpointFailure(
                               client,
                               uploads.executeFunction(name, parameters, files)
                           )
@@ -240,7 +240,7 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                             ...client.backend.attachments,
                             stage: client.backend.attachments.stage
                                 ? (value, bytes) =>
-                                      observeOntologyClientFailure(
+                                      observeOntologyEndpointFailure(
                                           client,
                                           uploads.create(bytes, {
                                               id: value.id,
@@ -251,7 +251,7 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                         },
                         applyAction: (invocation) =>
                             invocation.attachmentUploads?.length
-                                ? observeOntologyClientFailure(client, uploads.applyAction(invocation))
+                                ? observeOntologyEndpointFailure(client, uploads.applyAction(invocation))
                                 : client.backend.applyAction(invocation),
                     },
                     operations: {
@@ -260,7 +260,7 @@ export const makeOntologyHttpClient = Effect.fn("OntologyClient.http")(function*
                         attachments: {
                             ...client.operations.attachments,
                             create: (input, options) =>
-                                observeOntologyClientFailure(client, uploads.create(input, options)),
+                                observeOntologyEndpointFailure(client, uploads.create(input, options)),
                         },
                     },
                 };

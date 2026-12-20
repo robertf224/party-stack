@@ -7,12 +7,12 @@ import type { OntologyAttachmentCreateTarget } from "@party-stack/ontology-spec/
 import type * as v from "@party-stack/ontology-spec/values";
 import type { ByteInput, ReadableByteInput, ByteSource } from "@party-stack/ontology-storage/blobs";
 
-export interface LiveOntologyEagerAttachmentCreation {
+export interface OntologyReplicaEagerAttachmentCreation {
     attachment: v.attachment;
     isMaterialized?: Promise<void>;
 }
 
-interface LiveOntologyAttachmentCreateOptions {
+interface OntologyReplicaAttachmentCreateOptions {
     /**
      * An opaque ID to use instead of generating one.
      */
@@ -76,22 +76,22 @@ type AttachmentAtTarget<Ontology extends AttachmentOntologyDefinition, Target> =
         ? AttachmentAtField<NonNullable<Ontology["functions"]>[Name]["parameters"], Parameter>
         : v.attachment;
 
-type LiveOntologyAttachmentCreateResult<
+type OntologyReplicaAttachmentCreateResult<
     Ontology extends AttachmentOntologyDefinition,
-    Options extends LiveOntologyAttachmentCreateOptions | undefined,
+    Options extends OntologyReplicaAttachmentCreateOptions | undefined,
 > = {
     attachment: Options extends { target: infer Target }
         ? AttachmentAtTarget<Ontology, Target>
         : v.attachment;
 } & (Options extends { eager: true } ? { isMaterialized?: Promise<void> } : { isMaterialized?: never });
 
-export interface LiveOntologyAttachments<
+export interface OntologyReplicaAttachments<
     Ontology extends AttachmentOntologyDefinition = AttachmentOntologyDefinition,
 > {
-    create: <const Options extends LiveOntologyAttachmentCreateOptions | undefined = undefined>(
+    create: <const Options extends OntologyReplicaAttachmentCreateOptions | undefined = undefined>(
         input: ByteInput | ReadableByteInput,
         opts?: Options
-    ) => Promise<LiveOntologyAttachmentCreateResult<Ontology, Options>>;
+    ) => Promise<OntologyReplicaAttachmentCreateResult<Ontology, Options>>;
     metadata: {
         <Type extends string>(
             attachment: v.attachment<Type>,
@@ -108,14 +108,14 @@ export interface LiveOntologyAttachments<
 }
 
 /** Typed Promise boundary. Validation, staging, upload and aliases are native Replica behavior. */
-export function createLiveOntologyAttachments<
+export function createOntologyReplicaAttachments<
     Ontology extends AttachmentOntologyDefinition = AttachmentOntologyDefinition,
 >(options: {
     readonly attachments: ReplicaAttachments;
     readonly scope: Scope.Scope;
     readonly run: <A>(work: Effect.Effect<A, BackendError>, signal?: AbortSignal) => Promise<A>;
-}): LiveOntologyAttachments<Ontology> {
-    const source: LiveOntologyAttachments<Ontology>["source"] = (value, settings) =>
+}): OntologyReplicaAttachments<Ontology> {
+    const source: OntologyReplicaAttachments<Ontology>["source"] = (value, settings) =>
         options.run(
             Effect.gen(function* () {
                 const readScope = yield* Scope.fork(options.scope);
@@ -175,7 +175,7 @@ export function createLiveOntologyAttachments<
             const isMaterialized = created.isMaterialized ? options.run(created.isMaterialized) : undefined;
             void isMaterialized?.catch(() => undefined);
             return { attachment: created.attachment, ...(isMaterialized ? { isMaterialized } : {}) };
-        }) as LiveOntologyAttachments<Ontology>["create"],
+        }) as OntologyReplicaAttachments<Ontology>["create"],
         source,
         blob: (value, settings) => options.run(options.attachments.blob(value), settings?.signal),
         metadata: ((
@@ -191,6 +191,6 @@ export function createLiveOntologyAttachments<
                     settings?.select ? { select: settings.select } : undefined
                 ),
                 settings?.signal
-            )) as LiveOntologyAttachments<Ontology>["metadata"],
+            )) as OntologyReplicaAttachments<Ontology>["metadata"],
     };
 }

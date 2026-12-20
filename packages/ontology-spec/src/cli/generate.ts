@@ -178,7 +178,7 @@ export async function generateFiles(options: GenerateFilesOpts): Promise<void> {
         ontologyTypesImportPath: maybeStripJsExtension("./types.js", jsExtensions),
         ontologyRuntimeImportPath,
         ontologyTypeName: generatedOntologyTypeName,
-        outputFactoryName: `create${namespace}LiveOntology`,
+        outputFactoryName: `create${namespace}OntologyReplica`,
     };
     const liveFiles = options.emitLive === false ? {} : (options.liveFiles?.(ontology, liveOptions) ?? {});
     for (const name of Object.keys(liveFiles)) {

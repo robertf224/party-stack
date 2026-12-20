@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { BackendError } from "../../ontology-backend/lib/index.js";
 import { o } from "../../ontology-spec/lib/index.js";
 import { OntologyProvider, useOntology } from "../src/index.js";
-import type { OntologyClient, OntologyServerClient } from "@party-stack/ontology";
+import type { OntologyEndpoint, OntologyServerClient } from "@party-stack/ontology";
 
 type Status = { status: "retained" | "current" | "incompatible"; refreshing: boolean; error?: BackendError };
 const objectType = (name: string) => ({
@@ -69,7 +69,7 @@ const client: OntologyServerClient = {
                               ),
                     refresh: Effect.die("unused"),
                 },
-            } as unknown as OntologyClient;
+            } as unknown as OntologyEndpoint;
         }),
 };
 

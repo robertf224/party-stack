@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { chromium } from "playwright";
 
 const base = process.argv[2];
 const rpc = "http://localhost:5173/api/ontology/rpc";
-const sdk = await createLiveOntology({ client: httpClient(rpc) });
+const sdk = await createOntologyReplica({ client: httpClient(rpc) });
 const folderId = crypto.randomUUID();
 const noteId = crypto.randomUUID();
 const title = `Folder menu ${folderId.slice(0, 6)}`;

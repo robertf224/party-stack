@@ -6,8 +6,8 @@ import { field, selectField, sub, input, eq as queryEq } from "@party-stack/onto
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
 import { Deferred, Effect } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
-import { createLiveOntology } from "./LiveOntology.js";
 import { observe } from "./observe.test-support.js";
+import { createOntologyReplica } from "./OntologyReplica.js";
 import { definePin, makeOntologyPins } from "./pins.js";
 
 const ir: OntologyIR = {
@@ -143,7 +143,7 @@ test("applications can join typed pin inputs to objects and command the family w
         applyAction: () => Effect.die("Unexpected application action"),
         executeFunction: () => Effect.void,
     });
-    const ontology = await createLiveOntology({ ir, backend });
+    const ontology = await createOntologyReplica({ ir, backend });
     const definition = definePin<{ noteId: string }>("notes", {
         query: {
             inputs: [{ name: "noteId", displayName: "Note", type: o.string({}) }],

@@ -1,4 +1,8 @@
-import { createOntologyClient, createLiveOntology, type LiveOntologyOptions } from "@party-stack/ontology";
+import {
+    createOntologyServerClient,
+    createOntologyReplica,
+    type OntologyReplicaOptions,
+} from "@party-stack/ontology";
 import { BackendError, defaultReadLimits, makeOntologyBackend } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { makeOntologyServer } from "@party-stack/ontology-server";
@@ -72,6 +76,7 @@ const source = (readLimits?: ReadLimits) => {
     const backend = makeOntologyBackend({
         ir,
         name: "counting",
+        networks: [],
         sourceId: "counting",
         supportsIdempotency: true,
         ...(readLimits ? { readLimits } : {}),
@@ -112,7 +117,7 @@ beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefin
 const { objects, cachedObjects } = ontologyCollections({ Task: "id", Person: "id" });
 test("collections share the borrowed replica and closing the adapter leaves native reads alive", async () => {
     const s = source();
-    const view = await createLiveOntology({ ir, backend: s.backend });
+    const view = await createOntologyReplica({ ir, backend: s.backend });
     const adapter = createTanStackDb(view);
     cleanups.push(() => view.cleanup(), adapter.cleanup);
     const cached = adapter.client.collection(cachedObjects.Task!);
@@ -133,7 +138,7 @@ test("collections share the borrowed replica and closing the adapter leaves nati
     expect(await view.query(item.limit(3))).toHaveLength(3);
 });
 
-function bind(view: Awaited<ReturnType<typeof createLiveOntology>>) {
+function bind(view: Awaited<ReturnType<typeof createOntologyReplica>>) {
     const adapter = createTanStackDb(view);
     cleanups.push(() => view.cleanup(), adapter.cleanup);
     return {
@@ -144,12 +149,12 @@ function bind(view: Awaited<ReturnType<typeof createLiveOntology>>) {
         },
     };
 }
-type LiveOntology = ReturnType<typeof bind>;
-type Limits = Pick<LiveOntologyOptions, "maxOverfetchFactor" | "maxUnboundedRows">;
+type OntologyReplica = ReturnType<typeof bind>;
+type Limits = Pick<OntologyReplicaOptions, "maxOverfetchFactor" | "maxUnboundedRows">;
 const open = async (options: Limits & { readonly source?: ReadLimits } = {}) => {
     const { source: declared, ...limits } = options;
     const s = source(declared);
-    const live = bind(await createLiveOntology({ ir, backend: s.backend, ...limits }));
+    const live = bind(await createOntologyReplica({ ir, backend: s.backend, ...limits }));
     return { ...s, live };
 };
 const failure = (load: Promise<unknown>) =>
@@ -159,9 +164,9 @@ const failure = (load: Promise<unknown>) =>
     );
 const lexical = { direction: "asc", nulls: "last", stringSort: "lexical" } as const;
 const locale = { direction: "asc", nulls: "last", stringSort: "locale" } as const;
-type Build = (q: InitialQueryBuilder, live: LiveOntology) => QueryBuilder<never>;
-const list = (build: (q: InitialQueryBuilder, live: LiveOntology) => unknown) => build as Build;
-const run = (live: LiveOntology, build: Build) =>
+type Build = (q: InitialQueryBuilder, live: OntologyReplica) => QueryBuilder<never>;
+const list = (build: (q: InitialQueryBuilder, live: OntologyReplica) => unknown) => build as Build;
+const run = (live: OntologyReplica, build: Build) =>
     queryOnce((q) => build(q, live)) as Promise<readonly { id: string }[]>;
 const ids = (rows: readonly { id: string }[]) => rows.map((row) => row.id);
 
@@ -231,8 +236,8 @@ const unsendable = [
 test.each(unsendable)(
     "%s loads within its budget and is answered locally, and fails past it without showing part",
     async (_, build, shown, reason) => {
-        // A source such as Foundry allows 10,000 rows by default: all 500 fit.
-        const fits = await open({ source: defaultReadLimits });
+        // With only the 10,000-row ceiling all 500 candidates fit.
+        const fits = await open({ source: { ...defaultReadLimits, maxOverfetchFactor: Infinity } });
         expect(ids(await run(fits.live, build))).toEqual(shown);
         expect(fits.reads.every((read) => read.limit === 10_001 && read.rows === size)).toBe(true);
 
@@ -254,7 +259,7 @@ test.each(unsendable)(
 
 test("the overfetch factor sets the budget of a limited list, and maxUnboundedRows caps it", async () => {
     // Five tasks are in group g0001, ten in g0001 or g0002.
-    const tasks = (live: LiveOntology, groups: string[], limit: number) =>
+    const tasks = (live: OntologyReplica, groups: string[], limit: number) =>
         run(
             live,
             list((q) =>
@@ -284,7 +289,7 @@ test("the overfetch factor sets the budget of a limited list, and maxUnboundedRo
 
 test("a list without a limit loads up to maxUnboundedRows, or the primary keys it names", async () => {
     const all = list((q, live) => q.from({ task: live.objects.Task! }));
-    const fits = await open({ source: defaultReadLimits });
+    const fits = await open({ source: { ...defaultReadLimits, maxOverfetchFactor: Infinity } });
     expect(await run(fits.live, all)).toHaveLength(size);
     expect(fits.reads).toEqual([{ type: "Task", limit: 10_001, rows: size }]);
 
@@ -442,7 +447,7 @@ test.each([
     [{ maxUnboundedRows: Number.NaN }, "maxUnboundedRows"],
 ] as const)("rejects invalid limits %o", async (limits, name) => {
     const s = source();
-    const error = await failure(createLiveOntology({ ir, backend: s.backend, ...limits }));
+    const error = await failure(createOntologyReplica({ ir, backend: s.backend, ...limits }));
     expect(error).toMatchObject({ kind: "InvalidConfiguration", retryable: false });
     expect(String(error)).toContain(name);
 });
@@ -473,7 +478,7 @@ test("a second collection cannot relax the underlying replica read limits", asyn
     await expect(shown).rejects.toThrow("would fetch more than 100 rows");
 });
 
-test("a client keeps the limits its server's source holds reads to", async () => {
+test("a client uses its own candidate budget independently of the server", async () => {
     const s = source({ maxOverfetchFactor: 1, maxUnboundedRows: 100 });
     const server = Effect.gen(function* () {
         const platform = yield* Layer.build(Runtimes.layer(MemoryRuntime.layer));
@@ -490,20 +495,26 @@ test("a client keeps the limits its server's source holds reads to", async () =>
             },
         }).pipe(Effect.provideContext(platform));
     });
-    const client = await createOntologyClient(localClient(server));
+    const client = await createOntologyServerClient(localClient(server));
     cleanups.push(() => client.cleanup());
-    const live = bind(await createLiveOntology({ client, ontology: "tasks" }));
-    // A factor of 1: five rows for a list of five.
-    await expect(run(live, unsendable[0][1])).rejects.toThrow(
-        "would fetch more than 5 rows (maxOverfetchFactor 1, maxUnboundedRows 100)"
+    const live = bind(
+        await createOntologyReplica({
+            client,
+            ontology: "tasks",
+            maxOverfetchFactor: 2,
+            maxUnboundedRows: 150,
+        })
     );
-    expect(s.reads.every((read) => read.rows <= 6)).toBe(true);
+    await expect(run(live, unsendable[0][1])).rejects.toThrow(
+        "would fetch more than 10 rows (maxOverfetchFactor 2, maxUnboundedRows 150)"
+    );
+    expect(s.reads.some((read) => read.rows === 11)).toBe(true);
     await expect(
         run(
             live,
             list((q, live) => q.from({ task: live.objects.Task! }))
         )
-    ).rejects.toThrow("would fetch more than 100 rows");
+    ).rejects.toThrow("would fetch more than 150 rows");
 });
 
 /** Limits TanStack DB removes before the collection sees the read. */
@@ -565,7 +576,7 @@ const removed = [
     ],
 ] as const;
 test.each(removed)("%s, whose limit TanStack DB removes, is held to maxUnboundedRows", async (_, build) => {
-    const fits = await open({ source: defaultReadLimits });
+    const fits = await open({ source: { ...defaultReadLimits, maxOverfetchFactor: Infinity } });
     expect((await run(fits.live, build)).length).toBeGreaterThan(0);
     expect(fits.reads.every((read) => read.limit !== undefined)).toBe(true);
     const tight = await open({ maxUnboundedRows: 100 });
@@ -581,7 +592,7 @@ test("a joined list reads the rows that tie with its last one within its budget"
     // Half of the type ties on its status.
     await expect(run(live, joined("status"))).rejects.toThrow('tie with its last row on "status"');
     expect(reads.every((read) => read.rows <= 101)).toBe(true);
-    const fits = await open({ source: defaultReadLimits });
+    const fits = await open({ source: { ...defaultReadLimits, maxOverfetchFactor: Infinity } });
     expect(await run(fits.live, joined("status"))).toHaveLength(5);
 });
 
@@ -602,7 +613,7 @@ const growJoined = async (limits: Parameters<typeof open>[0]) => {
 };
 
 test("a joined list grows within its budget, and fails without loading more past it", async () => {
-    const fits = await growJoined({ source: defaultReadLimits });
+    const fits = await growJoined({ source: { ...defaultReadLimits, maxOverfetchFactor: Infinity } });
     await fits.grown;
     expect(fits.tasks.toArray).toHaveLength(20);
     // People are read by primary key.
@@ -620,7 +631,7 @@ const interrupted = () =>
         retryable: true,
         message: "Interrupted.",
     });
-const openTasks = (live: LiveOntology) => {
+const openTasks = (live: OntologyReplica) => {
     const tasks = createLiveQueryCollection((q) =>
         q
             .from({ task: live.objects.Task! })

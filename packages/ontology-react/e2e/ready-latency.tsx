@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { Effect } from "effect";
 import { StrictMode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -47,7 +47,7 @@ const ir: OntologyIR = {
         },
     ],
 };
-const sdk = await createLiveOntology<Definition>({
+const sdk = await createOntologyReplica<Definition>({
     ir,
     backend: Effect.gen(function* () {
         return yield* ownedFixture({

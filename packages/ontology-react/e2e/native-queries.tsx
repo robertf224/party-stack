@@ -1,4 +1,4 @@
-import { createLiveOntology, o, type OntologyIR } from "@party-stack/ontology";
+import { createOntologyReplica, o, type OntologyIR } from "@party-stack/ontology";
 import { makeOntologyBackend, watchObjects, BackendError } from "@party-stack/ontology-backend";
 import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { Effect, Stream, Queue } from "effect";
@@ -123,7 +123,7 @@ const backend = makeOntologyBackend({
         })
     ),
 });
-const data = await createLiveOntology({ ir, backend, demand: { idleRetentionMs: 0 } });
+const data = await createOntologyReplica({ ir, backend, demand: { idleRetentionMs: 0 } });
 const params = new URL(location.href).searchParams;
 const initial = params.get("initial") ?? "a";
 let type: (s: string) => void;

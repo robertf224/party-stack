@@ -1,4 +1,4 @@
-import { createLiveOntology, createOntologyClient } from "@party-stack/ontology";
+import { createOntologyReplica, createOntologyServerClient } from "@party-stack/ontology";
 import { BackendError } from "@party-stack/ontology-backend";
 import { createAuthenticationClient } from "@party-stack/ontology/authentication";
 import { workerClient } from "@party-stack/ontology/worker";
@@ -8,7 +8,7 @@ import type { IssueTrackerOntology } from "../ontology/generated/types";
 import type { AccountRef } from "@party-stack/ontology/authentication";
 
 /** Every target uses the same server and standard ontology protocol. Each tab owns only memory replicas. */
-export const trackerClient = await createOntologyClient(
+export const trackerClient = await createOntologyServerClient(
     workerClient(
         () => {
             if (typeof SharedWorker === "undefined")
@@ -47,7 +47,7 @@ export const authentication = await createAuthenticationClient({
     runtime: webRuntime({ storage: "memory" }),
 });
 export async function openIssueOntology(connection: AccountRef) {
-    const view = await createLiveOntology<IssueTrackerOntology>({
+    const view = await createOntologyReplica<IssueTrackerOntology>({
         ...trackerViewOptions,
         client: trackerClient,
         ontology: issueOntologyName(connection),

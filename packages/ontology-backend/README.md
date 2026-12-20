@@ -97,7 +97,8 @@ A database can maintain a result without participating in replication. Supply
 `liveQuery(document, settings)` to `makeOntologyBackend`. Return a scoped stream of
 `LiveQueryBatch` updates for a supported document, or return `undefined` before
 opening a stream to let the planner handle it. The provider receives the validated
-document, bound inputs and the intersection of its read limits with the caller's.
+document, bound inputs and the applicable limits from its local planner. RPC requests
+do not carry the caller's budget.
 An error after acquisition ends that attempt. If a provider ends the stream
 without a caller cancellation, the planner reports a retryable `Unavailable`,
 including when the caller is still waiting for a complete first result.

@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { makeOwnedBackend } from "@party-stack/ontology-backend/owned";
 import { exclusiveOwnerLiveness } from "@party-stack/ontology-storage/blobs";
 import { queryBuilder } from "@party-stack/ontology/query";
@@ -43,7 +43,7 @@ export class OntologyFixture extends DurableObject<FixtureEnvironment> {
                             ownerLiveness: exclusiveOwnerLiveness(this.ctx.storage),
                         }).pipe(Effect.provideService(Runtime, runtime));
                         const ontology = yield* Effect.promise(() =>
-                            createLiveOntology({
+                            createOntologyReplica({
                                 ir: sqliteOntologyConformanceIR,
                                 backend: Effect.succeed(backend),
                             })

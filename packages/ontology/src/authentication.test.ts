@@ -8,7 +8,7 @@ import { Effect } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { authenticationQuery, createAuthenticationClient } from "./authentication.js";
 import { httpClient } from "./http.js";
-import { makeLiveOntology } from "./live/LiveOntology.js";
+import { makeOntologyReplica } from "./live/OntologyReplica.js";
 import type { ConnectOntology } from "@party-stack/connect/spec";
 import type { OntologyServerClient } from "@party-stack/ontology-server/rpc";
 
@@ -67,7 +67,7 @@ test.each([false, true])(
                     const root = yield* httpClient("https://app.test/rpc", {
                         fetch: (input, init) => handler(new Request(input, init)),
                     });
-                    const live = yield* makeLiveOntology<ConnectOntology>({
+                    const live = yield* makeOntologyReplica<ConnectOntology>({
                         client: root,
                         ontology: "connect",
                     }).pipe(Effect.provide(Runtimes.layer(MemoryRuntime.layer)));

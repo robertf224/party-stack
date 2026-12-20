@@ -6,11 +6,15 @@ import { BackendError } from "../../ontology-backend/lib/index.js";
 import { MemoryRuntime, Runtimes } from "../../runtime/lib/index.js";
 import { AuthenticationProvider, useAuthentication } from "../src/authentication.js";
 import { OntologyProvider, OntologyEnvironmentProvider, useOntology } from "../src/index.js";
-import type { CreateLiveOntologyOpts, OntologyClient, OntologyServerClient } from "@party-stack/ontology";
+import type {
+    CreateOntologyReplicaOpts,
+    OntologyEndpoint,
+    OntologyServerClient,
+} from "@party-stack/ontology";
 
 const commands: string[] = [];
 const requests: { userId: string; closed: number; release: () => void }[] = [];
-type AwaitedBackend = NonNullable<OntologyClient["backend"]>;
+type AwaitedBackend = NonNullable<OntologyEndpoint["backend"]>;
 const params = new URL(location.href).searchParams;
 const construction = params.has("construction");
 const setups = Object.fromEntries(
@@ -59,7 +63,7 @@ const setups = Object.fromEntries(
                         })
                 );
             }),
-        } satisfies CreateLiveOntologyOpts,
+        } satisfies CreateOntologyReplicaOpts,
     ])
 );
 
@@ -74,7 +78,7 @@ const clients: OntologyServerClient = {
                 sourceId: ontology,
                 backend,
                 operations: {},
-            } as unknown as OntologyClient;
+            } as unknown as OntologyEndpoint;
         }),
 };
 

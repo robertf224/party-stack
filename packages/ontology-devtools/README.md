@@ -1,6 +1,6 @@
 # Ontology devtools
 
-The inspector reads a LiveOntology's locally cached collections. Opening it does
+The inspector reads a OntologyReplica's locally cached collections. Opening it does
 not create backend demand.
 
 `createOntologyDevtoolsPlugin({ ontology })` mounts the inspector in TanStack
@@ -56,13 +56,13 @@ not copies of row payloads or network frames.
 
 The source selector applies only to Tracing: **This tab** and, when present,
 **Shared worker** (or the parent's actual location). Queries, Objects and Outbox
-continue to reflect the current LiveOntology. The in-process fallback shows only
+continue to reflect the current OntologyReplica. The in-process fallback shows only
 **This tab**, with no upstream selector. A missing parent trace store never falls
 back to showing the child's spans under a parent label.
 
 ## Queries
 
-Queries shows current demand from the local LiveOntology, with object type icons and
+Queries shows current demand from the local OntologyReplica, with object type icons and
 names as part of each query, distinct field/operator/literal tokens, indented boolean
 groups, sort order, limits, cursor/pagination and component counts.
 Field display names come from the ontology definition; AND, OR and NOT grouping is
@@ -172,7 +172,7 @@ transfer permissions. Traces and status use read-only helper streams on the same
 connection, separate from the replicated row/action contract.
 
 The core Replica exposes `status` and `statuses` as an Effect and Stream.
-`LiveOntology.diagnostics` supplies scoped, lazily subscribed monitors and trace
+`OntologyReplica.diagnostics` supplies scoped, lazily subscribed monitors and trace
 stores. Subscribing does not wake sync or acquire subset leases; changing source or
 unmounting releases the subscription. Stream failures are displayed as stale state.
 

@@ -29,6 +29,34 @@ const rows: Row<Record<string, unknown>>[] = Array.from({ length: 1000 }, (_, in
     value: { id: `t${String(index).padStart(4, "0")}`, rank: index % 10 },
 }));
 
+test("finite budgets keep exact key lookups unpaged but probe a widened scan", async () => {
+    for (const widen of [false, true]) {
+        const backend = makeOntologyBackend({
+            ir,
+            name: "keys",
+            sourceId: "keys",
+            supportsIdempotency: false,
+            applyAction: () => Effect.die("unused"),
+            executeFunction: () => Effect.die("unused"),
+            readLimits: { maxOverfetchFactor: 2, maxUnboundedRows: 10_000 },
+            supports: (document) => {
+                const root = document.select[0]!;
+                return {
+                    execute: widen && root.kind === "sub" && root.value.query.where ? "unsupported" : "exact",
+                    watch: "unsupported",
+                };
+            },
+            scan: (part) =>
+                Effect.sync(() => {
+                    expect(part.page?.limit).toBe(widen ? 3 : undefined);
+                    expect(!!part.where).toBe(!widen);
+                    return { rows: [], complete: true };
+                }),
+        });
+        await Effect.runPromise(backend.query(objectSubset("Task", { where: eq(field("id"), "t0001") })));
+    }
+});
+
 // A provider that cannot apply the request's filter: it answers with the first rows of every
 // object in the request's order, as far as the window, and says how far it read.
 function looseProvider(underreport = false) {

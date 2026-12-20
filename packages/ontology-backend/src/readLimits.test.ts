@@ -9,7 +9,7 @@ test("a read's budget is its window times the factor, capped by maxUnboundedRows
         maxOverfetchFactor,
         maxUnboundedRows,
     });
-    expect(readBudget(defaultReadLimits, 5)).toBe(10_000);
+    expect(readBudget(defaultReadLimits, 5)).toBe(10);
     expect(readBudget(defaultReadLimits, 25_000)).toBe(25_000);
     expect(readBudget(defaultReadLimits, Infinity)).toBe(10_000);
     expect(readBudget(limits(1.2, Infinity), 5)).toBe(6);
@@ -56,44 +56,9 @@ test.each([
 test.each([
     ["its own encoding", OntologyDescriptionCodec],
     ["its JSON codec", Schema.toCodecJson(OntologyDescriptionCodec)],
-])("a description carries read limits through JSON by %s, Infinity included", (_, codec) => {
-    for (const readLimits of [
-        { maxOverfetchFactor: Infinity, maxUnboundedRows: 10_000 },
-        { maxOverfetchFactor: 1.2, maxUnboundedRows: Infinity },
-        { maxOverfetchFactor: 1, maxUnboundedRows: 0 },
-    ]) {
-        const description = {
-            version: 3 as const,
-            sourceId: "source",
-            supportsIdempotency: true,
-            readLimits,
-        };
-        const wire = JSON.stringify(Schema.encodeSync(codec)(description));
-        expect(Schema.decodeUnknownSync(codec)(JSON.parse(wire))).toEqual(description);
-    }
-    expect(
-        JSON.parse(
-            JSON.stringify(
-                Schema.encodeSync(codec)({
-                    version: 3,
-                    sourceId: "source",
-                    supportsIdempotency: true,
-                    readLimits: { maxOverfetchFactor: Infinity, maxUnboundedRows: Infinity },
-                })
-            )
-        ).readLimits
-    ).toEqual({ maxOverfetchFactor: null, maxUnboundedRows: null });
-    for (const readLimits of [
-        { maxOverfetchFactor: 0.5, maxUnboundedRows: 1 },
-        { maxOverfetchFactor: 1, maxUnboundedRows: -1 },
-        { maxOverfetchFactor: 1, maxUnboundedRows: 1.5 },
-    ])
-        expect(() =>
-            Schema.decodeUnknownSync(codec)({
-                version: 3,
-                sourceId: "source",
-                supportsIdempotency: true,
-                readLimits,
-            })
-        ).toThrow("readLimits");
+])("a description omits local planner policy in %s", (_, codec) => {
+    const description = { version: 3 as const, sourceId: "source", supportsIdempotency: true };
+    const legacy = { ...description, readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: 50 } };
+    expect(Schema.decodeUnknownSync(codec)(legacy)).toEqual(description);
+    expect(Schema.encodeSync(codec)(legacy)).toEqual(description);
 });

@@ -6,7 +6,7 @@ import { Suspense } from "react";
 import { DisclosureSummary } from "./DisclosureSummary.js";
 import { PinnedFamily, groupPinDownloads } from "./PinnedFamily.js";
 import { QueryDocumentView, QueryExpression } from "./QueryView.js";
-import type { LiveOntology, OntologyIR, QueryDocument } from "@party-stack/ontology";
+import type { OntologyReplica, OntologyIR, QueryDocument } from "@party-stack/ontology";
 
 /** One download's definition and readiness, as the inspector shows it. */
 export interface DownloadStatus {
@@ -17,7 +17,7 @@ export interface DownloadStatus {
     readonly error?: { readonly kind: string; readonly message: string };
 }
 
-export function Pinned({ ontology }: { ontology: LiveOntology }) {
+export function Pinned({ ontology }: { ontology: OntologyReplica }) {
     return (
         <div className="ps-pinned-inventory">
             <Suspense fallback={<PinnedContent ir={ontology.ir} loading />}>
@@ -27,7 +27,7 @@ export function Pinned({ ontology }: { ontology: LiveOntology }) {
     );
 }
 
-function PinInventory({ ontology }: { ontology: LiveOntology }) {
+function PinInventory({ ontology }: { ontology: OntologyReplica }) {
     const { data: downloads } = useLiveSuspenseQuery(
         ontology.system.liveQuery(
             systemQuery

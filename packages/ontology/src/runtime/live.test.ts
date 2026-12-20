@@ -10,8 +10,8 @@ import { defineRuntimeFixture, runtimeFixtureContext } from "@party-stack/runtim
 import { Effect, Exit, Scope, Layer, Deferred } from "effect";
 import { expect, test, vi, onTestFinished } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
-import { createLiveOntology, makeLiveOntology } from "../live/LiveOntology.js";
 import { observe } from "../live/observe.test-support.js";
+import { createOntologyReplica, makeOntologyReplica } from "../live/OntologyReplica.js";
 import { makeReplicaHost } from "./host.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyDefinition } from "@party-stack/ontology-spec";
@@ -73,7 +73,7 @@ test.each([false, true])(
         await Effect.runPromise(
             owned.storage.transaction((tx) => tx.put("Note", { id: "one", title: "Before" }))
         );
-        const live = await createLiveOntology({
+        const live = await createOntologyReplica({
             ir,
             backend: Effect.succeed({
                 ...owned,
@@ -115,7 +115,7 @@ test.each([false, true])(
     }
 );
 
-test("LiveOntology persists and restores offline projections, exposes local-only inspection, and records Effect spans", async () => {
+test("OntologyReplica persists and restores offline projections, exposes local-only inspection, and records Effect spans", async () => {
     const local = await Effect.runPromise(Memory.make());
     const server = await Effect.runPromise(Memory.make());
     const backend = await openOwnedBackend({
@@ -186,7 +186,7 @@ test("LiveOntology persists and restores offline projections, exposes local-only
         traceRecording: "buffer" as const,
         writes: { defaultVisibility: "optimistic" as const },
     };
-    const first = await createLiveOntology(settings);
+    const first = await createOntologyReplica(settings);
     try {
         await first.query(queryBuilder<OntologyDefinition>().from({ note: "Note" }), { readFrom: "replica" });
         await vi.waitFor(async () =>
@@ -202,7 +202,7 @@ test("LiveOntology persists and restores offline projections, exposes local-only
         );
         expect(requests.mock.calls.length).toBe(before);
         await first.cleanup();
-        const reopened = await createLiveOntology(settings);
+        const reopened = await createOntologyReplica(settings);
         try {
             expect((await Effect.runPromise(reopened.replica!.get("Note", "one")))?.title).toBe("Offline");
             expect(requests.mock.calls.length).toBe(before);
@@ -246,7 +246,7 @@ test("closing the owning Effect scope closes DbClient collections and replica fi
     );
     const ontology = await Effect.runPromise(
         Scope.provide(
-            makeLiveOntology({
+            makeOntologyReplica({
                 ir,
                 backend: Effect.acquireRelease(Effect.succeed(backend), () => Effect.sync(cleanupBackend)),
             }).pipe(Effect.provideContext(services)),

@@ -108,8 +108,9 @@ export const openHandler = Effect.fn("App.openHandler")(function* (options: {
 Exact names use a map; parameter patterns are compiled at construction. Acquired
 routes remain alive through active requests and streams, followed by the idle
 retention interval. Each route binds authentication and policy independently.
-`makeOntologyHttpClient` and `makeOntologyWorkerClient` open a shared root client;
-`client.ontology(name)` acquires a selected handle without opening another transport.
+`makeOntologyHttpClient` and `makeOntologyWorkerClient` open a shared `OntologyServerClient`.
+`client.ontology(name)` acquires an `OntologyEndpoint` without opening another transport.
+A route such as `documents/:id` can resolve many addresses, such as `documents/42`.
 For a single binding, use `client.ontology()`.
 
 Managed replica routes return
@@ -426,7 +427,7 @@ export const openClient = Effect.gen(function* () {
     const client = yield* makeOntologyHttpClient({ url: "https://example.test/ontology/rpc" }).pipe(
         Effect.provide(FetchHttpClient.layer)
     );
-    // makeLiveOntology({ ir, client: Effect.succeed(client) }) composes
+    // makeOntologyReplica({ ir, client: Effect.succeed(client) }) composes
     // the correct replica path with normal local row and blob storage.
     return client;
 });
@@ -435,7 +436,7 @@ export const openClient = Effect.gen(function* () {
 The HttpClient service supplies authentication and fetch behavior. The surrounding
 Scope owns transport fibers and leases. Protocol v3 uses the following two requests.
 
-- `kind: "result"` accepts a document with optional inputs and read limits. The
+- `kind: "result"` accepts a document with optional inputs. The
   source may send keyed deltas directly. Otherwise the server registers all
   dependencies before reading and sends changed roots after invalidations.
   A projection or aggregate supplies no reusable object coverage.
@@ -444,6 +445,9 @@ Scope owns transport fibers and leases. Protocol v3 uses the following two reque
   state alongside domain objects. The first frame and updates share a stream.
   A snapshot strategy sends full replacements on that stream. A one-shot child
   uses `Read` to hold demand only through capture.
+
+The device and server each budget their own candidate reads. A query can request an
+explicit window. Discovery and query messages omit planner budgets.
 
 Closing the consumer releases its lease. The protocol client performs one attempt.
 The replica owns retry timing, credential reactivation and recovery from an expired
@@ -504,7 +508,7 @@ silently switch to a new source after submitting work.
 
 The deprecated per-operation HTTP endpoints and their Promise transport/client
 wrappers have been removed. The package root exports `makeOntologyServer` and its
-options. `./client` exports the native scoped LiveOntology client composition;
+options. `./client` exports the native scoped OntologyReplica client composition;
 `./rpc`, `./rpc/http` and `./rpc/worker` expose Effect RPC bindings. The old `./http`
 and `./server` exports no longer exist.
 
@@ -562,7 +566,7 @@ the streaming storage/provider paths do not assemble a whole-file Blob.
 
 Optional `ready` gates Describe and helper requests while a worker restores its
 installation. Bootstrap failures retain their typed BackendError. Neither local
-data deletion nor owner release is enabled by supplying a LiveOntology: those
+data deletion nor owner release is enabled by supplying a OntologyReplica: those
 require explicit `deleteLocalData` / `releaseOwner` callbacks and authorization.
 Deletion acknowledgment and the optional owner-release notification are separate
 so a transport failure during shutdown cannot turn an acknowledged deletion into

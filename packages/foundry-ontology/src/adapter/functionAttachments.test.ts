@@ -1,4 +1,4 @@
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { defineOntology, o, type Infer } from "@party-stack/ontology-spec";
 import { localClient } from "@party-stack/ontology/local";
@@ -60,7 +60,7 @@ test.each(["in process", "through a direct proxy"])(
             }
             return Effect.succeed(Response.json({ value: "done" }));
         };
-        const live = await createLiveOntology<Infer<typeof ir>>(
+        const live = await createOntologyReplica<Infer<typeof ir>>(
             route === "in process" ? { ir, backend: backend(fetch) } : { client: proxy(fetch) }
         );
         try {

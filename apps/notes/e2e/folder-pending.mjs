@@ -9,7 +9,7 @@ import { createSecureServer } from "node:http2";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLiveOntology } from "@party-stack/ontology";
+import { createOntologyReplica } from "@party-stack/ontology";
 import { httpClient } from "@party-stack/ontology/http";
 import { chromium } from "playwright";
 
@@ -141,7 +141,7 @@ const folders = ["A", "B", "C"].map((letter) => ({
 }));
 let failure;
 try {
-    sdk = await createLiveOntology({ client: httpClient(`${fixtureOrigin}/api/ontology/rpc`) });
+    sdk = await createOntologyReplica({ client: httpClient(`${fixtureOrigin}/api/ontology/rpc`) });
     for (const folder of folders) {
         await sdk.actions.createNotebook({ ...folder, color: "#829bbc" });
         created.push(folder.id);

@@ -1,4 +1,4 @@
-import { createMetaLiveOntology, metaQuery } from "@party-stack/ontology";
+import { createMetaOntologyReplica, metaQuery } from "@party-stack/ontology";
 import { eq } from "@party-stack/ontology/query";
 import { apiError, make as makeTestClient } from "@party-stack/salesforce-client/testing";
 import { Effect } from "effect";
@@ -26,7 +26,7 @@ describe("Salesforce function metadata queries", () => {
                 ],
             })
         );
-        const meta = await createMetaLiveOntology({
+        const meta = await createMetaOntologyReplica({
             backend: makeSalesforceMetadataBackend({
                 client: makeTestClient({
                     // Composite isn't available, so each action is described on its own.

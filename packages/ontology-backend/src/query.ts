@@ -740,7 +740,12 @@ export function makeOntologyBackend(
         decisions.set(key, result);
         return result;
     };
-    const planScan: Scan = (subset, select, allowance) => {
+    const planScan = (
+        subset: ObjectSubset,
+        select: readonly string[] | undefined,
+        allowance?: Parameters<Scan>[2],
+        boundedByKeys = false
+    ): ReturnType<Scan> => {
         const budget = allowance?.maxRows ?? Infinity;
         const overLimit = () =>
             readLimitExceeded({
@@ -801,7 +806,11 @@ export function makeOntologyBackend(
                     if (budget === Infinity) return load(part, columns, allowance);
                     const remaining = budget - spent;
                     if (remaining < 0) return Effect.fail(overLimit());
-                    const probe = part.page?.limit === undefined && remaining < Number.MAX_SAFE_INTEGER;
+                    // An exact named-key lookup already proves its upper bound. An
+                    // artificial page would prevent providers using batch ID lookups.
+                    const bounded = boundedByKeys && part === subset && decision?.execute !== "inexact";
+                    const probe =
+                        !bounded && part.page?.limit === undefined && remaining < Number.MAX_SAFE_INTEGER;
                     const physical: ObjectSubset = probe
                         ? { ...part, page: { ...part.page, limit: remaining + 1 } }
                         : part;
@@ -884,9 +893,14 @@ export function makeOntologyBackend(
                 const pk = ir.objectTypes.find((o) => o.name === objectType)?.primaryKey;
                 if (!pk) return Effect.fail(unsupported("Unknown object type."));
                 if (query?.limit === 0) return Effect.succeed({ rows: [], complete: true, fetchedRows: 0 });
-                const asked = residualRows ?? requestedRows(query, pk);
-                const maxRows = readBudget(limits, asked);
-                return planScan(subset, select, { limits, maxRows });
+                const extent = requestedRows(query, pk);
+                const maxRows = readBudget(limits, residualRows ?? extent);
+                return planScan(
+                    subset,
+                    select,
+                    { limits, maxRows },
+                    query?.limit === undefined && extent <= maxRows
+                );
             })
         );
     };
