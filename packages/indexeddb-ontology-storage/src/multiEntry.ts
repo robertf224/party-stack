@@ -1,6 +1,7 @@
 import { UniqueConstraint } from "@party-stack/ontology-storage";
 import {
     caseInsensitiveIndex,
+    scalarKey,
     INDEX_BACKFILL_BATCH_SIZE,
     storageError,
     type DriverTransaction,
@@ -21,11 +22,17 @@ interface IndexedRow extends StoredRow {
     readonly projections?: readonly Projection[];
 }
 const field = "projections";
+// Only a positive string prefix reads the hidden folded companion. Real
+// scalar keys (including absence) still participate in normal ordering.
+const folded = caseInsensitiveIndex("");
+const missing = scalarKey(undefined);
+const redundant = (index: string, value: string) => value === missing && index.startsWith(folded);
 const projections = (table: string, key: string, values: IndexUpdate["indexValues"]) => {
     const keys: Projection[] = [];
     for (const [name, value] of Object.entries(values)) {
-        if (typeof value === "string") keys.push([table, name, value, key]);
-        else for (const item of value) keys.push([table, name, item, key]);
+        if (typeof value === "string") {
+            if (!redundant(name, value)) keys.push([table, name, value, key]);
+        } else for (const item of value) keys.push([table, name, item, key]);
     }
     return keys;
 };
@@ -40,42 +47,80 @@ export function installMultiEntry(tx: IDBTransaction, previous: number, keyRange
     rows.createIndex(field, field, { multiEntry: true });
     if (previous === 0) return;
     const entries = tx.objectStore("entries");
-    const next = (after?: Projection) => {
-        const page = entries.getAllKeys(after && keyRange.lowerBound(after, true), INDEX_BACKFILL_BATCH_SIZE);
-        page.onsuccess = () => {
-            const keys = page.result as Projection[];
-            const batch = new Map<string, Projection[]>();
-            for (const projection of keys) {
-                const [table, , , key] = projection;
-                const id = JSON.stringify([table, key]);
-                let group = batch.get(id);
-                if (!group) batch.set(id, (group = []));
-                group.push(projection);
-            }
-            let remaining = batch.size;
-            if (!remaining) {
-                entries.clear();
-                return;
-            }
-            for (const group of batch.values()) {
-                const [table, , , key] = group[0]!;
-                const read = rows.get([table, key]) as IDBRequest<IndexedRow | undefined>;
-                read.onsuccess = () => {
-                    const row = read.result;
-                    if (!row) {
-                        tx.abort();
-                        return;
-                    }
-                    const write = rows.put({ ...row, projections: [...(row.projections ?? []), ...group] });
-                    write.onsuccess = () => {
-                        if (--remaining === 0) next(keys.at(-1));
-                    };
-                };
-            }
-        };
+    // Jump once per populated index to discover the actual v1 keys, including
+    // hidden companions and tables for which there is no current client codec.
+    const indexes = new Map<string, string[]>();
+    const list = entries.openKeyCursor();
+    list.onsuccess = () => {
+        const cursor = list.result;
+        if (cursor) {
+            const [table, index] = cursor.key as Projection;
+            const names = indexes.get(table) ?? [];
+            names.push(index);
+            indexes.set(table, names);
+            cursor.continue([table, index, []]);
+            return;
+        }
+        next();
     };
-    next();
+    const tables = indexes.entries();
+    const byRow = entries.index("row");
+    const next = () => {
+        const item = tables.next();
+        if (item.done) {
+            tx.db.deleteObjectStore("entries");
+            return;
+        }
+        const [table, names] = item.value;
+        // Read the existing [table, index, key] index over exactly this page.
+        // Even a row with many keys is cloned once and written at most once.
+        const page = (after?: string) => {
+            const lower = after === undefined ? [table] : [table, after];
+            const read = rows.getAll(
+                keyRange.bound(lower, [table, []], true),
+                INDEX_BACKFILL_BATCH_SIZE
+            ) as IDBRequest<StoredRow[]>;
+            read.onsuccess = () => {
+                const batch = read.result;
+                const end = batch.length < INDEX_BACKFILL_BATCH_SIZE ? undefined : batch.at(-1)!.key;
+                const projected = new Map<string, Projection[]>(batch.map((row) => [row.key, []]));
+                let remaining = names.length;
+                for (const name of names) {
+                    const from = after === undefined ? [table, name] : [table, name, after];
+                    const range = keyRange.bound(from, [table, name, end ?? []], true);
+                    const keys = byRow.getAllKeys(range);
+                    keys.onsuccess = () => {
+                        for (const projection of keys.result as Projection[]) {
+                            const values = projected.get(projection[3]);
+                            if (!values) {
+                                tx.abort();
+                                return;
+                            }
+                            if (!redundant(name, projection[2])) values.push(projection);
+                        }
+                        if (--remaining > 0) return;
+                        for (const row of batch) {
+                            const values = projected.get(row.key)!;
+                            if (values.length) rows.put({ ...row, projections: values });
+                        }
+                        // Native request order drains the writes before reading
+                        // the next page. Any failed put aborts the versionchange.
+                        if (end === undefined) next();
+                        else page(end);
+                    };
+                }
+            };
+        };
+        page();
+    };
 }
+
+export const indexedRow = ({ table, key, data, indexValues }: StoredRow): IndexedRow => ({
+    table,
+    key,
+    data,
+    projections: projections(table, key, indexValues ?? {}),
+});
 
 type Request = <A>(body: () => IDBRequest<A>) => Effect.Effect<A, OntologyStorageError>;
 export function withMultiEntry(
@@ -88,8 +133,6 @@ export function withMultiEntry(
     const get = (table: string, key: string) =>
         run(() => tx.objectStore("rows").get([table, key]) as IDBRequest<IndexedRow | undefined>);
     const write = (row: IndexedRow) => run(() => tx.objectStore("rows").put(row)).pipe(Effect.asVoid);
-    const put = ({ table, key, data, indexValues }: StoredRow) =>
-        write({ table, key, data, projections: projections(table, key, indexValues ?? {}) });
     const entries: DriverTransaction["entries"] = Effect.fnUntraced(function* (
         table: string,
         index: string,
@@ -197,9 +240,8 @@ export function withMultiEntry(
         nativeIndexes: true,
         nativeUnique: false,
         query: (table, indexes, query) => queryRows(raw, table, indexes, query),
-        put,
+        put: (row) => write(indexedRow(row)),
         putIndex,
-        putMany: (rows) => Effect.forEach(rows, put, { concurrency: 64, discard: true }),
         owners: (table, index, values) =>
             Effect.forEach(values, (value) => entries(table, index, { lower: value, upper: value }), {
                 concurrency: 64,

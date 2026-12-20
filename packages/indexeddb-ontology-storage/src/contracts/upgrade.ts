@@ -1,7 +1,7 @@
 import * as IndexedDb from "@effect/platform-browser/IndexedDb";
 import { makeOntologyStorage } from "@party-stack/ontology-storage";
 import { installModule, retireLayouts } from "@party-stack/ontology-storage/module";
-import { contains, eq, field, ilike, Table } from "@party-stack/ontology-storage/tables";
+import { applyQuery, contains, eq, field, ilike, not, Table } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Effect, Exit } from "effect";
 import { expect, test, vi } from "vitest";
@@ -46,6 +46,114 @@ const seed = (databaseName: string) =>
     );
 
 export const testIndexedDbUpgrade = () => {
+    for (const indexLayout of ["entries", "multiEntry"] as const) {
+        test(`two open connections agree through index changes and concurrent writes (${indexLayout})`, async () => {
+            const databaseName = crypto.randomUUID();
+            try {
+                await run(
+                    Effect.scoped(
+                        Effect.gen(function* () {
+                            const migration = yield* make({ databaseName, indexLayout });
+                            const writer = yield* make({ databaseName });
+                            const values = Array.from({ length: 12 }, (_, i) => ({
+                                key: i,
+                                value: { title: "v1", tags: ["a", "a"], rank: i },
+                            }));
+                            yield* writer.putMany(rows, values);
+                            const index = { name: "tags", field: field("tags"), multiEntry: true };
+                            const byTag = { where: contains(field("tags"), "a") };
+                            const shifted = values.map(({ key, value }) => ({
+                                key,
+                                value: { ...value, tags: key % 2 ? ["b"] : ["a"] },
+                            }));
+                            // Either request can start first. Once both commit, the prior
+                            // writer must see the index and its complete new membership.
+                            yield* Effect.all(
+                                [migration.ensureIndex(rows, index), writer.putMany(rows, shifted)],
+                                { concurrency: 2 }
+                            );
+                            expect(yield* writer.indexes(rows)).toMatchObject([index]);
+                            expect(yield* writer.query(rows, byTag)).toEqual(applyQuery(shifted, byTag));
+                            yield* Effect.all(
+                                [migration.dropIndex(rows, "tags"), writer.putMany(rows, values)],
+                                { concurrency: 2 }
+                            );
+                            expect(yield* writer.indexes(rows)).toEqual([]);
+                            expect(yield* writer.query(rows, byTag)).toEqual(values);
+                            // Reuse the name for a different field. Old entries must not
+                            // leak back into existence when a new definition is published.
+                            yield* migration.ensureIndex(rows, { name: "tags", field: field("title") });
+                            expect(yield* writer.query(rows, { where: eq(field("title"), "a") })).toEqual([]);
+                            const changed = { title: "a", tags: [], rank: 6 };
+                            yield* writer.put(rows, 6, changed);
+                            expect(yield* migration.query(rows, { where: eq(field("title"), "a") })).toEqual([
+                                { key: 6, value: changed },
+                            ]);
+                        })
+                    )
+                );
+            } finally {
+                indexedDB.deleteDatabase(databaseName);
+            }
+        });
+    }
+
+    test("v2 indexes only actual strings for folded search and preserves other scalar keys", async () => {
+        const databaseName = crypto.randomUUID();
+        const table = Table.make<{ value?: string | number | boolean | null }>({ name: "mixed" });
+        const input = [undefined, null, 1, false, 0, "", "Ab", "abC"].map((value, key) => ({
+            key,
+            value: { value },
+        }));
+        const column = field("value");
+        const prefix = ilike(column, "a%");
+        try {
+            await run(
+                Effect.scoped(
+                    Effect.gen(function* () {
+                        const tables = yield* make({ databaseName, indexLayout: "multiEntry" });
+                        yield* tables.putMany(table, input);
+                        yield* tables.ensureIndex(table, { name: "value", field: column });
+                        for (const where of [
+                            prefix,
+                            not(prefix),
+                            eq(column, undefined),
+                            eq(column, null),
+                            eq(column, 1),
+                            eq(column, false),
+                        ])
+                            expect(yield* tables.query(table, { where })).toEqual(
+                                applyQuery(input, { where })
+                            );
+                        yield* tables.putMany(table, [
+                            { key: 6, value: { value: false } },
+                            { key: 0, value: { value: "Another" } },
+                        ]);
+                        expect((yield* tables.query(table, { where: prefix })).map((r) => r.key)).toEqual([
+                            0, 7,
+                        ]);
+                    })
+                )
+            );
+            const db = await openNative(databaseName);
+            try {
+                expect(db.objectStoreNames.contains("entries")).toBe(false);
+                const index = db.transaction("rows").objectStore("rows").index("projections");
+                const count = await new Promise<number>((resolve, reject) => {
+                    const result = index.count(IDBKeyRange.bound([table.name], [table.name, []]));
+                    result.onsuccess = () => resolve(result.result);
+                    result.onerror = () => reject(result.error);
+                });
+                // Every row has its normal key, only three are strings.
+                expect(count).toBe(input.length + 3);
+            } finally {
+                db.close();
+            }
+        } finally {
+            indexedDB.deleteDatabase(databaseName);
+        }
+    });
+
     test("multi-page conversion, unique conflicts, new logical indexes and a module rename survive reopening", async () => {
         const databaseName = crypto.randomUUID();
         try {
@@ -170,13 +278,13 @@ export const testIndexedDbUpgrade = () => {
         };
         await checkOld();
         let pages = 0;
-        const original = IDBObjectStore.prototype.getAllKeys;
-        const abort = vi.spyOn(IDBObjectStore.prototype, "getAllKeys").mockImplementation(function (
+        const original = IDBObjectStore.prototype.getAll;
+        const abort = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (
             this: IDBObjectStore,
             ...args
         ) {
             const request = original.apply(this, args);
-            if (this.transaction.mode === "versionchange" && this.name === "entries" && ++pages === 2)
+            if (this.transaction.mode === "versionchange" && this.name === "rows" && ++pages === 2)
                 this.transaction.abort();
             return request;
         });
@@ -187,7 +295,33 @@ export const testIndexedDbUpgrade = () => {
             abort.mockRestore();
         }
         await checkOld();
-        expect(Exit.isSuccess(await upgrade())).toBe(true);
-        indexedDB.deleteDatabase(databaseName);
+        const put = IDBObjectStore.prototype.put;
+        let writes = 0;
+        const tracker = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+            this: IDBObjectStore,
+            ...args
+        ) {
+            if (
+                this.transaction.mode === "versionchange" &&
+                this.name === "rows" &&
+                args[0].table === rows.name
+            )
+                writes++;
+            return put.apply(this, args);
+        });
+        try {
+            expect(Exit.isSuccess(await upgrade())).toBe(true);
+            // title, folded title and two distinct tags still need just one native write per row.
+            expect(writes).toBe(257);
+            const converted = await openNative(databaseName);
+            try {
+                expect(converted.objectStoreNames.contains("entries")).toBe(false);
+            } finally {
+                converted.close();
+            }
+        } finally {
+            tracker.mockRestore();
+            indexedDB.deleteDatabase(databaseName);
+        }
     }, 30_000);
 };

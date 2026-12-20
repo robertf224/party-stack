@@ -90,9 +90,15 @@ Owned queries can use the project keys granted in a snapshot to read allowed chi
 Pass a staged `module` to `makeOwnedBackend` to install a guarded upgrade and serve compatible callers with `atRevision`. Use `adopt` only for known unversioned layouts. Open a fresh backend on activation and refresh snapshots after a rewrite. `storage.read` now joins an existing snapshot. `withReadTransaction` continues to require a new boundary. The separate administrative metadata backend supports `patchOntology` for authorized staged changes.
 
 Open a replica with `onDefinitionChange: { migrate: module }` to retain compatible offline rows and downloads across releases. The same upgrade plan translates queued actions, preserves already accepted requests and blocks unsafe retries. Stale coverage must be acquired again. With no known path, opening fails without erasing the cache. The existing `"error"` and `"reset"` policies remain available.
-Owned stores can now supply exact whole-document execution, planning hints, native committed live queries, bulk append and expiration independently. Use `tx.append` for a batch of new keys and `rowRetention` to schedule bounded expiration by a required timestamp. Both paths preserve journal and attachment ownership semantics.
+
+Owned stores can now supply exact whole-document execution, planning hints, native committed live queries, bulk append and expiration independently. Build lazy indexes only for the query roots left to the shared evaluator. Use `tx.append` for a batch of new keys and `rowRetention` to schedule bounded expiration by a required timestamp. Both paths preserve journal and attachment ownership semantics.
+
 Use the optional `store.capture` factory for commit-ordered native change logs. The initial choice is durable. The PostgreSQL `/postgres-capture` export is an experimental pgoutput reader for dedicated, externally managed test slots.
+
 Versioned modules use typed scalar columns on SQLite and PostgreSQL with compound, membership and size access paths. Existing generic stores require explicit adoption. Finite document plans can project columns. Reads establishing entity coverage still load complete rows.
-Single-tag membership windows now seek directly to the cursor. IndexedDB and Web Runtime accept `indexLayout: "multiEntry"` for a one-time, opt-in v2 database upgrade. Older v1 clients cannot open upgraded partitions. Without the option, new databases still use v1 and existing databases keep their installed layout.
+
+Single-tag membership windows now seek directly to the cursor. IndexedDB and Web Runtime accept `indexLayout: "multiEntry"` for a one-time, opt-in v2 database upgrade. The exclusive conversion writes each indexed row once. Older v1 clients cannot open upgraded partitions. Without the option, new databases still use v1 and existing databases keep their installed layout. Failed native request creation now aborts the full batch, including earlier pages.
+
 Use `prepareOwnedUpgrade` to deploy a versioned authority in resumable steps. A stable property rename can reuse the existing row encoding. Other changes can copy to a new layout while the old contract keeps serving. The host explicitly requests activation or cancellation.
+
 A store can supply `store.migrations` to own a physical upgrade. The `@party-stack/sql-ontology-storage/postgres-migrations` entry supports concurrent PostgreSQL index builds over existing columns and verifies the resulting indexes before activation.

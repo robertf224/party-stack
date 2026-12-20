@@ -1,9 +1,10 @@
 # IndexedDB Tables
 
 Browser implementation of `@party-stack/ontology-storage`, using Effect's browser
-IndexedDb service for injectable platform primitives. It owns three fixed physical
-stores for rows, definitions, and user-space index entries. Logical tables and
-indexes can be created without changing the browser database version.
+IndexedDb service for injectable platform primitives. Each partition holds rows and
+definitions. Version 1 stores index entries separately. Version 2 indexes the row's
+own projection keys. Once the layout is installed, applications can change logical
+tables and indexes without another browser version change.
 
 ```ts
 import * as IndexedDb from "@effect/platform-browser/IndexedDb";
@@ -31,7 +32,7 @@ closes the older connection. Blocked opens fail explicitly rather than waiting
 forever. Choose a dedicated database name; the existing TanStack persistence
 database has a different layout and is not automatically migrated.
 
-Read/write transactions span all three stores. The adapter queues requests and
+Read/write transactions cover all the partition's stores. The adapter queues requests and
 issues them from IndexedDB request callbacks; a small sentinel request keeps the
 transaction alive across Effect scheduler yields. This matters because a pending
 transaction can still be inactive in an unrelated event-loop task. The queue
@@ -50,7 +51,7 @@ pnpm exec vp run @party-stack/indexeddb-ontology-storage#test:browser
 pnpm exec vp run @party-stack/indexeddb-ontology-storage#bench:browser
 ```
 
-See the [core README](../effect-tables/README.md) for value support, query semantics,
+See the [core README](../ontology-storage/README.md) for value support, query semantics,
 transaction rules, and the separate sparse-overlay helpers.
 
 ## Choosing an index layout
@@ -68,14 +69,18 @@ logical index can be added and removed independently in a Tables transaction.
 Building a new one rewrites existing rows. Large payloads and frequent index
 changes can make separate entries a better choice.
 
-The first v2 open copies v1 keys in pages of 128 in one exclusive browser version
-change. Plan space and time for a copy. Another client can block that change,
+The first v2 open converts v1 keys in pages of 128 rows in one exclusive browser version
+change. The conversion reads the existing row-to-entry index, writes each indexed row
+once and removes the entries store on success. It does not need application codecs. Plan space and time for a copy. Another client can block that change,
 and old v1 clients cannot reopen after it commits. Closing the blocking client
 does not silently resume a failed open. Retry explicitly. Transaction aborts
 leave the previous version intact. Reopening without a preference keeps v2.
 No change to the partition name, encryption keys or OPFS is required.
 
-For a repeatable end-to-end comparison run
+The [layout measurements](benchmarks/2026-12-20-layouts.md) compare fresh persistent
+and private profiles and include the cost of a one-time upgrade. Run
+`vp run @party-stack/indexeddb-ontology-storage#bench:profile` at the repository root
+to test a temporary disk-backed browser profile. For a Vitest comparison run
 `vp test bench --project browser src/layout.browser.bench.ts --reporter verbose --silent=false`
 in this package. The two layouts alternate batches and query order. The benchmark
 checks every ID on an ordered page and a membership page at 90% depth, then

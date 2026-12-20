@@ -4,8 +4,9 @@ import { Effect } from "effect";
 import { test } from "vitest";
 import { checkRequestLifetime, requestPlatform } from "./contracts/requests.js";
 
-test("request continuations avoid sentinel round trips and suspended transactions still roll back", async () => {
-    await Effect.runPromise(
-        checkRequestLifetime().pipe(Effect.provideService(IndexedDb.IndexedDb, requestPlatform()))
-    );
-});
+for (const layout of ["entries", "multiEntry"] as const)
+    test(`request batching preserves ordering and rollback (${layout})`, async () => {
+        await Effect.runPromise(
+            checkRequestLifetime(layout).pipe(Effect.provideService(IndexedDb.IndexedDb, requestPlatform()))
+        );
+    }, 30_000);

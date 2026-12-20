@@ -14,12 +14,15 @@ import {
 import { queryRows } from "@party-stack/ontology-storage/planner";
 import { Tables, OntologyStorageError } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Exit, Layer, Option, Stream } from "effect";
-import { installMultiEntry, withMultiEntry } from "./multiEntry.js";
+import { indexedRow, installMultiEntry, withMultiEntry } from "./multiEntry.js";
 
-const stores = ["rows", "definitions", "entries"];
+const nativeStores = ["rows", "definitions"];
+const entryStores = [...nativeStores, "entries"];
 const error = (operation: string, cause: unknown) => storageError("indexeddb", operation, cause);
 interface TransactionRequests {
     readonly schedule: (work: () => void, count?: number) => void;
+    /** Synchronous request creation failures do not abort IDB automatically. */
+    readonly fail: (error: OntologyStorageError) => void;
     readonly watch: <A>(request: IDBRequest<A>, success: () => void, failure: () => void) => void;
 }
 function request<A>(
@@ -38,7 +41,9 @@ function request<A>(
                     () => resume(Effect.fail(error("request", req.error)))
                 );
             } catch (cause) {
-                resume(Effect.fail(cause instanceof OntologyStorageError ? cause : error("request", cause)));
+                const failure = cause instanceof OntologyStorageError ? cause : error("request", cause);
+                requests.fail(failure);
+                resume(Effect.fail(failure));
             }
         });
         return Effect.sync(() => {
@@ -75,10 +80,12 @@ const open = Effect.fnUntraced(function* (platform: IndexedDb.IndexedDb, options
                     "table",
                     "table"
                 );
-                const entries = db.createObjectStore("entries", {
-                    keyPath: ["table", "index", "value", "key"],
-                });
-                entries.createIndex("row", ["table", "index", "key"]);
+                if (db.version === 1) {
+                    const entries = db.createObjectStore("entries", {
+                        keyPath: ["table", "index", "value", "key"],
+                    });
+                    entries.createIndex("row", ["table", "index", "key"]);
+                }
             }
             if (db.version === 2) installMultiEntry(req.transaction!, oldVersion, platform.IDBKeyRange);
         };
@@ -125,6 +132,56 @@ function rawTransaction(
                   return make();
               }, requests)
             : Effect.fail(transactionError("Closed", "Transaction is closed."));
+    // Submit independent requests in one active native event. Keep a bounded
+    // number in flight without starting one fiber for every row. The shared
+    // request lifetime still covers cancellation, errors and transaction yields.
+    type Watch = <A>(request: IDBRequest<A>, accept?: (value: A) => void) => void;
+    const group = (size: number, issue: (watch: Watch) => void) =>
+        Effect.callback<void, OntologyStorageError>((resume) => {
+            let stopped = false;
+            requests.schedule(() => {
+                if (stopped) return;
+                let remaining = size;
+                const fail = (cause: unknown) => {
+                    if (stopped) return;
+                    stopped = true;
+                    const failure = cause instanceof OntologyStorageError ? cause : error("request", cause);
+                    requests.fail(failure);
+                    resume(Effect.fail(failure));
+                };
+                const watch: Watch = (request, accept) =>
+                    requests.watch(
+                        request,
+                        () => {
+                            if (stopped) return;
+                            accept?.(request.result);
+                            if (--remaining === 0) resume(Effect.void);
+                        },
+                        () => fail(request.error)
+                    );
+                try {
+                    if (!isActive()) throw transactionError("Closed", "Transaction is closed.");
+                    issue(watch);
+                } catch (cause) {
+                    fail(cause);
+                }
+            }, size);
+            return Effect.sync(() => {
+                stopped = true;
+            });
+        });
+    const pages = Effect.fnUntraced(function* (
+        length: number,
+        issue: (rows: IDBObjectStore, watch: Watch, i: number) => void
+    ) {
+        for (let from = 0; from < length; from += 128) {
+            const end = Math.min(from + 128, length);
+            yield* group(end - from, (watch) => {
+                const rows = tx.objectStore("rows");
+                for (let i = from; i < end; i++) issue(rows, watch, i);
+            });
+        }
+    });
     const deleteEntries: DriverTransaction["deleteEntries"] = Effect.fnUntraced(function* (
         table: string,
         index: string,
@@ -188,11 +245,20 @@ function rawTransaction(
         query: (table, indexes, query) => queryRows(raw, table, indexes, query),
         clear: Effect.fnUntraced(function* (table: string) {
             const range = keyRange.bound([table], [table, []]);
-            yield* run(() => tx.objectStore("entries").delete(range));
+            if (tx.db.version === 1) yield* run(() => tx.objectStore("entries").delete(range));
             yield* run(() => tx.objectStore("rows").delete(range));
         }),
         get: (table, key) =>
             run(() => tx.objectStore("rows").get([table, key]) as IDBRequest<StoredRow | undefined>),
+        getMany: Effect.fnUntraced(function* (table, keys) {
+            const result = new Array<StoredRow | undefined>(keys.length);
+            yield* pages(keys.length, (rows, watch, i) =>
+                watch(rows.get([table, keys[i]!]) as IDBRequest<StoredRow | undefined>, (row) => {
+                    result[i] = row;
+                })
+            );
+            return result;
+        }),
         lastKey: (table) =>
             run(() => tx.objectStore("rows").openKeyCursor(bounds(table), "prev")).pipe(
                 Effect.map((cursor) => (cursor ? (cursor.key as [string, string])[1] : undefined))
@@ -220,42 +286,14 @@ function rawTransaction(
             ),
         put: (row) => run(() => tx.objectStore("rows").put(row)).pipe(Effect.asVoid),
         writeRow: (row, remove, put) =>
-            Effect.callback<void, OntologyStorageError>((resume) => {
-                let cancelled = false;
-                requests.schedule(
-                    () => {
-                        if (cancelled) return;
-                        let remaining = remove.length + put.length + 1;
-                        const completed = () => {
-                            if (--remaining === 0 && !cancelled) resume(Effect.void);
-                        };
-                        const watch = (request: IDBRequest) =>
-                            requests.watch(request, completed, () => {
-                                if (!cancelled) resume(Effect.fail(error("writeRow", request.error)));
-                            });
-                        try {
-                            if (!isActive()) throw transactionError("Closed", "Transaction is closed.");
-                            const entries = tx.objectStore("entries");
-                            // All encoding and uniqueness checks precede this call.
-                            // Native request ordering preserves delete-before-put,
-                            // including folded keys whose scalar value did not change.
-                            for (const entry of remove)
-                                watch(entries.delete([entry.table, entry.index, entry.value, entry.key]));
-                            for (const entry of put) watch(entries.put(entry));
-                            watch(tx.objectStore("rows").put(row));
-                        } catch (cause) {
-                            resume(
-                                Effect.fail(
-                                    cause instanceof OntologyStorageError ? cause : error("writeRow", cause)
-                                )
-                            );
-                        }
-                    },
-                    remove.length + put.length + 1
-                );
-                return Effect.sync(() => {
-                    cancelled = true;
-                });
+            group(remove.length + put.length + 1, (watch) => {
+                const entries = tx.objectStore("entries");
+                // All validation precedes this call. Preserve delete-before-put,
+                // including folded keys whose scalar value did not change.
+                for (const entry of remove)
+                    watch(entries.delete([entry.table, entry.index, entry.value, entry.key]));
+                for (const entry of put) watch(entries.put(entry));
+                watch(tx.objectStore("rows").put(row));
             }),
         delete: (table, key) => run(() => tx.objectStore("rows").delete([table, key])),
         indexes: (table) =>
@@ -266,6 +304,7 @@ function rawTransaction(
         putIndex: writeDefinition,
         deleteIndex: Effect.fnUntraced(function* (table: string, name: string) {
             yield* run(() => tx.objectStore("definitions").delete([table, name]));
+            if (tx.db.version === 2) return;
             for (const index of [name, caseInsensitiveIndex(name)])
                 yield* run(() =>
                     tx.objectStore("entries").delete(keyRange.bound([table, index], [table, index, []]))
@@ -339,7 +378,21 @@ function rawTransaction(
             });
         },
     };
-    return tx.db.version === 2 ? withMultiEntry(raw, tx, run, indexBounds) : raw;
+    if (tx.db.version !== 2) return raw;
+    // Only v2 maintains the entire projection on the stored row, including
+    // removal of every secondary key on a single native delete.
+    return withMultiEntry(
+        {
+            ...raw,
+            putMany: (values) =>
+                pages(values.length, (rows, watch, i) => watch(rows.put(indexedRow(values[i]!)))),
+            deleteMany: (table, keys) =>
+                pages(keys.length, (rows, watch, i) => watch(rows.delete([table, keys[i]!]))),
+        },
+        tx,
+        run,
+        indexBounds
+    );
 }
 /** Acquires and closes a database in the caller's Effect scope. */
 export const make = Effect.fnUntraced(function* (options: Options) {
@@ -359,12 +412,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                                 count: requests,
                             });
                         const tx = yield* Effect.try({
-                            try: () => db.transaction(stores, mode),
+                            try: () => db.transaction(db.version === 2 ? nativeStores : entryStores, mode),
                             catch: (cause) =>
                                 transactionError("Backend", "Cannot start IndexedDB transaction", cause),
                         });
                         let active = true;
                         let pulse = true;
+                        let failed: OntologyStorageError | undefined;
                         let started = false;
                         let inEvent = false;
                         let inFlight = 0;
@@ -417,6 +471,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                                 Effect.suspend(() =>
                                     body(
                                         rawTransaction(tx, platform.IDBKeyRange, () => active, {
+                                            fail: (cause) => {
+                                                failed ??= cause;
+                                            },
                                             schedule: (work, count = 1) => {
                                                 requests += count;
                                                 if (inEvent) work();
@@ -443,7 +500,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                         );
                         event("body-complete");
                         pulse = false;
-                        if (Exit.isFailure(result)) {
+                        // A quota or cloning exception may occur partway through
+                        // a batch. Catching the error inside the caller's Effect
+                        // must never commit requests that came before it.
+                        if (Exit.isFailure(result) || failed) {
                             if (active) {
                                 // A request failure may already have started aborting.
                                 try {
@@ -453,7 +513,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                                 }
                             }
                             yield* Effect.promise(() => done);
-                            return yield* Effect.failCause(result.cause);
+                            if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
+                            return yield* failed!;
                         }
                         // The final sentinel drains, then IDB commits automatically.
                         // Explicit commit() here could itself run in an inactive task.
