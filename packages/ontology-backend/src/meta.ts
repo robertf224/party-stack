@@ -1,17 +1,11 @@
-import {
-    cloneDefinition,
-    omitInvalid,
-    withDefinitionIds,
-    withoutDefaultIds,
-} from "@party-stack/ontology-spec";
+import { omitInvalid, withoutDefaultIds } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { and, inArray, field, evaluateQuery } from "@party-stack/ontology-storage";
-import { Effect, Stream } from "effect";
-import { makeOntologyBackend } from "./query.js";
-import { compileObjectSubset, objectSubset } from "./subset.js";
+import { and, inArray, field } from "@party-stack/ontology-storage";
+import { Effect } from "effect";
+import { objectSubset } from "./subset.js";
 import { BackendError } from "./index.js";
-import type { OntologyBackendService, SubsetWatchEvent } from "./index.js";
+import type { OntologyBackendService } from "./index.js";
 import type { OmittedDefinition, OntologyIR } from "@party-stack/ontology-spec";
 import type {
     ActionType,
@@ -308,88 +302,13 @@ export function pull(
 export const loadDefinition = (backend: { readonly query: import("./query.js").DocumentQuery }) =>
     pull(backend);
 
-export interface MetadataBackendOptions {
-    /** Emits when the definition this backend describes has been replaced. Watches report it as
-     * a reset, so a replica of the metadata reloads it. */
-    readonly replaced?: Stream.Stream<unknown, BackendError>;
-}
-/** Serve a definition as meta ontology rows. */
-export function makeMetadataBackend(
-    ir: OntologyIR,
-    options: MetadataBackendOptions = {}
-): OntologyBackendService {
-    // Meta rows always carry ids; a definition without them is given its defaults.
-    ir = withDefinitionIds(cloneDefinition(ir));
-
-    return makeOntologyBackend({
-        ir: metaOntology,
-        name: "local-metadata",
-        sourceId: "local-metadata",
-        supportsIdempotency: false,
-        scan: (request) =>
-            Effect.flatMap(compileObjectSubset(metaOntology, request), (subset) =>
-                Effect.suspend(() => {
-                    const rows: Record<string, readonly object[]> = {
-                        Ontology: [
-                            {
-                                id: "ontology",
-                                displayName: ir.displayName,
-                                description: ir.description,
-                                context: ir.context,
-                                policy: ir.policy,
-                            },
-                        ],
-                        ObjectType: ir.objectTypes,
-                        ValueType: ir.types,
-                        LinkType: ir.linkTypes,
-                        ActionType: ir.actionTypes,
-                        Function: ir.functions,
-                    };
-                    const type = metaOntology.objectTypes.find((type) => type.name === subset.objectType);
-                    if (!type)
-                        return Effect.fail(
-                            new BackendError({
-                                operation: "loadSubset",
-                                kind: "InvalidRequest",
-                                message: "Unknown metadata object type.",
-                                retryable: false,
-                            })
-                        );
-                    return Effect.succeed({
-                        rows: evaluateQuery(
-                            rows[subset.objectType]!.map((row) => ({
-                                key: (row as Record<string, unknown>)[type.primaryKey] as string,
-                                value: row as Record<string, unknown>,
-                            })),
-                            subset.query ?? {}
-                        ),
-                        complete: true,
-                    });
-                })
-            ),
-        ...(options.replaced && {
-            watch: () => Effect.succeed(Stream.map(options.replaced!, (): SubsetWatchEvent => "reset")),
-        }),
-        applyAction: () =>
-            Effect.fail(
-                new BackendError({
-                    operation: "applyAction",
-                    kind: "NotImplemented",
-                    message: "Metadata is read-only.",
-                    retryable: false,
-                })
-            ),
-        executeFunction: () =>
-            Effect.fail(
-                new BackendError({
-                    operation: "executeFunction",
-                    kind: "NotImplemented",
-                    message: "Local metadata has no functions.",
-                    retryable: false,
-                })
-            ),
-    });
-}
+export {
+    makeMetadataBackend,
+    makeModuleMetadataBackend,
+    moduleMetadataOntology,
+    type MetadataBackendOptions,
+    type ModuleMetadataOptions,
+} from "./metadataBackend.js";
 
 export interface OntologyPullConfig<R = never> extends Omit<PullOptions, "functionNames"> {
     readonly functionNames?: string[];

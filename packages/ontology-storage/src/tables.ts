@@ -1265,6 +1265,14 @@ export const afterCommit = (tables: TablesService, notify: Effect.Effect<void>):
         return Effect.void;
     });
 
+/** Contextual transaction for this particular database. Useful when a planner
+ * needs to defer an optional index build until outside a read snapshot. */
+export const transactionMode = (tables: TablesService) =>
+    Effect.map(CurrentTransactions, (active) => {
+        const state = active.get(tables[TransactionIdentity] ?? tables);
+        return state && (state.writable ? ("readwrite" as const) : ("readonly" as const));
+    });
+
 export function makeTables(driver: Driver): TablesService {
     const identity = Symbol();
     const run = Effect.fnUntraced(function* <A, E, R>(

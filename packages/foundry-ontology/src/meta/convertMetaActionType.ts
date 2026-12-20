@@ -19,7 +19,6 @@ import type {
     StructFieldArgument,
 } from "@osdk/foundry.ontologies";
 import type {
-    ActionParameterDef,
     ActionTypeDef,
     Expression,
     PropertyAssignment,
@@ -449,7 +448,7 @@ function requireObjectReferenceMutationTarget(type: TypeDef, isMutationTarget: b
 }
 
 function createSyntheticParameters(actionType: ActionTypeFullMetadata): {
-    parameters: ActionParameterDef[];
+    parameters: MetaActionType["parameters"];
     uniqueIdentifierParametersByLinkId: Map<string, string>;
     nowParameterName?: string;
 } {
@@ -472,21 +471,23 @@ function createSyntheticParameters(actionType: ActionTypeFullMetadata): {
         }
     }
 
-    const parameters: ActionParameterDef[] = Array.from(uniqueIdentifierParametersByLinkId.values()).map(
-        (name, index): ActionParameterDef => ({
-            name,
-            displayName: `Generated UUID ${index + 1}`,
-            type: { kind: "string", value: {} },
-            defaultValue: {
-                kind: "uuid",
-                value: {},
-            },
-        })
-    );
+    const parameters: MetaActionType["parameters"] = Array.from(
+        uniqueIdentifierParametersByLinkId.values()
+    ).map((name, index): MetaActionType["parameters"][number] => ({
+        name,
+        id: name,
+        displayName: `Generated UUID ${index + 1}`,
+        type: { kind: "string", value: {} },
+        defaultValue: {
+            kind: "uuid",
+            value: {},
+        },
+    }));
 
     if (nowParameterName) {
         parameters.push({
             name: nowParameterName,
+            id: nowParameterName,
             displayName: "Current time",
             type: { kind: "timestamp", value: {} },
             defaultValue: {
@@ -836,14 +837,14 @@ export function convertFoundryMetaActionType(
             (metadata.apiName && metadata.apiName !== actionType.actionType.apiName))
     )
         throw new Error("Conflicting action identity in supplemental metadata.");
-    const parameterIds = new Set<string>();
     const syntheticParameters = createSyntheticParameters(actionType);
+    const parameterIds = new Set(syntheticParameters.parameters.map((p) => p.id));
     const mutationTargetParameterNames = collectMutationTargetParameterNames(actionType.fullLogicRules);
     const fullLogicRules = actionType.fullLogicRules
         .map((rule) => convertLogicStep(rule, actionType.actionType.parameters, syntheticParameters))
         .filter((rule): rule is NonNullable<typeof rule> => rule !== null);
     const parameters = Object.entries(actionType.actionType.parameters).map(
-        ([name, parameter]): ActionParameterDef => {
+        ([name, parameter]): MetaActionType["parameters"][number] => {
             const type = requireObjectReferenceMutationTarget(
                 convertActionParameterType(parameter.dataType, parameter.required, parameter.validation),
                 mutationTargetParameterNames.has(name)
@@ -852,11 +853,12 @@ export function convertFoundryMetaActionType(
                 metadata?.rid && Object.hasOwn(metadata.parameters ?? {}, name)
                     ? metadata.parameters[name]
                     : undefined;
-            if (identity && (identity.id !== name || !identity.rid || parameterIds.has(identity.rid)))
+            const id = identity?.rid ?? name;
+            if ((identity && (identity.id !== name || !identity.rid)) || parameterIds.has(id))
                 throw new Error("Conflicting parameter identity in supplemental metadata.");
-            if (identity) parameterIds.add(identity.rid);
+            parameterIds.add(id);
             return {
-                ...(identity && { id: identity.rid }),
+                id,
                 name,
                 displayName: parameter.displayName ?? name,
                 type: applyStringSuggestionsFallback(

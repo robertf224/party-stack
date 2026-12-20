@@ -323,3 +323,61 @@ storage. Each path must match a separate ownership model for both five
 tasks per project and all linked tasks. It also checks a standalone task page, a visible key and a hidden key against
 an explicit `EXISTS` query. The report includes statement
 counts and elapsed times, excluding one warm-up per case.
+
+## Installing a versioned contract
+
+Pass `module` to `makeOwnedBackend` for an authority with an explicit upgrade path.
+`ir` still opens unversioned stores. See [planning a module upgrade](../ontology-storage/README.md#planning-a-module-upgrade)
+for the Notes release used here.
+
+```ts
+const current =
+    yield *
+    makeOwnedBackend({
+        namespace: "notes",
+        module: notes,
+        adopt: ["1"], // Only when upgrading an unversioned store whose layout is known.
+    });
+const { ir, backend } = yield * current.atRevision("1");
+const result = yield * backend.query(oldDocument);
+```
+
+Opening the same release again is a no-op. Pass `expected: null` to require an
+empty store, or `expected: { revision, generation }` for a compare-and-swap.
+The persisted generation changes on every release, including code and index
+changes. Existing handles fail on their next storage operation. Open a fresh
+backend after deployment and rebind routes. A data rewrite also fences old
+journal cursors. Acquire a fresh snapshot before resuming.
+
+`atRevision` binds a previously published definition to the current backend.
+An old finite or live query runs over a consistent current snapshot. Only
+reversible field projections can serve old reads. Missing fields, unsupported
+conversions, historical private policy definitions and unproved custom mutations
+fail closed. For an authorized view, pass the result of `projectOntologyBackend`
+as the second argument. This applies current permissions before projecting the
+old field names. Only expose old public contracts the principal may know.
+The compatibility view declines retained delivery, raw history, decryption,
+file access and function execution. Use the current binding for those operations.
+
+An old action is translated, then authorized and executed by the current binding.
+The stored receipt preserves the original invocation identity. A retry of the same
+operation within retention may also arrive using the new names. The owner only
+matches across revisions when every original argument is recoverable. A missing
+proof conflicts instead of invoking the action again. Keep the invocation ID,
+replay values and attachment bytes stable on retry.
+
+### Administrative changes
+
+Ordinary metadata is read-only. The `/meta` export also provides
+`makeModuleMetadataBackend` and `moduleMetadataOntology`. Supply this separate
+administrative endpoint with the namespace's tables, blob store, immutable staged
+releases and an `authorize` effect. The effect authenticates each read and patch,
+returning the principal's stable receipt partition. Read the active `Module` row,
+then apply `patchOntology` with `expectedRevision`, `expectedGeneration` and
+the target `revision`. Each command needs a unique invocation ID. The change
+and its receipt commit together. Retry the original request after a lost reply.
+
+A patch can only select a staged schema with an unchanged implementation.
+Code deployment resolves function bindings, installs the release and opens the
+new service. Keep the old release in the registry until outstanding retries
+have drained. The endpoint makes no changes to external services.

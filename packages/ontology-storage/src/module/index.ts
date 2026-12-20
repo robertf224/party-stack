@@ -1,3 +1,12 @@
 export { planUpgrade, type UpgradePlan, type UpgradeStep, type ObjectUpgrade } from "./plan.js";
 export type { ActionUpgrade } from "./actions.js";
 export type { FieldPlan } from "./fields.js";
+export {
+    installModule,
+    installModuleIn,
+    readModuleState,
+    retireLayouts,
+    type ModuleInstallationOptions,
+} from "./install.js";
+export { moduleIdentity } from "./layout.js";
+export type { Installation, ModuleRequest, ModuleState, RevisionGuard } from "./layout.js";

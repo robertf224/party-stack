@@ -2,8 +2,9 @@ import { defineModule, objectTypeId, validate } from "@party-stack/ontology-spec
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { Schema } from "effect";
 import { ontologyDefinitionSignature } from "../definition.js";
-import { field } from "../model.js";
+import { field, type Query } from "../model.js";
 import { validateField } from "../ontology/fields.js";
+import { mapFilterFields } from "../query/filter.js";
 import { planActions } from "./actions.js";
 import { compileFields, named, requireKeys } from "./fields.js";
 import type { ActionUpgrade } from "./actions.js";
@@ -169,6 +170,12 @@ export interface UpgradePlan {
         actionType: string,
         parameters: Values
     ) => { actionType: string; parameters: Values; explicit: boolean };
+    /** Translate a whole-object demand only where every compared value and its ordering survive.
+     * Offset, limit and keyset boundaries then retain their original meaning. */
+    readonly selection: (
+        objectType: string,
+        query?: Query
+    ) => { objectType: string; query: Query } | undefined;
     readonly property: (
         objectType: string,
         path: readonly string[]
@@ -208,6 +215,17 @@ export function planUpgrade(request: OntologyModule, installed: OntologyRevision
         }
         return { name, path };
     };
+    const property: UpgradePlan["property"] = (objectType, path) => {
+        const result = pathFor(objectType);
+        if (!result || !path.length) return;
+        let property = path[0]!;
+        for (const row of result.path) {
+            const next = row.fields.paths.get(property);
+            if (!next) return;
+            property = next;
+        }
+        return { objectType: result.name, path: [property, ...path.slice(1)] };
+    };
     return {
         module,
         from,
@@ -230,17 +248,28 @@ export function planUpgrade(request: OntologyModule, installed: OntologyRevision
                 },
             };
         },
-        property(objectType, path) {
+        selection(objectType, query = {}) {
             const result = pathFor(objectType);
-            if (!result || !path.length) return;
-            let property = path[0]!;
-            for (const row of result.path) {
-                const next = row.fields.paths.get(property);
-                if (!next) return;
-                property = next;
-            }
-            return { objectType: result.name, path: [property, ...path.slice(1)] };
+            if (!result) return;
+            let valid = true;
+            const translate = (path: readonly string[]) => {
+                const target = property(objectType, path);
+                if (!target) valid = false;
+                return target?.path ?? path;
+            };
+            const translated = {
+                ...query,
+                ...(query.where && { where: mapFilterFields(query.where, translate) }),
+                ...(query.orderBy && {
+                    orderBy: query.orderBy.map((by) => ({
+                        ...by,
+                        field: { ...by.field, path: translate(by.field.path) },
+                    })),
+                }),
+            };
+            if (valid) return { objectType: result.name, query: translated };
         },
+        property,
         action(actionType, parameters) {
             let explicit = true;
             if (!from.ontology.actionTypes.some((a) => a.name === actionType))

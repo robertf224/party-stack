@@ -1,0 +1,129 @@
+import { it } from "@effect/vitest";
+import { validate } from "@party-stack/ontology-spec";
+import { make as memory } from "@party-stack/ontology-storage/memory/tables";
+import { readModuleState } from "@party-stack/ontology-storage/module";
+import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
+import { Effect } from "effect";
+import { expect } from "vitest";
+import {
+    loadDefinition,
+    makeMetadataBackend,
+    makeModuleMetadataBackend,
+    moduleMetadataOntology,
+} from "./meta.js";
+import { objectSubset } from "./subset.js";
+import { ownedFixture } from "./testing.js";
+
+const { v1, contentAndPins } = notesUpgradeFixture;
+const request = {
+    name: "patchOntology",
+    id: "install",
+    parameters: { expectedRevision: "1", expectedGeneration: 1, revision: "2" },
+};
+
+it.effect(
+    "an authorized patch and deployment install the same release, recover a lost response and fence stale handles",
+    () =>
+        Effect.gen(function* () {
+            expect(validate(moduleMetadataOntology)).toMatchObject({ kind: "ok" });
+            const options = { namespace: "patch", tables: yield* memory() };
+            const initial = yield* ownedFixture({ ...options, module: v1 });
+            yield* initial.applyAction({
+                name: "create",
+                id: "create",
+                parameters: { id: "a", body: "hello" },
+            });
+            let scope = "one";
+            const open = () =>
+                makeModuleMetadataBackend({
+                    ...options,
+                    releases: [v1, contentAndPins],
+                    authorize: () => Effect.succeed(scope),
+                });
+            const meta = open();
+            const module = objectSubset("Module");
+            expect((yield* meta.query(module)).rows[0]?.value).toEqual({
+                id: "active",
+                generation: 1,
+                revision: "1",
+            });
+            const check = meta.check!({ select: [] })!;
+            expect(yield* check.version).toBe("1");
+            const patch = yield* meta.applyAction(request);
+            expect(patch).toEqual({
+                operationId: "install",
+                outcome: "committed",
+                result: { revision: "2", generation: 2 },
+            });
+            expect(yield* check.version).toBe("2");
+            expect(yield* open().applyAction(request)).toEqual(patch);
+            expect(
+                (yield* Effect.flip(
+                    meta.applyAction({
+                        ...request,
+                        parameters: { ...request.parameters, expectedGeneration: 2 },
+                    })
+                )).kind
+            ).toBe("Conflict");
+            scope = "two";
+            expect((yield* Effect.flip(meta.applyAction(request))).kind).toBe("Conflict");
+            scope = "";
+            expect((yield* Effect.flip(meta.applyAction(request))).kind).toBe("Forbidden");
+            expect((yield* Effect.flip(meta.query(module))).kind).toBe("Forbidden");
+            scope = "one";
+            const definition = yield* loadDefinition(meta);
+            expect(definition.objectTypes[0]?.properties.map((p) => p.name)).toEqual([
+                "id",
+                "content",
+                "pinned",
+            ]);
+            expect(definition.actionTypes.find((a) => a.name === "edit")?.parameters[1]?.id).toBe(
+                "edit-text"
+            );
+            expect((yield* Effect.flip(initial.query(objectSubset("Note")))).kind).toBe("SchemaMismatch");
+            const active = yield* ownedFixture({ ...options, module: contentAndPins });
+            expect(active.installation?.changed).toBe(false);
+            expect((yield* active.query(objectSubset("Note"))).rows[0]?.value).toEqual({
+                id: "a",
+                content: "hello",
+                pinned: false,
+            });
+        })
+);
+
+it.effect(
+    "patches cannot install new code or an unstaged definition, or add write access to ordinary metadata",
+    () =>
+        Effect.gen(function* () {
+            const options = { namespace: "code", tables: yield* memory() };
+            const initial = yield* ownedFixture({ ...options, module: v1 });
+            const meta = makeModuleMetadataBackend({
+                ...options,
+                releases: [v1, { ...contentAndPins, implementation: { id: "new" } }],
+                authorize: () => Effect.succeed("admin"),
+            });
+            expect((yield* Effect.flip(meta.applyAction(request))).kind).toBe("InvalidRequest");
+            expect(
+                (yield* Effect.flip(
+                    meta.applyAction({
+                        ...request,
+                        parameters: { ...request.parameters, revision: "unknown" },
+                    })
+                )).kind
+            ).toBe("NotFound");
+            expect(
+                (yield* Effect.flip(
+                    meta.applyAction({
+                        ...request,
+                        parameters: { ...request.parameters, module: contentAndPins },
+                    })
+                )).kind
+            ).toBe("InvalidRequest");
+            expect((yield* Effect.flip(makeMetadataBackend(v1.ontology).applyAction(request))).kind).toBe(
+                "NotImplemented"
+            );
+            expect(yield* readModuleState(options.tables, options.namespace)).toEqual(
+                initial.installation?.state
+            );
+        })
+);

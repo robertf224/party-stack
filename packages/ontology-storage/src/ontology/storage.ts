@@ -60,6 +60,8 @@ export interface OntologyStorageService extends StorageTransaction {
     readonly transaction: <A, E, R>(
         body: (tx: StorageTransaction) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | OntologyStorageError, R>;
+    /** Run in the caller's snapshot, or acquire a read snapshot for the callback.
+     * Use withReadTransaction to require a new, independent transaction boundary. */
     readonly read: <A, E, R>(
         body: (tx: ReadStorageTransaction) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | OntologyStorageError, R>;
@@ -253,7 +255,7 @@ export function makeOntologyStorage(
                     yield* options.blobs
                         .in(tx)
                         .retain(
-                            JSON.stringify(["object", model.namespace, object.name, input]),
+                            JSON.stringify(["object", model.namespace, definition.owner, input]),
                             collectObjectAttachments(compiled.ir, object.name, encoded).map(
                                 (entry) => entry.attachment.id
                             ),
@@ -269,7 +271,7 @@ export function makeOntologyStorage(
                 if (options?.blobs && definition.hasAttachments)
                     yield* options.blobs
                         .in(tx)
-                        .release(JSON.stringify(["object", model.namespace, object.name, selected]))
+                        .release(JSON.stringify(["object", model.namespace, definition.owner, selected]))
                         .pipe(Effect.mapError((cause) => attachmentError("attachment.release", cause)));
                 yield* tx.delete(definition.table, selected);
             }, mutation),
@@ -322,7 +324,7 @@ export function makeOntologyStorage(
         delete: (object, key) => operation(true, (tx) => tx.delete(object, key)),
         ensureIndex: (object, index) => operation(true, (tx) => tx.ensureIndex(object, index)),
         transaction: (body) => run(true, body),
-        read: (body) => run(false, body),
+        read: (body) => operation(false, body, true),
         withTransaction: (effect) => run(true, () => effect),
         withReadTransaction: (effect) => run(false, () => effect),
     };

@@ -179,7 +179,8 @@ export const saveAssignment = Effect.fn("App.saveAssignment")(function* (
 
 Both callback transactions and `effect.pipe(storage.withTransaction)` share the
 native transaction with service calls. Object and raw Tables service calls can
-join in either direction; explicit nested boundaries still reject. Read transactions reject writes; failures,
+join in either direction. `storage.read` also joins an existing snapshot. Use
+`withReadTransaction` for an explicit read boundary. Read transactions reject writes. Failures,
 defects, and interruption roll back. Keys, object values, index entries, and the
 namespace definition stamp commit together. A failed object mutation makes the transaction rollback-only, even when its failure is caught inside the callback. Catch outside `storage.transaction(...)` to inspect the error after rollback. Complete object mutations are serialized within a transaction, including attachment-root updates. Handles expire at commit/abort;
 nested transaction boundaries are rejected. Keep network and blob I/O outside
@@ -249,6 +250,21 @@ changes the name of its body input without adding a pin argument. A compatibilit
 read is available only when the plan can recover the old fields from disjoint
 direct paths. Conversions such as `o.Expression.toInteger` do not preserve string
 order, so the planner cannot translate the old cursor through that conversion.
+
+### Installing and retiring layouts
+
+`installModule({ tables, namespace, module, expected, blobs })` checks the current
+revision and generation in the transaction that publishes the target. It copies
+rewritten types in key order, preserving primary keys and attachment roots.
+Unchanged tables are reused. Use `installModuleIn(tx, options)` when an existing
+transaction must record the change with other local data. Its caller must propagate
+any error to abort that transaction. No provider I/O belongs in an activation callback.
+
+Use `readModuleState(tables, namespace)` to inspect the active release. An
+unversioned stamp alone cannot establish a revision. List known source revisions
+in `adopt`. Exactly one must match the stored layout. A superseded table keeps its
+own blob roots until explicit cleanup with `retireLayouts({ tables, namespace,
+throughGeneration, blobs })`. The current generation cannot be retired.
 
 ## Attachments and retention
 

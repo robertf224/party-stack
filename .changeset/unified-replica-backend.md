@@ -85,3 +85,5 @@ Owned backends reuse validated model signatures using optional Tables change tok
 Authorized feeds narrow simple parent grants to the affected children. Verify the saved membership when consuming a cursor after a change. Query planning can batch a scalar equality join against a compatible primary key even without a link declaration.
 
 Owned queries can use the project keys granted in a snapshot to read allowed child rows in batches, including per-parent windows. Conditional fields and competing paths retain separate policy evaluation. A page of child rows alone can reuse the relationship planner to visit selective parents first or check matching children in order.
+
+Pass a staged `module` to `makeOwnedBackend` to install a guarded upgrade and serve compatible callers with `atRevision`. Use `adopt` only for known unversioned layouts. Open a fresh backend on activation and refresh snapshots after a rewrite. `storage.read` now joins an existing snapshot. `withReadTransaction` continues to require a new boundary. The separate administrative metadata backend supports `patchOntology` for authorized staged changes.

@@ -564,7 +564,7 @@ export type LinkCardinality = "one" | "many";
 /** A parameter of an Action type. */
 export type ActionParameterDef = {
     /** A stable identifier within the action type. Defaults to the parameter name. */
-    id?: string;
+    id: string;
     /** The parameter's name. */
     name: string;
     /** Human-readable name. */

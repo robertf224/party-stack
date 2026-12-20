@@ -30,7 +30,14 @@ type ObjectKey<IR extends OntologyIR, N extends string, A> =
 type ObjectsFor<IR extends OntologyIR, C extends ObjectCodecs> = {
     readonly [N in keyof C & string]: ObjectStore<C[N]["Type"], ObjectKey<IR, N, C[N]["Type"]>>;
 };
+/** The installer's private physical mapping; logical type names and table names
+ * can change independently. */
+export interface StorageLayout {
+    readonly generation: number;
+    readonly objects: Readonly<Record<string, { readonly table: string; readonly owner: string }>>;
+}
 export interface CompiledObject {
+    readonly owner: string;
     readonly hasAttachments: boolean;
     readonly table: Table<Record<string, unknown>>;
     readonly key: (input: unknown) => Key;
@@ -128,6 +135,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
 >(options: {
     readonly namespace: string;
     readonly ir: IR;
+    readonly layout?: StorageLayout;
     readonly schemas?: C & Record<IR["objectTypes"][number]["name"], ObjectCodecs[string]>;
 }): Effect.fn.Return<StorageModel<ObjectsFor<IR, C>>, OntologyStorageError> {
     return yield* Effect.try({
@@ -162,13 +170,19 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                         definition,
                         [ObjectTypeId]: undefined,
                     }) as unknown as ObjectStore<unknown>;
+                    const binding = options.layout?.objects[definition.name];
+                    if (options.layout && (!binding || !binding.table || !binding.owner))
+                        throw new TypeError(`Missing layout binding for ${definition.name}.`);
                     stores.set(object, {
+                        owner: binding?.owner ?? definition.name,
                         // Even an empty value can release previous roots. Skip root queries only
                         // when the schema rules out attachments for every row of this object type.
                         hasAttachments: definition.properties.some(({ type }) => hasAttachments(type, types)),
                         key,
                         table: Table.make({
-                            name: JSON.stringify(["ontology", options.namespace, "object", definition.name]),
+                            name:
+                                binding?.table ??
+                                JSON.stringify(["ontology", options.namespace, "object", definition.name]),
                             keyField: definition.primaryKey,
                             codec: { encode: core, decode: core },
                         }),
@@ -183,7 +197,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                 objects: Object.freeze(objects),
                 [StorageModelId]: true as const,
             });
-            const signature = JSON.stringify(
+            const shape = JSON.stringify(
                 typeIdentity({
                     types: ir.types.map(({ name, type }) => ({ name, type })),
                     objects: ir.objectTypes.map(({ name, primaryKey, properties }) => ({
@@ -193,6 +207,7 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     })),
                 })
             );
+            const signature = options.layout ? JSON.stringify([options.layout.generation, shape]) : shape;
             const stamp = Table.make({
                 name: JSON.stringify(["ontology", options.namespace, "model"]),
                 codec: { encode: Schema.encodeSync(Stamp), decode: Schema.decodeUnknownSync(Stamp) },

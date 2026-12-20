@@ -175,9 +175,9 @@ describe("convertFoundryMetaActionType parameter validation", () => {
         const extra = omsIconMetadata("person", "blue");
         const metadata = extra.actionType.metadata;
         const rid = "stable-parameter";
-        expect(convertFoundryMetaActionType(action).parameters[0]?.id).toBeUndefined();
+        expect(convertFoundryMetaActionType(action).parameters[0]?.id).toBe("task");
         Object.assign(metadata, { parameters: { task: { id: "task", rid } } });
-        expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBeUndefined();
+        expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBe("task");
         Object.assign(metadata, { rid: action.actionType.rid, apiName: action.actionType.apiName });
         expect(convertFoundryMetaActionType(action, extra).parameters[0]?.id).toBe(rid);
         Object.assign(metadata, { parameters: { task: { id: "other", rid } } });

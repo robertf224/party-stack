@@ -10,7 +10,7 @@ import { Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { defaultNotebookId } from "../ontology/folders";
-import { migrateNoteDocuments, migrateNotesStorage } from "../ontology/migrations";
+import { migrateNoteDocuments, notesInstallation } from "../ontology/migrations";
 import { notesMutators } from "../ontology/mutators";
 import { joinNoteMarkdown } from "../ontology/noteContent";
 import { notesOntology } from "../ontology/ontology";
@@ -21,10 +21,9 @@ const open = Effect.gen(function* () {
         Effect.provideService(RuntimePartition, { owner: "notes-server", namespace })
     );
     const values = makeEncryptedValues(namespace, runtime.encryptionKeyring!);
-    yield* migrateNotesStorage(runtime.tables, namespace);
     const backend = yield* makeOwnedBackend({
         namespace,
-        ir: notesOntology,
+        ...notesInstallation,
         mutators: notesMutators,
         ownerLiveness: exclusiveOwnerLiveness(runtime.tables),
         functions: {

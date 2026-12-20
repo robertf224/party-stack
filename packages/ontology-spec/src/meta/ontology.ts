@@ -10,6 +10,7 @@ const identified = new Set([
     "PropertyDef",
     "LinkTypeDef",
     "ActionTypeDef",
+    "ActionParameterDef",
     "FunctionDef",
     "NamedTypeDef",
 ]);

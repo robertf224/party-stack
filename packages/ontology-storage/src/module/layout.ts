@@ -1,0 +1,308 @@
+import { defineModule, objectTypeId } from "@party-stack/ontology-spec";
+import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { Effect, Schema } from "effect";
+import { digestBytesSync } from "../blobs/bytes.js";
+import { ontologyDefinitionSignature } from "../definition.js";
+import { configurationError, DefinitionMismatch, OntologyStorageError } from "../errors.js";
+import { Table } from "../model.js";
+import { compiledModel, makeStorageModel } from "../ontology/model.js";
+import { encodeValue } from "../storage/values.js";
+import { planUpgrade } from "./plan.js";
+import type { StorageLayout, StorageModel } from "../ontology/model.js";
+import type { ReadTransaction, Transaction } from "../tables.js";
+import type { UpgradePlan } from "./plan.js";
+import type { ModuleIndex, OntologyIR, OntologyModule, OntologyRevision } from "@party-stack/ontology-spec";
+
+export interface ModuleState {
+    readonly revision: string;
+    readonly definition: string;
+    readonly release: string;
+    readonly layout: StorageLayout;
+    /** Last layout switch that invalidated the physical contents of the old journal. */
+    readonly dataGeneration: number;
+    /** Only explicit adoption can associate unversioned receipts with a contract. */
+    readonly adoptedRevision?: string;
+    readonly indexes: readonly ModuleIndex[];
+    readonly implementation?: OntologyModule["implementation"];
+}
+
+export interface RevisionGuard {
+    readonly revision: string;
+    readonly generation: number;
+}
+
+export interface ModuleRequest {
+    readonly namespace: string;
+    readonly module: OntologyModule;
+    /** Adopt just these unversioned layouts, matched by the complete legacy storage signature.
+     * Ambiguous matches are rejected. A store with a module always uses its recorded revision. */
+    readonly adopt?: readonly string[];
+    /** When supplied, require this active revision and generation. null means a new installation. */
+    readonly expected?: RevisionGuard | null;
+}
+
+export interface Installation {
+    readonly plan: UpgradePlan;
+    readonly state: ModuleState;
+    readonly model: Effect.Success<ReturnType<typeof portableModel>>;
+    readonly previous?: ModuleState;
+    readonly changed: boolean;
+}
+
+export interface Prepared extends Installation {
+    readonly source?: Installation["model"];
+    readonly stamp?: string;
+    readonly retired: readonly string[];
+    readonly request: ModuleRequest;
+}
+
+export const fingerprint = (input: unknown) => digestBytesSync(new TextEncoder().encode(encodeValue(input)));
+/** Stable release IDs cover the stored definition, all supported transitions,
+ * desired access paths and implementation bindings, independent of physical generation. */
+export function moduleIdentity(module: OntologyModule) {
+    const definition = fingerprint(ontologyDefinitionSignature(module.ontology));
+    const release = fingerprint([
+        definition,
+        module.revision,
+        module.implementation,
+        module.indexes ?? [],
+        module.transitions ?? [],
+    ]);
+    return { definition, release };
+}
+export const catalog = (namespace: string) =>
+    Table.make<ModuleState>({ name: JSON.stringify(["ontology", namespace, "modules"]) });
+export const lineage = (namespace: string) =>
+    Table.make<string>({ name: JSON.stringify(["ontology", namespace, "history"]) });
+export const mismatch = (namespace: string, expected: string, actual: string, message: string) =>
+    new OntologyStorageError({
+        operation: "module",
+        reason: new DefinitionMismatch({ namespace, expected, actual, message }),
+    });
+export const checked = <A>(body: () => A) =>
+    Effect.try({
+        try: body,
+        catch: (cause) =>
+            configurationError("module", cause instanceof Error ? cause.message : String(cause)),
+    });
+
+const portableModel = Effect.fnUntraced(function* (
+    namespace: string,
+    ir: OntologyIR,
+    layout?: StorageLayout
+) {
+    const schemas = yield* checked(() =>
+        Object.fromEntries(
+            Object.entries(compileEffectSchemas(ir).objectSchemas).map(([name, schema]) => [
+                name,
+                Schema.toEncoded(schema),
+            ])
+        )
+    );
+    return yield* makeStorageModel({ namespace, ir, schemas, layout });
+});
+
+export const revisionOf = (module: OntologyModule, revision: string): OntologyRevision | undefined =>
+    module.revision === revision
+        ? module
+        : module.transitions?.find((t) => t.from.revision === revision)?.from;
+
+function allocateLayout(namespace: string, plan: UpgradePlan, generation: number, source?: StorageModel) {
+    const objects = new Map<string, StorageLayout["objects"][string]>();
+    const old = source && compiledModel(source);
+    const reused = new Map<string, StorageLayout["objects"][string]>();
+    const retired: string[] = [];
+    if (old)
+        for (const [object, store] of old.stores) {
+            let name: string | undefined = object.name;
+            for (const step of plan.steps) {
+                const target = step.objects.get(name);
+                if (!target || step.rewrites.includes(name)) {
+                    name = undefined;
+                    break;
+                }
+                name = target.target.name;
+            }
+            if (name) reused.set(name, { table: store.table.name, owner: store.owner });
+            else retired.push(object.name);
+        }
+    for (const object of plan.module.ontology.objectTypes) {
+        const table = JSON.stringify(["ontology", namespace, "layout", generation, objectTypeId(object)]);
+        objects.set(object.name, reused.get(object.name) ?? { table, owner: table });
+    }
+    return {
+        layout: { generation, objects: Object.fromEntries(objects) },
+        retired,
+    };
+}
+
+/** Prepare using one read snapshot. Activation rechecks both stamps under a write fence.
+ * A legacy storage stamp never establishes an action contract on its own. */
+export const prepareInstallation = Effect.fn("Module.prepare")(function* (
+    tx: ReadTransaction,
+    request: ModuleRequest
+) {
+    const { namespace, expected } = request;
+    const module = yield* checked(() => defineModule(request.module));
+    const previous = yield* tx.get(catalog(namespace), "active");
+    const legacyTarget = yield* portableModel(namespace, module.ontology);
+    const stamp = (yield* tx.get(compiledModel(legacyTarget).stamp, "definition"))?.signature;
+    if (
+        expected !== undefined &&
+        (expected === null
+            ? previous || stamp
+            : !previous ||
+              expected.generation !== previous.layout.generation ||
+              expected.revision !== previous.revision)
+    )
+        return yield* mismatch(
+            namespace,
+            expected?.revision ?? "empty",
+            previous?.revision ?? "unversioned",
+            "The expected module revision or generation changed."
+        );
+    let from: OntologyRevision = module;
+    let source: Installation["model"] | undefined;
+    if (previous) {
+        const stored = revisionOf(module, previous.revision);
+        if (
+            !stored ||
+            (yield* checked(() => fingerprint(ontologyDefinitionSignature(stored.ontology)))) !==
+                previous.definition
+        )
+            return yield* mismatch(
+                namespace,
+                previous.revision,
+                module.revision,
+                "Unknown or divergent module history."
+            );
+        from = stored;
+        source = yield* portableModel(namespace, from.ontology, previous.layout);
+        if (stamp !== compiledModel(source).signature)
+            return yield* mismatch(
+                namespace,
+                previous.revision,
+                "unknown",
+                "The installed layout does not match its module."
+            );
+    } else if (stamp !== undefined) {
+        for (const revision of request.adopt ?? []) {
+            const candidate = revisionOf(module, revision);
+            if (!candidate)
+                return yield* configurationError("module", `Unknown adoption revision ${revision}.`);
+            const model = yield* portableModel(namespace, candidate.ontology);
+            if (compiledModel(model).signature !== stamp) continue;
+            if (source)
+                return yield* configurationError(
+                    "module",
+                    "Ambiguous legacy layout. Select a single adoption revision."
+                );
+            from = candidate;
+            source = model;
+        }
+        if (!source)
+            return yield* mismatch(
+                namespace,
+                module.revision,
+                "unversioned",
+                "Unrecognized legacy storage definition."
+            );
+    }
+    const plan = yield* checked(() => planUpgrade(module, from));
+    const { definition, release } = yield* checked(() => moduleIdentity(module));
+    if (previous?.release === release && source)
+        return {
+            request,
+            source,
+            stamp,
+            previous,
+            plan,
+            model: source,
+            state: previous,
+            retired: [],
+            changed: false,
+        } satisfies Prepared;
+    const generation = (previous?.layout.generation ?? 0) + 1;
+    const { layout, retired } = allocateLayout(namespace, plan, generation, source);
+    const state: ModuleState = {
+        revision: module.revision,
+        definition,
+        release,
+        layout,
+        dataGeneration: retired.length ? generation : (previous?.dataGeneration ?? 0),
+        adoptedRevision: previous ? previous.adoptedRevision : source && from.revision,
+        indexes: module.indexes ?? [],
+        implementation: module.implementation,
+    };
+    const model = yield* portableModel(namespace, module.ontology, layout);
+    return {
+        request,
+        source,
+        stamp,
+        previous,
+        plan,
+        model,
+        state,
+        retired,
+        changed: true,
+    } satisfies Prepared;
+});
+
+export const installationOf = ({ plan, state, model, previous, changed }: Prepared): Installation => ({
+    plan,
+    state,
+    model,
+    previous,
+    changed,
+});
+
+export const fence = Effect.fnUntraced(function* (tx: Transaction, prepared: Prepared) {
+    const {
+        request: { namespace },
+        previous,
+        model,
+    } = prepared;
+    const active = yield* tx.get(catalog(namespace), "active", { forUpdate: true });
+    const stored = yield* tx.get(compiledModel(model).stamp, "definition", { forUpdate: true });
+    if (
+        active?.layout.generation !== previous?.layout.generation ||
+        active?.release !== previous?.release ||
+        stored?.signature !== prepared.stamp
+    )
+        return yield* mismatch(
+            namespace,
+            previous?.revision ?? "empty",
+            active?.revision ?? "empty",
+            "A competing installation changed the source layout."
+        );
+});
+
+export const reserveHistory = Effect.fnUntraced(function* (tx: Transaction, prepared: Prepared) {
+    const {
+        request: { namespace },
+        plan,
+    } = prepared;
+    const history = lineage(namespace);
+    const entries = new Map<string, string>();
+    const edges = plan.module.transitions ?? [];
+    for (const [index, edge] of edges.entries()) {
+        const next = edges[index + 1]?.from ?? plan.module;
+        entries.set(
+            `revision:${edge.from.revision}`,
+            fingerprint(ontologyDefinitionSignature(edge.from.ontology))
+        );
+        entries.set(
+            `transition:${edge.id}`,
+            fingerprint([edge, next.revision, ontologyDefinitionSignature(next.ontology)])
+        );
+    }
+    const implementation = plan.module.implementation;
+    if (implementation) entries.set(`implementation:${implementation.id}`, fingerprint(implementation));
+    entries.set(`revision:${prepared.state.revision}`, prepared.state.definition);
+    for (const [key, value] of entries) {
+        const existing = yield* tx.get(history, key, { forUpdate: true });
+        if (existing && existing !== value)
+            return yield* configurationError("module", `${key} is immutable.`);
+        if (!existing) yield* tx.put(history, key, value);
+    }
+});

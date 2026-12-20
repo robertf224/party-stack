@@ -1,0 +1,137 @@
+import { it } from "@effect/vitest";
+import { inputPath, o } from "@party-stack/ontology-spec";
+import { Effect, Exit } from "effect";
+import { expect } from "vitest";
+import { configurationError } from "../errors.js";
+import * as Memory from "../memory/tables.js";
+import { compiledModel, makeStorageModel } from "../ontology/model.js";
+import { makeOntologyStorage } from "../ontology/storage.js";
+import { contentAndPins, notes, v1, v2 } from "../testing/notes.js";
+import { installModule, readModuleState, retireLayouts } from "./install.js";
+
+const namespace = "notes";
+const original = { id: "a", body: "2" };
+const index = { name: "byPin", kind: "ordered" as const, objectType: "Note", properties: ["pinned", "id"] };
+
+it.effect("activation, rollback, index installation, reader fencing and retirement are independent", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const options = { namespace, tables };
+        const first = yield* installModule({ ...options, module: v1, expected: null });
+        const old = makeOntologyStorage(first.model, tables);
+        const note = first.model.objects.Note!;
+        yield* old.put(note, original);
+        const change = {
+            ...options,
+            module: { ...contentAndPins, indexes: [index] },
+            expected: { revision: "1", generation: 1 },
+        };
+        const failure = yield* Effect.exit(
+            installModule({ ...change, activate: () => configurationError("upgrade", "activation failed") })
+        );
+        expect(Exit.isFailure(failure)).toBe(true);
+        expect(yield* old.get(note, "a")).toEqual(original);
+        expect(yield* readModuleState(tables, namespace)).toEqual(first.state);
+        const updated = yield* installModule(change);
+        const current = makeOntologyStorage(updated.model, tables);
+        const converted = updated.model.objects.Note!;
+        expect(yield* current.get(converted, "a")).toEqual({ id: "a", content: "2", pinned: false });
+        expect(yield* tables.indexes(compiledModel(updated.model).stores.get(converted)!.table)).toEqual([
+            expect.objectContaining({ field: expect.objectContaining({ path: ["pinned"] }) }),
+        ]);
+        expect(Exit.isFailure(yield* Effect.exit(old.get(note, "a")))).toBe(true);
+        expect(Exit.isFailure(yield* Effect.exit(old.put(note, { ...original, body: "lost" })))).toBe(true);
+        expect(Exit.isFailure(yield* Effect.exit(installModule(change)))).toBe(true);
+        expect((yield* installModule({ ...options, module: change.module })).changed).toBe(false);
+        expect(Exit.isFailure(yield* Effect.exit(retireLayouts({ ...options, throughGeneration: 2 })))).toBe(
+            true
+        );
+        expect(yield* retireLayouts({ ...options, throughGeneration: 1 })).toBe(1);
+        expect(yield* retireLayouts({ ...options, throughGeneration: 1 })).toBe(0);
+        expect(yield* current.get(converted, "a")).toEqual({ id: "a", content: "2", pinned: false });
+    })
+);
+
+it.effect("an invalid value after the first copy page leaves the prior layout and data intact", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const options = { namespace, tables };
+        const first = yield* installModule({ ...options, module: v2 });
+        const model = first.model;
+        const old = makeOntologyStorage(model, tables);
+        const note = model.objects.Note!;
+        yield* old.transaction((tx) =>
+            Effect.gen(function* () {
+                for (let i = 0; i < 300; i++)
+                    yield* tx.put(note, {
+                        id: String(i).padStart(3, "0"),
+                        content: i === 299 ? "bad" : String(i),
+                        pinned: true,
+                    });
+            })
+        );
+        const priority = o.Expression.toInteger({ expression: inputPath("content") });
+        const module = {
+            ...notes("3", "priority", o.integer({})),
+            transitions: [{ id: "convert", from: v2, rows: { Note: { priority } } }],
+        };
+        expect(Exit.isFailure(yield* Effect.exit(installModule({ ...options, module })))).toBe(true);
+        expect(yield* readModuleState(tables, namespace)).toEqual(first.state);
+        expect(yield* old.query(note)).toHaveLength(300);
+        yield* old.put(note, { id: "299", content: "299", pinned: false });
+        const result = yield* installModule({ ...options, module });
+        const rows = yield* makeOntologyStorage(result.model, tables).query(result.model.objects.Note!);
+        expect(rows.map((row) => row.value)).toEqual(
+            Array.from({ length: 300 }, (_, i) => ({
+                id: String(i).padStart(3, "0"),
+                priority: i,
+                pinned: i !== 299,
+            }))
+        );
+    })
+);
+
+it.effect("existing unversioned data requires a precise adoption declaration", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const model = yield* makeStorageModel({ namespace, ir: v1.ontology });
+        yield* makeOntologyStorage(model, tables).put(model.objects.Note!, original);
+        const options = { tables, namespace, module: contentAndPins };
+        expect(Exit.isFailure(yield* Effect.exit(installModule(options)))).toBe(true);
+        expect(Exit.isFailure(yield* Effect.exit(installModule({ ...options, adopt: ["2"] })))).toBe(true);
+        const result = yield* installModule({ ...options, adopt: ["1", "2"] });
+        expect(yield* makeOntologyStorage(result.model, tables).get(result.model.objects.Note!, "a")).toEqual(
+            { id: "a", content: "2", pinned: false }
+        );
+    })
+);
+
+it.effect(
+    "code-only releases and rollback keep layout identities, while an edited transition is rejected",
+    () =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const release = (id: string) =>
+                installModule({ namespace, tables, module: { ...contentAndPins, implementation: { id } } });
+            const first = yield* release("a");
+            const second = yield* release("b");
+            expect(first.state.layout.objects).toEqual(second.state.layout.objects);
+            expect(second.plan.steps).toEqual([]);
+            const rollback = yield* release("a");
+            expect(rollback.state.release).toBe(first.state.release);
+            expect(rollback.state.layout.generation).toBe(3);
+            const modified = {
+                ...contentAndPins,
+                transitions: [
+                    {
+                        ...contentAndPins.transitions[0],
+                        rows: { Note: { pinned: o.Expression.literal({ value: true }) } },
+                    },
+                ],
+            };
+            expect(
+                Exit.isFailure(yield* Effect.exit(installModule({ namespace, tables, module: modified })))
+            ).toBe(true);
+            expect(yield* readModuleState(tables, namespace)).toEqual(rollback.state);
+        })
+);

@@ -4,7 +4,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test } from "vite-plus/test";
-import { migrateNoteDocuments, migrateNotesStorage } from "./migrations";
+import { migrateNoteDocuments, notesInstallation } from "./migrations";
 import { notesOntology } from "./ontology";
 import type { OntologyIR } from "@party-stack/ontology";
 
@@ -140,8 +140,9 @@ test("adding Preferences reopens existing object storage without replacing its d
                     Table.make({ name: JSON.stringify(["backend", options.namespace, "metadata"]) }),
                     "head"
                 );
-                yield* migrateNotesStorage(tables, options.namespace);
-                const updated = yield* ownedFixture({ ...options, ir: current });
+                const updated = yield* ownedFixture({ ...options, ...notesInstallation });
+                expect(updated.installation?.changed).toBe(true);
+                expect(updated.installation?.plan.steps).toHaveLength(1);
                 expect(yield* updated.storage.read((tx) => tx.get("Notebook", folder.id))).toEqual(folder);
                 yield* updated.storage.transaction((tx) =>
                     tx.put("Preferences", {
@@ -151,8 +152,9 @@ test("adding Preferences reopens existing object storage without replacing its d
                         notesWidth: 340,
                     })
                 );
-                yield* migrateNotesStorage(tables, options.namespace);
-                expect(yield* updated.storage.read((tx) => tx.get("Preferences", "device"))).toMatchObject({
+                const reopened = yield* ownedFixture({ ...options, ...notesInstallation });
+                expect(reopened.installation?.changed).toBe(false);
+                expect(yield* reopened.storage.read((tx) => tx.get("Preferences", "device"))).toMatchObject({
                     foldersWidth: 230,
                 });
                 expect(

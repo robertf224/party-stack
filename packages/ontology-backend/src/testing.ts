@@ -1,14 +1,14 @@
 import { MemoryBlobBytesStore, Runtime, RuntimePartition } from "@party-stack/runtime";
 import { Effect } from "effect";
-import { makeOwnedBackend, type OwnedBackendOptions } from "./owned.js";
+import { makeOwnedBackend, type OwnedBackendOptions, type OwnedModuleOptions } from "./owned.js";
 import type { EncryptionKeyringService } from "@party-stack/ontology-storage/encrypted";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 
-export interface OwnedFixtureOptions extends OwnedBackendOptions {
+export type OwnedFixtureOptions = (OwnedBackendOptions | OwnedModuleOptions) & {
     readonly tables: TablesService;
     readonly namespace: string;
     readonly encryptionKeyring?: EncryptionKeyringService;
-}
+};
 
 /** Isolated test host over the supplied test database. Bytes are in memory
  * unless the fixture already has an attachment store. */
