@@ -31,8 +31,8 @@ export type ModuleIndex = { readonly name: string; readonly objectType: string }
 );
 
 export type FunctionBinding =
-    | { readonly artifact: string; readonly export: string }
-    | { readonly external: string };
+    | { readonly artifact: string; readonly export: string; readonly external?: never }
+    | { readonly external: string; readonly artifact?: never; readonly export?: never };
 
 /** Deployment pins code independently from the schema. A release can change either.
  * External requirements are resolved by the host. The definition stays portable. */

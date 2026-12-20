@@ -12,6 +12,7 @@ import {
     compareCursors,
     compileFilter,
     executeQuery as execute,
+    prepareQuery,
     queryExecutor as executor,
 } from "@party-stack/ontology-storage/query";
 import { Effect, Stream, Predicate } from "effect";
@@ -74,6 +75,15 @@ export const executeQuery = Effect.fn("Backend.query")(function* (
     options: QueryExecutionOptions
 ) {
     return yield* execute(document, { ...options, error });
+});
+
+/** Validate and choose projections without executing any provider read. */
+export const planQuery = Effect.fnUntraced(function* (
+    document: QueryDocument,
+    options: QueryExecutionOptions
+) {
+    const executor = yield* prepareQuery(document, { ...options, error });
+    return yield* executor.plan(document);
 });
 
 /** A storage aggregate query as a source-bound subset, over the storage row binding. */

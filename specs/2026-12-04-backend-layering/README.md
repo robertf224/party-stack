@@ -1,6 +1,11 @@
 # Backends, stores and change feeds: future layering
 
-Section 5 describes the current replica binding. See [Owned store adapters](./owned-store.md) for the implemented storage hooks. Other sections include design proposals.
+Section 5 describes the current replica binding. See [Owned store adapters](./owned-store.md)
+for the implemented storage hooks, [SQL layouts](../../packages/sql-ontology-storage/COLUMNS.md)
+for physical planning and [online deployments](../../packages/ontology-storage/MIGRATIONS.md)
+for the provider contract. The database sketches in sections 1–4 and the rollout below
+are design history. In the implementation, a Runtime supplies Tables, `store` supplies
+optional accelerators, and one ordered change source covers an owned namespace.
 For the proposed adapter surface and rollout, see [Target adapter API](#target-adapter-api).
 The design extends
 [ontology composition future work](../2026-10-19-effect-tables-replica/ontology-composition-future-work.md),
@@ -24,7 +29,7 @@ which already asks for per-type capabilities and independently resumable change 
   parent is a backend for committed state, and it also carries predictions and outbox handoff.
 
 ```
-apps ── LiveOntology ── replica (store: IndexedDB / SQLite / OPFS)
+apps ── OntologyReplica ── replica (store: IndexedDB / SQLite / OPFS)
                            │  committed batches ◄── any change feed
                            │  speculative frames ◄── parent replica only
                            ▼

@@ -1263,6 +1263,58 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }
         return output;
     });
+    const planDocument = Effect.fnUntraced(function* (document: QueryDocument) {
+        const issues = yield* attempt(() =>
+            validateQueryDocument(ir, document, {
+                untypedSources: options.reader.untypedSources,
+                untypedContext: options.reader.untypedSources !== undefined,
+                mode: options.mode,
+                inputs: options.inputDefinitions,
+                sources:
+                    options.sources &&
+                    Object.fromEntries(Object.entries(options.sources).map(([k, v]) => [k, v.ir])),
+            })
+        );
+        if (issues.length)
+            return yield* Effect.fail(
+                options.error({
+                    kind: "InvalidRequest",
+                    message: "Invalid query definition.",
+                    issues,
+                })
+            );
+        // A native projection must never bypass entity grants or policy checks.
+        const native =
+            options.mode !== "entity" && !options.canReadProperty && options.strategy !== "reference"
+                ? options.pushdown
+                : undefined;
+        const residual: QuerySelection[] = [];
+        const plan = (fragment: QueryDocument): Effect.Effect<Record<string, unknown>, E> => {
+            const accepted = native?.(fragment, options.inputs);
+            if (accepted) return accepted;
+            // Split only at independent boundaries. Correlated children stay
+            // attached to their parent until lower() binds its actual rows.
+            if (native && fragment.select.length > 1) {
+                const mid = Math.floor(fragment.select.length / 2);
+                return Effect.all(
+                    [
+                        plan({ ...fragment, select: fragment.select.slice(0, mid) }),
+                        plan({ ...fragment, select: fragment.select.slice(mid) }),
+                    ],
+                    { concurrency: "unbounded" }
+                ).pipe(Effect.map(([left, right]) => ({ ...left, ...right })));
+            }
+            if (native) for (const root of fragment.select) residual.push(root);
+            return select(fragment.select, new Map());
+        };
+        const execution = plan(document);
+        return {
+            // Only the roots that reach the portable evaluator may need local
+            // indexes. Planning performs no I/O and binds no transaction.
+            residual: !native ? document : residual.length ? { ...document, select: residual } : undefined,
+            run: execution.pipe(Effect.map((value) => ({ value, entities: [...grants.values()] }))),
+        };
+    });
     return {
         evaluate,
         lower,
@@ -1273,51 +1325,10 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             return pushedPage ? scan : undefined;
         }),
         lowerGroup,
-        run: Effect.fnUntraced(function* (document: QueryDocument) {
-            const issues = yield* attempt(() =>
-                validateQueryDocument(ir, document, {
-                    untypedSources: options.reader.untypedSources,
-                    untypedContext: options.reader.untypedSources !== undefined,
-                    mode: options.mode,
-                    inputs: options.inputDefinitions,
-                    sources:
-                        options.sources &&
-                        Object.fromEntries(Object.entries(options.sources).map(([k, v]) => [k, v.ir])),
-                })
-            );
-            if (issues.length)
-                return yield* Effect.fail(
-                    options.error({
-                        kind: "InvalidRequest",
-                        message: "Invalid query definition.",
-                        issues,
-                    })
-                );
-            // A native projection must never bypass entity grants or policy checks.
-            const native =
-                options.mode !== "entity" && !options.canReadProperty && options.strategy !== "reference"
-                    ? options.pushdown
-                    : undefined;
-            const plan = (fragment: QueryDocument): Effect.Effect<Record<string, unknown>, E> => {
-                const accepted = native?.(fragment, options.inputs);
-                if (accepted) return accepted;
-                // Split only at independent boundaries. Correlated children stay
-                // attached to their parent until lower() binds its actual rows.
-                if (native && fragment.select.length > 1) {
-                    const mid = Math.floor(fragment.select.length / 2);
-                    return Effect.all(
-                        [
-                            plan({ ...fragment, select: fragment.select.slice(0, mid) }),
-                            plan({ ...fragment, select: fragment.select.slice(mid) }),
-                        ],
-                        { concurrency: "unbounded" }
-                    ).pipe(Effect.map(([left, right]) => ({ ...left, ...right })));
-                }
-                return select(fragment.select, new Map());
-            };
-            const value = yield* plan(document);
-            return { value, entities: [...grants.values()] };
-        }),
+        /** Choose native roots and the remaining local document before acquiring
+         * a snapshot. Bind this executor and run its plan once per evaluation. */
+        plan: planDocument,
+        run: (document: QueryDocument) => Effect.flatMap(planDocument(document), (plan) => plan.run),
     };
 }
 /** Bind and validate inputs once for a physical plan or a finite execution. */

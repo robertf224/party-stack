@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { o, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { transactionMode } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Effect, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -89,6 +89,91 @@ it.effect(
             });
             expect(reads).toHaveLength(2);
         })
+);
+
+it.effect("reusing one query Effect gives each execution its own scoped transaction", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const handles = new Set<OwnedReadTransaction>();
+        const owner = yield* ownedFixture({
+            tables,
+            namespace,
+            ir,
+            store: {
+                execute(_fragment, { tx, inputs, context }) {
+                    handles.add(tx);
+                    // Compose the read synchronously. Its Effect must only run
+                    // inside this execution's snapshot.
+                    const lookup = tx.get("Note", String(inputs!.key));
+                    return Effect.gen(function* () {
+                        yield* Effect.yieldNow;
+                        const note = yield* lookup;
+                        return { matches: [{ text: note?.body }], echo: context?.user };
+                    });
+                },
+            },
+        });
+        yield* owner.applyAction(create);
+        const read = owner.query(inputDoc, request);
+        const users = ["u1", "u2", "u3"];
+        const result = yield* Effect.forEach(
+            users,
+            (user) => read.pipe(Effect.provideService(CurrentExecutionContext, { user })),
+            { concurrency: "unbounded" }
+        );
+        expect(result).toEqual(users.map((echo) => ({ ...value, echo })));
+        expect(handles.size).toBe(users.length);
+        for (const tx of handles)
+            expect((yield* Effect.flip(tx.get("Note", "a"))).kind).toBe("InvalidRequest");
+    })
+);
+
+it.effect("a native projection leaves lazy index work to the roots the store actually declines", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const note = Table.make({
+            name: JSON.stringify(["ontology", namespace, "object", "Note"]),
+            keyField: "id",
+        });
+        const root = (alias: string, column: string) =>
+            q.sub(alias, {
+                from: { binding: "n", source: { objectType: "Note" } },
+                where: q.eq(q.field("n", column), q.input("key")),
+                select: [q.selectField("id", q.field("n", "id"))],
+            });
+        const body = root("bodyMatches", "body");
+        const byId = root("byId", "id");
+        const doc = { ...inputDoc, select: [body] };
+        const owner = yield* ownedFixture({
+            tables,
+            namespace,
+            ir,
+            store: {
+                execute: (fragment, { tx, inputs }) =>
+                    fragment.select.length === 1 && fragment.select[0] === body
+                        ? Effect.gen(function* () {
+                              expect(yield* transactionMode(tables)).toBe("readonly");
+                              return (yield* executeQuery(fragment, { reader: { ir, ...tx }, inputs })).value;
+                          })
+                        : undefined,
+            },
+        });
+        yield* owner.applyAction(create);
+        const before = yield* tables.indexes(note);
+        expect(before).toEqual([]);
+        expect(yield* owner.query(doc, { inputs: { key: "old" } })).toEqual({ bodyMatches: [{ id: "a" }] });
+        expect(yield* tables.indexes(note)).toEqual(before);
+        expect(yield* owner.query({ ...doc, select: [body, byId] }, request)).toEqual({
+            bodyMatches: [],
+            byId: [{ id: "a" }],
+        });
+        expect(yield* tables.indexes(note)).toEqual(before);
+        // A request the same store declines uses ordinary index planning.
+        expect(yield* owner.query({ ...doc, select: [root("other", "body")] }, request)).toEqual({
+            other: [],
+        });
+        expect(yield* tables.indexes(note)).toMatchObject([{ field: { path: ["body"] } }]);
+    })
 );
 
 it.effect("declining a multi-root query splits only independent roots, retaining residual evaluation", () =>

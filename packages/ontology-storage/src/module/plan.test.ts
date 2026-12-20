@@ -148,6 +148,46 @@ test("index and implementation choices remain independent from the schema revisi
     ).toThrow("Unknown function");
 });
 
+test("module requirements reject ambiguous code and unsupported physical index kinds", () => {
+    const revision = {
+        ...v2,
+        ontology: {
+            ...v2.ontology,
+            functions: [{ name: "title", displayName: "Title", parameters: [], returnType: o.string({}) }],
+        },
+    };
+    const release = (binding: import("@party-stack/ontology-spec").FunctionBinding) => ({
+        ...revision,
+        implementation: { id: "app", functions: { title: binding } },
+    });
+    const external = { external: "host.title" };
+    const artifact = { artifact: "build-1", export: "title" };
+    expect(planUpgrade(release(external), revision).steps).toEqual([]);
+    expect(planUpgrade(release(artifact), revision).steps).toEqual([]);
+    expect(() => planUpgrade({ ...revision, implementation: { id: "app" } }, revision)).toThrow(
+        /function binding/
+    );
+    // @ts-expect-error A host reading serialized input still has to reject both targets at runtime.
+    expect(() => planUpgrade(release({ ...external, ...artifact }), revision)).toThrow(/function binding/);
+    expect(() =>
+        planUpgrade(
+            {
+                ...revision,
+                indexes: [
+                    {
+                        name: "search",
+                        objectType: "Note",
+                        property: "content",
+                        // @ts-expect-error An unknown index kind cannot be lowered as a scalar index.
+                        kind: "phonetic",
+                    },
+                ],
+            },
+            revision
+        )
+    ).toThrow(/index kind/);
+});
+
 test("invalid defaults, unknown inputs and a rekey fail at planning time even on an empty store", () => {
     for (const [bad, reason] of [
         [o.Expression.literal({ value: "false" }), /boolean/i],

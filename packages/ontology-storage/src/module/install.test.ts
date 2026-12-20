@@ -180,3 +180,42 @@ it.effect("a new optional property cannot inherit a renamed field's bytes", () =
         expect(yield* store.get(object, "a")).toEqual({ id: "a", content: "2", body: "new" });
     })
 );
+
+it.effect(
+    "function artifacts can be rolled back without rewinding data or rebinding an implementation ID",
+    () =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const ontology = {
+                ...v1.ontology,
+                functions: [
+                    { name: "title", displayName: "Title", parameters: [], returnType: o.string({}) },
+                ],
+            };
+            const install = (id: string, artifact: string) =>
+                installModule({
+                    tables,
+                    namespace,
+                    module: {
+                        revision: v1.revision,
+                        ontology,
+                        implementation: { id, functions: { title: { artifact, export: "main" } } },
+                    },
+                });
+            const initial = yield* install("a", "old");
+            yield* makeOntologyStorage(initial.model, tables).put(initial.model.objects.Note!, original);
+            const current = yield* install("b", "new");
+            yield* makeOntologyStorage(current.model, tables).put(current.model.objects.Note!, {
+                ...original,
+                body: "newer",
+            });
+            expect(Exit.isFailure(yield* Effect.exit(install("a", "new")))).toBe(true);
+            expect(yield* readModuleState(tables, namespace)).toEqual(current.state);
+            const restored = yield* install("a", "old");
+            expect(restored.state.release).toEqual(initial.state.release);
+            expect(restored.state.dataGeneration).toEqual(initial.state.dataGeneration);
+            expect(
+                yield* makeOntologyStorage(restored.model, tables).get(restored.model.objects.Note!, "a")
+            ).toEqual({ ...original, body: "newer" });
+        })
+);

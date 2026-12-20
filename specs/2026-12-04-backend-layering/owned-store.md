@@ -3,9 +3,10 @@
 Pass `store` to `makeOwnedBackend` to opt in to native operations on the current runtime.
 The runtime still owns Tables, transaction scope, byte storage and the scheduler.
 The [adapter contract](../../packages/ontology-backend/src/owned.ts) describes what a
-database can accelerate. Each hook can decline by returning `undefined` before starting I/O.
-Once an operation starts, its errors reach the caller. The backend never retries it with
-another implementation.
+database can accelerate. A query can decline by returning `undefined` before starting I/O.
+Native capture and physical migration planning can decline at the initial binding.
+Once the store accepts work, any error reaches the caller. The backend never retries
+accepted work with another implementation.
 
 ## Reads
 
@@ -31,7 +32,11 @@ const store: OwnedStoreAdapter = {
 ```
 
 Here `engine` represents the database adapter. The shared planner validates the query and
-inputs, offers the full document and splits independent roots when necessary. A correlated
+inputs, offers the full document and splits independent roots when necessary. The call to
+`execute` chooses a plan synchronously. Return an Effect that does the database work.
+The planner builds local indexes only for roots left to the portable evaluator. It then
+opens one snapshot and runs both parts inside it. Composing `tx.get` in the planning
+callback is safe. Running that Effect before or after this snapshot fails. A correlated
 child stays with its parent. Only exact projections may replace the evaluator. An inexact
 candidate scan still needs its residual filter, ordering and window.
 

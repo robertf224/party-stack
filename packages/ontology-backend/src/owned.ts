@@ -53,7 +53,7 @@ import {
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
 import { boundedReader, queryHandler, liveQueryHandler } from "./query.js";
-import { executeQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
+import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import {
     revisionBinding,
@@ -166,9 +166,9 @@ export interface OwnedStoreAdapter
     readonly migrations?: ManagedChange;
     /** Optional cheap, synchronous planning hint. A superset cannot answer a projection. */
     readonly supports?: (document: QueryDocument) => Pick<import("./query.js").QuerySupport, "execute">;
-    /** Invoked inside the same guarded read transaction as residual work. Bound
-     * Tables/SQL effects join this snapshot. Decline before doing I/O. A failure
-     * after accepting propagates to the caller and never starts a second plan. */
+    /** Compile without I/O, returning undefined to decline. The returned Effect
+     * runs with tx in the same guarded snapshot as all residual work. Bound
+     * Tables/SQL effects join it. Failures never start a second plan. */
     readonly execute?: (
         document: QueryDocument,
         settings: NonNullable<Parameters<DocumentQuery>[1]> & {
@@ -959,42 +959,58 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         ),
 
         query: queryHandler(
-            (document, settings) =>
-                trustedStorage.read(
-                    (tx) =>
-                        Effect.gen(function* () {
-                            const context = yield* CurrentExecutionContext;
-                            const reader = planner.reader(
-                                boundedReader(
-                                    {
-                                        ir: options.ir,
-                                        loadSubset: tx.loadSubset,
-                                        loadGroupedSubset: tx.loadGroupedSubset,
-                                    },
-                                    settings?.readLimits
-                                )
-                            );
-                            const execute = store?.execute;
-                            return (yield* executeQuery(document, {
-                                reader,
-                                context,
-                                inputs: settings?.inputs,
-                                pushdown: planner.fragments(
-                                    execute &&
-                                        ((fragment, inputs) =>
-                                            execute(fragment, {
-                                                tx: settings?.readLimits
-                                                    ? { ...tx, loadSubset: reader.loadSubset }
-                                                    : tx,
-                                                context,
-                                                inputs,
-                                                readLimits: settings?.readLimits,
-                                            }))
-                                ),
-                            })).value;
-                        }),
-                    { ir: options.ir, document }
-                ),
+            Effect.fn("OwnedBackend.query")(function* (document, settings) {
+                const context = yield* CurrentExecutionContext;
+                // Offer roots before taking a storage lock or building indexes.
+                // This binding belongs to one execution. The operations are lazy,
+                // so providers can compose them while choosing a plan.
+                let snapshot: OwnedReadTransaction | undefined;
+                const bound = Effect.suspend(() =>
+                    snapshot
+                        ? Effect.succeed(snapshot)
+                        : Effect.fail(fault("query", "InvalidRequest", "The query snapshot is closed."))
+                );
+                const tx: OwnedReadTransaction = {
+                    get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
+                    loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
+                    loadGroupedSubset: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.loadGroupedSubset?.(...args) ?? Effect.succeed(undefined)
+                        ),
+                };
+                const reader = planner.reader(boundedReader({ ir: options.ir, ...tx }, settings?.readLimits));
+                const execute = store?.execute;
+                const { run, residual } = yield* planQuery(document, {
+                    reader,
+                    context,
+                    inputs: settings?.inputs,
+                    pushdown: planner.fragments(
+                        execute &&
+                            ((fragment, inputs) =>
+                                execute(fragment, {
+                                    tx: settings?.readLimits ? { ...tx, loadSubset: reader.loadSubset } : tx,
+                                    context,
+                                    inputs,
+                                    readLimits: settings?.readLimits,
+                                }))
+                    ),
+                });
+                return yield* trustedStorage.read(
+                    (read) => {
+                        snapshot = read;
+                        return run.pipe(
+                            Effect.map((result) => result.value),
+                            Effect.ensuring(
+                                Effect.sync(() => {
+                                    snapshot = undefined;
+                                })
+                            )
+                        );
+                    },
+                    residual && { ir: options.ir, document: residual }
+                );
+            }),
             (request, settings) =>
                 boundary(
                     Effect.gen(function* () {

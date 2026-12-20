@@ -250,6 +250,27 @@ read is available only when the plan can recover the old fields from disjoint
 direct paths. Conversions such as `o.Expression.toInteger` do not preserve string
 order, so the planner cannot translate the old cursor through that conversion.
 
+### Pinning code
+
+When supplying an `implementation`, name it independently from the schema revision.
+Each function in that release has exactly one binding. For example, one can come from
+a specific artifact and another can be an explicit requirement on the host.
+
+```ts
+const implementation = {
+    id: "notes-build-7",
+    functions: {
+        summarize: { artifact: "notes-tools-build-7", export: "summarize" },
+        lookupContact: { external: "contacts.lookup" },
+    },
+};
+```
+
+The host resolves these names, verifies that the code supports the declared signatures
+and keeps the artifacts available while a caller can use them. Storage records the
+binding with the generation. It refuses to bind the same implementation ID to
+different exports. A code rollback with a compatible schema keeps intervening writes.
+
 ### Installing and retiring layouts
 
 `installModule({ tables, namespace, module, expected, blobs })` checks the current

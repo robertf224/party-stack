@@ -64,6 +64,8 @@ function checkRequirements(module: OntologyModule) {
         if (!object || !index.name || names.has(index.name))
             throw new Error(`Unknown object or duplicate index "${index.name}".`);
         names.add(index.name);
+        if (!["ordered", "membership", "size"].includes(index.kind))
+            throw new Error(`Unsupported index kind for "${index.name}".`);
         const properties = index.kind === "ordered" ? index.properties : [index.property];
         if (!properties.length || new Set(properties).size !== properties.length)
             throw new Error("An index requires distinct fields.");
@@ -80,13 +82,17 @@ function checkRequirements(module: OntologyModule) {
         const functions = named(ir.functions, "functions");
         const bindings = implementation.functions ?? {};
         requireKeys(functions.names, Object.keys(bindings), "function");
+        const specified = (value: unknown) => typeof value === "string" && !!value.trim();
         for (const fn of ir.functions) {
-            const binding = Object.hasOwn(bindings, fn.name) && bindings[fn.name];
+            const binding = Object.hasOwn(bindings, fn.name) ? bindings[fn.name] : undefined;
             if (
                 !binding ||
-                ("external" in binding ? !binding.external : !binding.artifact || !binding.export)
+                typeof binding !== "object" ||
+                ("external" in binding
+                    ? !specified(binding.external) || "artifact" in binding || "export" in binding
+                    : !specified(binding.artifact) || !specified(binding.export))
             )
-                throw new Error(`Missing function binding "${fn.name}".`);
+                throw new Error(`Missing or ambiguous function binding "${fn.name}".`);
         }
     }
 }
