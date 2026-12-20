@@ -30,10 +30,7 @@ const speculativeSource = (connection: OntologyClient) => {
     if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
     return connection.backend.speculative;
 };
-const holdDemand = Effect.fnUntraced(function* (stream: Stream.Stream<void, BackendError>) {
-    const pull = yield* Stream.toPull(stream);
-    yield* pull;
-});
+const selectedView = () => ({ generation: 1, query: objectDocument(objectSubset("Counter")) });
 
 const ir: OntologyIR = {
     types: [],
@@ -565,7 +562,7 @@ test.each(["journal", "object"])("live grouped results over RPC with %s wakeups"
 });
 
 test.each(["incremental", "snapshot"] as const)(
-    "%s state delivery owns demand without a parallel Demand RPC",
+    "%s state delivery owns demand and releases it when the selection leaves",
     async (deliveryStrategy) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -586,17 +583,7 @@ test.each(["incremental", "snapshot"] as const)(
                                 deliveryStrategy,
                                 dangerouslyAllowInternalAccess: true,
                                 ir,
-                                authorize: (request) =>
-                                    request.operation === "Demand" || request.operation === "Changes"
-                                        ? Effect.fail(
-                                              new BackendError({
-                                                  operation: "Demand",
-                                                  kind: "Internal",
-                                                  retryable: false,
-                                                  message: "Unexpected separate demand lease.",
-                                              })
-                                          )
-                                        : Effect.void,
+                                authorize: () => Effect.void,
                             })
                         )
                     );
@@ -639,7 +626,7 @@ test.each(["incremental", "snapshot"] as const)(
 );
 
 test.each(["Unavailable", "Forbidden"] as const)(
-    "Demand RPC exposes %s after readiness without transport retries",
+    "Subscribe RPC exposes %s after a snapshot without transport retries",
     async (kind) => {
         await Effect.runPromise(
             Effect.scoped(
@@ -656,20 +643,26 @@ test.each(["Unavailable", "Forbidden"] as const)(
                                     ...source,
                                     speculative: {
                                         ...source.speculative,
-                                        demand: () =>
-                                            Stream.suspend(() => {
+                                        subscribe: (...args) =>
+                                            Effect.gen(function* () {
                                                 attempts++;
-                                                return Stream.concat(
-                                                    Stream.make(undefined),
-                                                    Stream.fail(
-                                                        new BackendError({
-                                                            operation: "Demand",
-                                                            kind,
-                                                            retryable: kind === "Unavailable",
-                                                            message: "Disconnected.",
-                                                        })
-                                                    )
+                                                const subscription = yield* source.speculative.subscribe!(
+                                                    ...args
                                                 );
+                                                return {
+                                                    ...subscription,
+                                                    frames: Stream.concat(
+                                                        subscription.frames.pipe(Stream.take(1)),
+                                                        Stream.fail(
+                                                            new BackendError({
+                                                                operation: "Subscribe",
+                                                                kind,
+                                                                retryable: kind === "Unavailable",
+                                                                message: "Disconnected.",
+                                                            })
+                                                        )
+                                                    ),
+                                                };
                                             }),
                                     },
                                 },
@@ -678,13 +671,13 @@ test.each(["Unavailable", "Forbidden"] as const)(
                         )
                     );
                     const connection = yield* makeOntologyProtocolClient(client);
+                    const parent = speculativeSource(connection);
+                    const selected = yield* parent.subscribe!(yield* parent.openClient(), selectedView());
                     const result = yield* Effect.result(
-                        Stream.runForEach(
-                            speculativeSource(connection).demand({ objectType: "Counter" }),
-                            () =>
-                                Effect.sync(() => {
-                                    ready++;
-                                })
+                        Stream.runForEach(selected.frames, () =>
+                            Effect.sync(() => {
+                                ready++;
+                            })
                         )
                     );
                     expect(ready).toBe(1);
@@ -736,7 +729,7 @@ test("native HTTP advertises and transports read-only parameter resolution with 
     );
 });
 
-test("RPC demand leases and change subscriptions close with the client scope", async () => {
+test("RPC selected delivery releases upstream interest with the client scope", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -745,21 +738,17 @@ test("RPC demand leases and change subscriptions close with the client scope", a
                 let leases = 0;
                 const source: SpeculativeReplication = {
                     ...parentSource.speculative,
-                    demand: () =>
-                        Stream.concat(
-                            Stream.fromEffect(
-                                Effect.acquireRelease(
+                    subscribe: (...args) =>
+                        Effect.gen(function* () {
+                            yield* Effect.acquireRelease(
+                                Effect.sync(() => leases++),
+                                () =>
                                     Effect.sync(() => {
-                                        leases++;
-                                    }),
-                                    () =>
-                                        Effect.sync(() => {
-                                            leases--;
-                                        })
-                                )
-                            ),
-                            Stream.never
-                        ).pipe(Stream.scoped),
+                                        leases--;
+                                    })
+                            );
+                            return yield* parentSource.speculative.subscribe!(...args);
+                        }),
                 };
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
@@ -775,21 +764,21 @@ test("RPC demand leases and change subscriptions close with the client scope", a
                 );
                 const remote = yield* makeOntologyProtocolClient(client);
                 const session = yield* speculativeSource(remote).openClient();
-                const consumer = yield* Scope.make();
-                yield* Scope.provide(
-                    holdDemand(speculativeSource(remote).demand({ objectType: "Counter" })),
-                    consumer
-                );
-                expect(leases).toBe(1);
+                const consumer = yield* Scope.fork(yield* Effect.scope);
                 const initial = yield* Deferred.make<void>();
                 let messages = 0;
                 yield* Scope.provide(
                     Effect.gen(function* () {
-                        const changes = yield* speculativeSource(remote).subscribeChanges;
+                        const selected = yield* speculativeSource(remote).subscribe!(session, selectedView());
                         yield* Effect.forkScoped(
-                            Stream.runForEach(changes, () =>
+                            Stream.runForEach(selected.frames, (frame) =>
                                 Effect.gen(function* () {
+                                    if (!frame.end) return;
                                     messages++;
+                                    yield* selected.acknowledge({
+                                        streamId: frame.streamId,
+                                        sequence: frame.sequence,
+                                    });
                                     yield* Deferred.succeed(initial, undefined);
                                 })
                             )
@@ -798,12 +787,14 @@ test("RPC demand leases and change subscriptions close with the client scope", a
                     consumer
                 );
                 yield* Deferred.await(initial);
+                expect(leases).toBe(1);
                 yield* owned.applyAction({ id: "other", name: "increment", parameters: {} });
                 yield* Effect.promise(() => vi.waitFor(() => expect(messages).toBeGreaterThan(1)));
                 yield* Scope.close(consumer, Exit.void);
                 yield* Effect.promise(() => vi.waitFor(() => expect(leases).toBe(0)));
                 expect(
-                    (yield* speculativeSource(remote).read(session)).state.objects[0]?.base[0]?.value.count
+                    (yield* speculativeSource(remote).read(session, selectedView())).state.objects[0]?.base[0]
+                        ?.value.count
                 ).toBe(1);
             })
         )
@@ -830,8 +821,6 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                         ...parentSource,
                         speculative: {
                             ...parentSource.speculative,
-                            // Exercise the live snapshot transport without selected subscriptions.
-                            subscribe: undefined,
                             read: (...args) =>
                                 parentSource.speculative.read(...args).pipe(
                                     Effect.map((result) => ({
@@ -848,22 +837,20 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                                         },
                                     }))
                                 ),
-                            demand: () =>
-                                Stream.concat(
-                                    Stream.fromEffect(
-                                        Effect.acquireRelease(
+                            subscribe: (...args) =>
+                                Effect.gen(function* () {
+                                    yield* Effect.acquireRelease(
+                                        Effect.sync(() => {
+                                            acquisitions++;
+                                            leases++;
+                                        }),
+                                        () =>
                                             Effect.sync(() => {
-                                                leases++;
-                                                acquisitions++;
-                                            }),
-                                            () =>
-                                                Effect.sync(() => {
-                                                    leases--;
-                                                })
-                                        )
-                                    ),
-                                    Stream.never
-                                ).pipe(Stream.scoped),
+                                                leases--;
+                                            })
+                                    );
+                                    return yield* parentSource.speculative.subscribe!(...args);
+                                }),
                         },
                     },
                     authorize: (_request, headers) =>
@@ -903,14 +890,14 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                     yield* parent.outbox.wait("one");
                     const state = yield* speculativeSource(remote).read(session);
                     expect(state.state.objects[0]?.base[0]?.value.special).toEqual(special);
-                    const consumer = yield* Scope.make();
+                    const consumer = yield* Scope.fork(yield* Effect.scope);
                     const child = yield* makeReplica({
                         namespace: "http-demand-reconnect",
                         ir,
                         tables: yield* Memory.make(),
                         backend: remote.backend,
                         demand: { idleRetentionMs: 0 },
-                    });
+                    }).pipe(Scope.provide(consumer));
                     yield* Scope.provide(child.demand.acquire(objectSubset("Counter")), consumer);
                     yield* Effect.promise(() =>
                         vi.waitFor(
@@ -921,11 +908,7 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                             { timeout: 3_000 }
                         )
                     );
-                    expect(
-                        yield* Stream.runHead(yield* speculativeSource(remote).subscribeChanges)
-                    ).toMatchObject({
-                        value: undefined,
-                    });
+                    expect((yield* child.get("Counter", "one"))?.count).toBe(1);
                     yield* Scope.close(consumer, Exit.void);
                     yield* Effect.promise(() => vi.waitFor(() => expect(leases).toBe(0)));
                     expect(
@@ -939,15 +922,15 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
                         failure: { kind: "ValidationFailed", retryable: false },
                     });
                 });
-                let interruptDemand = true;
+                let interruptDelivery = true;
                 yield* program.pipe(
                     Effect.provide(FetchHttpClient.layer),
                     Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
                         const request = new Request(input, init);
                         const message = JSON.parse(await request.clone().text());
                         const response = await handler(request);
-                        if (!interruptDemand || message.tag !== "Demand") return response;
-                        interruptDemand = false;
+                        if (!interruptDelivery || message.tag !== "Subscribe") return response;
+                        interruptDelivery = false;
                         // Deliver readiness, then cut the body without a terminal RPC frame.
                         return new Response(
                             response.body!.pipeThrough(
@@ -967,7 +950,7 @@ test("HTTP RPC preserves values/authentication and reacquires interrupted stream
     );
 });
 
-test("RPC authorization runs before source operations, including demand and change streams", async () => {
+test("RPC authorization runs before source operations, including selected streams", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -975,14 +958,14 @@ test("RPC authorization runs before source operations, including demand and chan
                 const { source: parentSource } = yield* openParent(owned);
                 const read = vi.fn(parentSource.speculative.read);
                 const submit = vi.fn(parentSource.speculative.submit);
-                const demand = vi.fn(parentSource.speculative.demand);
+                const subscribe = vi.fn(parentSource.speculative.subscribe!);
                 const client = yield* RpcTest.makeClient(OntologyRpcs).pipe(
                     Effect.provide(
                         ontologyRpcHandlers({
                             enableRealtime: true,
                             backend: {
                                 ...parentSource,
-                                speculative: { ...parentSource.speculative, read, submit, demand },
+                                speculative: { ...parentSource.speculative, read, submit, subscribe },
                             },
                             authorize: (request) =>
                                 request.operation === "Describe" || request.operation === "OpenClient"
@@ -1016,21 +999,17 @@ test("RPC authorization runs before source operations, including demand and chan
                 ).toMatchObject({ _tag: "Failure", failure: { kind: "ValidationFailed" } });
                 expect(
                     yield* Effect.result(
-                        holdDemand(speculativeSource(remote).demand({ objectType: "Counter" }))
+                        Stream.runHead(
+                            (yield* speculativeSource(remote).subscribe!(session, selectedView())).frames
+                        )
                     )
-                ).toMatchObject({
-                    _tag: "Failure",
-                    failure: { kind: "ValidationFailed" },
-                });
-                expect(
-                    yield* Effect.result(Stream.runDrain(yield* speculativeSource(remote).subscribeChanges))
                 ).toMatchObject({
                     _tag: "Failure",
                     failure: { kind: "ValidationFailed" },
                 });
                 expect(read).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
-                expect(demand).not.toHaveBeenCalled();
+                expect(subscribe).not.toHaveBeenCalled();
             })
         )
     );
@@ -2064,7 +2043,6 @@ test.each([undefined, false, true])(
                                     })
                                 ),
                                 route.OpenClient({}),
-                                Stream.runDrain(route.Changes()),
                             ];
                             for (const request of denied)
                                 expect(yield* Effect.result(request)).toMatchObject({

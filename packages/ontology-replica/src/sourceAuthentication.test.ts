@@ -57,7 +57,7 @@ for (const mode of ["delivery", "snapshot"] as const)
                 yield* parent.syncOnce;
                 const original = replicaStateSource(parent);
                 const accepted = yield* Deferred.make<void>();
-                const calls = { open: 0, subscribe: 0, changes: 0, demand: 0, read: 0, submit: 0 };
+                const calls = { open: 0, subscribe: 0, read: 0, submit: 0 };
                 const count = <A, E, R>(key: keyof typeof calls, effect: Effect.Effect<A, E, R>) =>
                     Effect.sync(() => {
                         calls[key]++;
@@ -66,13 +66,16 @@ for (const mode of ["delivery", "snapshot"] as const)
                     ...original,
                     openClient: (...args) => count("open", original.openClient(...args)),
                     read: (...args) => count("read", original.read(...args)),
-                    subscribe:
-                        mode === "delivery"
-                            ? (...args) => count("subscribe", original.subscribe!(...args))
-                            : undefined,
-                    subscribeChanges: count("changes", original.subscribeChanges),
-                    demand: (request) =>
-                        Stream.unwrap(count("demand", Effect.succeed(original.demand(request)))),
+                    subscribe: (session, view, policy, resume) =>
+                        count(
+                            "subscribe",
+                            original.subscribe!(
+                                session,
+                                view,
+                                { ...policy, snapshotOnly: mode === "snapshot" },
+                                resume
+                            )
+                        ),
                     submit: (request) =>
                         count("submit", original.submit(request)).pipe(
                             Effect.tap(() => Deferred.succeed(accepted, undefined))
@@ -132,8 +135,6 @@ for (const mode of ["delivery", "snapshot"] as const)
                 expect(calls).toEqual({
                     open: 0,
                     subscribe: 0,
-                    changes: 0,
-                    demand: 0,
                     read: 0,
                     submit: 0,
                 });
@@ -149,7 +150,7 @@ for (const mode of ["delivery", "snapshot"] as const)
                     true
                 );
                 expect(calls.open).toBeGreaterThan(0);
-                expect(mode === "delivery" ? calls.subscribe : calls.changes).toBeGreaterThan(0);
+                expect(calls.subscribe).toBeGreaterThan(0);
                 expect(calls.submit).toBeGreaterThan(0);
             })
         )

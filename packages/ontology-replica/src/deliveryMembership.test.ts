@@ -5,7 +5,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
-import { makeReplica, replicaStateSource } from "./testing.js";
+import { makeReplica, replicaStateSource, type ReplicaService } from "./testing.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -48,6 +48,39 @@ const execute = (tx: OwnedTransaction, request: ActionRequest) =>
     request.name === "remove"
         ? tx.delete("Row", String(request.parameters.id))
         : tx.put("Row", { id: request.parameters.id, title: request.parameters.title });
+
+const transferSelection = (child: ReplicaService, source?: ReturnType<typeof replicaStateSource>) =>
+    Effect.fnUntraced(function* () {
+        return yield* Effect.scoped(
+            Effect.gen(function* () {
+                const opened = yield* child.openParentDelivery(source);
+                const pull = yield* Stream.toPull(opened.subscription.frames);
+                let frames: DeliveryFrame[] = [];
+                for (;;) {
+                    for (const frame of yield* pull) {
+                        frames.push(frame);
+                        const installed = yield* child.receiveDelivery(frame, opened.generation);
+                        if (!installed) continue;
+                        if (source && installed.metadata.client)
+                            yield* source.acknowledge(
+                                opened.session ?? installed.metadata.client,
+                                installed.metadata.revision,
+                                installed.metadata.client.deliveredThrough,
+                                installed.metadata.generation
+                            );
+                        yield* opened.subscription.acknowledge(installed.position);
+                        // A reconnect can replay its last installed batch before
+                        // capturing newer changes. Install/ACK it as a real client
+                        // does, then inspect the next newly applied batch.
+                        if (installed.duplicate) frames = [];
+                        // A parent sends resident rows immediately. Its catch-up can
+                        // then establish coverage in a second, metadata-only patch.
+                        else if (installed.metadata.coverage.every((proof) => proof.complete)) return frames;
+                    }
+                }
+            })
+        );
+    });
 
 test.each(["committed", "speculative"] as const)(
     "%s query-membership patches replace coverage while retaining unrelated cached rows",
@@ -94,38 +127,7 @@ test.each(["committed", "speculative"] as const)(
                         startSync: false,
                         objectCacheGc: false,
                     });
-                    const transfer = Effect.fnUntraced(function* () {
-                        return yield* Effect.scoped(
-                            Effect.gen(function* () {
-                                const opened = yield* child.openParentDelivery(source);
-                                const pull = yield* Stream.toPull(opened.subscription.frames);
-                                let frames: DeliveryFrame[] = [];
-                                for (;;) {
-                                    for (const frame of yield* pull) {
-                                        frames.push(frame);
-                                        const installed = yield* child.receiveDelivery(
-                                            frame,
-                                            opened.generation
-                                        );
-                                        if (!installed) continue;
-                                        if (source && installed.metadata.client)
-                                            yield* source.acknowledge(
-                                                opened.session ?? installed.metadata.client,
-                                                installed.metadata.revision,
-                                                installed.metadata.client.deliveredThrough,
-                                                installed.metadata.generation
-                                            );
-                                        yield* opened.subscription.acknowledge(installed.position);
-                                        // A reconnect can replay its last installed batch before
-                                        // capturing newer changes. Install/ACK it as a real client
-                                        // does, then inspect the next newly applied batch.
-                                        if (installed.duplicate) frames = [];
-                                        else return frames;
-                                    }
-                                }
-                            })
-                        );
-                    });
+                    const transfer = transferSelection(child, source);
                     const a = { objectType: "Row", query: { where: eq(field("id"), "a") } };
                     const b = { objectType: "Row", query: { where: eq(field("id"), "b") } };
                     const aScope = yield* Scope.fork(yield* Effect.scope);
@@ -255,32 +257,7 @@ test.each([
                     startSync: false,
                     objectCacheGc: false,
                 });
-                const transfer = Effect.fnUntraced(function* () {
-                    return yield* Effect.scoped(
-                        Effect.gen(function* () {
-                            const opened = yield* child.openParentDelivery(source);
-                            const pull = yield* Stream.toPull(opened.subscription.frames);
-                            let frames: DeliveryFrame[] = [];
-                            for (;;) {
-                                for (const frame of yield* pull) {
-                                    frames.push(frame);
-                                    const installed = yield* child.receiveDelivery(frame, opened.generation);
-                                    if (!installed) continue;
-                                    if (source && installed.metadata.client)
-                                        yield* source.acknowledge(
-                                            opened.session ?? installed.metadata.client,
-                                            installed.metadata.revision,
-                                            installed.metadata.client.deliveredThrough,
-                                            installed.metadata.generation
-                                        );
-                                    yield* opened.subscription.acknowledge(installed.position);
-                                    if (installed.duplicate) frames = [];
-                                    else return frames;
-                                }
-                            }
-                        })
-                    );
-                });
+                const transfer = transferSelection(child, source);
                 const a = { objectType: "Row", query: { where: eq(field("id"), "a") } };
                 const demand = yield* Scope.fork(yield* Effect.scope);
                 yield* Scope.provide(child.demand(a), demand);

@@ -27,7 +27,7 @@ export const makeReplica = (options: ReplicaOptions) => {
     });
 };
 export { makeCachedProxy } from "./proxy.js";
-export { connectReplicaParent, replicaStateSource } from "./parent.js";
+export { connectReplicaDelivery, replicaStateSource } from "./parent.js";
 
 /** Metadata serving an editable definition, for tests of dynamic definitions. Watches report
  * each edit. */

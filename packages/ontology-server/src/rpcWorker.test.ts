@@ -21,8 +21,13 @@ const speculativeSource = (connection: OntologyClient) => {
     if (!connection.backend.speculative) throw new Error("Expected speculative replication.");
     return connection.backend.speculative;
 };
-const holdDemand = Effect.fnUntraced(function* (stream: Stream.Stream<void, BackendError>) {
-    const pull = yield* Stream.toPull(stream);
+const holdSelection = Effect.fnUntraced(function* (client: OntologyClient) {
+    const parent = speculativeSource(client);
+    const subscription = yield* parent.subscribe!(yield* parent.openClient(), {
+        generation: 1,
+        query: objectDocument(objectSubset("Counter")),
+    });
+    const pull = yield* Stream.toPull(subscription.frames);
     yield* pull;
 });
 
@@ -404,14 +409,14 @@ test("a finite query pulls through a cold worker in one selected read without a 
                 });
                 const port = yield* openPort({ replica: owner, dangerouslyAllowInternalAccess: true });
                 const source = speculativeSource(port);
-                const demand = vi.fn(source.demand);
+                const subscribe = vi.fn(source.subscribe!);
                 const read = vi.fn(source.read);
                 const tab = yield* makeReplica({
                     namespace: "finite-tab",
                     ir,
                     tables: yield* Memory.make(),
                     live: false,
-                    backend: { ...port.backend, speculative: { ...source, read, demand } },
+                    backend: { ...port.backend, speculative: { ...source, read, subscribe } },
                 });
                 expect(yield* owner.get("Counter", "one")).toBeUndefined();
                 const result = yield* tab.query(objectDocument(objectSubset("Counter")), {
@@ -419,7 +424,7 @@ test("a finite query pulls through a cold worker in one selected read without a 
                 });
                 expect(result).toEqual({ rows: [{ value: { id: "one", count: 1 } }] });
                 expect(read).toHaveBeenCalledTimes(1);
-                expect(demand).not.toHaveBeenCalled();
+                expect(subscribe).not.toHaveBeenCalled();
                 expect((yield* owner.status.get).demands).toHaveLength(0);
                 expect((yield* tab.status.get).demands).toHaveLength(0);
             })
@@ -522,21 +527,17 @@ test("closing one port releases its demands without closing the shared source", 
                 };
                 const source = {
                     ...binding.speculative,
-                    demand: () =>
-                        Stream.concat(
-                            Stream.fromEffect(
-                                Effect.acquireRelease(
+                    subscribe: (...args: Parameters<NonNullable<typeof binding.speculative.subscribe>>) =>
+                        Effect.gen(function* () {
+                            yield* Effect.acquireRelease(
+                                Effect.sync(() => leases++),
+                                () =>
                                     Effect.sync(() => {
-                                        leases++;
-                                    }),
-                                    () =>
-                                        Effect.sync(() => {
-                                            leases--;
-                                        })
-                                )
-                            ),
-                            Stream.never
-                        ).pipe(Stream.scoped),
+                                        leases--;
+                                    })
+                            );
+                            return yield* binding.speculative.subscribe!(...args);
+                        }),
                 };
                 const firstScope = yield* Scope.make();
                 const first = yield* Scope.provide(
@@ -544,11 +545,8 @@ test("closing one port releases its demands without closing the shared source", 
                     firstScope
                 );
                 const second = yield* openPort({ backend: { ...binding, speculative: source } });
-                yield* Scope.provide(
-                    holdDemand(speculativeSource(first).demand({ objectType: "Counter" })),
-                    firstScope
-                );
-                yield* holdDemand(speculativeSource(second).demand({ objectType: "Counter" }));
+                yield* Scope.provide(holdSelection(first), firstScope);
+                yield* holdSelection(second);
                 expect(leases).toBe(2);
                 yield* Scope.close(firstScope, Exit.void);
                 yield* Effect.promise(() => vi.waitFor(() => expect(leases).toBe(1)));

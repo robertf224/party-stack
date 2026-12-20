@@ -110,7 +110,7 @@ export type { ReplicaStatus, ReplicaUsage, ReplicaLoad, ReplicaMonitor } from ".
 import { objectTypesWithAttachments } from "./attachmentCapability.js";
 import { makeDemandCache, type DemandPolicy } from "./demandCache.js";
 import { putIncomingRow, putIncomingBaseRows } from "./incoming.js";
-import { connectReplicaParent, connectReplicaDelivery } from "./parent.js";
+import { connectReplicaDelivery } from "./parent.js";
 import { primaryKeyQueries, primaryKeyTableQuery } from "./primaryKeyOrder.js";
 import { deliveryRecovery } from "./recovery.js";
 import {
@@ -150,7 +150,7 @@ import type { Cursor, Filter, Index, Key, Query, Row, Scalar } from "@party-stac
 import type { Overlay, Override } from "@party-stack/ontology-storage/overlay";
 import type { ReadTransaction, TablesService, Transaction } from "@party-stack/ontology-storage/tables";
 
-export { connectReplicaParent, replicaStateSource } from "./parent.js";
+export { replicaStateSource } from "./parent.js";
 export type { ParentConnection } from "./parent.js";
 export type {
     ClientState,
@@ -599,6 +599,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             sourceId: { value: sourceId },
             supportsIdempotency: { value: true },
         });
+    if (options.startSync !== false && parentSession && !parentSession.subscribe)
+        return yield* fault(
+            "InvalidConfiguration",
+            "A live replica requires a parent subscription. Supply subscribe (full snapshots are supported) or use live: false."
+        );
     const scopeTypes = adapter.changes?.objectTypes;
     const changeScope =
         !parentSession && scopeTypes ? JSON.stringify([...new Set(scopeTypes)].sort()) : undefined;
@@ -1152,7 +1157,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             installed: number;
             watchers: number;
             watchReady?: Deferred.Deferred<void>;
-            sourceReady?: Deferred.Deferred<void, BackendError>;
             watched?: boolean;
             loadFailure?: { readonly revision: number; readonly error: BackendError };
             watchFailure?: BackendError;
@@ -4232,7 +4236,10 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         );
         for (const entry of yield* actions(completed)) done.set(entry.invocation.id, entry);
         return {
-            ...head,
+            // The local visible revision tracks overlay publication. Only the source
+            // revision participates in the wire identity shared with delivery frames.
+            sourceId: head.sourceId,
+            revision: head.revision,
             definition: signature,
             ...(selected ? { view: { generation: selected.generation } } : {}),
             objects,
@@ -5418,22 +5425,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             return;
         }
         // A one-shot parent read holds the entire selection through capture.
-        if (options.live === false) return;
-        const remoteSubset = copy.query ? { ...copy, query: retentionQuery(copy.query) } : copy;
-        const sourceWatch = parentSession?.demand(remoteSubset);
-        const backendWatch =
-            parentSession || journalFor(copy.objectType)
-                ? undefined
-                : adapter.watch?.(objectDocument(objectSubset(copy.objectType, copy.query)));
-        const watched = sourceWatch ?? backendWatch;
+        if (options.live === false || parentSession) return;
+        const backendWatch = journalFor(copy.objectType)
+            ? undefined
+            : adapter.watch?.(objectDocument(objectSubset(copy.objectType, copy.query)));
         const refresh = adapter.refresh?.(objectSubset(copy.objectType, copy.query));
         const override = options.demand?.refresh?.pollIntervalMs;
         const configuredInterval = override ?? refresh?.pollIntervalMs ?? false;
         const demand = demands.get(key)!;
-        demand.watched = Boolean(watched);
-        demand.pollDisabled = !watched && configuredInterval === false;
+        demand.watched = Boolean(backendWatch);
+        demand.pollDisabled = !backendWatch && configuredInterval === false;
         const pollIntervalMs =
-            watched || journalFor(copy.objectType) || configuredInterval === false
+            backendWatch || journalFor(copy.objectType) || configuredInterval === false
                 ? undefined
                 : configuredInterval;
         if (pollIntervalMs !== undefined && (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 100))
@@ -5448,13 +5451,11 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             maxCoverageAge
                     )
                   : Stream.fromEffectRepeat(Effect.sleep(pollIntervalMs));
-        if (!watched && demand.watchReady) {
+        if (!backendWatch && demand.watchReady) {
             yield* Deferred.succeed(demand.watchReady, undefined);
             yield* wakeState;
         }
-        if (!watched && !polling) return;
-        const ready = parentSession ? yield* Deferred.make<void, BackendError>() : undefined;
-        demand.sourceReady = ready;
+        if (!backendWatch && !polling) return;
         let firstWatch = true;
         let quietOpening = false;
         demand.pollIntervalMs = pollIntervalMs;
@@ -5537,7 +5538,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             superviseWatch({
                 acquire: () =>
                     Effect.gen(function* () {
-                        if (parentSession) yield* awaitAuthentication;
                         const initial = firstWatch;
                         firstWatch = false;
                         if (backendWatch && !initial) demand.watchReady = yield* Deferred.make<void>();
@@ -5551,13 +5551,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 "InvalidConfiguration",
                                 "Subset watch is no longer available."
                             );
-                        const stream = acquisition
-                            ? yield* acquisition
-                            : sourceWatch
-                              ? initial
-                                  ? sourceWatch
-                                  : parentSession!.demand(remoteSubset)
-                              : polling!;
+                        const stream = acquisition ? yield* acquisition : polling!;
                         if (backendWatch) {
                             // Acquisition closes the missed-event gap. Fence an old
                             // finite read before repairing this watch's own proof.
@@ -5578,10 +5572,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         );
                         return stream;
                     }),
-                // A protocol parent may be a local worker while the device is
-                // offline. Its transport failures, not upstream connectivity,
-                // determine whether this lease needs retrying.
-                canRun: parentSession ? undefined : canSync,
+                canRun: canSync,
                 authentication,
                 onValue: (event) =>
                     Effect.gen(function* () {
@@ -5594,7 +5585,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                 return;
                             }
                         }
-                        if (serveStale && !watched) {
+                        if (serveStale && !backendWatch) {
                             // A poll tick says only that this demand is due.
                             yield* markRevalidate(new Set([copy.objectType]), false, [
                                 copy,
@@ -5614,7 +5605,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         yield* Effect.annotateCurrentSpan("reusedCoverage", maintained);
                         yield* diagnostics.changed;
                         yield* wakeState;
-                        if (ready) yield* Deferred.succeed(ready, undefined);
                     }).pipe(
                         Effect.withSpan("Replica.watchHint", {
                             attributes: {
@@ -5652,13 +5642,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         Effect.andThen(wakeState),
                         Effect.andThen(
                             !error && quietOpening && demand.installed === 0 ? notifyReaders : localNotify
-                        ),
-                        Effect.andThen(ready && error ? Deferred.fail(ready, error) : Effect.void)
+                        )
                     ),
                 // A provider that rejects this watch outright is not retried. Fall back
                 // to the route's poll policy when configured; otherwise coverage ages out.
                 onTerminal: () =>
-                    watched && typeof configuredInterval === "number"
+                    backendWatch && typeof configuredInterval === "number"
                         ? Effect.gen(function* () {
                               demand.pollIntervalMs = configuredInterval;
                               yield* diagnostics.changed;
@@ -5687,13 +5676,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             ),
             { startImmediately: true }
         );
-        if (ready) {
-            // A scoped lease can expose its previously confirmed resident
-            // snapshot while the new watch opens. Explicit fresh reads await
-            // sourceReady below; this proof establishes only cached availability.
-            const cached = yield* access(tables.read((tx) => cachedCoverageFor(tx, copy)));
-            if (!cached) yield* Deferred.await(ready);
-        }
     });
     const demandCodec = Table.make<CompiledSubset>({ name: "demand" });
     const demandCache = yield* makeDemandCache({
@@ -5866,13 +5848,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                   )
               )
             : parentSession
-              ? Effect.gen(function* () {
-                    for (const subset of subsets) {
-                        const ready = demands.get(subsetKey(subset))?.sourceReady;
-                        if (ready) yield* Deferred.await(ready);
-                    }
-                    yield* service.refreshParent(parentSession!);
-                })
+              ? service.refreshParent(parentSession)
               : admitCovered(subsets).pipe(
                     Effect.flatMap((admitted) =>
                         admitted ? Effect.void : syncReady(new Set(subsets.map(subsetKey)))
@@ -7523,8 +7499,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         for (const subset of previousDemand)
             yield* Effect.scoped(service.demand(subset)).pipe(Effect.catch(() => Effect.void));
     if (deliveryActive) yield* connectReplicaDelivery(service, parentSession, { authentication });
-    if (options.startSync !== false && parentSession && !deliveryActive)
-        yield* connectReplicaParent(service, parentSession, { authentication });
     if (options.startSync !== false && !parentSession) {
         const dataPollIntervalMs = options.pollIntervalMs ?? 5000;
         if (!Number.isFinite(dataPollIntervalMs) || dataPollIntervalMs < 100)

@@ -8,7 +8,6 @@ import { DeliveryFrameCodec, DeliveryPositionSchema } from "@party-stack/ontolog
 import { OntologyDescriptionCodec, ontologyProtocolVersion } from "@party-stack/ontology-backend/description";
 import { makeMetadataBackend, pull } from "@party-stack/ontology-backend/meta";
 import {
-    CompiledSubsetCodec,
     ClientStateCodec,
     ClientSubmissionCodec,
     ClientViewCodec,
@@ -70,7 +69,6 @@ import type { ClientSession, ClientToken } from "@party-stack/ontology-backend/c
 import type { DeliveryFrame } from "@party-stack/ontology-backend/delivery";
 import type { OntologyDescription } from "@party-stack/ontology-backend/description";
 import type { ClientSubmission, ClientView } from "@party-stack/ontology-backend/protocol";
-import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { TraceStore } from "@party-stack/runtime/tracing";
 import type { Headers } from "effect/http/Headers";
@@ -127,14 +125,7 @@ const ReplicaRpcs = RpcGroup.make(
             viewGeneration: Schema.optional(Counter),
         },
         error: BackendError,
-    }),
-    Rpc.make("Demand", {
-        payload: CompiledSubsetCodec,
-        success: Schema.Literal("ready"),
-        error: BackendError,
-        stream: true,
-    }),
-    Rpc.make("Changes", { success: Schema.Literal("invalidate"), error: BackendError, stream: true })
+    })
 );
 
 export const OntologyRpcs = ReplicaRpcs.merge(OntologyOperationRpcs).middleware(OntologyErrorProjection);
@@ -237,7 +228,7 @@ export interface OntologyClient {
 
 export type OntologyRpcRequest =
     | OntologyOperationRequest
-    | { readonly operation: "Describe" | "Changes" }
+    | { readonly operation: "Describe" }
     | { readonly operation: "OpenClient"; readonly resume?: ClientToken }
     | {
           readonly operation: "Read";
@@ -263,8 +254,7 @@ export type OntologyRpcRequest =
           readonly revision: number;
           readonly through: number;
           readonly viewGeneration?: number;
-      }
-    | { readonly operation: "Demand"; readonly subset: CompiledSubset };
+      };
 
 /** Bind to an authenticated source/principal partition. Authorization is mandatory:
  * granting domain row access alone does not authorize action parameters or base
@@ -314,8 +304,6 @@ const clientSyncOperations: ReadonlySet<OntologyRpcRequest["operation"]> = new S
     "Read",
     "Submit",
     "Acknowledge",
-    "Demand",
-    "Changes",
 ]);
 
 const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
@@ -385,8 +373,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
         read: unavailableSource,
         submit: unavailableSource,
         acknowledge: unavailableSource,
-        demand: () => Stream.fromEffect(unavailableSource()),
-        subscribeChanges: unavailableSource(),
     };
     // The replica can become available after worker startup. Never derive raw sessions from
     // a projected endpoint or add upstream capabilities to a private port.
@@ -632,29 +618,6 @@ const baseOntologyRpcHandlers = <R>(options: OntologyRpcServerOptions<R>) => {
                         request.viewGeneration
                     )
                 )
-            ),
-        Demand: (subset, context) =>
-            Stream.unwrap(
-                Effect.gen(function* () {
-                    yield* Effect.annotateCurrentSpan("activity", "subscription");
-                    yield* authorize({ operation: "Demand", subset }, context.headers);
-                    return parent()
-                        .demand(subset)
-                        .pipe(Stream.as("ready" as const));
-                })
-            ),
-        Changes: (_, context) =>
-            Stream.unwrap(
-                Effect.gen(function* () {
-                    yield* Effect.annotateCurrentSpan("activity", "subscription");
-                    yield* authorize({ operation: "Changes" }, context.headers);
-                    const changes = yield* parent().subscribeChanges;
-                    // A new stream is a repair boundary, not proof that no updates were missed.
-                    return Stream.concat(
-                        Stream.make("invalidate" as const),
-                        Stream.map(changes, () => "invalidate" as const)
-                    );
-                })
             ),
     }).pipe(
         Layer.merge(ontologyOperationHandlers(operationOptions, authorize)),
@@ -1248,13 +1211,6 @@ const openProtocolClient = Effect.fnUntraced(function* (
             client
                 .Acknowledge({ session, revision, through, viewGeneration })
                 .pipe(Effect.mapError(unavailable)),
-        subscribeChanges: Effect.succeed(
-            client.Changes().pipe(
-                Stream.map(() => undefined),
-                Stream.mapError(unavailable)
-            )
-        ),
-        demand: (subset) => client.Demand(subset).pipe(Stream.as(undefined), Stream.mapError(unavailable)),
     };
     return { ...common, backend: { ...common.backend, speculative } };
 });

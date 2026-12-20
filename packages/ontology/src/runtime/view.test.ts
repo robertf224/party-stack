@@ -157,8 +157,16 @@ test.each(["incremental", "snapshot"] as const)(
                         backend: {
                             ...owned,
                             sourceId: owner.sourceId,
-                            speculative:
-                                delivery === "snapshot" ? { ...parent, subscribe: undefined } : parent,
+                            speculative: {
+                                ...parent,
+                                subscribe: (session, view, policy, resume) =>
+                                    parent.subscribe!(
+                                        session,
+                                        view,
+                                        { ...policy, snapshotOnly: delivery === "snapshot" },
+                                        resume
+                                    ),
+                            },
                         },
                         mutators: { rename },
                         cache: { objects: false },

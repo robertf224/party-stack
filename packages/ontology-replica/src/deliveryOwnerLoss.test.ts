@@ -4,7 +4,7 @@ import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Deferred, Effect, Exit, Scope, Stream } from "effect";
 import { expect, test } from "vitest";
-import { makeReplica, replicaStateSource } from "./testing.js";
+import { makeReplica } from "./testing.js";
 import type { BoundParent } from "./parent.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
 
@@ -134,11 +134,6 @@ test("delivery owner loss rebuilds the view while preserving accepted actions an
                             yield* Effect.flatMap(currentParent, (owner) => owner.submitClient(request));
                             yield* Deferred.succeed(accepted, undefined);
                         }),
-                    demand: (subset) =>
-                        Stream.unwrap(
-                            Effect.map(currentParent, (owner) => replicaStateSource(owner).demand(subset))
-                        ),
-                    subscribeChanges: Effect.flatMap(currentParent, (owner) => owner.subscribeChanges),
                     acknowledge: (session, revision, through, generation) =>
                         Effect.flatMap(currentParent, (owner) =>
                             owner.acknowledgeClient(session, revision, through, generation)

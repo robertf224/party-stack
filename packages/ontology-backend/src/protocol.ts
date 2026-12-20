@@ -12,7 +12,7 @@ import type { CompiledSubset } from "./subset.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { Row } from "@party-stack/ontology-storage";
 import type { Override } from "@party-stack/ontology-storage/overlay";
-import type { Scope, Stream } from "effect";
+import type { Scope } from "effect";
 
 /** Logical action state shared by owned sources, intermediate replicas and clients. */
 export interface PendingAction {
@@ -132,6 +132,8 @@ export interface SpeculativeReplication {
         view?: ClientView,
         consistency?: "local" | "replica"
     ) => Effect.Effect<ClientState, BackendError>;
+    /** Required for live children. The selection owns upstream interest until the
+     * stream closes. Parents may send a full replacement for every change. */
     readonly subscribe?: (
         session: ClientSession,
         view: ClientView,
@@ -149,12 +151,6 @@ export interface SpeculativeReplication {
     /** Success confirms the parent durably accepted this sequence. Observe
      * settlement through the selected stream or a subsequent snapshot. */
     readonly submit: (request: ClientSubmission) => Effect.Effect<void, BackendError>;
-    /** Snapshot-mode interest lease. The first element confirms acquisition;
-     * failures/EOF remain observable, and closing the stream releases interest.
-     * Replica supervision owns retries, not the transport.
-     */
-    readonly demand: (subset: CompiledSubset) => Stream.Stream<void, BackendError>;
-    readonly subscribeChanges: Effect.Effect<Stream.Stream<void, BackendError>, BackendError, Scope.Scope>;
     readonly acknowledge: (
         session: ClientSession,
         revision: number,
@@ -300,7 +296,6 @@ export const protocolValueCodec = <A>(schema: Schema.Codec<A>): Schema.Codec<A, 
 export const ClientStateCodec = protocolValueCodec(ClientStateSchema);
 export const ClientSubmissionCodec = protocolValueCodec(ClientSubmissionSchema);
 export const ClientViewCodec = protocolValueCodec(ClientViewSchema);
-export const CompiledSubsetCodec = protocolValueCodec(CompiledSubsetSchema);
 
 export const QueryDocumentCodec = protocolValueCodec(QueryDocumentSchema);
 

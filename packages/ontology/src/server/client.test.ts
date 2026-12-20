@@ -130,7 +130,7 @@ test("framework composition retains platform/transport after acquisition, confir
         );
         expect(
             requests.some((operation) =>
-                ["OpenClient", "Read", "Submit", "Acknowledge", "Demand"].includes(operation)
+                ["OpenClient", "Read", "Submit", "Acknowledge", "SubscribeState"].includes(operation)
             )
         ).toBe(false);
         expect(live.traces?.getSnapshot().length).toBeGreaterThan(0);

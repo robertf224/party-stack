@@ -507,7 +507,17 @@ test.each([false, true])(
                     const accepted = yield* Deferred.make<void>();
                     const source = {
                         ...original,
-                        subscribe: incremental ? original.subscribe : undefined,
+                        subscribe: (
+                            ...[session, view, policy, resume]: Parameters<
+                                NonNullable<typeof original.subscribe>
+                            >
+                        ) =>
+                            original.subscribe!(
+                                session,
+                                view,
+                                { ...policy, snapshotOnly: !incremental },
+                                resume
+                            ),
                         submit: (request: Parameters<typeof original.submit>[0]) =>
                             original
                                 .submit(request)

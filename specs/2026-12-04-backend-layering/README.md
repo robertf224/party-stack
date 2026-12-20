@@ -586,7 +586,10 @@ Both snapshot and incremental servers with native delivery use the same subscrip
 for initial state, changes, replacement, acknowledgments and release. Snapshot mode
 replaces the selected state every time and restarts with a fresh baseline on reconnect.
 Incremental mode sends patches after the baseline and can resume a retained stream.
-Live children of parents without selected delivery still use a demand lease, invalidations and reads.
+A live speculative parent must offer selected delivery. The subscription owns the leases
+for its selected roots. Closing it releases them even on transport interruption. A parent
+can immediately send resident rows with incomplete coverage, then report completed coverage
+as soon as its own upstream confirms those rows.
 A one-shot child requests `Read` with replica consistency. The parent validates the session,
 holds and synchronizes the selected rows, then captures state and coverage together before
 releasing its interest. This requires no separate per-subset demand stream.

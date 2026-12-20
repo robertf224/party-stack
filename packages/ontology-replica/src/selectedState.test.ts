@@ -188,12 +188,18 @@ test("forwarding an unchanged query preserves its parent demand and coverage ide
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const { parent, child } = yield* setup();
-                yield* child.demand({ objectType: "Item" });
-                expect((yield* parent.status).demands).toHaveLength(1);
-                expect((yield* parent.status).demands[0]?.references).toBe(2);
+                const { parent } = yield* setup();
+                const source = replicaStateSource(parent);
+                const session = yield* source.openClient();
                 const query = { where: eq(field("group"), "first") };
-                yield* child.demand({ objectType: "Item", query });
+                yield* source.subscribe!(session, {
+                    generation: 1,
+                    query: objectDocument([objectSubset("Item"), objectSubset("Item", query)]),
+                });
+                expect((yield* parent.status).demands).toHaveLength(2);
+                expect(
+                    (yield* parent.status).demands.find((demand) => !demand.query?.where)?.references
+                ).toBe(2);
                 yield* parent.syncOnce;
                 const parentDemand = (yield* parent.status).demands.find((demand) => demand.query?.where);
                 expect(parentDemand?.query).toEqual(query);

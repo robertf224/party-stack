@@ -7,10 +7,10 @@ import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
-import { connectReplicaParent, makeReplica, replicaStateSource } from "./testing.js";
+import { connectReplicaDelivery, makeReplica, replicaStateSource } from "./testing.js";
 import type { ClientSubmission, ReplicaOptions, ReplicaService, ReplicaStateSnapshot } from "./testing.js";
 import type { ActionRequest, OntologyBackendService } from "@party-stack/ontology-backend";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -136,8 +136,6 @@ const client = Effect.fnUntraced(function* (
             openClient: () => Effect.fail(failure()),
             read: () => Effect.fail(failure()),
             acknowledge: () => Effect.fail(failure()),
-            demand: () => Stream.concat(Stream.make(undefined), Stream.never),
-            subscribeChanges: Effect.succeed(Stream.never),
             submit: () => Effect.fail(failure()),
         },
         publish: settings?.publish,
@@ -293,7 +291,7 @@ test("source prediction forwards actions unresolved and shows the parent's predi
                 expect(entry.prediction).toBe("none");
                 expect(entry.optimistic).toBe(true);
                 expect(yield* count(child)).toBe(10);
-                yield* connectReplicaParent(child, replicaStateSource(f.parent));
+                yield* connectReplicaDelivery(child, replicaStateSource(f.parent));
                 yield* until(Effect.map(count(child), (value) => value === 11));
                 const [forwarded] = yield* f.parent.pending;
                 expect([forwarded?.invocation.id, forwarded?.optimistic, forwarded?.prediction]).toEqual([
@@ -329,8 +327,8 @@ test("scoped parent connections transfer local actions and shared progress autom
                 const snapshot = yield* f.parent.snapshotState;
                 const first = (yield* client(snapshot)).replica;
                 const second = (yield* client(snapshot)).replica;
-                yield* connectReplicaParent(first, replicaStateSource(f.parent));
-                yield* connectReplicaParent(second, replicaStateSource(f.parent));
+                yield* connectReplicaDelivery(first, replicaStateSource(f.parent));
+                yield* connectReplicaDelivery(second, replicaStateSource(f.parent));
                 yield* first.enqueue(invocation("B", 1));
                 yield* until(
                     Effect.gen(function* () {
@@ -436,14 +434,10 @@ test("closing a connection interrupts transfer but preserves already accepted wo
                         return yield* Effect.never;
                     }),
                 };
-                const connection = yield* Scope.provide(
-                    connectReplicaParent(child, slowSource),
-                    connectionScope
-                );
+                yield* Scope.provide(connectReplicaDelivery(child, slowSource), connectionScope);
                 yield* child.enqueue(invocation("B", 1));
                 yield* Deferred.await(accepted);
                 yield* Scope.close(connectionScope, Exit.void);
-                expect((yield* Effect.result(connection.syncOnce))._tag).toBe("Failure");
                 expect((yield* child.pending)[0]?.state).toBe("sending");
                 expect((yield* f.parent.pending).map((entry) => entry.invocation.id)).toEqual(["B"]);
                 yield* f.parent.enqueue(invocation("C", 3));
@@ -463,10 +457,21 @@ test("the same parent connection composes across an intermediate memory Replica"
         Effect.scoped(
             Effect.gen(function* () {
                 const f = yield* fixture();
-                const middle = (yield* client(yield* f.parent.snapshotState)).replica;
-                const leaf = (yield* client(yield* middle.snapshotState)).replica;
-                yield* connectReplicaParent(middle, replicaStateSource(f.parent));
-                yield* connectReplicaParent(leaf, replicaStateSource(middle));
+                const link = Effect.fnUntraced(function* (parent: ReplicaService, namespace: string) {
+                    const replica = yield* makeReplica({
+                        namespace,
+                        ir,
+                        tables: yield* Memory.make(),
+                        source: replicaStateSource(parent),
+                        execute,
+                    });
+                    yield* replica.retainActions();
+                    yield* replica.demand({ objectType: "Counter" });
+                    yield* replica.syncSubset({ objectType: "Counter" });
+                    return replica;
+                });
+                const middle = yield* link(f.parent, "middle");
+                const leaf = yield* link(middle, "leaf");
                 yield* leaf.enqueue(invocation("B", 1));
                 yield* until(
                     Effect.gen(function* () {
@@ -547,14 +552,20 @@ test("connection retries unavailable submissions and retains non-optimistic beha
         Effect.scoped(
             Effect.gen(function* () {
                 const f = yield* fixture();
-                const child = (yield* client(yield* f.parent.snapshotState)).replica;
                 const source = replicaStateSource(f.parent);
+                expect(yield* f.parent.snapshotState).not.toHaveProperty("visibleRevision");
                 let online = false;
-                const connection = yield* connectReplicaParent(
-                    child,
-                    {
+                let attempts = 0;
+                const child = yield* makeReplica({
+                    namespace: "retry-child",
+                    ir,
+                    tables: yield* Memory.make(),
+                    execute,
+                    outbox: { retryDelayMs: 5 },
+                    source: {
                         ...source,
                         submit: Effect.fnUntraced(function* (request: ClientSubmission) {
+                            attempts++;
                             if (!online)
                                 return yield* new BackendError({
                                     operation: "test",
@@ -565,16 +576,18 @@ test("connection retries unavailable submissions and retains non-optimistic beha
                             return yield* source.submit(request);
                         }),
                     },
-                    { retryIntervalMs: 5 }
-                );
+                });
+                yield* child.retainActions();
+                yield* child.demand({ objectType: "Counter" });
+                yield* child.syncSubset({ objectType: "Counter" });
                 yield* child.enqueue(invocation("B", 1), { optimistic: false });
-                yield* until(Effect.map(connection.lastError, (error) => error?.kind === "Unavailable"));
+                yield* until(Effect.sync(() => attempts > 0));
                 expect(yield* count(child)).toBe(10);
                 online = true;
                 yield* until(Effect.map(child.pending, (pending) => pending.length === 0));
                 expect((yield* f.parent.pending)[0]?.optimistic).toBe(false);
                 expect(yield* count(f.parent)).toBe(10);
-                yield* until(Effect.map(connection.lastError, (error) => error === undefined));
+                expect(attempts).toBeGreaterThan(1);
                 yield* f.parent.syncOnce;
                 yield* until(Effect.map(child.receipt("B"), (receipt) => receipt?.outcome === "committed"));
                 expect(yield* count(child)).toBe(11);
@@ -592,13 +605,13 @@ test("an offline initial read preserves cached state and retries the connection"
                 const child = (yield* client(yield* f.parent.snapshotState)).replica;
                 const source = replicaStateSource(f.parent);
                 let online = false;
-                const connection = yield* connectReplicaParent(
+                const connection = yield* connectReplicaDelivery(
                     child,
                     {
                         ...source,
-                        read: (session, view) =>
+                        subscribe: (...args) =>
                             online
-                                ? source.read(session, view)
+                                ? source.subscribe!(...args)
                                 : Effect.fail(
                                       new BackendError({
                                           operation: "test.read",
@@ -610,7 +623,7 @@ test("an offline initial read preserves cached state and retries the connection"
                     },
                     { retryIntervalMs: 5 }
                 );
-                expect((yield* connection.lastError)?.kind).toBe("Unavailable");
+                yield* until(Effect.map(connection.lastError, (error) => error?.kind === "Unavailable"));
                 expect(yield* count(child)).toBe(10);
                 yield* child.enqueue(invocation("offline", 1));
                 expect(yield* count(child)).toBe(11);
@@ -631,14 +644,16 @@ test("a failed change stream reacquires its subscription and refreshes missed ch
                 const child = (yield* client(yield* f.parent.snapshotState)).replica;
                 const source = replicaStateSource(f.parent);
                 let subscriptions = 0;
-                yield* connectReplicaParent(
+                yield* connectReplicaDelivery(
                     child,
                     {
                         ...source,
-                        subscribeChanges: Effect.gen(function* () {
+                        subscribe: Effect.fnUntraced(function* (
+                            ...args: Parameters<NonNullable<typeof source.subscribe>>
+                        ) {
                             subscriptions++;
                             if (subscriptions === 1)
-                                return Stream.fail(
+                                return yield* Effect.fail(
                                     new BackendError({
                                         operation: "test.changes",
                                         kind: "Unavailable",
@@ -647,10 +662,10 @@ test("a failed change stream reacquires its subscription and refreshes missed ch
                                     })
                                 );
                             yield* f.parent.enqueue(invocation("missed", 1));
-                            return Stream.never;
+                            return yield* source.subscribe!(...args);
                         }),
                     },
-                    { retryIntervalMs: 5, heartbeatIntervalMs: 60_000 }
+                    { retryIntervalMs: 5 }
                 );
                 yield* until(Effect.map(count(child), (value) => value === 11));
                 expect(subscriptions).toBe(2);

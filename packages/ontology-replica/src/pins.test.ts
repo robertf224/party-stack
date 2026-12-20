@@ -763,7 +763,13 @@ test.each(["committed", "speculative", "snapshot"] as const)(
                                   sourceId: parent.sourceId,
                                   speculative: {
                                       ...sessions(parent),
-                                      ...(kind === "snapshot" ? { subscribe: undefined } : {}),
+                                      subscribe: (session, view, policy, resume) =>
+                                          sessions(parent).subscribe!(
+                                              session,
+                                              view,
+                                              { ...policy, snapshotOnly: kind === "snapshot" },
+                                              resume
+                                          ),
                                   },
                               }
                             : authority,
