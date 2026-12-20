@@ -1,5 +1,5 @@
+import type { LiveQuery } from "../LiveOntology.js";
 import type { ActionRequest } from "@party-stack/ontology-backend";
-import type { Collection } from "@tanstack/db";
 
 export type OntologyOutboxStatus = import("@party-stack/ontology-backend/protocol").PendingAction["state"];
 
@@ -46,7 +46,9 @@ export interface EnqueuedOntologyAction<Result = unknown> {
 }
 
 export interface OntologyOutbox {
-    readonly collection: Collection<OntologyOutboxEntry, string>;
+    /** The owning view's full pending requests, including blocked edits. For
+     * redacted summaries from its parent query system.PendingAction instead. */
+    readonly entries: LiveQuery<OntologyOutboxEntry[]>;
     enqueue<Result = unknown>(
         request: Omit<OntologyActionRequest, "idempotencyKey"> & {
             idempotencyKey?: string;
@@ -55,7 +57,7 @@ export interface OntologyOutbox {
             visibility?: "confirmed" | "optimistic";
         }
     ): Promise<EnqueuedOntologyAction<Result>>;
-    /** Resolves when the owner accepts the edit; the collection updates through replication. */
+    /** Resolves when the owner accepts the edit; entries update through replication. */
     edit(id: string, update: (request: OntologyActionRequest) => void): Promise<void>;
     /** Drops an action unless it is being sent or awaiting confirmation. If its last send may
      * have committed (`lastError.actionOutcome === "unknown"`), removal does not undo that;

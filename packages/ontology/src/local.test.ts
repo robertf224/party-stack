@@ -10,6 +10,8 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { expect, test } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
+import { observe } from "./live/observe.test-support.js";
+import { systemQuery } from "./live/pins.js";
 import { localClient } from "./local.js";
 import type { NetworkLink } from "@party-stack/runtime";
 
@@ -223,9 +225,10 @@ test("a view reads its serving replica's status from the server's system ontolog
     try {
         const live = await createLiveOntology({ client, ontology: "workspaces/demo" });
         try {
+            const status = await observe(live.system.liveQuery(systemQuery.from({ replica: "Replica" })));
             const replicaRow = async (reachable: boolean) => {
                 for (let attempt = 0; attempt < 200; attempt++) {
-                    const rows = await queryOnce((q) => q.from({ replica: live.system.objects.Replica }));
+                    const rows = status();
                     if (rows[0]?.reachable === reachable) return rows;
                     await new Promise((resolve) => setTimeout(resolve, 10));
                 }

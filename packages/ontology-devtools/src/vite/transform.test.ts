@@ -33,7 +33,9 @@ test("supports distinct component scopes and avoids custom hooks or shadowed imp
 
 test("instruments fragment consumers imported through the SDK or standalone package", async () => {
     for (const source of ["@party-stack/ontology-react", "@party-stack/db-fragments/react"]) {
-        for (const hook of ["useListFragment", "useLiveSuspenseQuery"]) {
+        for (const hook of source === "@party-stack/ontology-react"
+            ? ["useLiveQuery", "useSuspenseQuery"]
+            : ["useListFragment", "useLiveSuspenseQuery"]) {
             const result = await transformDemandAttribution(
                 `import { ${hook} as useNote } from '${source}';
              function Preview({ note }) { const { data } = useNote(note); return <article>{data.length}</article> }`,

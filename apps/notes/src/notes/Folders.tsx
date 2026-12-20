@@ -1,10 +1,7 @@
-import { useOntology, type FragmentRef } from "@party-stack/ontology-react";
-import { eq } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useSuspenseQuery, type FragmentRef } from "@party-stack/ontology-react";
 import { Folder } from "lucide-react";
 import { Suspense, type ReactElement, type ReactNode } from "react";
 import { defaultNotebookId } from "../ontology/folders";
-import { objects } from "../ontology/generated/collections";
 import { downloadFolder } from "./downloadFolder";
 import { DownloadStatus } from "./DownloadStatus";
 import { FolderLink, folderLinkFragment } from "./FolderLink";
@@ -44,23 +41,18 @@ function FolderRows({ nav, folders }: Props) {
     );
 }
 
-function DownloadedFolders({ nav }: Pick<Props, "nav">) {
-    const ontology = useOntology();
-    const downloads = ontology.pins(downloadFolder);
-    const { data: folders } = useLiveSuspenseQuery((q) =>
-        q
-            .from({ folder: objects.Notebook })
-            .leftJoin({ pin: downloads.collection }, ({ folder, pin }) => eq(folder.id, pin.inputs.folderId))
-            .orderBy(({ folder }) => folder.name, "asc")
-            .select(({ folder, pin }) => ({
-                id: folder.id,
-                link: folderLinkFragment.include(folder),
-                pinId: pin.id,
-                ready: pin.ready,
-                error: pin.error,
-            }))
+function DownloadedFolders({ nav, folders }: Props) {
+    const { data: entries } = useSuspenseQuery(useOntology().pins(downloadFolder).entries);
+    const pins = new Map(entries.map((entry) => [entry.inputs.folderId, entry]));
+    return (
+        <FolderRows
+            nav={nav}
+            folders={folders.map((folder) => {
+                const pin = pins.get(folder.id);
+                return { ...folder, pinId: pin?.id, ready: pin?.ready, error: pin?.error };
+            })}
+        />
     );
-    return <FolderRows nav={nav} folders={folders} />;
 }
 
 export function Folders(props: Props) {
@@ -68,7 +60,7 @@ export function Folders(props: Props) {
     // must not hide navigation while its first snapshot is arriving.
     return (
         <Suspense fallback={<FolderRows {...props} />}>
-            <DownloadedFolders nav={props.nav} />
+            <DownloadedFolders {...props} />
         </Suspense>
     );
 }

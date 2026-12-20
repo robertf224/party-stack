@@ -5,11 +5,11 @@ import { count, eq, exists, map, concat, queryBuilder, related, sum } from "@par
 import * as q from "@party-stack/ontology-spec/query/ir";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
-import { queryOnce } from "@tanstack/db";
 import { Effect, Layer } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { createOntologyClient } from "./client.js";
 import { createLiveOntology } from "./live/LiveOntology.js";
+import { observe } from "./live/observe.test-support.js";
 import { definePin } from "./live/pins.js";
 import { localClient } from "./local.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
@@ -280,9 +280,9 @@ test("the same typed relationship filter runs at the source, in a view and as a 
             }
             const download = live.pins(definePin("projectTasks", { query: tasks }));
             await download.set(inputs);
-            await vi.waitFor(async () => {
-                const pins = await queryOnce((q) => q.from({ pin: download.collection }));
-                expect(pins).toMatchObject([{ id: download.id(inputs), ready: true }]);
+            const pins = await observe(download.entries);
+            await vi.waitFor(() => {
+                expect(pins()).toMatchObject([{ id: download.id(inputs), ready: true }]);
             });
         } finally {
             await live.cleanup();

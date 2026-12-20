@@ -2008,6 +2008,9 @@ importers:
       '@party-stack/ontology':
         specifier: workspace:*
         version: link:../ontology
+      '@party-stack/ontology-react':
+        specifier: workspace:*
+        version: link:../ontology-react
       '@party-stack/runtime':
         specifier: workspace:*
         version: link:../runtime

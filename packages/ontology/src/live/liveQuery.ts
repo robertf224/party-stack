@@ -1,5 +1,10 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
-import { querySnapshots, type ReplicaService } from "@party-stack/ontology-replica";
+import {
+    QueryDemandObserver,
+    querySnapshots,
+    type LiveQueryBatch,
+    type ReplicaService,
+} from "@party-stack/ontology-replica";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Cause, Effect, Fiber, Stream } from "effect";
@@ -7,9 +12,11 @@ import type {
     LiveOntology,
     LiveQuery,
     LiveQueryListener,
+    LiveQueryPlan,
     LiveQuerySnapshot,
     LiveQueryOptions,
 } from "./LiveOntology.js";
+import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { Context, Scope } from "effect";
@@ -28,7 +35,8 @@ export function makeLiveQuery(
     >,
     view: Scope.Scope,
     context: Context.Context<never>,
-    ir: () => OntologyIR
+    ir: () => OntologyIR,
+    diagnostics?: WeakMap<object, LiveQueryPlan>
 ): LiveOntology["liveQuery"] {
     const active = new Map<string, LiveQuery<unknown>>();
     return function create<Result>(
@@ -48,88 +56,124 @@ export function makeLiveQuery(
                 checkpoint: options.checkpoint ?? false,
             },
         ]);
-        const lookup = () => active.get(key) as LiveQuery<Result> | undefined;
-        const existing = lookup();
-        if (existing) return existing;
-        let snapshot: LiveQuerySnapshot<Result> = loading;
-        const listeners = new Set<() => void>();
-        let running: Fiber.Fiber<void> | undefined;
-        const start = () => {
-            const publish = (next: LiveQuerySnapshot<Result>) => {
-                if (running !== fiber || view.state._tag === "Closed") return;
-                snapshot = next;
-                for (const listener of [...listeners]) if (listeners.has(listener)) listener();
-            };
-            const fiber = Effect.yieldNow.pipe(
-                Effect.andThen(
-                    Effect.flatMap(acquire, (replica) => {
-                        let current: { input: Record<string, unknown>; output: Result } | undefined;
-                        return Stream.runForEach(
-                            querySnapshots(replica.liveQuery(document, options)),
-                            ({ data, ...progress }) =>
-                                Effect.sync(() => {
-                                    if (current?.input !== data)
-                                        current = { input: data, output: unwrap(data) as Result };
-                                    publish({ status: "ready", ...progress, data: current.output });
-                                })
-                        );
-                    })
-                ),
-                Effect.catchCause((cause) =>
-                    Effect.sync(() => {
-                        if (!Cause.hasInterruptsOnly(cause))
-                            publish({
-                                status: "error",
-                                error: classifyBackendFailure("ontology.liveQuery", Cause.squash(cause)),
-                            });
-                    })
-                ),
-                Effect.runForkWith(context),
-                Fiber.runIn(view)
-            );
-            running = fiber;
-        };
-        const handle: LiveQuery<Result> = {
-            getSnapshot: () => {
-                const shared = lookup();
-                return shared && shared !== handle ? shared.getSnapshot() : snapshot;
-            },
-            subscribe(listener: LiveQueryListener<Result>) {
-                if (view.state._tag === "Closed") return () => {};
-                // Concurrent first renders can each hold an idle handle.
-                // Join whichever one subscribed first.
-                const shared = lookup();
-                if (shared && shared !== handle) return shared.subscribe(listener);
-                active.set(key, handle);
-                let previous: LiveQuerySnapshot<Result> | undefined;
-                const notify = () => {
-                    const last = previous;
-                    previous = snapshot;
-                    if (typeof listener === "function") listener();
-                    else if (snapshot.status === "ready") {
-                        if (last?.status !== "ready" || last.data !== snapshot.data)
-                            listener.onData(snapshot.data);
-                    } else if (snapshot.status === "error") listener.onError(snapshot.error);
-                };
-                listeners.add(notify);
-                if (!running) start();
-                else if (typeof listener !== "function" && snapshot.status !== "loading") {
-                    const current = snapshot;
-                    queueMicrotask(() => {
-                        if (view.state._tag !== "Closed" && current === snapshot && listeners.has(notify))
-                            notify();
-                    });
-                }
-                return () => {
-                    if (!listeners.delete(notify) || listeners.size) return;
-                    active.delete(key);
-                    const last = running;
-                    running = undefined;
-                    snapshot = loading;
-                    last?.interruptUnsafe();
-                };
-            },
-        };
-        return handle;
+        return makeQueryHandle<Result>(
+            view,
+            context,
+            () => Stream.unwrap(Effect.map(acquire, (replica) => replica.liveQuery(document, options))),
+            (result) => unwrap(result) as Result,
+            { key, active, diagnostics, document }
+        );
     };
+}
+
+/** A scoped projection over a batch stream. Keep private sources, such as the
+ * owner's pending requests, outside the public system query namespace. */
+export function makeQueryHandle<Result>(
+    view: Scope.Scope,
+    context: Context.Context<never>,
+    changes: () => Stream.Stream<LiveQueryBatch, import("@party-stack/ontology-backend").BackendError>,
+    unwrap: (result: Record<string, unknown>) => Result,
+    group?: {
+        readonly diagnostics?: WeakMap<object, LiveQueryPlan>;
+        readonly document: QueryDocument;
+        readonly key: string;
+        readonly active: Map<string, LiveQuery<unknown>>;
+    }
+): LiveQuery<Result> {
+    const lookup = () => group?.active.get(group.key) as LiveQuery<Result> | undefined;
+    const existing = lookup();
+    if (existing) return existing;
+    let snapshot: LiveQuerySnapshot<Result> = loading;
+    const listeners = new Set<() => void>();
+    let running: Fiber.Fiber<void> | undefined;
+    const start = () => {
+        const scans = new Set<CompiledSubset>();
+        const plan = group?.diagnostics && {
+            document: group.document,
+            get demands() {
+                return [...scans];
+            },
+        };
+        const observe = (scan: CompiledSubset) => {
+            scans.add(scan);
+            return () => {
+                scans.delete(scan);
+            };
+        };
+        const publish = (next: LiveQuerySnapshot<Result>) => {
+            if (running !== fiber || view.state._tag === "Closed") return;
+            snapshot = next;
+            if (plan) group?.diagnostics?.set(next, plan);
+            for (const listener of [...listeners]) if (listeners.has(listener)) listener();
+        };
+        const fiber = Effect.yieldNow.pipe(
+            Effect.andThen(
+                Effect.suspend(() => {
+                    let current: { input: Record<string, unknown>; output: Result } | undefined;
+                    return Stream.runForEach(querySnapshots(changes()), ({ data, ...progress }) =>
+                        Effect.sync(() => {
+                            if (current?.input !== data) current = { input: data, output: unwrap(data) };
+                            publish({ status: "ready", ...progress, data: current.output });
+                        })
+                    );
+                })
+            ),
+            Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                    if (!Cause.hasInterruptsOnly(cause))
+                        publish({
+                            status: "error",
+                            error: classifyBackendFailure("ontology.liveQuery", Cause.squash(cause)),
+                        });
+                })
+            ),
+            Effect.provideService(QueryDemandObserver, group?.diagnostics ? observe : undefined),
+            Effect.runForkWith(context),
+            Fiber.runIn(view)
+        );
+        running = fiber;
+    };
+    const handle: LiveQuery<Result> = {
+        getSnapshot: () => {
+            if (view.state._tag === "Closed") return loading;
+            const shared = lookup();
+            return shared && shared !== handle ? shared.getSnapshot() : snapshot;
+        },
+        subscribe(listener: LiveQueryListener<Result>) {
+            if (view.state._tag === "Closed") return () => {};
+            // Concurrent first renders can each hold an idle handle.
+            // Join whichever one subscribed first.
+            const shared = lookup();
+            if (shared && shared !== handle) return shared.subscribe(listener);
+            group?.active.set(group.key, handle);
+            let previous: LiveQuerySnapshot<Result> | undefined;
+            const notify = () => {
+                const last = previous;
+                previous = snapshot;
+                if (typeof listener === "function") listener();
+                else if (snapshot.status === "ready") {
+                    if (last?.status !== "ready" || last.data !== snapshot.data)
+                        listener.onData(snapshot.data);
+                } else if (snapshot.status === "error") listener.onError(snapshot.error);
+            };
+            listeners.add(notify);
+            if (!running) start();
+            else if (typeof listener !== "function" && snapshot.status !== "loading") {
+                const current = snapshot;
+                queueMicrotask(() => {
+                    if (view.state._tag !== "Closed" && current === snapshot && listeners.has(notify))
+                        notify();
+                });
+            }
+            return () => {
+                if (!listeners.delete(notify) || listeners.size) return;
+                group?.active.delete(group.key);
+                const last = running;
+                running = undefined;
+                snapshot = loading;
+                last?.interruptUnsafe();
+            };
+        },
+    };
+    return handle;
 }

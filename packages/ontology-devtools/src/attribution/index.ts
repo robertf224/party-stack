@@ -7,8 +7,13 @@ export function useDemandOwner(name: string, source: string): DemandOwner {
     return useMemo(() => ({ id, name, source }), [id, name, source]);
 }
 /** Preserve the hook's result and query identity; register only committed consumers. */
-export function useDemandQuery<A extends { readonly collection?: object }>(owner: DemandOwner, result: A): A {
-    const collection = result.collection;
+export function useDemandQuery<A extends object>(owner: DemandOwner, result: A): A {
+    const collection =
+        "collection" in result && typeof result.collection === "object"
+            ? result.collection
+            : "status" in result && result.status === "ready"
+              ? result
+              : undefined;
     useEffect(() => (collection ? registerQueryConsumer(owner, collection) : undefined), [owner, collection]);
     return result;
 }

@@ -1,10 +1,9 @@
-import { useOntology } from "@party-stack/ontology-react";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
+import { useOntology, useSuspenseQuery } from "@party-stack/ontology-react";
 import { TriangleAlert } from "lucide-react";
 
 export function OutboxWarning() {
     const ontology = useOntology();
-    const { data } = useLiveSuspenseQuery((q) => q.from({ action: ontology.outbox.collection }));
+    const { data } = useSuspenseQuery(ontology.outbox.entries);
     const failed = data.find((entry) => entry.status === "blocked" || entry.lastError);
     return failed ? (
         <div className="error-banner" role="status">

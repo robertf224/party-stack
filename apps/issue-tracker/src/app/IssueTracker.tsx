@@ -20,9 +20,8 @@ import {
     type KeyboardCoordinateGetter,
 } from "@dnd-kit/core";
 import { BackendError } from "@party-stack/ontology-backend";
-import { OntologyProvider, useOntology } from "@party-stack/ontology-react";
-import { escapeLike } from "@party-stack/ontology-spec/query";
-import { eq, inArray, like, or, useLiveQuery } from "@tanstack/react-db";
+import { OntologyProvider, useOntology, useLiveQuery } from "@party-stack/ontology-react";
+import { eq, contains, like, or, related, escapeLike, type Expr } from "@party-stack/ontology/query";
 import { useNavigate } from "@tanstack/react-router";
 import {
     useEffect,
@@ -39,7 +38,7 @@ import {
 } from "react";
 import { Temporal } from "temporal-polyfill";
 import { FormInput, FormSelect, FormTextarea } from "../components/FormControls";
-import { objects as trackerObjects } from "../ontology/generated/collections";
+import { query } from "../ontology/generated/query";
 import { IssueStats } from "./IssueStats";
 import {
     connectFoundryProfile,
@@ -60,7 +59,7 @@ import type {
     User,
     IssueTrackerOntology,
 } from "../ontology/generated/types";
-import type { AttachmentMetadata } from "@party-stack/ontology";
+import type { AttachmentMetadata, LiveQuerySnapshot } from "@party-stack/ontology";
 
 const STATUSES = ["Open", "In Progress", "Waiting", "Completed"] as const;
 type IssueStatus = (typeof STATUSES)[number];
@@ -438,15 +437,24 @@ function ProfileIdentity({ profile }: { profile: ConnectedProfile }) {
         </OntologyProvider>
     );
 }
+function available<A>(snapshot: LiveQuerySnapshot<A>) {
+    if (snapshot.status === "error") throw snapshot.error;
+    return snapshot.status === "ready" ? snapshot.data : undefined;
+}
+
 function ProfileIdentityView({ profile }: { profile: ConnectedProfile }) {
     const ontology = profile.ontology;
-    const { data: user } = useLiveQuery({
-        query: (q) =>
-            q
-                .from({ User: trackerObjects.User })
-                .where(({ User }) => eq(User.id, ontology.context.userId))
-                .findOne(),
-    });
+    const user =
+        available(
+            useLiveQuery(
+                ontology.liveQuery(
+                    query
+                        .from({ user: "User" })
+                        .where(({ user }) => eq(user.id, ontology.context.userId))
+                        .first()
+                )
+            )
+        ) ?? undefined;
     return (
         <span className="flex min-w-0 flex-1 items-center gap-2">
             <UserAvatar className="size-6" ontology={profile.ontology} user={user} />
@@ -1048,14 +1056,16 @@ function IssueDetails({
 }) {
     const { updateIssue, deleteIssue } = ontology.actions;
     const [editing, setEditing] = useState(false);
-    const { data: issue } = useLiveQuery({
-        query: (q) =>
-            q
-                .from({ Issue: trackerObjects.Issue })
-                .where(({ Issue }) => eq(Issue.issueId, issueId))
-                .findOne(),
-    });
-
+    const issue = available(
+        useLiveQuery(
+            ontology.liveQuery(
+                query
+                    .from({ issue: "Issue" })
+                    .where(({ issue }) => eq(issue.issueId, issueId))
+                    .first()
+            )
+        )
+    );
     if (!issue) {
         return <div className="p-8 text-center text-sm text-slate-500">Loading issue…</div>;
     }
@@ -1731,7 +1741,7 @@ function ConnectProfileDialog({
 /** Values that start with `text`, either case of its first letter ("gol" finds "Gold" and
  * "gold"). Each prefix is a case-sensitive LIKE, which Foundry answers exactly as a string range.
  * `%` and `_` in the text match themselves. */
-function startsWithText(value: Parameters<typeof like>[0], text: string) {
+function startsWithText(value: Expr<string | undefined, "row">, text: string) {
     const [first = "", ...rest] = text;
     const tail = escapeLike(rest.join(""));
     const starts = [...new Set([first.toUpperCase(), first.toLowerCase()])]
@@ -1947,60 +1957,61 @@ function ConnectedIssueTrackerView({
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, []);
 
-    const { data: projects, isLoading: projectsLoading } = useLiveQuery({
-        query: (q) =>
-            q.from({ Project: trackerObjects.Project }).orderBy(({ Project }) => Project.projectTitle, "asc"),
-    });
-
-    const { data: users } = useLiveQuery({
-        query: (q) => q.from({ User: trackerObjects.User }).orderBy(({ User }) => User.familyName, "asc"),
-    });
+    const projectList = useLiveQuery(
+        query.from({ project: "Project" }).orderBy(({ project }) => project.projectTitle),
+        { waitFor: "local" }
+    );
+    const projects = available(projectList) ?? [];
+    const users =
+        available(
+            useLiveQuery(
+                query.from({ user: "User" }).orderBy(({ user }) => user.familyName),
+                { waitFor: "local" }
+            )
+        ) ?? [];
     const currentUser = users.find((user) => user.id === ontology.context.userId);
 
-    const { data: allIssueIds } = useLiveQuery({
-        query: (q) =>
-            q.from({ Issue: trackerObjects.Issue }).select(({ Issue }) => ({
-                issueId: Issue.issueId,
+    const allIssueIds =
+        available(
+            useLiveQuery(
+                query.from({ issue: "Issue" }).select(({ issue }) => ({ issueId: issue.issueId })),
+                { waitFor: "local" }
+            )
+        ) ?? [];
+
+    let filtered = query.from({ issue: "Issue" });
+    if (searchQuery)
+        filtered = filtered.where(({ issue }) =>
+            or(startsWithText(issue.issueTitle, searchQuery), contains(issue.issueLabels, searchQuery))
+        );
+    if (selectedProjectId) filtered = filtered.where(({ issue }) => eq(issue.projectId, selectedProjectId));
+    if (statusFilter !== "All") filtered = filtered.where(({ issue }) => eq(issue.issueStatus, statusFilter));
+    const issueList = useLiveQuery(
+        filtered
+            .orderBy(({ issue }) => issue.issueUpdatedAt, "desc")
+            .select(({ issue }) => ({
+                issue,
+                project: query
+                    .from({ project: related(issue, "project") })
+                    .select(({ project }) => ({
+                        projectTitle: project.projectTitle,
+                        projectColor: project.projectColor,
+                    }))
+                    .first(),
             })),
-    });
+        { waitFor: "local" }
+    );
+    const rows = available(issueList);
+    const issues = useMemo(
+        () => (rows ?? []).map(({ issue, project }) => ({ ...issue, ...project })),
+        [rows]
+    );
 
-    const { data: issues, isLoading: issuesLoading } = useLiveQuery({
-        query: (q) => {
-            let query = q.from({ Issue: trackerObjects.Issue });
-            if (searchQuery)
-                query = query.where(({ Issue }) =>
-                    or(startsWithText(Issue.issueTitle, searchQuery), inArray(searchQuery, Issue.issueLabels))
-                );
-            if (selectedProjectId) query = query.where(({ Issue }) => eq(Issue.projectId, selectedProjectId));
-            if (statusFilter !== "All")
-                query = query.where(({ Issue }) => eq(Issue.issueStatus, statusFilter));
-            return query
-                .leftJoin({ Project: trackerObjects.Project }, ({ Issue, Project }) =>
-                    eq(Issue.projectId, Project.projectId)
-                )
-                .select(({ Issue, Project }) => ({
-                    issueId: Issue.issueId,
-                    issueTitle: Issue.issueTitle,
-                    issueDescription: Issue.issueDescription,
-                    issueStatus: Issue.issueStatus,
-                    issueUpdatedAt: Issue.issueUpdatedAt,
-                    issueCreatedAt: Issue.issueCreatedAt,
-                    issueCompletedAt: Issue.issueCompletedAt,
-                    createdBy: Issue.createdBy,
-                    assignee: Issue.assignee,
-                    issueLabels: Issue.issueLabels,
-                    issueAttachments: Issue.issueAttachments,
-                    projectId: Issue.projectId,
-                    projectTitle: Project.projectTitle,
-                    projectColor: Project.projectColor,
-                }))
-                .orderBy(({ Issue }) => Issue.issueUpdatedAt, "desc");
-        },
-    });
-
-    // Persistence publishes cached rows while the remote subset is loading.
-    // Keep those rows visible rather than replacing them with a refresh spinner.
-    const showProjectsLoading = projectsLoading && projects.length === 0;
+    // Show resident rows immediately and keep the spinner only for an
+    // unconfirmed empty result. A confirmed empty list has an empty state.
+    const issuesLoading = issueList.status !== "ready" || issueList.completeness !== "complete";
+    const showProjectsLoading =
+        (projectList.status !== "ready" || projectList.completeness !== "complete") && projects.length === 0;
     const showIssuesLoading = issuesLoading && issues.length === 0;
 
     const selectedProject = projects.find((project) => project.projectId === selectedProjectId);

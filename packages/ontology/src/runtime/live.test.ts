@@ -11,6 +11,7 @@ import { Effect, Exit, Scope, Layer, Deferred } from "effect";
 import { expect, test, vi, onTestFinished } from "vite-plus/test";
 import { replicaController } from "../../../ontology-replica/lib/internal.js";
 import { createLiveOntology, makeLiveOntology } from "../live/LiveOntology.js";
+import { observe } from "../live/observe.test-support.js";
 import { makeReplicaHost } from "./host.js";
 import type { OntologyBackendService } from "@party-stack/ontology-backend";
 
@@ -91,7 +92,7 @@ test.each([false, true])(
         try {
             await query.preload();
             expect(query.toArray).toMatchObject([{ id: "one", title: "Before" }]);
-            if (inspectOutbox) await live.outbox.collection._sync.loadSubset({});
+            if (inspectOutbox) await observe(live.outbox.entries);
             let confirmed = false;
             const applying = live.actions.rename!({ note: "one", title: "Optimistic" }).then(() => {
                 confirmed = true;
@@ -249,10 +250,11 @@ test("closing the owning Effect scope closes DbClient collections and replica fi
             scope
         )
     );
+    await observe(ontology.outbox.entries);
     const collections = Object.values(ontology.objects);
     await Effect.runPromise(Scope.close(scope, Exit.void));
     expect(collections.every((collection) => collection.status === "cleaned-up")).toBe(true);
-    expect(ontology.outbox.collection.status).toBe("cleaned-up");
+    expect(ontology.outbox.entries.getSnapshot().status).toBe("loading");
     await expect(Effect.runPromise(replicaController(ontology.replica!).pending)).rejects.toMatchObject({
         kind: "InvalidRequest",
     });

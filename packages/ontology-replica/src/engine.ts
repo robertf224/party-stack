@@ -433,7 +433,8 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly defaultResultType: "cached" | "complete";
     readonly demand: (
         subset: CompiledSubset,
-        limits?: ReadLimits
+        limits?: ReadLimits,
+        observe?: (scan: CompiledSubset) => () => void
     ) => Effect.Effect<void, BackendError, Scope.Scope>;
     readonly retainLocal: (
         objectType: string,
@@ -7604,7 +7605,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     })
                 )
             ).pipe(Effect.andThen(wakeState)),
-        demand: Effect.fnUntraced(function* (subset, limits) {
+        demand: Effect.fnUntraced(function* (subset, limits, observe) {
             const key = yield* Effect.try({
                 try: () => subsetKey(subset),
                 catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
@@ -7627,6 +7628,14 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                         })
                 );
             yield* demandCache.acquire(key);
+            // Report the canonical request actually leased. This coalesces
+            // omitted options and IN lists with a different order exactly as
+            // status does, without handing out a mutable engine-owned scan.
+            if (observe)
+                yield* Effect.acquireRelease(
+                    Effect.sync(() => observe(demandCodec.decode(key))),
+                    (stop) => Effect.sync(stop)
+                );
             yield* diagnostics.changed;
         }),
         retainLocal: (objectType, query) =>

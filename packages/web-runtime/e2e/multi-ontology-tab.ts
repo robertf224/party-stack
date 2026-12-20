@@ -86,7 +86,9 @@ if (connections)
         pin: async (ontologyId: string) => {
             const live = await open(ontologyId);
             try {
-                const device = await queryOnce((q) => q.from({ pin: live.pins.collection }));
+                const device = await new Promise<import("@party-stack/ontology").PinRecord[]>(
+                    (resolve, reject) => live.pins.entries.subscribe({ onData: resolve, onError: reject })
+                );
                 return {
                     device: device.map((pin) => ({
                         name: pin.name,

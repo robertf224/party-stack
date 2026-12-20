@@ -13,6 +13,7 @@ import { Effect } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createLiveOntology } from "./LiveOntology.js";
+import { observe } from "./observe.test-support.js";
 import type { attachment } from "@party-stack/ontology-spec/values";
 
 const ir: OntologyIR = {
@@ -184,8 +185,8 @@ describe("native LiveOntology construction", () => {
                 parameters: { at: Temporal.Instant.from(replay.now) },
                 replay,
             });
-            await live.outbox.collection._sync.loadSubset({});
-            const edited = () => live.outbox.collection.get("edit");
+            const rows = await observe(live.outbox.entries);
+            const edited = () => rows().find((entry) => entry.id === "edit");
             const summary = {
                 id: "edit",
                 request: { actionTypeName: "save" },
@@ -274,7 +275,7 @@ describe("native LiveOntology construction", () => {
             });
             expect(resolve).toHaveBeenCalledWith("save", { id: "existing" });
             expect(applyAction).not.toHaveBeenCalled();
-            expect(live.outbox.collection.size).toBe(0);
+            expect((await observe(live.outbox.entries))()).toEqual([]);
         } finally {
             await live.cleanup();
         }
@@ -301,10 +302,11 @@ describe("native LiveOntology construction", () => {
         expect(live.replica).toBeDefined();
         expect(await live.functions.currentUser!({})).toBe("user-1");
         expect((await live.actions.save!({}))?.receipt?.outcome).toBe("committed");
+        await observe(live.outbox.entries);
         await live.cleanup();
         await live.cleanup();
         expect(released).toHaveBeenCalledOnce();
-        expect(live.outbox.collection.status).toBe("cleaned-up");
+        expect(live.outbox.entries.getSnapshot().status).toBe("loading");
     });
 
     it("releases platform resources when Tables acquisition fails", async () => {

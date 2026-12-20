@@ -4,11 +4,11 @@ import { queryHandler } from "@party-stack/ontology-backend";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
+import { useLiveQuery } from "@party-stack/ontology-react";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
+import { eq, queryBuilder } from "@party-stack/ontology/query";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { createTraceCapture } from "@party-stack/runtime/tracing";
-import { createLiveQueryCollection, eq } from "@tanstack/db";
-import { useLiveQuery } from "@tanstack/react-db";
 import { Effect, Exit, Scope, Tracer } from "effect";
 import { StrictMode, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -46,6 +46,14 @@ const backend = await Effect.runPromise(
                     .pipe(Effect.andThen(tx.put("Note", { id: "two" }))),
         },
     }).pipe(Scope.provide(backendScope))
+);
+const previewSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#5a67d8"/></svg>';
+await Effect.runPromise(
+    backend.attachments!.stage!(
+        { id: "preview" },
+        new File([previewSvg], "Preview image", { type: "image/svg+xml" })
+    )
 );
 await Effect.runPromise(backend.applyAction({ id: "seed", name: "seed", parameters: {} }));
 let loads = 0;
@@ -97,8 +105,6 @@ let loadPreview!: () => void;
 const previewReady = new Promise<void>((resolve) => {
     loadPreview = resolve;
 });
-const previewSvg =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#5a67d8"/></svg>';
 const inspectedOntology = {
     ...ontology,
     traces: fixtureTraces,
@@ -107,9 +113,8 @@ const inspectedOntology = {
         ...ontology.attachments,
         metadata: (async (attachment: { id: string }) => {
             await previewReady;
-            return { ...attachment, name: "Preview image", size: previewSvg.length, type: "image/svg+xml" };
+            return { ...(await ontology.attachments.metadata(attachment)), name: "Preview image" };
         }) as typeof ontology.attachments.metadata,
-        blob: async () => new Blob([previewSvg], { type: "image/svg+xml" }),
     },
 };
 
@@ -134,13 +139,15 @@ async function recordTraceFixtures() {
     );
 }
 
+const notes = queryBuilder<Definition>().from({ note: "Note" });
 function NoteList({ id, instance }: { id: string; instance: string }) {
-    const { data } = useLiveQuery((q) =>
-        q
-            .from({ note: ontology.objects.Note })
-            .where(({ note }) => eq(note.id, id))
-            .select(({ note }) => ({ id: note.id, title: note.id }))
+    const result = useLiveQuery(
+        ontology.liveQuery(
+            notes.where(({ note }) => eq(note.id, id)).select(({ note }) => ({ id: note.id, title: note.id }))
+        )
     );
+    if (result.status === "error") throw result.error;
+    const data = result.status === "ready" ? result.data : [];
     return (
         <>
             <section
@@ -161,14 +168,10 @@ function NoteList({ id, instance }: { id: string; instance: string }) {
         </>
     );
 }
-const pooledSource = createLiveQueryCollection({
-    query: (q) => q.from({ note: ontology.objects.Note }),
-    startSync: true,
-});
 function PooledList({ id, instance }: { id: string; instance: string }) {
-    const { data } = useLiveQuery({
-        query: (q) => q.from({ note: pooledSource }).where(({ note }) => eq(note.id, id)),
-    });
+    const result = useLiveQuery(ontology.liveQuery(notes));
+    if (result.status === "error") throw result.error;
+    const data = result.status === "ready" ? result.data.filter((note) => note.id === id) : [];
     return (
         <section data-testid={instance} style={{ minHeight: 90, padding: 20, margin: 20 }}>
             Pooled: {id}, {data.length} notes

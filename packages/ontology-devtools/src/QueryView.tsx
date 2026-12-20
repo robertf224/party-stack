@@ -582,13 +582,15 @@ export function QueryDocumentView({
     query,
     ir,
     showFields = true,
+    label = "Pinned query graph",
 }: {
     query: QueryDocument;
     ir: OntologyIR;
     showFields?: boolean;
+    label?: string;
 }) {
     return (
-        <div className="ps-query-document" aria-label="Pinned query graph">
+        <div className="ps-query-document" aria-label={label}>
             {query.inputs && query.inputs.length > 0 && (
                 <div className="ps-query-input-definitions">
                     <span className="ps-query-keyword">inputs</span>

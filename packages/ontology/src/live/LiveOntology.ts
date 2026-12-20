@@ -85,10 +85,17 @@ export type LiveOntologyFunctions<Functions extends OntologyDefinition["function
     >;
 };
 
+export interface LiveQueryPlan {
+    readonly document: QueryDocument;
+    readonly demands: readonly import("@party-stack/ontology-backend/subset").CompiledSubset[];
+}
 export interface OntologyDiagnostics {
     readonly label?: string;
     readonly role?: "host" | "replica";
     readonly location?: string;
+    /** Active physical scans for a snapshot produced by this view. Inspecting
+     * a result never opens a reader or extends the lifetime of its demand. */
+    readonly queryPlan?: (snapshot: object) => LiveQueryPlan | undefined;
     readonly replica: ReplicaMonitor;
     readonly traces?: TraceStore;
     readonly parent?: OntologyDiagnostics;
@@ -205,7 +212,7 @@ export interface LiveOntology<Ontology extends OntologyDefinition = OntologyDefi
     /** Named offline downloads: bind a family with `pins({ name, query, attachments })`. */
     readonly pins: OntologyPins;
     /** The view's system ontology: downloads, and the status of the replica its data syncs through
-     * (`system.objects.Replica`, one row). */
+     * (query `Replica` with systemQuery, one row). */
     readonly system: OntologySystem;
     cleanup: () => Promise<void>;
 }

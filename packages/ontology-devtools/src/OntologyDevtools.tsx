@@ -3,7 +3,8 @@ import { Menu } from "@base-ui/react/menu";
 import { Tabs } from "@base-ui/react/tabs";
 import { Tooltip } from "@base-ui/react/tooltip";
 import NumberFlow from "@number-flow/react";
-import { DbProvider, useLiveInfiniteQuery, useLiveQuery } from "@tanstack/react-db";
+import { OntologyProvider, useLiveQuery, useSuspenseQuery } from "@party-stack/ontology-react";
+import { queryBuilder } from "@party-stack/ontology/query";
 import {
     createColumnHelper,
     flexRender,
@@ -49,6 +50,8 @@ import {
     Columns3 as ViewColumnsIcon,
 } from "lucide-react";
 import {
+    Suspense,
+    useTransition,
     memo,
     useDeferredValue,
     useEffect,
@@ -297,10 +300,10 @@ export function OutboxEntryCard({
 
 function OutboxRows({ outbox, theme }: { outbox: OntologyOutbox; theme: "light" | "dark" }) {
     const now = useRelativeTimeNow();
-    const { data } = useLiveQuery({
-        query: (query) =>
-            query.from({ entry: outbox.collection }).orderBy(({ entry }) => entry.sequence, "asc"),
-    });
+    const entries = useLiveQuery(outbox.entries);
+    if (entries.status === "error") throw entries.error;
+    if (entries.status === "loading") return <OutboxPanel theme={theme}>Loading queue…</OutboxPanel>;
+    const data = [...entries.data].sort((a, b) => a.sequence - b.sequence);
 
     return (
         <OutboxPanel theme={theme}>
@@ -741,13 +744,12 @@ const objectTableFeatures = tableFeatures({
 });
 const objectColumnHelper = createColumnHelper<typeof objectTableFeatures, Record<string, unknown>>();
 
+const query = queryBuilder<OntologyDefinition>();
 function ObjectTable({
-    collection,
     objectType,
     ontology,
     pageSize,
 }: {
-    collection: LiveOntology["objects"][string];
     objectType: ObjectTypeDef;
     ontology: LiveOntology;
     pageSize: number;
@@ -762,31 +764,20 @@ function ObjectTable({
     const [draggedColumnId, setDraggedColumnId] = useState<string>();
     const [dragOverColumnId, setDragOverColumnId] = useState<string>();
     const selectedSort = sorting[0];
-    const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useLiveInfiniteQuery(
-        (query) => {
-            const from = query.from({ row: collection });
-            const primaryKey = objectType.primaryKey;
-            if (selectedSort && selectedSort.id !== primaryKey) {
-                return from
-                    .orderBy(
-                        ({ row }) => (row as Record<string, unknown>)[selectedSort.id] as string | number,
-                        selectedSort.desc ? "desc" : "asc"
-                    )
-                    .orderBy(
-                        ({ row }) => (row as Record<string, unknown>)[primaryKey] as string | number,
-                        "asc"
-                    )
-                    .select(({ row }) => row as Record<string, unknown>);
-            }
-            return from
-                .orderBy(
-                    ({ row }) => (row as Record<string, unknown>)[primaryKey] as string | number,
-                    selectedSort?.desc ? "desc" : "asc"
-                )
-                .select(({ row }) => row as Record<string, unknown>);
-        },
-        { pageSize }
+    const [visible, setVisible] = useState(pageSize);
+    const [isFetchingNextPage, startPage] = useTransition();
+    const fetchNextPage = () => startPage(() => setVisible((n) => n + pageSize));
+    // The inspector never downloads rows on behalf of the application.
+    // One extra resident row proves the next page exists.
+    const column = selectedSort?.id ?? objectType.primaryKey;
+    const ordered = query
+        .from({ row: objectType.name })
+        .orderBy(({ row }) => row[column]!, selectedSort?.desc ? "desc" : "asc");
+    const { data: items } = useSuspenseQuery(
+        ontology.liveQuery(ordered.limit(visible + 1), { readFrom: "local" })
     );
+    const hasNextPage = items.length > visible;
+    const data = useMemo(() => items.slice(0, visible), [items, visible]);
     // Inspection can follow the app's urgent optimistic render. A wide table
     // must not delay a click's visible result while formatting every cell.
     const rows = useDeferredValue(data) as Array<Record<string, unknown>>;
@@ -1108,9 +1099,7 @@ function ObjectTable({
                                         colSpan={table.getVisibleLeafColumns().length}
                                         className="ps:h-40 ps:px-4 ps:pt-6 ps:align-top ps:text-[var(--ps-muted)]"
                                     >
-                                        <output>
-                                            {isLoading ? "Loading objects…" : "No objects loaded"}
-                                        </output>
+                                        <output>No objects loaded</output>
                                     </td>
                                 </tr>
                             )}
@@ -1169,9 +1158,8 @@ const ObjectsView = memo(function ObjectsView({
     const objectTypes = ontology.ir.objectTypes;
     const [selectedName, setSelectedName] = useState(() => objectTypes[0]?.name);
     const selected = objectTypes.find((objectType) => objectType.name === selectedName) ?? objectTypes[0];
-    const collection = selected ? ontology.cachedObjects[selected.name] : undefined;
 
-    if (!selected || !collection) {
+    if (!selected) {
         return (
             <div className="ps:grid ps:h-full ps:place-items-center ps:text-sm ps:text-[var(--ps-muted)]">
                 This ontology has no object types.
@@ -1205,13 +1193,14 @@ const ObjectsView = memo(function ObjectsView({
                     ))}
                 </div>
             </aside>
-            <ObjectTable
-                collection={collection}
-                key={selected.name}
-                objectType={selected}
-                ontology={ontology}
-                pageSize={pageSize}
-            />
+            <Suspense fallback={<div>Loading objects…</div>}>
+                <ObjectTable
+                    key={selected.name}
+                    objectType={selected}
+                    ontology={ontology}
+                    pageSize={pageSize}
+                />
+            </Suspense>
         </div>
     );
 });
@@ -1222,9 +1211,9 @@ export function OntologyDevtoolsPanel<
 >(props: OntologyDevtoolsPanelProps<Ontology, MetaOntology>) {
     return (
         <PanelBoundary theme={props.theme ?? "dark"}>
-            <DbProvider client={props.ontology.dbClient}>
+            <OntologyProvider ontology={props.ontology}>
                 <OntologyDevtoolsContent {...props} />
-            </DbProvider>
+            </OntologyProvider>
         </PanelBoundary>
     );
 }
@@ -1233,9 +1222,9 @@ function OntologyDevtoolsContent<
     Ontology extends OntologyDefinition,
     MetaOntology extends OntologyDefinition = OntologyDefinition,
 >({ metaOntology, ontology, theme = "dark" }: OntologyDevtoolsPanelProps<Ontology, MetaOntology>) {
-    const { data: outboxEntries } = useLiveQuery({
-        query: (query) => query.from({ entry: ontology.outbox.collection }),
-    });
+    const pending = useLiveQuery(ontology.outbox.entries);
+    if (pending.status === "error") throw pending.error;
+    const outboxEntries = pending.status === "ready" ? pending.data : [];
     const outboxActivity = getOutboxActivity(outboxEntries);
 
     return (
@@ -1321,9 +1310,9 @@ function OntologyDevtoolsContent<
                 </Tabs.Panel>
                 {metaOntology ? (
                     <Tabs.Panel className="ps:min-h-0 ps:min-w-0 ps:flex-1 ps:overflow-hidden" value="meta">
-                        <DbProvider client={metaOntology.dbClient}>
+                        <OntologyProvider ontology={metaOntology}>
                             <ObjectsView ontology={metaOntology} pageSize={25} />
-                        </DbProvider>
+                        </OntologyProvider>
                     </Tabs.Panel>
                 ) : null}
             </Tabs.Root>

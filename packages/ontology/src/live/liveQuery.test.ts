@@ -1145,7 +1145,11 @@ test("equivalent inline queries share an active producer without mixing result s
         await expect.poll(() => recordView.getSnapshot().status).toBe("ready");
         expect(recordView.getSnapshot()).toMatchObject({ data: { result: [{ id: "a" }] } });
         expect(first.getSnapshot()).toMatchObject({ data: [{ id: "a" }] });
-        expect(other.getSnapshot()).toBe(first.getSnapshot());
+        const inspect = (result: object) => f.live.diagnostics!.queryPlan!(result)?.demands ?? [];
+        const snapshot = first.getSnapshot();
+        expect(other.getSnapshot()).toBe(snapshot);
+        expect(inspect(snapshot)).toMatchObject([{ objectType: "Task" }]);
+        expect(inspect({ ...snapshot })).toEqual([]);
         expect(f.live.liveQuery(list())).toBe(first);
         expect(f.live.liveQuery(list(), { readFrom: "local" })).not.toBe(first);
         expect(f.live.liveQuery(list(), { waitFor: "complete" })).not.toBe(first);
@@ -1154,11 +1158,37 @@ test("equivalent inline queries share an active producer without mixing result s
         named();
         expect(other.getSnapshot().status).toBe("ready");
         second();
+        await expect.poll(() => inspect(snapshot)).toEqual([]);
         expect(first.getSnapshot().status).toBe("loading");
         expect(other.getSnapshot().status).toBe("loading");
         expect(f.live.liveQuery(list())).not.toBe(first);
     } finally {
         await f.live.cleanup();
+    }
+});
+
+test("the diagnostic plan reports the actual canonical leases for unfiltered and shared queries", async () => {
+    const f = await open([task("a", "p"), task("b", "p")]);
+    const second = await open([]);
+    try {
+        const list = f.live.liveQuery(query.from({ task: "Task" }));
+        const release = list.subscribe(() => {});
+        await expect.poll(() => list.getSnapshot().status).toBe("ready");
+        const snapshot = list.getSnapshot();
+        expect(f.live.diagnostics!.queryPlan!(snapshot)?.demands).toEqual([
+            { objectType: "Task", query: {} },
+        ]);
+        expect(second.live.diagnostics!.queryPlan!(snapshot)).toBeUndefined();
+        const local = f.live.liveQuery(query.from({ task: "Task" }), { readFrom: "local" });
+        const unsubscribe = local.subscribe(() => {});
+        await expect.poll(() => local.getSnapshot().status).toBe("ready");
+        expect(f.live.diagnostics!.queryPlan!(local.getSnapshot())?.demands).toEqual([]);
+        unsubscribe();
+        release();
+        await expect.poll(() => f.live.diagnostics!.queryPlan!(snapshot)?.demands).toEqual([]);
+    } finally {
+        await f.live.cleanup();
+        await second.live.cleanup();
     }
 });
 

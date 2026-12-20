@@ -287,6 +287,7 @@ export const pendingActionRecord = (
     optimistic: entry.optimistic,
     forwarding: entry.forwarding,
 });
+export type PendingActionRecord = ReturnType<typeof pendingActionRecord>;
 const commands = [
     { name: "retryPendingAction", command: "retry", displayName: "Retry pending action" },
     { name: "removePendingAction", command: "remove", displayName: "Remove pending action" },

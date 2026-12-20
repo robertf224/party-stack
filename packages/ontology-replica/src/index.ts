@@ -15,6 +15,7 @@ export {
     materializeQuery,
 } from "./queryChanges.js";
 export { type QueryProgress, satisfies as satisfiesQuery } from "./queryProgress.js";
+export { QueryDemandObserver } from "./queryRows.js";
 export type { LiveQueryOptions as ReplicaLiveQueryOptions } from "./liveQuery.js";
 export { makeReplica } from "./make.js";
 export type { ReplicaOptions, ReplicaBackendFactory } from "./make.js";
@@ -43,7 +44,13 @@ export {
     systemOntology,
     REPLICA_USAGE_QUERY,
 } from "./systemOntology.js";
-export type { PinWrite, PinRecord, PinUpdate, ReplicaStatusRecord } from "./systemOntology.js";
+export type {
+    PinWrite,
+    PinRecord,
+    PinUpdate,
+    ReplicaStatusRecord,
+    PendingActionRecord,
+} from "./systemOntology.js";
 export type { ReplicaPins } from "./systemControl.js";
 export type { DemandPolicy, DemandRefreshPolicy } from "./demandCache.js";
 export { ReplicaUpstream } from "./upstream.js";

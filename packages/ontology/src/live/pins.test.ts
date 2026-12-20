@@ -4,10 +4,10 @@ import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq as typedEq, queryBuilder } from "@party-stack/ontology-spec/query";
 import { field, selectField, sub, input, eq as queryEq } from "@party-stack/ontology-spec/query/ir";
 import { MemoryRuntime, Runtimes, Runtime } from "@party-stack/runtime";
-import { DbClient, queryOnce, eq } from "@tanstack/db";
 import { Deferred, Effect } from "effect";
 import { expect, expectTypeOf, test, vi } from "vite-plus/test";
 import { createLiveOntology } from "./LiveOntology.js";
+import { observe } from "./observe.test-support.js";
 import { definePin, makeOntologyPins } from "./pins.js";
 
 const ir: OntologyIR = {
@@ -34,7 +34,7 @@ const document = {
     ],
 };
 
-test("pin collections use ordinary optimistic replica writes before the owner confirms", async () => {
+test("pin entries use ordinary optimistic replica writes before the owner confirms", async () => {
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
@@ -67,31 +67,26 @@ test("pin collections use ordinary optimistic replica writes before the owner co
                             Effect.andThen(backend.applyAction(request))
                         ),
                 };
-                const dbClient = new DbClient();
-                yield* Effect.addFinalizer(() => Effect.promise(() => dbClient.cleanup()));
-                const { pins } = yield* makeOntologyPins({ backend: Effect.succeed(delayed), dbClient }).pipe(
+                const { pins } = yield* makeOntologyPins({ backend: Effect.succeed(delayed) }).pipe(
                     Effect.provideService(Runtime, runtime)
                 );
                 const definition = definePin("allNotes", { query: document });
                 const family = pins(definition);
-                const subscription = family.collection.subscribeChanges(() => {}, {
-                    includeInitialState: true,
-                });
-                yield* Effect.addFinalizer(() => Effect.sync(() => subscription.unsubscribe()));
-                yield* Effect.promise(() => queryOnce((q) => q.from({ pin: family.collection })));
+                const entries = yield* Effect.promise(() => observe(family.entries));
+                expect(entries()).toEqual([]);
                 let setting: Promise<void>;
                 let removing: Promise<void>;
                 yield* Effect.promise(async () => {
                     setting = family.set();
                     await vi.waitFor(() => {
                         expect(starts).toBe(1);
-                        expect(family.collection.get(family.id())).toMatchObject({
+                        expect(entries().find((entry) => entry.id === family.id())).toMatchObject({
                             ready: false,
                             name: "allNotes",
                         });
                     });
                     removing = family.remove();
-                    await vi.waitFor(() => expect(family.collection.has(family.id())).toBe(false));
+                    await vi.waitFor(() => expect(entries()).toEqual([]));
                 });
                 expect(yield* owner.demand.pins.list).toEqual([]);
                 yield* Deferred.succeed(release, undefined);
@@ -163,13 +158,18 @@ test("applications can join typed pin inputs to objects and command the family w
     });
     const downloads = ontology.pins(definition);
     expectTypeOf(downloads.set).parameters.toEqualTypeOf<[inputs: { noteId: string }]>();
-    const read = () =>
-        queryOnce((q) =>
-            q
-                .from({ note: ontology.objects.Note! })
-                .leftJoin({ pin: downloads.collection }, ({ note, pin }) => eq(note.id, pin.inputs.noteId))
-                .select(({ note, pin }) => ({ id: note.id, pinId: pin.id, ready: pin.ready }))
-        );
+    const notes = queryBuilder<{
+        objectTypes: { Note: { id: string } };
+        actionTypes: {};
+        functions: {};
+    }>().from({ note: "Note" });
+    const entries = await observe(downloads.entries);
+    const all = await observe(ontology.pins.entries);
+    const read = async () =>
+        (await ontology.query(notes, { readFrom: "replica" })).map((note) => {
+            const pin = entries().find((pin) => pin.inputs.noteId === note.id);
+            return { id: note.id, pinId: pin?.id, ready: pin?.ready };
+        });
     try {
         expect(await read()).toMatchObject([{ id: "one", pinId: undefined }]);
         await downloads.set({ noteId: "one" });
@@ -179,6 +179,8 @@ test("applications can join typed pin inputs to objects and command the family w
             ])
         );
         await ontology.pins(definePin("other", { query: document })).set();
+        await vi.waitFor(() => expect(all()).toHaveLength(2));
+        expect(entries()).toHaveLength(1);
         expect(await read()).toHaveLength(1);
         await downloads.remove({ noteId: "one" });
         expect(await read()).toMatchObject([{ id: "one", pinId: undefined }]);

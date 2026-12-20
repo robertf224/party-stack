@@ -11,7 +11,7 @@
  * - a device replica over a snapshot backend (no change journal; a subset watch that stays quiet),
  *   on SQLite bridged like the Expo runtime (see `harness.ts`), served by an Ontology server;
  * - a UI view: a memory child of it through `localClient` and `makeLiveOntology`;
- * - a status subscriber on the view's system ontology (`system.objects.Replica`), as a sync
+ * - a status subscriber on the view's system ontology (`system.liveQuery`), as a sync
  *   indicator has (`--monitor` also follows the full diagnostic status, as devtools do);
  * - a TanStack live query sorted by title, limit 100, plus a count over the whole type;
  * - an edit action whose parameters default to the edited object's properties, resolved once.
@@ -43,6 +43,7 @@ import type { OntologyIR } from "@party-stack/ontology-spec";
 const built = <A>(path: string) => import(new URL(`../lib/${path}`, import.meta.url).href) as Promise<A>;
 const { makeLiveOntology } =
     await built<typeof import("../src/live/LiveOntology.js")>("live/LiveOntology.js");
+const { systemQuery } = await built<typeof import("../src/live/pins.js")>("live/pins.js");
 const { localClient } = await built<typeof import("../src/local.js")>("local.js");
 
 const { values: args } = parseArgs({
@@ -374,9 +375,15 @@ const tasks = view.objects.Task!;
 let statusChanges = 0;
 if (!args["no-status"])
     await phase("status subscriber", async () => {
-        const status = createLiveQueryCollection((q) => q.from({ replica: view.system.objects.Replica }));
-        status.subscribeChanges(() => statusChanges++);
-        await status.preload();
+        await new Promise<void>((resolve, reject) =>
+            view.system.liveQuery(systemQuery.from({ replica: "Replica" })).subscribe({
+                onData: () => {
+                    statusChanges++;
+                    resolve();
+                },
+                onError: reject,
+            })
+        );
         if (args.monitor) {
             view.diagnostics?.replica.subscribe(() => statusChanges++);
             view.diagnostics?.parent?.replica.subscribe(() => statusChanges++);

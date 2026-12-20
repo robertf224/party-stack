@@ -3,7 +3,7 @@ import type { Plugin } from "vite-plus";
 
 const queryHooks = new Map([
     ["@tanstack/react-db", new Set(["useLiveQuery", "useLiveInfiniteQuery", "useLiveSuspenseQuery"])],
-    ["@party-stack/ontology-react", new Set(["useFragment", "useListFragment", "useLiveSuspenseQuery"])],
+    ["@party-stack/ontology-react", new Set(["useLiveQuery", "useSuspenseQuery", "useFragment"])],
     ["@party-stack/db-fragments/react", new Set(["useFragment", "useListFragment", "useLiveSuspenseQuery"])],
 ]);
 const marker = "party-stack-demand-attribution";

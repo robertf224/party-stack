@@ -1,22 +1,18 @@
 import { BackendError, resolveReadLimits, intersectReadLimits } from "@party-stack/ontology-backend";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
-import { makeReplicaMonitor, materializeQuery } from "@party-stack/ontology-replica";
+import { makeReplicaMonitor } from "@party-stack/ontology-replica";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
 import { DbClient } from "@tanstack/db";
 import { Schema } from "effect";
-import { Effect, Scope, Fiber, Stream } from "effect";
+import { Effect, Scope, Fiber } from "effect";
 import { createLiveOntologyAction } from "../live/actions/createLiveOntologyAction.js";
-import { makeLiveQuery } from "../live/liveQuery.js";
+import { makeLiveQuery, makeQueryHandle } from "../live/liveQuery.js";
 import { makeOntologyPins } from "../live/pins.js";
 import { ontologyCollections, ontologyCollectionDependency } from "../tanstack/descriptors.js";
-import {
-    replicatedCollectionOptions,
-    persistedCollectionOptions,
-    scopedCollection,
-} from "../tanstack/index.js";
+import { replicatedCollectionOptions } from "../tanstack/index.js";
 import type { OntologyApplyActionResult } from "../live/actions/types.js";
 import type { LiveOntologyAttachments } from "../live/attachments/createLiveOntologyAttachments.js";
 import type {
@@ -101,8 +97,6 @@ export interface ReplicaViewOptions {
 export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     options: ReplicaViewOptions
 ): Effect.fn.Return<Omit<LiveOntology, "cleanup" | "definition">, BackendError, Runtime | Scope.Scope> {
-    const services = yield* Runtime;
-    const runtime = services;
     const { ir, context, replica } = options;
     // Each limit the view leaves out is the source's own. A source that holds its reads to none
     // leaves the view's reads unlimited too.
@@ -115,10 +109,8 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     const schemas = compileEffectSchemas(ir);
     const actionReturns = schemas.actionReturnSchemas;
     const visiblePending = replica.outbox.entries;
+    const plans = new WeakMap<object, import("../live/LiveOntology.js").LiveQueryPlan>();
     const replicaMonitor = yield* makeReplicaMonitor(replica.status.changes);
-    const outboxEntries = Effect.map(visiblePending, (entries) =>
-        entries.map((entry) => toEntry(entry, entry.forwarding))
-    );
     const owner = yield* Effect.scope;
     const captured = yield* Effect.context<Runtime>();
     const dbClient = yield* Effect.acquireRelease(
@@ -159,33 +151,6 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
                 })
         ),
         (client) => Effect.promise(() => client.cleanup())
-    );
-    const pendingCollection = yield* scopedCollection(
-        yield* persistedCollectionOptions<OntologyOutboxEntry, string>({
-            id: `${runtime.namespace}:outbox`,
-            getKey: (entry) => entry.id,
-            changes: Stream.empty,
-            observe: () =>
-                materializeQuery(
-                    replica.outbox.liveQuery(objectDocument(objectSubset("PendingAction"), ["entry"]))
-                ).pipe(
-                    Stream.map(({ rows }) =>
-                        (rows as { entry: PendingAction & { forwarding: boolean } }[]).map((r) => r.entry)
-                    ),
-                    Stream.map((entries) => ({
-                        reset: true,
-                        rows: entries.map((entry) => ({
-                            key: entry.invocation.id,
-                            value: toEntry(entry, entry.forwarding),
-                        })),
-                        removed: [],
-                    }))
-                ),
-            load: Effect.map(outboxEntries, (entries) =>
-                entries.map((entry) => ({ key: entry.id, value: entry }))
-            ),
-        }),
-        dbClient
     );
     const run = <A, E>(work: Effect.Effect<A, E, Scope.Scope>, signal?: AbortSignal) =>
         Effect.runPromiseWith(captured)(
@@ -267,7 +232,15 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         return { entry: toEntry(entry, replica.upstreamKind === "speculative"), accepted, completed };
     };
     const outbox: OntologyOutbox = {
-        collection: pendingCollection,
+        entries: makeQueryHandle(
+            owner,
+            captured,
+            () => replica.outbox.liveQuery(objectDocument(objectSubset("PendingAction"), ["entry"])),
+            ({ rows }) =>
+                (rows as { entry: PendingAction & { forwarding: boolean } }[]).map(({ entry }) =>
+                    toEntry(entry, entry.forwarding)
+                )
+        ),
         enqueue: async <A>(
             request: Omit<OntologyActionRequest, "idempotencyKey"> & { idempotencyKey?: string },
             settings?: { visibility?: "confirmed" | "optimistic" }
@@ -354,7 +327,6 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
     );
     const system = yield* makeOntologyPins({
         backend: options.systemBackend ?? replica.demand.pins.backend,
-        dbClient,
     });
     return {
         dbClient,
@@ -366,7 +338,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
         outbox,
         pins: system.pins,
         system: system.system,
-        liveQuery: makeLiveQuery(Effect.succeed(replica), owner, captured, () => replica.ir),
+        liveQuery: makeLiveQuery(Effect.succeed(replica), owner, captured, () => replica.ir, plans),
         attachments: options.attachments,
         decrypt: async (value, settings) =>
             (await run(replica.decrypt(value, settings), settings?.signal)).value as never,
@@ -399,6 +371,7 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             role: replica.upstreamKind === "committed" ? "host" : "replica",
             location: "In process",
             replica: replicaMonitor,
+            queryPlan: (snapshot) => plans.get(snapshot),
             traces: options.traces,
             parent: options.parentDiagnostics,
         },

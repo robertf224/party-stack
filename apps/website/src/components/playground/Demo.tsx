@@ -1,12 +1,15 @@
 import { OntologyDevtoolsPanel } from "@party-stack/ontology-devtools";
-import { OntologyProvider, useOntology } from "@party-stack/ontology-react";
+import { OntologyProvider, useOntology, useSuspenseQuery } from "@party-stack/ontology-react";
+import { and, eq, ilike, or, queryBuilder } from "@party-stack/ontology/query";
 import { workerClient } from "@party-stack/ontology/worker";
 import { webRuntime } from "@party-stack/web-runtime";
-import { and, eq, ilike, or, type InitialQueryBuilder } from "@tanstack/db";
-import { useLiveSuspenseQuery } from "@tanstack/react-db";
 import { Play, RotateCcw, Trash2 } from "lucide-react";
 import { Component, Suspense, useState, type ReactNode } from "react";
-import { objects } from "./collections";
+const builder = queryBuilder<{
+    objectTypes: { Todo: { id: string; title: string; done: boolean } };
+    actionTypes: {};
+    functions: {};
+}>();
 
 const options = {
     client: workerClient(
@@ -19,13 +22,12 @@ const options = {
     runtime: webRuntime({ storage: "memory" }),
     writes: { defaultVisibility: "optimistic" as const },
 };
-const initialQuery = (q: InitialQueryBuilder) =>
-    q.from({ todo: objects.Todo }).orderBy(({ todo }) => todo.title);
+const initialQuery = (q: typeof builder) => q.from({ todo: "Todo" }).orderBy(({ todo }) => todo.title);
 const initialCode = `q => q
-  .from({ todo: objects.Todo })
+  .from({ todo: "Todo" })
   .orderBy(({ todo }) => todo.title, "asc")`;
 const unfinishedCode = `q => q
-  .from({ todo: objects.Todo })
+  .from({ todo: "Todo" })
   .where(({ todo }) => eq(todo.done, false))
   .orderBy(({ todo }) => todo.title, "asc")`;
 
@@ -69,16 +71,14 @@ function Workspace() {
         try {
             // Only explicit Run executes user-edited JavaScript. No remote code or URL state is loaded.
             // eslint-disable-next-line typescript/no-implied-eval -- The user explicitly runs their own playground query.
-            const query = new Function(
-                "objects",
-                "eq",
-                "and",
-                "or",
-                "ilike",
-                `"use strict"; return (${code});`
-            )(objects, eq, and, or, ilike);
+            const query = new Function("eq", "and", "or", "ilike", `"use strict"; return (${code});`)(
+                eq,
+                and,
+                or,
+                ilike
+            );
             if (typeof query !== "function")
-                throw new Error("Enter a function, such as q => q.from({ todo: objects.Todo }).");
+                throw new Error('Enter a function, such as q => q.from({ todo: "Todo" }).');
             setRun({ query, revision: run.revision + 1 });
             setError(undefined);
         } catch (cause) {
@@ -181,7 +181,7 @@ function CreateTodo() {
 
 function Todos({ query }: { query: typeof initialQuery }) {
     const ontology = useOntology();
-    const { data } = useLiveSuspenseQuery(query);
+    const { data } = useSuspenseQuery(query(builder));
     const [error, setError] = useState<string>();
     const submit = (work: Promise<unknown>) => {
         setError(undefined);

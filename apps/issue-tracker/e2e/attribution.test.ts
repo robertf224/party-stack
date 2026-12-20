@@ -249,7 +249,15 @@ test.skipIf(!url)(
             await one.locator(".ps-query-native > summary").click();
             await verifyDisclosureAlignment(one.locator(".ps-query-native > summary"));
             const nativeCode = one.locator(".ps-query-native pre code");
-            expect(JSON.parse(await nativeCode.innerText())).toMatchObject({ where: { op: "eq" } });
+            expect(JSON.parse(await nativeCode.innerText())).toMatchObject({
+                where: {
+                    kind: "eq",
+                    value: {
+                        left: { kind: "getAt", value: { path: ["id"] } },
+                        right: { kind: "literal", value: { value: "one" } },
+                    },
+                },
+            });
             expect(await nativeCode.locator(".hljs-attr").count()).toBeGreaterThan(0);
             expect(await nativeCode.locator(".hljs-string").count()).toBeGreaterThan(0);
             const firstId = await page.getByTestId("first").getAttribute("data-ps-demand-owner");
