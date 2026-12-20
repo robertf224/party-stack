@@ -221,11 +221,11 @@ export interface ReplicaService extends ReplicaReads {
         document: import("@party-stack/ontology-spec").QueryDocument,
         settings?: LiveQueryOptions
     ) => Effect.Effect<Record<string, unknown>, BackendError>;
-    /** Maintain a result for the lifetime of a stream subscription. */
+    /** A reset followed by keyed atomic changes. Use materializeQuery for whole snapshots. */
     readonly liveQuery: (
         document: import("@party-stack/ontology-spec").QueryDocument,
         settings?: LiveQueryOptions
-    ) => Stream.Stream<Record<string, unknown>, BackendError>;
+    ) => Stream.Stream<import("./queryChanges.js").LiveQueryBatch, BackendError>;
     readonly actions: {
         readonly resolveParameters: (
             name: string,

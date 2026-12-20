@@ -6,6 +6,8 @@ export {
     readField,
     scalarKey,
 } from "./evaluate.js";
+export { windowChanges } from "./windowChanges.js";
+export { orderedChanges, type OrderedChanges, type OrderedRow } from "./orderedChanges.js";
 export { executeQuery, queryExecutor } from "./execute.js";
 export type { QueryReader, QueryEntity, QueryExecutionOptions, QueryFailure } from "./execute.js";
 export { timeBucketValue, reduceAggregate } from "./aggregate.js";

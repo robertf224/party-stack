@@ -1,5 +1,5 @@
-import { evaluateQuery } from "@party-stack/ontology-storage";
 import { getVisible, getVisibleMany } from "@party-stack/ontology-storage/overlay";
+import { afterCursor, compileFilter, windowChanges } from "@party-stack/ontology-storage/query";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Stream } from "effect";
 import type { BackendError } from "@party-stack/ontology-backend";
@@ -146,7 +146,8 @@ export function trackVisible(tx: Transaction, views: ReadonlyMap<string, Overlay
 }
 
 /** Subscribe before the initial read. Lost/coalesced notifications repair from a
- * local snapshot; ordinary unwindowed predicates consume only changed keys.
+ * local snapshot. Ordinary commits recheck only the edited keys and refill
+ * any holes that open in a leading window.
  */
 export function observeRows(options: {
     objectType: string;
@@ -161,7 +162,8 @@ export function observeRows(options: {
         >
     ) => Effect.Effect<{ revision: number; rows: readonly Row<Value>[] }, BackendError>;
     snapshot: (
-        tx: ReadTransaction
+        tx: ReadTransaction,
+        scan: Query
     ) => Effect.Effect<
         { revision: number; rows: readonly Row<Value>[] },
         import("@party-stack/ontology-storage").OntologyStorageError
@@ -170,49 +172,68 @@ export function observeRows(options: {
     return Stream.unwrap(
         Effect.gen(function* () {
             const changes = yield* options.changes;
-            // A full read of the subset, each row decoded: the first batch, and a repair after a
-            // missed commit or any change under a window.
-            const read = (reason: "initial" | "reset" | "gap" | "window") =>
-                options.read(options.snapshot).pipe(
-                    Effect.tap((result) => Effect.annotateCurrentSpan({ rows: result.rows.length })),
-                    Effect.withSpan("Replica.observe.read", {
-                        attributes: { objectType: options.objectType, reason },
-                    })
-                );
+            const query = options.query ?? {};
+            // Don't turn an arbitrary deep offset into an unbounded allocation.
+            const deep = (query.offset ?? 0) > 4096;
+            const window =
+                !deep && (query.limit !== undefined || query.offset)
+                    ? windowChanges<Value>(query)
+                    : undefined;
+            const test = compileFilter(query.where);
+            const read = (
+                reason: "initial" | "reset" | "gap" | "offset" | "refill",
+                scan = window?.scan ?? query
+            ) =>
+                options
+                    .read((tx) => options.snapshot(tx, scan))
+                    .pipe(
+                        Effect.tap((result) => Effect.annotateCurrentSpan({ rows: result.rows.length })),
+                        Effect.withSpan("Replica.observe.read", {
+                            attributes: { objectType: options.objectType, reason },
+                        })
+                    );
             const initial = yield* read("initial");
             let revision = initial.revision;
-            const query = options.query ?? {};
-            const window =
-                query.limit !== undefined || query.offset !== undefined || query.after !== undefined;
+            const restore = (rows: readonly Row<Value>[]) => ({
+                revision,
+                reset: true,
+                rows: window ? window.start(rows) : rows,
+                removed: [],
+            });
+            const repair = Effect.fnUntraced(function* (reason: "reset" | "gap" | "offset") {
+                const next = yield* read(reason);
+                revision = next.revision;
+                return restore(next.rows);
+            });
             return Stream.concat(
-                Stream.make({ revision, reset: true, rows: initial.rows, removed: [] }),
+                Stream.make(restore(initial.rows)),
                 changes.pipe(
                     Stream.mapEffect((commit) =>
                         Effect.gen(function* () {
                             if (commit.revision <= revision)
                                 return { revision, reset: false, rows: [], removed: [] };
                             const own = commit.changes.filter((row) => row.objectType === options.objectType);
-                            if (commit.reset || commit.previous !== revision || (window && own.length)) {
-                                const next = yield* read(
-                                    commit.reset ? "reset" : commit.previous !== revision ? "gap" : "window"
-                                );
-                                revision = next.revision;
-                                return { revision, reset: true, rows: next.rows, removed: [] };
-                            }
+                            if (commit.reset || commit.previous !== revision)
+                                return yield* repair(commit.reset ? "reset" : "gap");
+                            if (deep && own.length) return yield* repair("offset");
                             revision = commit.revision;
-                            const rows = evaluateQuery(
-                                own.flatMap((row) =>
-                                    row.value === undefined ? [] : [{ key: row.key, value: row.value }]
-                                ),
-                                query
-                            );
-                            const matched = new Set(rows.map((row) => row.key));
-                            return {
-                                revision,
-                                reset: false,
-                                rows,
-                                removed: own.filter((row) => !matched.has(row.key)).map((row) => row.key),
-                            };
+                            if (!own.length) return { revision, reset: false, rows: [], removed: [] };
+                            if (window) {
+                                const update = window.update(own);
+                                const extra = update.refill
+                                    ? yield* read("refill", update.refill)
+                                    : undefined;
+                                if (extra && extra.revision !== revision) return yield* repair("gap");
+                                return { revision, reset: false, ...update.finish(extra?.rows ?? []) };
+                            }
+                            const rows: Row<Value>[] = [];
+                            const removed: Key[] = [];
+                            for (const { key, value } of own) {
+                                if (value !== undefined && test(value) && afterCursor({ key, value }, query))
+                                    rows.push({ key, value });
+                                else removed.push(key);
+                            }
+                            return { revision, reset: false, rows, removed };
                         })
                     )
                 )

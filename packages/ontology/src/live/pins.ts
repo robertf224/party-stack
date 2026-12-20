@@ -13,6 +13,7 @@ import {
     REPLICA_USAGE_QUERY,
     ReplicaUsageSchema,
 } from "@party-stack/ontology-replica";
+import { materializeQuery } from "@party-stack/ontology-replica";
 import { QueryDocumentSchema } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
@@ -158,8 +159,10 @@ export const makeOntologyPins = Effect.fnUntraced(function* (options: {
                 observe: (subset) =>
                     Stream.unwrap(
                         Effect.map(control, (replica) =>
-                            replica.liveQuery(
-                                objectDocument(ontologySubset(subset, systemOntology, objectType))
+                            materializeQuery(
+                                replica.liveQuery(
+                                    objectDocument(ontologySubset(subset, systemOntology, objectType))
+                                )
                             )
                         )
                     ).pipe(

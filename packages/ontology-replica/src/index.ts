@@ -7,6 +7,12 @@ export type {
     AttachmentCreateOptions,
     AttachmentCreation,
 } from "./attachments/service.js";
+export {
+    type LiveQueryBatch,
+    type LiveQueryChange,
+    queryMaterializer,
+    materializeQuery,
+} from "./queryChanges.js";
 export type { LiveQueryOptions as ReplicaLiveQueryOptions } from "./liveQuery.js";
 export { makeReplica } from "./make.js";
 export type { ReplicaOptions, ReplicaBackendFactory } from "./make.js";

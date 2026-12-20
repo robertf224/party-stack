@@ -39,6 +39,17 @@ function shape<A>(
     return { height: children[0]!.height + 1, size: tree.size, nodes };
 }
 
+test("bulk-loaded runs respect node occupancy and stay searchable after removals", () => {
+    for (const count of [0, 1, 31, 32, 33, 63, 64, 65, 1023, 1024, 1025, 2081]) {
+        const values = Array.from({ length: count }, (_, i) => i);
+        let tree = BTree.fromSorted(values);
+        expect(shape(tree, Order.Number).size).toBe(count);
+        for (let i = 0; i < count; i += 2) tree = BTree.remove(tree, i, Order.Number);
+        expect(shape(tree, Order.Number).size).toBe(Math.floor(count / 2));
+        expect([...BTree.values(tree)]).toEqual(values.filter((i) => i % 2));
+    }
+});
+
 test("one edit shares every untouched node in a retained 100k-entry tree", () => {
     let tree: BTree.BTree<Entry>;
     for (let key = 0; key < 100000; key++) tree = BTree.set(tree, { key, value: key }, order);

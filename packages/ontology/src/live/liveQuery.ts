@@ -1,4 +1,5 @@
 import { classifyBackendFailure } from "@party-stack/ontology-backend";
+import { materializeQuery, type ReplicaService } from "@party-stack/ontology-replica";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Cause, Effect, Fiber, Stream } from "effect";
 import type {
@@ -8,7 +9,6 @@ import type {
     LiveQuerySnapshot,
     LiveQueryOptions,
 } from "./LiveOntology.js";
-import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 import type { AnyTypedQuery } from "@party-stack/ontology-spec/query";
 import type { Context, Scope } from "effect";
@@ -41,10 +41,12 @@ export function makeLiveQuery(
                             ? compileQuery(query)
                             : { document: query as QueryDocument, unwrap: (result: unknown) => result };
                         return Effect.flatMap(acquire, (replica) =>
-                            Stream.runForEach(replica.liveQuery(document, options), (result) =>
-                                Effect.sync(() =>
-                                    publish({ status: "ready", data: unwrap(result) as Result })
-                                )
+                            Stream.runForEach(
+                                materializeQuery(replica.liveQuery(document, options)),
+                                (result) =>
+                                    Effect.sync(() =>
+                                        publish({ status: "ready", data: unwrap(result) as Result })
+                                    )
                             )
                         );
                     })

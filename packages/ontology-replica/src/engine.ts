@@ -6177,7 +6177,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 query,
                 changes: access(PubSub.subscribe(visibleEvents)).pipe(Effect.map(Stream.fromSubscription)),
                 read: (body) => access(tables.read(body)),
-                snapshot: (tx) =>
+                snapshot: (tx, scan) =>
                     Effect.gen(function* () {
                         const v = views.get(objectType);
                         if (!v)
@@ -6187,7 +6187,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             });
                         return {
                             revision: (yield* tx.get(stateHead, "head"))?.visibleRevision ?? 0,
-                            rows: yield* loadVisible(tx, v, query),
+                            rows: yield* loadVisible(tx, v, scan),
                         };
                     }),
             }).pipe(Stream.map((batch) => ({ ...batch, rows: publicRows(objectType, batch.rows) }))),

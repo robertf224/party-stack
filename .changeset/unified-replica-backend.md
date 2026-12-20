@@ -36,3 +36,7 @@ Generate variable-length text and shared or unique attachment handles in reprodu
 Blob retention transactions now accept `retainMany` for a page of owners. Pass one complete list of handles for each owner, including an empty list to release an owner. This replaces the optional `ownersWithRoots` probe.
 
 Declare `Table.make({ name, keyField })` when the named top-level field always equals the storage key. Owned ontology tables and replica base tables now share this optimization. Bounded IndexedDB reads seek by key before loading row data, including for a primary-key tiebreaker. Large ID sets are indexed during residual and authorization filter evaluation.
+
+Use `replica.liveQuery(document)` to receive change batches. Apply removals first, then place the changed rows in the supplied order after the given source key (null starts the list). Whole values replace a root. A reset starts a new view. Use `materializeQuery(stream)` for snapshots or `queryMaterializer()` to manage a view yourself. The SDK's `ontology.liveQuery` still exposes ready-to-render snapshots. Single-source projections now maintain ordering and window membership incrementally, including when the key and sort fields are absent from the projection.
+
+Continue a typed row query with `.after({ values: [last.title], key: last.id })`. Pass one value per order in declaration order. Increase the limit instead when earlier rows should stay in the view.

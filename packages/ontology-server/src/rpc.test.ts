@@ -1888,7 +1888,16 @@ test.each(
                         const expectCount = (count: number) =>
                             pullResult.pipe(
                                 Effect.timeout("3 seconds"),
-                                Effect.map(([result]) => expect(result).toEqual({ counters: [{ count }] }))
+                                Effect.map(([batch]) => {
+                                    expect(batch.reset).toBe(count === 1);
+                                    expect(batch.roots).toEqual({
+                                        counters: {
+                                            kind: "rows",
+                                            removed: [],
+                                            rows: [{ key: "one", after: null, value: { count } }],
+                                        },
+                                    });
+                                })
                             );
                         yield* expectCount(1);
                         expect((yield* child.get("Counter", "one"))?.count).toBe(1);

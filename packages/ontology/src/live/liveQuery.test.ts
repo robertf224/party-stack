@@ -633,6 +633,60 @@ test("pending actions are live system rows while committed results exclude predi
     }
 });
 
+test("an exclusive typed cursor keeps ties on the next page in committed, pull-through and live reads", async () => {
+    const f = await open([
+        task("a", undefined, "Blue"),
+        task("b", undefined, "Blue"),
+        task("c", undefined, "Blue"),
+        task("d", undefined, "Orange"),
+    ]);
+    const page = query
+        .from({ task: "Task" })
+        .orderBy(({ task }) => task.title)
+        .limit(2);
+    try {
+        const [first, last] = await f.live.query(page);
+        expect([first?.id, last?.id]).toEqual(["a", "b"]);
+        const next = page
+            .after({ values: [last!.title], key: last!.id })
+            .select(({ task }) => ({ id: task.id }));
+        const expected = [{ id: "c" }, { id: "d" }];
+        expect(await f.live.query(next)).toEqual(expected);
+        expect(await f.live.query(next, { consistency: "replica" })).toEqual(expected);
+        const seen = record();
+        const stop = f.live.liveQuery(next).subscribe(seen);
+        await expect.poll(() => seen.results.at(-1)).toEqual(expected);
+        f.change(task("bb", undefined, "Blue"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ id: "bb" }, { id: "c" }]);
+        expect(seen.errors).toEqual([]);
+        stop();
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
+test("a filter picker orders and caps distinct choices with an ordinary grouped query", async () => {
+    const f = await open([task("a", "z"), task("b", "p"), task("c", "p"), task("d", "q")]);
+    const choices = query
+        .from({ task: "Task" })
+        .groupBy(({ task }) => ({ projectId: task.projectId }))
+        .orderBy(({ projectId }) => projectId)
+        .limit(2)
+        .select(({ projectId }) => ({ projectId }));
+    try {
+        expect(await f.live.query(choices)).toEqual([{ projectId: "p" }, { projectId: "q" }]);
+        const seen = record();
+        const stop = f.live.liveQuery(choices).subscribe(seen);
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "p" }, { projectId: "q" }]);
+        f.change(task("e", "a"));
+        await expect.poll(() => seen.results.at(-1)).toEqual([{ projectId: "a" }, { projectId: "p" }]);
+        expect(f.loads).toEqual([]);
+        stop();
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
 test("groups refresh at the source without downloading rows or publishing unchanged results", async () => {
     const f = await open([task("a", "p"), task("b", "p")]);
     const byProject = query

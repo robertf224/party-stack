@@ -749,7 +749,7 @@ test("visible batches exclude unchanged rows and repair sorted windows from loca
                 yield* windows;
                 yield* replica.enqueue(action("second"));
                 const window = yield* windows;
-                expect(window[0]?.reset).toBe(true);
+                expect(window[0]?.reset).toBe(false);
                 expect(window[0]?.rows.map((row) => row.value.count)).toEqual([2]);
                 yield* Scope.close(scope, Exit.void);
             })

@@ -642,6 +642,7 @@ interface State {
     }[];
     readonly limit?: number;
     readonly offset?: number;
+    readonly after?: { readonly values: readonly unknown[]; readonly key: string | number };
     readonly groupBy?: { readonly keys: Callback<Record<string, Expr<unknown, "row">>> };
     readonly approximate?: boolean;
     readonly inputs: Readonly<Record<string, ConstTypeDef>>;
@@ -704,7 +705,14 @@ const compile = (
         ...(order.direction ? { direction: order.direction } : {}),
         ...(order.nulls ? { nulls: order.nulls } : {}),
     }));
+    if (state.after) {
+        if (group) throw new TypeError("Cursor windows require source rows, before grouping.");
+        if (state.offset !== undefined) throw new TypeError("Cursor and offset windows cannot be combined.");
+        if (state.after.values.length !== orderBy.length)
+            throw new TypeError("Supply one cursor value per orderBy, in declaration order.");
+    }
     const page = {
+        ...(state.after && { after: { values: [...state.after.values], key: state.after.key } }),
         ...(state.limit !== undefined ? { limit: state.limit } : {}),
         ...(state.offset !== undefined ? { offset: state.offset } : {}),
     };
@@ -814,19 +822,24 @@ export interface From<
     N extends string,
     I = never,
     E = QueryEnv<O>,
+    Order extends readonly unknown[] = readonly [],
 > extends TypedQuery<Rows<O["objectTypes"][N], "many", false>, I> {
     /** At most one whole object: the first. */
     first(): Selected<O["objectTypes"][N], "one", false, I>;
     where<const P extends Expr<boolean | Nullish, "row", unknown>>(
         predicate: (refs: RowRefs<O, A, N, E>) => P
-    ): From<O, A, N, I | InputsOf<P>, E>;
+    ): From<O, A, N, I | InputsOf<P>, E, Order>;
     orderBy<const B extends Expr<unknown, "row", unknown>>(
         by: (refs: RowRefs<O, A, N, E>) => B,
         direction?: "asc" | "desc",
         nulls?: "first" | "last"
-    ): From<O, A, N, I | InputsOf<B>, E>;
-    limit(limit: number): From<O, A, N, I, E>;
-    offset(offset: number): From<O, A, N, I, E>;
+    ): From<O, A, N, I | InputsOf<B>, E, readonly [...Order, ValueOf<B>]>;
+    limit(limit: number): From<O, A, N, I, E, Order>;
+    offset(offset: number): From<O, A, N, I, E, Order>;
+    /** Begin strictly after this row. Supply one value per orderBy in declaration
+     * order and the source primary key to break ties. Use a larger limit instead
+     * when an expanding list should keep the earlier rows in view. */
+    after(cursor: { readonly values: Order; readonly key: string | number }): From<O, A, N, I, E, Order>;
     /** Rows, projected. Select a nested query to read related rows, or an object for a struct. */
     select<const Sel extends Selection<"row">>(
         select: (refs: RowRefs<O, A, N, E>) => Sel
@@ -918,6 +931,9 @@ class Builder {
     limit(limit: number) {
         return this.with({ limit });
     }
+    after(cursor: NonNullable<State["after"]>) {
+        return this.with({ after: { values: [...cursor.values], key: cursor.key } });
+    }
     offset(offset: number) {
         return this.with({ offset });
     }
@@ -971,8 +987,15 @@ class Builder {
  * related rows first and `flip: false` reads the enclosing rows first. Neither
  * changes the result.
  */
-export const exists = <O extends OntologyDefinition, A extends string, N extends string, I, E>(
-    rows: From<O, A, N, I, E>,
+export const exists = <
+    O extends OntologyDefinition,
+    A extends string,
+    N extends string,
+    I,
+    E,
+    Order extends readonly unknown[],
+>(
+    rows: From<O, A, N, I, E, Order>,
     options: { readonly flip?: boolean } = {}
 ): Expr<boolean, "row", I> => {
     if (!(rows instanceof Builder) || rows.selection || rows.state.groupBy || rows.cardinality !== "many")

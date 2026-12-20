@@ -29,6 +29,7 @@ const fixture = Effect.fnUntraced(function* () {
     const events = yield* PubSub.unbounded<VisibleCommit>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(events));
     const read = tables.read;
+    const scans: Query[] = [];
     const observe = (
         query?: Query,
         hold?: { captured: Deferred.Deferred<void>; release: Deferred.Deferred<void> }
@@ -48,15 +49,17 @@ const fixture = Effect.fnUntraced(function* () {
                     }
                     return snapshot;
                 }).pipe(Effect.mapError((cause) => classifyBackendFailure("test.observe", cause))),
-            snapshot: (tx) =>
+            snapshot: (tx, scan) =>
                 Effect.gen(function* () {
+                    scans.push(scan);
                     const current = (yield* tx.get(state, "head"))!;
-                    return { revision: current.revision, rows: evaluateQuery(current.rows, query) };
+                    return { revision: current.revision, rows: evaluateQuery(current.rows, scan) };
                 }),
         });
     };
     return {
         observe,
+        scans,
         fence: tables.get(state, "head").pipe(Effect.map((snapshot) => snapshot!.revision)),
         save: (revision: number, rows: readonly Row<Value>[]) =>
             tables.put(state, "head", { revision, rows }),
@@ -133,6 +136,56 @@ it.effect("a gap reports the repair snapshot revision even when it is ahead of t
     )
 );
 
+it.effect("window edits stay in memory, a gap at the tail reads one row, and a raced refill repairs", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const f = yield* fixture();
+            const query = { limit: 2, orderBy: [{ field: field("value") }] };
+            const item = (key: string, n: number) => ({ objectType: "Item", ...row(key, n) });
+            yield* f.save(0, [row("a", 0), row("b", 2), row("c", 3)]);
+            const pull = yield* Stream.toPull(f.observe(query));
+            yield* pull;
+            yield* f.save(1, [row("a", 1), row("b", 2), row("c", 5)]);
+            yield* f.publish({
+                revision: 1,
+                previous: 0,
+                reset: false,
+                changes: [item("a", 1), item("c", 5)],
+            });
+            expect((yield* pull)[0]).toEqual({ revision: 1, reset: false, rows: [row("a", 1)], removed: [] });
+            expect(f.scans).toEqual([query]);
+            yield* f.save(2, [row("a", 1), row("c", 5)]);
+            yield* f.publish({
+                revision: 2,
+                previous: 1,
+                reset: false,
+                changes: [{ objectType: "Item", key: "b" }],
+            });
+            expect((yield* pull)[0]).toEqual({
+                revision: 2,
+                reset: false,
+                rows: [row("c", 5)],
+                removed: ["b"],
+            });
+            expect(f.scans.slice(1)).toEqual([{ ...query, limit: 1, after: { values: [2], key: "b" } }]);
+            yield* f.save(4, [row("a", 0), row("z", 9)]);
+            yield* f.publish({
+                revision: 3,
+                previous: 2,
+                reset: false,
+                changes: [{ objectType: "Item", key: "c" }],
+            });
+            expect((yield* pull)[0]).toEqual({
+                revision: 4,
+                reset: true,
+                rows: [row("a", 0), row("z", 9)],
+                removed: [],
+            });
+            expect(f.scans.at(-1)).toEqual(query);
+        })
+    )
+);
+
 it.effect("sorted-window and reset repairs retain the revision of their exact membership", () =>
     Effect.scoped(
         Effect.gen(function* () {
@@ -151,7 +204,7 @@ it.effect("sorted-window and reset repairs retain the revision of their exact me
             });
             expect((yield* pull)[0]).toEqual({
                 revision: 1,
-                reset: true,
+                reset: false,
                 rows: [row("two", 1)],
                 removed: [],
             });

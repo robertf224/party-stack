@@ -103,6 +103,9 @@ export interface QueryExecutionOptions<E> {
     ) => Effect.Effect<Record<string, unknown>, E> | undefined;
     readonly strategy?: "planned" | "reference";
     readonly canReadProperty?: (entity: QueryEntity, property: string) => boolean;
+    /** A local maintainer can associate result rows with their sources even
+     * when the projection omits the key. Never serialize this side information. */
+    readonly onRows?: (values: readonly Record<string, unknown>[], keys: readonly Key[]) => void;
     /**
      * How grouped queries run. `evaluate` (the default) groups rows in memory when the reader
      * cannot aggregate the query natively. `pushdown` requires native aggregation, for readers
@@ -1171,6 +1174,16 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
             }
             values.push(yield* select(item.value.query.select, row.scope));
         }
+        if (
+            item.value.cardinality === "many" &&
+            !options.canReadProperty &&
+            options.mode !== "entity" &&
+            scope.size === 0
+        )
+            options.onRows?.(
+                values,
+                rows.map((r) => r.row.key)
+            );
         return item.value.cardinality === "one" ? values[0] : values;
     });
     const select = Effect.fnUntraced(function* (

@@ -10,10 +10,13 @@ import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
+import { flatQuery } from "./flatQuery.js";
 import { replicaController } from "./internal.js";
+import { materializeQuery, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
 import type { ReplicaService } from "./service.js";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
+import type { Key } from "@party-stack/ontology-storage";
 
 type Rows = Effect.Success<ReturnType<QueryReader["loadSubset"]>>;
 /** One subset the query reads, held and kept current for as long as it reads it. */
@@ -61,7 +64,7 @@ export function queryOnce(
 ) {
     if (!options.consistency || options.consistency === "committed")
         return backend.query(document, { inputs: options.inputs });
-    return liveQuery(replica, backend, document, options).pipe(
+    return materializeQuery(liveQuery(replica, backend, document, options)).pipe(
         Stream.runHead,
         Effect.flatMap((head) => (Option.isSome(head) ? Effect.succeed(head.value) : Effect.interrupt))
     );
@@ -72,9 +75,14 @@ export function liveQuery(
     backend: OntologyBackendService,
     document: QueryDocument,
     options: LiveQueryOptions = {}
-) {
+): Stream.Stream<LiveQueryBatch, BackendError> {
     if (options.consistency === "committed" || (!options.consistency && hasGroup(document.select)))
-        return observeQuery(backend, replica.ir, document, { inputs: options.inputs });
+        return Stream.suspend(() => {
+            const diff = resultChanges();
+            return observeQuery(backend, replica.ir, document, { inputs: options.inputs }).pipe(
+                Stream.map((value) => diff(value))
+            );
+        });
     if (options.consistency === "replica" && hasGroup(document.select))
         return Stream.fail(
             new BackendError({
@@ -85,8 +93,15 @@ export function liveQuery(
                     "Pull-through cannot group rows. Use committed for source aggregates or local for resident rows.",
             })
         );
-    return Stream.callback<Record<string, unknown>, BackendError>((queue) =>
-        observe(replica, backend, document, options, (result) => Queue.offer(queue, result))
+    return Stream.unwrap(
+        Effect.map(
+            flatQuery(replica, document, options, backend.readLimits),
+            (direct) =>
+                direct ??
+                Stream.callback<LiveQueryBatch, BackendError>((queue) =>
+                    observe(replica, backend, document, options, (result) => Queue.offer(queue, result))
+                )
+        )
     );
 }
 
@@ -95,7 +110,7 @@ const observe = Effect.fnUntraced(function* (
     backend: OntologyBackendService,
     document: QueryDocument,
     options: LiveQueryOptions,
-    publish: (result: Record<string, unknown>) => Effect.Effect<boolean>
+    publish: (result: LiveQueryBatch) => Effect.Effect<boolean>
 ) {
     const localOnly = options.consistency === "local";
     const owner = yield* Effect.scope;
@@ -187,7 +202,7 @@ const observe = Effect.fnUntraced(function* (
             { concurrency: "unbounded", discard: true }
         );
 
-    let published: Record<string, unknown> | undefined;
+    const diff = resultChanges();
     // The answers the latest evaluation read.
     let used = new Map<Dependency, Exit.Exit<Rows, BackendError>>();
     const stale = () => [...used].some(([dependency, answer]) => dependency.answer !== answer);
@@ -227,7 +242,9 @@ const observe = Effect.fnUntraced(function* (
                     return yield* answer;
                 }
             );
+            const identities = new WeakMap<object, readonly Key[]>();
             const execution: QueryExecutionOptions = {
+                onRows: (values, keys) => identities.set(values, keys),
                 reader: boundedReader(
                     {
                         ir: replica.ir,
@@ -266,7 +283,9 @@ const observe = Effect.fnUntraced(function* (
                 continue;
             }
             const { value } = yield* result;
-            if (!published || !equalValues(published, value)) yield* publish((published = value));
+            const revision = settled() && !stale() ? used.keys().next().value?.revision : undefined;
+            const update = diff(value, identities, revision);
+            if (update.reset || Object.keys(update.roots).length) yield* publish(update);
             break;
         }
         yield* Fiber.interrupt(patience);

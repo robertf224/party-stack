@@ -110,6 +110,30 @@ const valid = (document: raw.QueryDocument) =>
     expect(raw.validateQueryDocument(ir, document).map((issue) => issue.message)).toEqual([]);
 
 describe("typed queries", () => {
+    it("continues a source order without leaking the cursor into the original query", () => {
+        const tasks = from({ task: "Task" })
+            .orderBy(({ task }) => task.status, "desc", "last")
+            .where(({ task }) => ne(task.status, "Archived"))
+            .orderBy(({ task }) => task.estimate)
+            .limit(5);
+        const values: [string, number] = ["Open", 2];
+        const next = tasks.after({ values, key: "t42" }).select(({ task }) => ({ id: task.id }));
+        values[0] = "New";
+        expect(next.ir.page).toEqual({ limit: 5, after: { values: ["Open", 2], key: "t42" } });
+        expect(tasks.select(() => ({})).ir.page).toEqual({ limit: 5 });
+        valid(compileQuery(next).document);
+        valid(compileQuery(from({ task: "Task" }).after({ values: [], key: "key" })).document);
+        // @ts-expect-error Each explicit order contributes one cursor value
+        tasks.after({ values: ["Open"], key: "t42" });
+        // @ts-expect-error Tuple order and types follow orderBy
+        tasks.after({ values: [2, "Open"], key: "t42" });
+        const continued = tasks.after({ values: ["Open", undefined], key: "t1" });
+        expect(() => compileQuery(continued.offset(0))).toThrow(/offset/);
+        expect(() => compileQuery(continued.orderBy(({ task }) => task.id))).toThrow(/orderBy/);
+        expect(
+            () => continued.groupBy(({ task }) => ({ s: task.status })).select(({ s }) => ({ s })).ir
+        ).toThrow(/grouping/);
+    });
     it("compile to the same IR as the low-level builders, with bindings named by their aliases", () => {
         const byStatus = from({ task: "Task" })
             .where(({ task }) => ne(task.status, "Archived"))
