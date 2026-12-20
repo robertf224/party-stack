@@ -53,6 +53,34 @@ pnpm exec vp run @party-stack/indexeddb-ontology-storage#bench:browser
 See the [core README](../effect-tables/README.md) for value support, query semantics,
 transaction rules, and the separate sparse-overlay helpers.
 
+## Choosing an index layout
+
+`make({ databaseName })` opens the current version or creates a v1 database. The
+default layout stores sorted [table, index, value, key] entries separately from the
+encoded row. The explicit `indexLayout: "entries"` setting requires v1.
+
+`make({ databaseName, indexLayout: "multiEntry" })` opts into v2. It stores the same
+tuples on each row and maintains one IndexedDB multiEntry index across logical tables.
+A scalar window or a single membership bucket can retrieve the rows along with
+their keys in one forward `getAll`. Equality probes that only need ownership use
+`getAllKeys`. General metadata ranges and descending scans use key cursors. Each
+logical index can be added and removed independently in a Tables transaction.
+Building a new one rewrites existing rows. Large payloads and frequent index
+changes can make separate entries a better choice.
+
+The first v2 open copies v1 keys in pages of 128 in one exclusive browser version
+change. Plan space and time for a copy. Another client can block that change,
+and old v1 clients cannot reopen after it commits. Closing the blocking client
+does not silently resume a failed open. Retry explicitly. Transaction aborts
+leave the previous version intact. Reopening without a preference keeps v2.
+No change to the partition name, encryption keys or OPFS is required.
+
+For a repeatable end-to-end comparison run
+`vp test bench --project browser src/layout.browser.bench.ts --reporter verbose --silent=false`
+in this package. The two layouts alternate batches and query order. The benchmark
+checks every ID on an ordered page and a membership page at 90% depth, then
+checks the memberships of all rows after 5,000 updates.
+
 ## Planner and measurements
 
 The explicit `@party-stack/ontology-storage/planner` subpath supplies planning and

@@ -34,6 +34,8 @@ export interface StoredIndex extends Index {
     readonly version: number;
 }
 export interface Entry {
+    /** Optional row from the same index read, still encoded for the table codec. */
+    readonly row?: StoredRow;
     readonly table: string;
     readonly index: string;
     readonly value: string;
@@ -41,6 +43,9 @@ export interface Entry {
     readonly multiEntry?: boolean;
 }
 export interface Range {
+    /** A scalar window or one equality bucket will consume these rows immediately.
+     * A driver can skip a second round of primary key reads by returning Entry.row. */
+    readonly hydrate?: boolean;
     readonly direction?: "asc" | "desc";
     readonly lower?: string;
     readonly upper?: string;

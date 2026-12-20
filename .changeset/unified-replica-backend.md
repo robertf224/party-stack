@@ -10,7 +10,8 @@
 "@party-stack/ontology-devtools": minor
 "@party-stack/ontology-storage": minor
 "@party-stack/sql-ontology-storage": minor
-"@party-stack/indexeddb-ontology-storage": patch
+"@party-stack/indexeddb-ontology-storage": minor
+"@party-stack/web-runtime": minor
 "@party-stack/ontology-spec": minor
 "@party-stack/connect": minor
 "@party-stack/duckdb-ontology": minor
@@ -92,3 +93,4 @@ Open a replica with `onDefinitionChange: { migrate: module }` to retain compatib
 Owned stores can now supply exact whole-document execution, planning hints, native committed live queries, bulk append and expiration independently. Use `tx.append` for a batch of new keys and `rowRetention` to schedule bounded expiration by a required timestamp. Both paths preserve journal and attachment ownership semantics.
 Use the optional `store.capture` factory for commit-ordered native change logs. The initial choice is durable. The PostgreSQL `/postgres-capture` export is an experimental pgoutput reader for dedicated, externally managed test slots.
 Versioned modules use typed scalar columns on SQLite and PostgreSQL with compound, membership and size access paths. Existing generic stores require explicit adoption. Finite document plans can project columns. Reads establishing entity coverage still load complete rows.
+Single-tag membership windows now seek directly to the cursor. IndexedDB and Web Runtime accept `indexLayout: "multiEntry"` for a one-time, opt-in v2 database upgrade. Older v1 clients cannot open upgraded partitions. Without the option, new databases still use v1 and existing databases keep their installed layout.

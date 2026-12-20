@@ -21,6 +21,23 @@ const attempt = <A>(body: () => A): Effect.Effect<A, OntologyStorageError> =>
 const decode = <A>(body: () => A): Effect.Effect<A, OntologyStorageError> =>
     Effect.try({ try: body, catch: (cause) => codecError("decode", cause) });
 
+export const hydrateEntries = (raw: DriverTransaction, table: string, entries: readonly Entry[]) => {
+    if (entries.every((entry) => entry.row !== undefined))
+        return Effect.succeed(entries.map((entry) => entry.row!));
+    if (raw.getMany)
+        return raw.getMany(
+            table,
+            entries.map((entry) => entry.key)
+        );
+    return Effect.forEach(
+        entries,
+        (entry) => (entry.row ? Effect.succeed(entry.row) : raw.get(table, entry.key)),
+        {
+            concurrency: INDEX_BATCH_SIZE,
+        }
+    );
+};
+
 /** Bounds remain inclusive at a cursor's leading value: trailing fields and
  * the query's ascending primary-key suffix still decide order within that tie.
  */
@@ -102,9 +119,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
         let offset = 0;
         while (offset < entries.length && selected.length < limit) {
             const batch = entries.slice(offset, offset + Math.min(INDEX_BATCH_SIZE, needed()));
-            const stored = yield* Effect.forEach(batch, (entry) => raw.get(table.name, entry.key), {
-                concurrency: INDEX_BATCH_SIZE,
-            });
+            const stored = yield* hydrateEntries(raw, table.name, batch);
             const rows = yield* decode(() =>
                 stored.map((row) =>
                     row
@@ -147,6 +162,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
                 const entries = yield* raw.entries(table.name, index.name, {
                     ...segment.range,
                     after,
+                    hydrate: true,
                     limit: size,
                 });
                 if (yield* consume(entries)) return finish();
@@ -189,6 +205,7 @@ export const scalarWindow = Effect.fnUntraced(function* <A>(
                     ...bucket,
                     direction: "asc",
                     after,
+                    hydrate: true,
                     limit: size,
                 });
                 if (yield* consume(group)) return finish();
@@ -271,6 +288,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
             const entries = yield* raw.entries(table.name, index.name, {
                 ...segment.range,
                 after,
+                hydrate: !indexedOrder,
                 limit: INDEX_BATCH_SIZE,
             });
             if (!entries.length) break;
@@ -288,9 +306,7 @@ export const orderedWindow = Effect.fnUntraced(function* <A>(
                     previous = value;
                 }
             }
-            const stored = yield* Effect.forEach(entries, (entry) => raw.get(table.name, entry.key), {
-                concurrency: INDEX_BATCH_SIZE,
-            });
+            const stored = yield* hydrateEntries(raw, table.name, entries);
             const values = yield* decode(() =>
                 stored.map((value): Item | undefined =>
                     value

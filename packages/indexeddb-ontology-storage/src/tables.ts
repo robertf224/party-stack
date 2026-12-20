@@ -14,6 +14,7 @@ import {
 import { queryRows } from "@party-stack/ontology-storage/planner";
 import { Tables, OntologyStorageError } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Exit, Layer, Option, Stream } from "effect";
+import { installMultiEntry, withMultiEntry } from "./multiEntry.js";
 
 const stores = ["rows", "definitions", "entries"];
 const error = (operation: string, cause: unknown) => storageError("indexeddb", operation, cause);
@@ -45,23 +46,50 @@ function request<A>(
         });
     });
 }
-const open = Effect.fnUntraced(function* (factory: IDBFactory, name: string) {
+export interface Options {
+    readonly databaseName: string;
+    /** "multiEntry" atomically converts a v1 database to v2. Explicit "entries"
+     * requires v1. Omit to reuse either version or create a v1 database. */
+    readonly indexLayout?: "entries" | "multiEntry";
+}
+const open = Effect.fnUntraced(function* (platform: IndexedDb.IndexedDb, options: Options) {
     const req = yield* Effect.try({
-        try: () => factory.open(name, 1),
+        try: () =>
+            platform.indexedDB.open(
+                options.databaseName,
+                options.indexLayout === "multiEntry" ? 2 : options.indexLayout === "entries" ? 1 : undefined
+            ),
         catch: (cause) => error("open", cause),
     });
     return yield* Effect.callback<IDBDatabase, OntologyStorageError>((resume) => {
         let cancelled = false;
-        req.onupgradeneeded = () => {
+        req.onupgradeneeded = ({ oldVersion }) => {
+            if (cancelled) {
+                req.transaction!.abort();
+                return;
+            }
             const db = req.result;
-            db.createObjectStore("rows", { keyPath: ["table", "key"] }).createIndex("table", "table");
-            db.createObjectStore("definitions", { keyPath: ["table", "name"] }).createIndex("table", "table");
-            const entries = db.createObjectStore("entries", { keyPath: ["table", "index", "value", "key"] });
-            entries.createIndex("row", ["table", "index", "key"]);
+            if (oldVersion === 0) {
+                db.createObjectStore("rows", { keyPath: ["table", "key"] }).createIndex("table", "table");
+                db.createObjectStore("definitions", { keyPath: ["table", "name"] }).createIndex(
+                    "table",
+                    "table"
+                );
+                const entries = db.createObjectStore("entries", {
+                    keyPath: ["table", "index", "value", "key"],
+                });
+                entries.createIndex("row", ["table", "index", "key"]);
+            }
+            if (db.version === 2) installMultiEntry(req.transaction!, oldVersion, platform.IDBKeyRange);
         };
         req.onsuccess = () => {
             if (cancelled) {
                 req.result.close();
+                return;
+            }
+            if (req.result.version > 2) {
+                req.result.close();
+                resume(Effect.fail(error("open", "Database was written by a newer driver")));
                 return;
             }
             req.result.onversionchange = () => req.result.close();
@@ -74,6 +102,13 @@ const open = Effect.fnUntraced(function* (factory: IDBFactory, name: string) {
         };
         return Effect.sync(() => {
             cancelled = true;
+            // A pending open cannot be cancelled. Abort any version change
+            // already underway and refuse a later onupgradeneeded callback.
+            try {
+                req.transaction?.abort();
+            } catch {
+                /* Already committed. */
+            }
         });
     });
 });
@@ -129,6 +164,26 @@ function rawTransaction(
     });
     const writeDefinition = (index: StoredIndex) =>
         run(() => tx.objectStore("definitions").put(index)).pipe(Effect.asVoid);
+    const indexBounds = (table: string, index: string, range: Range) => {
+        const lower =
+            range.after && range.direction !== "desc"
+                ? [table, index, range.after.value, range.after.key]
+                : range.lower === undefined
+                  ? [table, index]
+                  : [table, index, range.lower, ...(range.lowerOpen ? [[]] : [])];
+        const upper =
+            range.after && range.direction === "desc"
+                ? [table, index, range.after.value, range.after.key]
+                : range.upper === undefined
+                  ? [table, index, []]
+                  : [table, index, range.upper, ...(range.upperOpen ? [] : [[]])];
+        return keyRange.bound(
+            lower,
+            upper,
+            (!!range.after && range.direction !== "desc") || !!range.lowerOpen,
+            (!!range.after && range.direction === "desc") || !!range.upperOpen
+        );
+    };
     const raw: DriverTransaction = {
         query: (table, indexes, query) => queryRows(raw, table, indexes, query),
         clear: Effect.fnUntraced(function* (table: string) {
@@ -232,25 +287,7 @@ function rawTransaction(
                     )
             ),
         entries: (table, index, range: Range = {}) => {
-            const lower =
-                range.after && range.direction !== "desc"
-                    ? [table, index, range.after.value, range.after.key]
-                    : range.lower === undefined
-                      ? [table, index]
-                      : [table, index, range.lower, ...(range.lowerOpen ? [[]] : [])];
-            const upper =
-                range.after && range.direction === "desc"
-                    ? [table, index, range.after.value, range.after.key]
-                    : range.upper === undefined
-                      ? [table, index, []]
-                      : [table, index, range.upper, ...(range.upperOpen ? [] : [[]])];
-            const bounds = () =>
-                keyRange.bound(
-                    lower,
-                    upper,
-                    (!!range.after && range.direction !== "desc") || !!range.lowerOpen,
-                    (!!range.after && range.direction === "desc") || !!range.upperOpen
-                );
+            const bounds = () => indexBounds(table, index, range);
             if (range.direction !== "desc")
                 return run(
                     () => tx.objectStore("entries").getAll(bounds(), range.limit) as IDBRequest<Entry[]>
@@ -298,14 +335,12 @@ function rawTransaction(
             });
         },
     };
-    return raw;
+    return tx.db.version === 2 ? withMultiEntry(raw, tx, run, indexBounds) : raw;
 }
 /** Acquires and closes a database in the caller's Effect scope. */
-export const make = Effect.fnUntraced(function* (options: { readonly databaseName: string }) {
+export const make = Effect.fnUntraced(function* (options: Options) {
     const platform = yield* IndexedDb.IndexedDb;
-    const db = yield* Effect.acquireRelease(open(platform.indexedDB, options.databaseName), (db) =>
-        Effect.sync(() => db.close())
-    );
+    const db = yield* Effect.acquireRelease(open(platform, options), (db) => Effect.sync(() => db.close()));
     return makeTables({
         transaction: (mode, body) =>
             Effect.useSpan("IndexedDB.transaction", { attributes: { operation: mode } }, (span) =>
@@ -430,4 +465,4 @@ export const make = Effect.fnUntraced(function* (options: { readonly databaseNam
     });
 });
 /** Supply IndexedDb.layerWindow in browsers, or an injected platform for tests. */
-export const layer = (options: { readonly databaseName: string }) => Layer.effect(Tables, make(options));
+export const layer = (options: Options) => Layer.effect(Tables, make(options));

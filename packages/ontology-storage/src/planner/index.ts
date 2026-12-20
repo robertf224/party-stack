@@ -11,7 +11,7 @@ import {
     scalarKey,
     validateQuery,
 } from "../query/evaluate.js";
-import { orderedWindow, scalarWindow } from "./ordered-window.js";
+import { hydrateEntries, orderedWindow, scalarWindow } from "./ordered-window.js";
 import { selectPlan, executePlan } from "./plan.js";
 import type { DriverQueryResult, DriverTransaction, Range, StoredIndex, StoredRow } from "../driver/index.js";
 import type { Plan } from "./plan.js";
@@ -66,7 +66,7 @@ export const queryRows = Effect.fnUntraced(function* <A>(
     // and intersecting every candidate set for each delivery page. Other indexed
     // conditions remain residuals, so sparse/unknown fields never grant matches.
     if (!query.orderBy?.length && query.limit !== undefined) {
-        const equality = yield* keyOrderedEquality(raw, table.name, indexes, plan);
+        const equality = yield* keyOrderedEquality(raw, table.name, plan);
         if (equality) {
             const selected: StoredRow[] = [];
             const decodedRows: Row<A>[] = [];
@@ -79,11 +79,10 @@ export const queryRows = Effect.fnUntraced(function* <A>(
                 const entries = yield* raw.entries(table.name, equality.index, {
                     ...equality.range,
                     after,
+                    hydrate: true,
                     limit: size,
                 });
-                const rows = yield* Effect.forEach(entries, (entry) => raw.get(table.name, entry.key), {
-                    concurrency: 128,
-                });
+                const rows = yield* hydrateEntries(raw, table.name, entries);
                 for (const stored of rows) {
                     if (!stored) continue;
                     const value = yield* codec("decode", () => table.decode(stored.data));
@@ -188,12 +187,13 @@ export const queryRows = Effect.fnUntraced(function* <A>(
 });
 
 /** Only a conjunctive exact value group has row-key order across its whole scan.
- * ORs, multiple IN values, ranges and multi-entry indexes keep the normal planner.
+ * A membership index has one entry per distinct (element, key) pair, even
+ * with duplicate elements. A single tag therefore has the same ascending
+ * key suffix. Multiple buckets, ORs and ranges keep the normal planner.
  */
 const keyOrderedEquality = Effect.fnUntraced(function* (
     raw: DriverTransaction,
     table: string,
-    indexes: readonly StoredIndex[],
     plan: Plan | undefined
 ) {
     const candidates: { index: string; range: Range }[] = [];
@@ -206,8 +206,7 @@ const keyOrderedEquality = Effect.fnUntraced(function* (
                 range.lower !== undefined &&
                 range.lower === range.upper &&
                 !range.lowerOpen &&
-                !range.upperOpen &&
-                indexes.some((index) => index.name === current.index && !index.multiEntry)
+                !range.upperOpen
             )
                 candidates.push({ index: current.index, range });
         }
