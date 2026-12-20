@@ -17,11 +17,26 @@ pnpm exec ontology-tanstack-db check
 pnpm exec ontology-tanstack-db generate
 ```
 
-Use `--core-only` with setup and check if the app does not use React DB.
-The [shared patch package](../dependency-patches/README.md) contains the
-ordered-window and Suspense fixes. Setup changes your pnpm workspace
-configuration and installs the patches. Review and commit that configuration
-and lockfile. The native SDK does not need these patches.
+The adapter ships fixes for [ordered windows](./ordered-window.md), DB client
+row types, React Suspense readiness and initial-load retries. Setup copies
+the patch files to `patches/` and registers them in the workspace’s native
+pnpm configuration. Commit those files, `pnpm-workspace.yaml` and
+`pnpm-lock.yaml`. The native ontology SDK needs none of these patches.
+
+- Use `--core-only` when the app does not use React DB. Setup remembers the
+  choice. Use `--no-core-only` to include React DB later.
+- Use `--cwd <directory>` to target another project, or `setup --no-install`
+  to register the files before running `pnpm install` yourself.
+- Run `check` to verify the exact versions, patch files and installed code.
+- For an unpublished build, unpack the package and run
+  `node path/to/unpacked/cli.mjs setup`. With `--local`, pnpm references
+  the files in a checkout or unpacked directory inside your workspace.
+
+Setup migrates this adapter’s canonical entries from the old config packages,
+including `@party-stack/dependency-patches`. It leaves custom patches alone
+and removes an old config dependency only after its last path migrates.
+Applications using the native SQLite worker fix can migrate it separately
+with `pnpm exec expo-worker setup`.
 
 `generate` accepts the same input, output, namespace and extension options
 as `ontology generate`. It adds `collections.ts` alongside the ordinary

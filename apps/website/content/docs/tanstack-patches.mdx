@@ -25,8 +25,9 @@ pnpm exec ontology-tanstack-db check
 pnpm exec ontology-tanstack-db generate
 ```
 
-Use `--core-only` with setup and check if you omit React DB. Setup uses the
-shared patch installer. Commit the pnpm configuration and lockfile.
+Use `--core-only` with setup and check if you omit React DB. Setup copies the adapter’s
+patches into your workspace. Commit the files under `patches/`, the pnpm
+configuration and the lockfile.
 
 ```ts
 import { createTanStackDb } from "@party-stack/ontology-tanstack-db";

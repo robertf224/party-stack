@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { expect, test } from "vite-plus/test";
 
 const execute = promisify(execFile);
-const cli = fileURLToPath(new URL("../lib/cli.js", import.meta.url));
+const cli = fileURLToPath(new URL("../cli.mjs", import.meta.url));
 
 test("only the opt-in CLI emits collection descriptors, using the same namespace and extension policy", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "party-adapter-"));
@@ -64,9 +64,64 @@ test("only the opt-in CLI emits collection descriptors, using the same namespace
     }
 }, 30_000);
 
-test.each(["setup", "check"])("the %s command accepts the shared patch flags", async (command) => {
+test.each(["setup", "check"])("the %s command documents the adapter patch flags", async (command) => {
     const { stdout } = await execute(process.execPath, [cli, command, "--help"]);
     expect(stdout).toContain("--core-only");
     expect(stdout).toContain("--cwd");
     expect(stdout).toContain("--local");
 });
+
+const core = "@tanstack__db@1.0.0-rc.1.8.patch";
+const react = "@tanstack__react-db@1.0.0-rc.1.8.patch";
+test("setup from a nested application preserves custom patches, existing selections and portable paths", async () => {
+    const root = await mkdtemp(join(tmpdir(), "adapter-setup-"));
+    const workspace = join(root, "pnpm-workspace.yaml");
+    const cwd = join(root, "app");
+    const target = join(root, "patches");
+    try {
+        await mkdir(cwd);
+        await writeFile(join(cwd, "package.json"), '{"private":true}');
+        await writeFile(
+            workspace,
+            [
+                "patchedDependencies:",
+                '  "@tanstack/db@1.0.0-rc.1.8": node_modules/.pnpm-config/@party-stack/tanstack-db-patches/patches/' +
+                    core,
+                '  "@tanstack/react-db@1.0.0-rc.1.8": patches/react-custom.patch',
+            ].join("\n") + "\n"
+        );
+        const alias = join(root, "via-symlink");
+        await symlink(cwd, alias, "dir");
+        const setup = (...flags: string[]) =>
+            execute(process.execPath, [cli, "setup", "--no-install", "--cwd", alias, ...flags]);
+        await setup();
+        expect(await readdir(target)).toEqual([core]);
+        const yaml = await readFile(workspace, "utf8");
+        expect(yaml).toContain("patches/react-custom.patch");
+        expect(yaml).not.toContain("node_modules");
+        expect(yaml).not.toContain(root);
+        await expect(setup("--no-core-only")).rejects.toThrow("already has another patch");
+        await expect(setup("--local")).rejects.toThrow("--local");
+        expect(await readFile(workspace, "utf8")).toEqual(yaml);
+        expect(await readdir(target)).toEqual([core]);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+}, 30_000);
+
+test("a conflicting file aborts the entire setup without overwriting the user's patch", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "adapter-conflict-"));
+    try {
+        await writeFile(join(cwd, "package.json"), '{"private":true}');
+        const cmd = [cli, "setup", "--no-install"];
+        const patches = join(cwd, "patches");
+        await mkdir(patches);
+        await writeFile(join(patches, react), "custom");
+        await expect(execute(process.execPath, cmd, { cwd })).rejects.toThrow("Patch differs");
+        expect(await readFile(join(patches, react), "utf8")).toBe("custom");
+        expect(await readdir(patches)).toEqual([react]);
+        expect(await readdir(cwd)).not.toContain("pnpm-workspace.yaml");
+    } finally {
+        await rm(cwd, { recursive: true, force: true });
+    }
+}, 30_000);

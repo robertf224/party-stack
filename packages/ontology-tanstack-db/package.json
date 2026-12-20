@@ -8,10 +8,13 @@
         "directory": "packages/ontology-tanstack-db"
     },
     "bin": {
-        "ontology-tanstack-db": "./lib/cli.js"
+        "ontology-tanstack-db": "./cli.mjs"
     },
     "files": [
-        "lib"
+        "lib",
+        "cli.mjs",
+        "patches",
+        "ordered-window.md"
     ],
     "type": "module",
     "sideEffects": false,
@@ -30,7 +33,6 @@
     },
     "dependencies": {
         "@effect/platform-node": "^4.1.7",
-        "@party-stack/dependency-patches": "workspace:*",
         "@party-stack/ontology-backend": "workspace:*",
         "@party-stack/ontology-replica": "workspace:*",
         "@party-stack/ontology-spec": "workspace:*",

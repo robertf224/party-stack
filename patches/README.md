@@ -1,13 +1,34 @@
 # Dependency patches
 
 Flag every new dependency patch to the user, including its package, behavior and
-reason. The publishable [patches package](../packages/dependency-patches/README.md)
-owns both patch files and provides a bundled Effect setup CLI. This workspace
-registers those same files through native pnpm `patchedDependencies`, with no
-custom `.pnpmfile.cjs`.
-Consumers of published Party Stack libraries do not inherit workspace install
-settings: run setup in each consumer repository. Version `0.1.0` is
-currently unpublished; its README documents tarball use and future registry setup.
+reason. Each library owns the fixes needed by its consumers. The two commands
+share a small Node helper at build time. The patch files stay in the library
+that uses them. These commands support pnpm 10.34.6 and newer 10.x and pnpm 11.x.
+
+- [TanStack DB adapter](../packages/ontology-tanstack-db/README.md) users run
+  `pnpm exec ontology-tanstack-db setup` (add `--core-only` without React DB).
+- [Expo worker](../packages/expo-worker/README.md) users who need OP-SQLite
+  18.2.5 run `pnpm exec expo-worker setup`.
+
+Each command copies the selected patches into the project, registers relative
+paths in `pnpm-workspace.yaml` and runs `pnpm install`. Commit the patch files,
+configuration and lockfile. Use the corresponding `check` command to verify
+the installation. Existing config dependencies are removed only when all
+of their patch paths have migrated. Consumers that already have their own
+patch for a target must resolve that conflict first.
+
+This repository points pnpm directly at the adapter’s patch files. Run
+`vp run @party-stack/ontology-tanstack-db#verify-distribution` to exercise
+both published tarballs in isolated projects, including a frozen reinstall
+and migration from the shared package.
+
+## `@op-engineering/op-sqlite@18.2.5`
+
+The [worker patch](../packages/expo-worker/patches/@op-engineering__op-sqlite@18.2.5.patch)
+binds the iOS JSI module to the runtime that requested it and isolates each
+runtime’s callback dispatcher, database directory and shutdown state. This
+lets the app and its worker use SQLite concurrently. Remove the patch when
+upstream covers installation and callback isolation across both runtimes.
 
 ## `@tanstack/react-db@1.0.0-rc.1.8`
 
@@ -62,11 +83,11 @@ The patch touches three modules: `types.ts`, `query/compiler/order-by.ts` and
 declaration equivalents. Source-map directives are removed from the four edited
 runtime files because their shipped maps describe the original code.
 
-Regressions live in `packages/ontology/src/tanstack/ordered-window.test.ts` and
+Regressions live in `packages/ontology-tanstack-db/src/ordered-window.test.ts` and
 `orderedWindow.contract.test.ts`: typed admission, timestamp and boolean orders,
 window growth, mixed-domain fallback, optimistic rollback and confirmation,
 invalidation, late receipts, retry and scoped release. The upstream proposal is
-in [ordered-window.md](../packages/dependency-patches/ordered-window.md).
+in [ordered-window.md](../packages/ontology-tanstack-db/ordered-window.md).
 
 Remove this patch after an upstream release supports
 the same exact ordered-prefix contract and passes those regressions unmodified.
@@ -101,5 +122,3 @@ builds include wrappers with its own runtime, since DB registers a wrapper's run
 when it constructs it. Unlike workspace pnpm patches, this adapter ships in
 `@party-stack/db-fragments`; it should be replaced when native child pagination
 provides the same behavior.
-
-Expo apps can use the [patch CLI](../packages/dependency-patches/README.md) to register `expo-worker` and `op-sqlite` independently. The patches cover Android Expo module startup and teardown, and runtime-local OP-SQLite binding installation and callbacks.
