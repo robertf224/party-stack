@@ -429,6 +429,8 @@ export interface ReplicaService extends OwnedReadTransaction {
     readonly edit: (id: string, invocation: ActionRequest) => Effect.Effect<void, BackendError>;
     /** Resends a blocked action, even one whose last send may have committed. */
     readonly retry: (id: string) => Effect.Effect<void, BackendError>;
+    /** A live reader can keep repairing a previously confirmed result in the background. */
+    readonly defaultResultType: "cached" | "complete";
     readonly demand: (
         subset: CompiledSubset,
         limits?: ReadLimits
@@ -6219,6 +6221,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         ),
         visibleRevision,
         readVisibleRevision: access(tables.read(visibleRevision)),
+        defaultResultType: options.live === false ? "complete" : "cached",
         retire: (error) =>
             Effect.andThen(
                 Effect.sync(() => {

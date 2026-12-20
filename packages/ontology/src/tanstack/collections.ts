@@ -1,6 +1,6 @@
 import { BackendError, resolveReadLimits, type ReadLimits } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { coversSubset } from "@party-stack/ontology-backend/subset";
-import { observeReplicaRows, readVisibleRevision } from "@party-stack/ontology-replica/infrastructure";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { BasicIndex, createCollection, collectionOptions, whenSyncAccepted, IR } from "@tanstack/db";
@@ -648,20 +648,35 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
         : resolved;
     const unlimited = limits.maxOverfetchFactor === Infinity && limits.maxUnboundedRows === Infinity;
     const subset = (requested: LoadSubsetOptions) => ontologySubset(requested, ir, objectType);
-    const revision = readVisibleRevision(replica);
+    // The mirror is just a consumer of one local whole-object query. Empty
+    // deltas carry progress when another type advanced the visible revision.
+    const observe = (selection: ReturnType<typeof subset>) =>
+        replica.liveQuery(objectDocument(selection), { readFrom: "local" }).pipe(
+            Stream.mapEffect(({ reset, revision, roots }) => {
+                const root = roots.rows;
+                if (revision === undefined || root?.kind === "value" || (reset && !root))
+                    return Effect.fail(
+                        new BackendError({
+                            kind: "InvalidResponse",
+                            operation: "collection.mirror",
+                            retryable: false,
+                            message: "A local object query must provide revisioned keyed rows.",
+                        })
+                    );
+                return Effect.succeed({
+                    revision,
+                    reset,
+                    removed: root?.removed ?? [],
+                    rows: (root?.rows ?? []).map(({ key, value }) => ({ key, value: value.value as A })),
+                });
+            })
+        );
     return yield* mirroredCollectionOptions<A>({
         id: options.id,
         getKey: options.getKey,
         primaryKey: ir.objectTypes.find((type) => type.name === objectType)?.primaryKey,
         // Every visible row of the type: an empty TanStack subset is the whole type.
-        rows: observeReplicaRows(replica, subset({})).pipe(
-            Stream.map((batch) => ({
-                ...batch,
-                rows: batch.rows.map((row) => ({ key: row.key, value: row.value as A })),
-            }))
-        ),
-        // Without the replica's kernel, wait for nothing: readiness then relies on the demand.
-        revision: revision ?? Effect.succeed(-1),
+        rows: observe(subset({})),
         plan: makeBoundedReads({ ir, objectType, limits }),
         acquire: (requested, read, health) => {
             if (options.localOnly) return replica.demand.acquire(subset(requested), { localOnly: true });
@@ -684,7 +699,7 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
                     failing = error;
                     if (error !== undefined) health.failing(error);
                 };
-                return observeReplicaRows(replica, filter).pipe(
+                return observe(filter).pipe(
                     Stream.runForEach((batch) =>
                         Effect.sync(() => {
                             if (batch.reset) keys = new Set();
@@ -704,12 +719,14 @@ export const replicatedCollectionOptions = Effect.fnUntraced(function* <A extend
             return replica.demand
                 .acquire(window, { readLimits: { maxOverfetchFactor: 1, maxUnboundedRows: read.rows + 1 } })
                 .pipe(
-                    Effect.andThen(replica.readSubset(window)),
-                    Effect.flatMap((rows) =>
-                        rows.length > read.rows ? Effect.fail(read.error()) : Effect.void
-                    ),
-                    Effect.andThen(Effect.forkScoped(watch)),
-                    Effect.asVoid
+                    Effect.tap(
+                        replica.readSubset(window).pipe(
+                            Effect.flatMap((rows) =>
+                                rows.length > read.rows ? Effect.fail(read.error()) : Effect.void
+                            ),
+                            Effect.andThen(Effect.forkScoped(watch))
+                        )
+                    )
                 );
         },
         supportsOrderedWindow: (requested) => {

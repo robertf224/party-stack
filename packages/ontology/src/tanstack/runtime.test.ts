@@ -4,30 +4,17 @@ import { createLiveQueryCollection, eq, inArray, queryOnce, IR } from "@tanstack
 import { Effect, Scope, Exit, Stream, Deferred } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { makeLocalCollection, makeReplicatedCollection } from "./collections.js";
-import type { ReplicaService } from "@party-stack/ontology-replica";
-
-// ReplicaService values in this file are structural test doubles, not native
-// owners. Keep all real infrastructure exports; their revision fence is fixed.
-vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
-    const { Effect } = await import("effect");
-    return {
-        ...actual,
-        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
-            replica.rows(subset),
-        readVisibleRevision: () => Effect.succeed(0),
-    };
-});
+import { mirrorReplica } from "./mirrorFixture.test-support.js";
 
 test("an initial replica demand failure rejects the TanStack query instead of returning an empty result", async () => {
     const failure = new Error("Issue access was denied.");
     const scope = Effect.runSync(Scope.make());
-    const replica = {
+    const replica = mirrorReplica({
         ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], functions: [] },
         readSubset: () => Effect.succeed([]),
         rows: () => Stream.make({ revision: 0, reset: true, rows: [], removed: [] }),
         demand: { acquire: () => Effect.fail(failure) },
-    } as unknown as ReplicaService;
+    });
     try {
         const collection = await Effect.runPromise(
             Scope.provide(
@@ -177,7 +164,7 @@ test("persisted inspection queries never acquire remote demand", async () => {
     const adapter = memoryRuntimeFixture("test", "inspection");
     const { runtime } = runtimeFixtureContext(adapter);
     let demands = 0;
-    const replica = {
+    const replica = mirrorReplica({
         ir: { objectTypes: [], types: [], actionTypes: [], linkTypes: [], functions: [] },
         readSubset: () => Effect.succeed([{ key: "one", value: { id: "one" } }]),
         rows: () =>
@@ -194,7 +181,7 @@ test("persisted inspection queries never acquire remote demand", async () => {
                     if (!settings?.localOnly) demands++;
                 }),
         },
-    } as unknown as ReplicaService;
+    });
     try {
         await runtime.runPromise(
             Effect.scoped(

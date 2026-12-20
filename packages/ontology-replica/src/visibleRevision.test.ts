@@ -9,8 +9,7 @@ import * as Memory from "@party-stack/ontology-storage/memory/tables";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Deferred, Effect, Exit, Fiber, PubSub, Scope, Stream } from "effect";
 import { expect } from "vitest";
-import { readVisibleRevision } from "./infrastructure.js";
-import { kernel, replicaController, observeReplicaRows } from "./internal.js";
+import { replicaController } from "./internal.js";
 import { materializeQuery } from "./queryChanges.js";
 import { makeReplica } from "./service.js";
 import { observeRows } from "./visible.js";
@@ -379,52 +378,52 @@ it.effect(
         )
 );
 
-it.effect(
-    "the infrastructure fence reads its replica's storage, tracks visible writes only, and closes with its owner",
-    () =>
-        Effect.scoped(
-            Effect.gen(function* () {
-                const owner = yield* Scope.make();
-                const replica = yield* makeReplica({
+it.effect("a demand receipt tracks visible writes only and closes with its owner", () =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const owner = yield* Scope.make();
+            const replica = yield* makeReplica({
+                ir,
+                namespace: "visible-fence",
+                tables: yield* Memory.make(),
+                live: false,
+                backend: yield* ownedFixture({
                     ir,
-                    namespace: "visible-fence",
+                    namespace: "visible-authority",
                     tables: yield* Memory.make(),
-                    live: false,
-                    backend: yield* ownedFixture({
-                        ir,
-                        namespace: "visible-authority",
-                        tables: yield* Memory.make(),
-                        mutators: {},
-                    }),
-                    mutators: {
-                        put: (tx, request) => tx.put("Item", { id: "one", value: request.parameters.value }),
-                    },
-                }).pipe(Scope.provide(owner));
-                const controller = replicaController(replica);
-                const fenceRead = readVisibleRevision(replica);
-                if (!fenceRead) return yield* Effect.die("Expected a native observation fence.");
-                const custom = { ...replica };
-                Reflect.deleteProperty(custom, kernel);
-                expect(readVisibleRevision(custom)).toBeUndefined();
-                expect(yield* fenceRead).toBe(0);
-                const pull = yield* Stream.toPull(
-                    observeReplicaRows(replica, { from: { source: { objectType: "Item" }, binding: "row" } })
-                );
-                const before = (yield* pull)[0]!;
-                yield* controller.enqueue({ id: "one", name: "put", parameters: { value: 1 } });
-                const fence = yield* fenceRead;
-                expect(fence).toBeGreaterThan(before.revision);
-                const after = (yield* pull)[0]!;
-                expect(after.revision).toBe(fence);
-                expect(after.rows).toEqual([row("one", 1)]);
-                yield* controller.enqueue({ id: "same", name: "put", parameters: { value: 1 } });
-                expect(yield* fenceRead).toBe(fence);
-                yield* Scope.close(owner, Exit.void);
-                expect(yield* fenceRead.pipe(Effect.flip)).toMatchObject({
-                    kind: "InvalidRequest",
-                });
-            })
-        )
+                    mutators: {},
+                }),
+                mutators: {
+                    put: (tx, request) => tx.put("Item", { id: "one", value: request.parameters.value }),
+                },
+            }).pipe(Scope.provide(owner));
+            const controller = replicaController(replica);
+            const subset = objectSubset("Item");
+            const fenceRead = replica.demand
+                .acquire(subset, { localOnly: true })
+                .pipe(Effect.map((r) => r.revision));
+            expect(yield* fenceRead).toBe(0);
+            const pull = yield* Stream.toPull(
+                replica.liveQuery(objectDocument(subset), { readFrom: "local" })
+            );
+            const before = (yield* pull)[0]!;
+            yield* controller.enqueue({ id: "one", name: "put", parameters: { value: 1 } });
+            const fence = yield* fenceRead;
+            expect(fence).toBeGreaterThan(before.revision!);
+            const after = (yield* pull)[0]!;
+            expect(after.revision).toBe(fence);
+            expect(after.roots.rows).toMatchObject({
+                kind: "rows",
+                rows: [{ key: "one", value: { value: row("one", 1).value }, after: null }],
+            });
+            yield* controller.enqueue({ id: "same", name: "put", parameters: { value: 1 } });
+            expect(yield* fenceRead).toBe(fence);
+            yield* Scope.close(owner, Exit.void);
+            expect(yield* fenceRead.pipe(Effect.flip)).toMatchObject({
+                kind: "InvalidRequest",
+            });
+        })
+    )
 );
 
 it.effect(
@@ -446,12 +445,9 @@ it.effect(
                     }),
                 });
                 const controller = replicaController(replica);
-                const fence = readVisibleRevision(replica);
-                if (!fence) return yield* Effect.die("Expected a native observation fence.");
+                const fence = controller.readVisibleRevision;
                 const base = Table.make<Value>({ name: JSON.stringify(["replica", namespace, "base:Item"]) });
-                const pull = yield* Stream.toPull(
-                    observeReplicaRows(replica, { from: { source: { objectType: "Item" }, binding: "row" } })
-                );
+                const pull = yield* Stream.toPull(controller.observeRows("Item"));
                 const initial = (yield* pull)[0]!;
                 expect(
                     yield* controller.localTransaction((tx) => tx.insert(base, "one", row("one", 1).value))

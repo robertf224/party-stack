@@ -14,7 +14,7 @@ import {
     Stream,
     SubscriptionRef,
 } from "effect";
-import { followKernel, kernel, replicaController, upstream, type ReplicaHandle } from "./internal.js";
+import { kernel, upstream } from "./internal.js";
 import type { ReplicaService as KernelService } from "./engine.js";
 import type { ReplicaService } from "./service.js";
 import type { ReplicaStatus } from "./status.js";
@@ -365,20 +365,23 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                     // Forked from the engine's scope so its release runs before the engine closes.
                     const held = yield* Scope.fork(generation.scope);
                     yield* Scope.addFinalizer(caller, Scope.close(held, Exit.void));
-                    yield* Scope.provide(generation.service.demand.acquire(subset, demand), held).pipe(
+                    return yield* Scope.provide(generation.service.demand.acquire(subset, demand), held).pipe(
                         Effect.onError((cause) => Scope.close(held, Exit.failCause(cause)))
                     );
                 });
-            let held: Generation | undefined;
+            type Held = { generation: Generation; receipt: { readonly revision: number } };
+            let held: Held | undefined;
             while (!held) {
                 const generation = yield* ready;
                 const result = yield* Effect.raceFirst(
-                    Effect.as(holdOn(generation, settings), Option.some(generation)),
-                    Effect.as(Deferred.await(generation.closing), Option.none<Generation>())
+                    Effect.map(holdOn(generation, settings), (receipt) =>
+                        Option.some({ generation, receipt })
+                    ),
+                    Effect.as(Deferred.await(generation.closing), Option.none<Held>())
                 );
                 held = Option.getOrUndefined(result);
             }
-            const initial = held;
+            const initial = held.generation;
             // Later engines: hold the same demand again, without waiting for it to complete.
             yield* SubscriptionRef.changes(state).pipe(
                 Stream.filterMap((value) =>
@@ -398,10 +401,10 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
                 ),
                 Effect.forkIn(caller)
             );
+            return held.receipt;
         });
 
-    const handle: ReplicaService & Pick<ReplicaHandle, typeof followKernel> = {
-        [followKernel]: (run) => follow((service) => run(replicaController(service))),
+    const handle: ReplicaService = {
         get ir() {
             return latest!.ir;
         },
@@ -478,6 +481,9 @@ export const followReplicaDefinition = Effect.fnUntraced(function* (options: {
         },
         outbox: {
             enqueue: (request, settings) => write((service) => service.outbox.enqueue(request, settings)),
+            ir: latest!.service.outbox.ir,
+            liveQuery: (document, settings) =>
+                follow((service) => service.outbox.liveQuery(document, settings)),
             entries: read((service) => service.outbox.entries),
             get: (id) => read((service) => service.outbox.get(id)),
             wait: (id, settings) => read((service) => service.outbox.wait(id, settings)),

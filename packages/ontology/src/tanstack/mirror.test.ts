@@ -48,7 +48,6 @@ const fixture = Effect.fnUntraced(function* (
                 return Stream.concat(Stream.make(snapshot), Stream.fromSubscription(changes));
             })
         ),
-        revision: Effect.sync(() => revision),
         acquire: (subset) =>
             Effect.gen(function* () {
                 yield* Effect.acquireRelease(
@@ -64,6 +63,7 @@ const fixture = Effect.fnUntraced(function* (
                 );
                 if (failure !== undefined) return yield* Effect.fail(failure);
                 if (options.ready) yield* options.ready(subset);
+                return { revision };
             }),
     });
     const collection = yield* scopedCollection(config);

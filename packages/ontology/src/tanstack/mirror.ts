@@ -34,9 +34,6 @@ export interface MirrorSource<A extends object> {
         },
         unknown
     >;
-    /** The replica's visible revision now. Read after a demand is ready, the mirror holds that
-     * demand's rows once it has applied this revision. */
-    readonly revision: Effect.Effect<number, unknown>;
     /** Holds the replica demand for `subset` for the scope, and returns once it is ready. Work it
      * leaves running in the scope reports a later problem through `health`: the collection's
      * health shows it until it is `recovered`, and its rows stay. */
@@ -47,7 +44,7 @@ export interface MirrorSource<A extends object> {
             readonly failing: (error: unknown) => void;
             readonly recovered: (error: unknown) => void;
         }
-    ) => Effect.Effect<void, unknown, Scope.Scope>;
+    ) => Effect.Effect<{ readonly revision: number }, unknown, Scope.Scope>;
     /** Whether a held demand's coverage also proves `requested`. */
     readonly covers?: (requested: LoadSubsetOptions, held: LoadSubsetOptions) => boolean;
     readonly supportsOrderedWindow?: (subset: LoadSubsetOptions) => boolean;
@@ -256,26 +253,23 @@ export const mirroredCollectionOptions = Effect.fnUntraced(function* <A extends 
                                 Boolean(keys?.every((key) => collection.has(key))));
                         if (!created) return current.settled || cached ? true : waitFor(current);
                         const ready = Effect.runPromiseWith(context)(
-                            Effect.gen(function* () {
-                                yield* Scope.provide(
-                                    source.acquire(subset, read, {
-                                        failing: (error) => {
-                                            if (alive && active && demands.get(subset) === current)
-                                                reportError(error);
-                                        },
-                                        recovered: (error) => {
-                                            if (alive && active) reportHealthy(error);
-                                        },
-                                    }),
-                                    current.scope
-                                );
-                                return yield* source.revision;
-                            }).pipe(
+                            Scope.provide(
+                                source.acquire(subset, read, {
+                                    failing: (error) => {
+                                        if (alive && active && demands.get(subset) === current)
+                                            reportError(error);
+                                    },
+                                    recovered: (error) => {
+                                        if (alive && active) reportHealthy(error);
+                                    },
+                                }),
+                                current.scope
+                            ).pipe(
                                 Effect.forkIn(current.scope, { startImmediately: true }),
                                 Effect.flatMap(Fiber.join)
                             )
                         ).then(
-                            async (revision) => {
+                            async ({ revision }) => {
                                 await reached(revision);
                                 current.settled = true;
                             },

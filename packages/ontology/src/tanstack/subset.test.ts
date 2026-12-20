@@ -15,22 +15,10 @@ import { Deferred, Effect, PubSub, Stream, Fiber } from "effect";
 import { Temporal } from "temporal-polyfill";
 import { expect, test, vi } from "vite-plus/test";
 import { makeReplicatedCollection, persistedCollectionOptions, scopedCollection } from "./collections.js";
+import { mirrorReplica } from "./mirrorFixture.test-support.js";
 import { analyzeOntologySubset, storageSubset, ontologySubset } from "./subset.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
-
-// ReplicaService values in this file are structural test doubles, not native
-// owners. Keep all real infrastructure exports; their revision fence is fixed.
-vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
-    const { Effect } = await import("effect");
-    return {
-        ...actual,
-        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
-            replica.rows(subset),
-        readVisibleRevision: () => Effect.succeed(0),
-    };
-});
 
 const ir: ReplicaService["ir"] = {
     types: [{ name: "Rank", type: { kind: "integer", value: {} } }],
@@ -442,11 +430,8 @@ test("a real TanStack query forwards its predicate and numeric window into Repli
     await Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
-                const replica = {
+                const replica = mirrorReplica({
                     ir,
-                    syncOnce: Effect.void,
-                    syncSubset: () => Effect.void,
-                    subscribeChanges: Effect.succeed(Stream.never),
                     rows: (subset: ObjectSubset) =>
                         Stream.fromEffect(
                             Effect.map(compileObjectSubset(ir, subset), (scan) => ({
@@ -466,7 +451,7 @@ test("a real TanStack query forwards its predicate and numeric window into Repli
                         Effect.flatMap(compileObjectSubset(ir, subset), (scan) =>
                             Effect.sync(() => evaluateQuery(rows, scan.query))
                         ),
-                } as unknown as ReplicaService;
+                });
                 const collection = yield* makeReplicatedCollection<{ id: string; rank: number }>({
                     id: "numeric-window",
                     replica,
@@ -519,11 +504,8 @@ test("a mirrored collection holds every visible row, and each load holds its own
                 let releases = 0;
                 let local: readonly { key: string; value: Record<string, unknown> }[] = rows;
                 let revision = 0;
-                const replica = {
+                const replica = mirrorReplica({
                     ir,
-                    syncOnce: Effect.void,
-                    syncSubset: () => Effect.void,
-                    subscribeChanges: PubSub.subscribe(eventsBus).pipe(Effect.map(Stream.fromSubscription)),
                     rows: (subset: ObjectSubset) =>
                         Stream.unwrap(
                             Effect.gen(function* () {
@@ -553,7 +535,7 @@ test("a mirrored collection holds every visible row, and each load holds its own
                         Effect.flatMap(compileObjectSubset(ir, subset), (scan) =>
                             Effect.sync(() => evaluateQuery(local, scan.query))
                         ),
-                } as unknown as ReplicaService;
+                });
                 const collection = yield* makeReplicatedCollection<{ id: string; rank: number }>({
                     id: "overlap",
                     replica,
@@ -604,7 +586,7 @@ test("fulfilled live regions keep filtered window updates live while new acquisi
                 let local: readonly { key: string; value: Record<string, unknown> }[] = rows;
                 let revision = 0;
                 let acquisitions = 0;
-                const replica = {
+                const replica = mirrorReplica({
                     ir,
                     readSubset: () => Effect.succeed([]),
                     demand: {
@@ -628,7 +610,7 @@ test("fulfilled live regions keep filtered window updates live while new acquisi
                                 );
                             })
                         ),
-                } as unknown as ReplicaService;
+                });
                 const source = yield* makeReplicatedCollection<{ id: string; rank: number }>({
                     id: "held-region-readiness",
                     replica,

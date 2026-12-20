@@ -1,4 +1,3 @@
-import { objectSubset, type CompiledSubset } from "@party-stack/ontology-backend/subset";
 import { Effect, Stream } from "effect";
 import { replicaController } from "./internal.js";
 import type { LiveQueryOptions } from "./liveQuery.js";
@@ -6,6 +5,7 @@ import type { Evidence } from "./queryProgress.js";
 import type { ReplicaService } from "./service.js";
 import type { ReplicaRowsBatch } from "./visible.js";
 import type { BackendError } from "@party-stack/ontology-backend";
+import type { CompiledSubset } from "@party-stack/ontology-backend/subset";
 
 /** Acquire ordinary demand. Early readers can use the current local snapshot
  * while the same lease continues loading. A coverage-only write (including a
@@ -27,12 +27,14 @@ export function queryRows(
             const readLimits =
                 probe === undefined ? undefined : { maxOverfetchFactor: 1, maxUnboundedRows: probe };
             const early = options.waitFor === "local" || options.waitFor === "prefix";
-            if (early) yield* engine.demand(scan, readLimits);
-            else
-                yield* replica.demand.acquire(objectSubset(objectType, query), {
-                    readLimits,
-                    resultType: options.waitFor === "complete" ? "complete" : undefined,
-                });
+            // We already have the physical scan. Avoid reconstructing and
+            // recompiling it, or reading a second revision for a mirror. The
+            // first local batch carries its own revision in the snapshot.
+            yield* engine.demand(scan, readLimits);
+            const sync = engine.syncSubset(scan, {
+                resultType: options.waitFor === "complete" ? "complete" : engine.defaultResultType,
+            });
+            if (!early) yield* sync;
             const rows = engine
                 .observeRows(objectType, query, { evidence: true, checkpoint: options.checkpoint })
                 .pipe(
@@ -44,9 +46,7 @@ export function queryRows(
                     )
                 );
             if (!early) return rows;
-            const load = Stream.fromEffect(engine.syncSubset(scan, { resultType: "cached" })).pipe(
-                Stream.drain
-            );
+            const load = Stream.fromEffect(sync).pipe(Stream.drain);
             return Stream.merge(rows, load, { haltStrategy: "left" });
         })
     );

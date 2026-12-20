@@ -5,24 +5,11 @@ import { evaluateQuery } from "@party-stack/ontology-storage";
 import { createLiveQueryCollection, eq, IR, type LoadSubsetOptions } from "@tanstack/db";
 import { Effect, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 import { makeReplicatedCollection } from "./collections.js";
+import { mirrorReplica } from "./mirrorFixture.test-support.js";
 import { analyzeOntologySubset } from "./subset.js";
-import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
-
-// ReplicaService values in this file are structural test doubles, not native
-// owners. Keep all real infrastructure exports; their revision fence is fixed.
-vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
-    const { Effect } = await import("effect");
-    return {
-        ...actual,
-        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
-            replica.rows(subset),
-        readVisibleRevision: () => Effect.succeed(0),
-    };
-});
 
 const property = (name: string, type: TypeDef) => ({ name, displayName: name, type });
 const definition = (rank: TypeDef = o.timestamp({})): OntologyIR => ({
@@ -123,7 +110,7 @@ test.each([false, true])(
                         Effect.map(compileObjectSubset(ir, subset), (scan) =>
                             evaluateQuery(rows, scan.query)
                         );
-                    const replica = {
+                    const replica = mirrorReplica({
                         ir,
                         readSubset: read,
                         rows: (subset: ObjectSubset) =>
@@ -141,7 +128,7 @@ test.each([false, true])(
                                     acquired.push(subset);
                                 }),
                         },
-                    } as unknown as ReplicaService;
+                    });
                     const source = yield* makeReplicatedCollection<(typeof rows)[number]["value"]>({
                         id: `exact-window-${pinsFirst}`,
                         replica,

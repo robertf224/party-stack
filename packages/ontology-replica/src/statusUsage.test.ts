@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import { makeOntologyBackend } from "@party-stack/ontology-backend";
-import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend/subset";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { evaluateQuery } from "@party-stack/ontology-storage";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
@@ -8,6 +9,7 @@ import { makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Fiber, Stream } from "effect";
 import { expect } from "vitest";
 import { replicaController } from "./internal.js";
+import { materializeQuery } from "./queryChanges.js";
 import { makeReplica } from "./service.js";
 import type { ReplicaStatus } from "./status.js";
 import type { ReadTransaction, TablesService } from "@party-stack/ontology-storage/tables";
@@ -147,9 +149,31 @@ it.effect("the system ontology follows the local outbox without copying action a
         const pending = yield* wait(1);
         expect(pending[0]?.value).toMatchObject({ id: "one", actionType: "edit" });
         expect(JSON.stringify(pending)).not.toContain("must stay private");
+        const details = objectDocument(objectSubset("PendingAction"), ["id", "entry"]);
+        const privateRows = yield* Stream.toPull(materializeQuery(replica.outbox.liveQuery(details)));
+        expect((yield* privateRows)[0]?.rows).toMatchObject([
+            {
+                id: "one",
+                entry: { invocation: { parameters: { secret: "must stay private" } } },
+            },
+        ]);
+        // A summary query stays redacted even if the caller knows the name
+        // of the owner-only column. Editing it invalidates the private view.
+        const refused = yield* Effect.exit(system.query(details));
+        expect(JSON.stringify(refused)).not.toContain("must stay private");
+        expect(refused._tag).toBe("Failure");
+        yield* replica.outbox.edit("one", { id: "one", name: "edit", parameters: { secret: "revised" } });
+        expect((yield* privateRows)[0]?.rows).toMatchObject([
+            {
+                id: "one",
+                entry: { invocation: { parameters: { secret: "revised" } } },
+            },
+        ]);
+        expect((yield* read).rows).toEqual(pending);
         yield* system.applyAction({ id: "remove", name: "removePendingAction", parameters: { id: "one" } });
         expect(yield* engine.pendingActions).toEqual([]);
         expect(yield* wait(0)).toEqual([]);
+        expect((yield* privateRows)[0]?.rows).toEqual([]);
     })
 );
 it.effect("usage is measured when asked for, exactly, without reading a row", () =>

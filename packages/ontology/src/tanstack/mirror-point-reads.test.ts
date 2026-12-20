@@ -2,29 +2,9 @@ import { IR, whenSyncAccepted, type LoadSubsetOptions } from "@tanstack/db";
 import { Deferred, Effect, Queue, Stream } from "effect";
 import { expect, test, vi } from "vite-plus/test";
 import { replicatedCollectionOptions, scopedCollection } from "./collections.js";
+import { mirrorReplica } from "./mirrorFixture.test-support.js";
 import type { ReplicaService } from "@party-stack/ontology-replica";
 import type { ObjectSubset } from "@party-stack/ontology-spec/query/ir";
-
-const fences = vi.hoisted(() => ({
-    revisions: new WeakMap<object, number>(),
-    reads: new WeakMap<object, number>(),
-}));
-vi.mock("@party-stack/ontology-replica/infrastructure", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@party-stack/ontology-replica/infrastructure")>();
-    const { Effect } = await import("effect");
-    return {
-        ...actual,
-        observeReplicaRows: (replica: { rows: (subset: unknown) => unknown }, subset: unknown) =>
-            replica.rows(subset),
-        readVisibleRevision: (replica: ReplicaService) =>
-            fences.revisions.has(replica)
-                ? Effect.sync(() => {
-                      fences.reads.set(replica, (fences.reads.get(replica) ?? 0) + 1);
-                      return fences.revisions.get(replica)!;
-                  })
-                : undefined,
-    };
-});
 
 type Row = { id: string; rank: number; value: string };
 type Batch = {
@@ -72,7 +52,6 @@ const row = (id: string, value: string, rank = 1): Row => ({ id, value, rank });
 
 const fixture = Effect.fnUntraced(function* (
     options: {
-        native?: boolean;
         initial?: (subset: ObjectSubset, index: number) => Batch | undefined;
         acquire?: (subset: ObjectSubset, index: number) => Effect.Effect<void>;
         observerOpened?: (observer: Observer, index: number) => void;
@@ -83,7 +62,7 @@ const fixture = Effect.fnUntraced(function* (
     let onCommit: (() => void) | undefined;
     let holdCommit: (() => Promise<void> | undefined) | undefined;
     let commits = 0;
-    const replica = {
+    const replica = mirrorReplica({
         ir,
         readSubset: () => Effect.succeed([]),
         demand: {
@@ -134,8 +113,7 @@ const fixture = Effect.fnUntraced(function* (
                     );
                 })
             ),
-    } as unknown as ReplicaService;
-    if (options.native !== false) fences.revisions.set(replica, 0);
+    });
     const config = yield* replicatedCollectionOptions<Row>({
         id: "revisioned-native-observations",
         objectType: "Item",
@@ -167,8 +145,6 @@ const fixture = Effect.fnUntraced(function* (
         observers,
         acquisitions,
         commits: () => commits,
-        revision: (value: number) => fences.revisions.set(replica, value),
-        fenceReads: () => fences.reads.get(replica) ?? 0,
         load: (subset: LoadSubsetOptions) => source._sync.loadSubset(subset),
         unload: (subset: LoadSubsetOptions) => source._sync.unloadSubset(subset),
         publish: (observer: Observer, batch: Batch) => Queue.offerUnsafe(observer.queue, batch),

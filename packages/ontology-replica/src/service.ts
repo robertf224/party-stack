@@ -30,10 +30,10 @@ import { makeReplicaAttachments } from "./attachments/service.js";
 import { makeReplicaDecryption } from "./decrypt.js";
 import { makeReplicaKernel } from "./engine.js";
 import { kernel, upstream } from "./internal.js";
-import { liveQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
+import { liveQuery, outboxQuery, queryOnce, type LiveQueryOptions } from "./liveQuery.js";
 import { makeQueryPin } from "./pins.js";
 import { makeSystemControl } from "./systemControl.js";
-import { pendingActionRecord, replicaStatusRecord } from "./systemOntology.js";
+import { pendingActionRecord, replicaStatusRecord, outboxOntology } from "./systemOntology.js";
 import type { ReplicaAttachments } from "./attachments/service.js";
 import type { DemandPolicy } from "./demandCache.js";
 import type { ReplicaService as KernelService } from "./engine.js";
@@ -179,6 +179,13 @@ export interface ReplicaActionStatus {
     readonly parentAcceptance?: { readonly sourceId: string };
 }
 export interface ReplicaOutbox {
+    /** Local PendingAction rows include the private entry. This receiver
+     * carries the same authority as entries, never the public system binding. */
+    readonly ir: OntologyIR;
+    readonly liveQuery: (
+        document: import("@party-stack/ontology-spec").QueryDocument,
+        options?: Pick<LiveQueryOptions, "inputs">
+    ) => Stream.Stream<import("./queryChanges.js").LiveQueryBatch, BackendError>;
     readonly enqueue: (
         request: ActionRequest,
         options?: { readonly optimistic?: boolean }
@@ -246,7 +253,9 @@ export interface ReplicaService extends ReplicaReads {
     readonly demand: {
         readonly pins: ReplicaPins;
         /** Live demand defaults to cached availability while freshness repairs
-         * continue. One-shot replicas and explicit complete reads await current coverage. */
+         * continue. One-shot replicas and explicit complete reads await current coverage.
+         * A consumer mirroring local rows has applied the demand once its stream
+         * reaches the returned visible revision. This is local to this replica. */
         readonly acquire: (
             subset: ObjectSubset,
             options?: {
@@ -254,7 +263,7 @@ export interface ReplicaService extends ReplicaReads {
                 readonly resultType?: "cached" | "complete";
                 readonly readLimits?: ReadLimits;
             }
-        ) => Effect.Effect<void, BackendError, Scope.Scope>;
+        ) => Effect.Effect<{ readonly revision: number }, BackendError, Scope.Scope>;
     };
     readonly outbox: ReplicaOutbox;
     readonly status: {
@@ -793,13 +802,17 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 }
             ) {
                 const scan = yield* compile(subset);
-                if (settings?.localOnly) return yield* engine.retainLocal(scan.objectType, scan.query);
+                if (settings?.localOnly) {
+                    yield* engine.retainLocal(scan.objectType, scan.query);
+                    return { revision: yield* engine.readVisibleRevision };
+                }
                 const bounds = settings?.readLimits && resolveReadLimits(settings.readLimits);
                 if (bounds instanceof BackendError) return yield* bounds;
                 yield* engine.demand(scan, bounds);
                 yield* engine.syncSubset(scan, {
-                    resultType: settings?.resultType ?? (options.live === false ? "complete" : "cached"),
+                    resultType: settings?.resultType ?? engine.defaultResultType,
                 });
+                return { revision: yield* engine.readVisibleRevision };
             }),
         },
         outbox: {
@@ -817,6 +830,8 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                           )
                     : (request, settings) =>
                           actionInputs(request, (normalized) => engine.enqueue(normalized, settings)),
+            ir: outboxOntology,
+            liveQuery: (document, settings) => outboxQuery(engine, document, settings?.inputs),
             entries: engine.pendingActions,
             get: engine.actionStatus,
             wait: engine.awaitAction,

@@ -1,15 +1,15 @@
 import { BackendError, makeOntologyBackend } from "@party-stack/ontology-backend";
+import { objectDocument } from "@party-stack/ontology-backend/query";
 import { compileObjectSubset } from "@party-stack/ontology-backend/subset";
 import { o } from "@party-stack/ontology-spec";
 import { evaluateQuery, ontologyDefinitionContractHash } from "@party-stack/ontology-storage";
 import { MemoryRuntime, Runtime, Runtimes } from "@party-stack/runtime";
 import { Effect, Queue, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { observeReplicaRows } from "./infrastructure.js";
 import { makeReplica } from "./make.js";
 import { editableMetadata } from "./testing.js";
+import type { LiveQueryBatch } from "./queryChanges.js";
 import type { ReplicaStatus } from "./status.js";
-import type { ReplicaRowsBatch } from "./visible.js";
 import type { OntologyIR } from "@party-stack/ontology-spec";
 
 const item = (extra: OntologyIR["objectTypes"][number]["properties"] = []) => ({
@@ -97,18 +97,23 @@ test("a replica that follows its definition reopens behind the same handle", asy
                     { from: { source: { objectType: "Item" }, binding: "item" } },
                     { resultType: "complete" }
                 );
-                const batches = yield* Queue.unbounded<ReplicaRowsBatch>();
-                const observer = yield* observeReplicaRows(replica, {
-                    from: { source: { objectType: "Item" }, binding: "item" },
-                }).pipe(
-                    Stream.runForEach((batch) => Queue.offer(batches, batch)),
-                    Effect.forkScoped
-                );
-                const rowsOf = (batch: ReplicaRowsBatch) => batch.rows.map((row) => row.value);
+                const batches = yield* Queue.unbounded<LiveQueryBatch>();
+                const observer = yield* replica
+                    .liveQuery(
+                        objectDocument({
+                            from: { source: { objectType: "Item" }, binding: "item" },
+                        }),
+                        { readFrom: "local" }
+                    )
+                    .pipe(
+                        Stream.runForEach((batch) => Queue.offer(batches, batch)),
+                        Effect.forkScoped
+                    );
                 const untilRows = Effect.gen(function* () {
                     while (true) {
-                        const batch = yield* Queue.take(batches);
-                        if (batch.rows.length > 0) return rowsOf(batch);
+                        const root = (yield* Queue.take(batches)).roots.rows;
+                        if (root?.kind === "rows" && root.rows.length)
+                            return root.rows.map((row) => row.value.value);
                     }
                 });
                 expect(yield* untilRows).toEqual([{ id: "a", count: 1 }]);

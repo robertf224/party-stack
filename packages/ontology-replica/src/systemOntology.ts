@@ -378,6 +378,22 @@ export function replicaStatusRecord(status: ReplicaStatus): ReplicaStatusRecord 
     ) as unknown as ReplicaStatusRecord;
 }
 
+/** Local outbox readers already own the invocation details. Keep this
+ * capability out of the replicated system schema, where PendingAction
+ * intentionally exposes summaries only. No copy of the details is stored. */
+export const outboxOntology: OntologyIR = {
+    types: [],
+    linkTypes: [],
+    functions: [],
+    actionTypes: [],
+    objectTypes: [
+        {
+            ...pendingActionType,
+            properties: [...pendingActionType.properties, property("entry", o.unknown({}))],
+        },
+    ],
+};
+
 /** Action records contain private parameters and receipts. They are available
  * by ID only inside a trusted replica session, never on the public system backend. */
 export const sessionOntology: OntologyIR = {

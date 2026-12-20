@@ -1,6 +1,7 @@
 import { BackendError, resolveReadLimits, intersectReadLimits } from "@party-stack/ontology-backend";
-import { makeReplicaMonitor } from "@party-stack/ontology-replica";
-import { inspectOutbox } from "@party-stack/ontology-replica/infrastructure";
+import { objectDocument } from "@party-stack/ontology-backend/query";
+import { objectSubset } from "@party-stack/ontology-backend/subset";
+import { makeReplicaMonitor, materializeQuery } from "@party-stack/ontology-replica";
 import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import { compileQuery, isTypedQuery } from "@party-stack/ontology-spec/query";
 import { Runtime } from "@party-stack/runtime";
@@ -165,7 +166,12 @@ export const makeReplicaOntologyView = Effect.fn("Ontology.view")(function* (
             getKey: (entry) => entry.id,
             changes: Stream.empty,
             observe: () =>
-                inspectOutbox(replica).pipe(
+                materializeQuery(
+                    replica.outbox.liveQuery(objectDocument(objectSubset("PendingAction"), ["entry"]))
+                ).pipe(
+                    Stream.map(({ rows }) =>
+                        (rows as { entry: PendingAction & { forwarding: boolean } }[]).map((r) => r.entry)
+                    ),
                     Stream.map((entries) => ({
                         reset: true,
                         rows: entries.map((entry) => ({

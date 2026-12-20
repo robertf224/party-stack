@@ -15,6 +15,8 @@ import { flatQuery } from "./flatQuery.js";
 import { materializeQuery, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
 import { complete, local, progress, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
 import { queryRows } from "./queryRows.js";
+import { outboxOntology, pendingActionRecord } from "./systemOntology.js";
+import type { ReplicaService as KernelService } from "./engine.js";
 import type { ReplicaService } from "./service.js";
 import type { QueryExecutionOptions, QueryReader } from "@party-stack/ontology-backend/query";
 import type { QueryDocument } from "@party-stack/ontology-spec";
@@ -61,6 +63,46 @@ export interface LiveQueryOptions {
     /** Persist bounded replica input membership for fast reopen. Rebuild on
      * history gaps. This neither pins rows nor guarantees an event history. */
     readonly checkpoint?: boolean;
+}
+
+/** The outbox has a private, read-only projection. Acquiring it retains
+ * upstream action interest. An edit to blocked arguments is visible here
+ * even if every public summary column stays the same. Never forward an
+ * arbitrary document to another replica or store the invocation twice. */
+export function outboxQuery(
+    engine: KernelService,
+    document: QueryDocument,
+    inputs?: Record<string, unknown>
+) {
+    return Stream.unwrap(
+        Effect.gen(function* () {
+            yield* engine.retainActions();
+            const updates = yield* engine.subscribeChanges;
+            const diff = resultChanges();
+            return Stream.concat(Stream.make(undefined), updates).pipe(
+                Stream.mapEffect(() =>
+                    Effect.gen(function* () {
+                        const rows = (yield* engine.pendingActions).map((entry) => ({
+                            key: entry.invocation.id,
+                            value: { ...pendingActionRecord(entry), entry },
+                        }));
+                        const identities = new WeakMap<object, readonly Key[]>();
+                        const result = yield* executeQuery(document, {
+                            reader: {
+                                ir: outboxOntology,
+                                loadSubset: (_type, query) => Effect.succeed(evaluateQuery(rows, query)),
+                            },
+                            inputs,
+                            inputDefinitions: document.inputs,
+                            onRows: (values, keys) => identities.set(values, keys),
+                        });
+                        return diff(result.value, identities, undefined, local);
+                    })
+                ),
+                Stream.filter((batch) => batch.reset || Object.keys(batch.roots).length > 0)
+            );
+        })
+    );
 }
 
 /** Pull-through is a finite use of the same plan, coverage and predictions as a live view.
