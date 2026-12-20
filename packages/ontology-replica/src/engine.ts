@@ -906,31 +906,46 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     const attachmentTypes = objectTypesWithAttachments(options.ir);
     const blobGroup = (type: string, kind: "base" | "overlay") =>
         JSON.stringify(["replica-row", options.namespace, kind, type]);
+    const rowRoots = (
+        type: string,
+        kind: "base" | "overlay",
+        key: Key,
+        value?: ObjectValue,
+        additional?: ObjectValue
+    ) => {
+        const group = blobGroup(type, kind);
+        const owner = JSON.stringify([group, key]);
+        const ids: string[] = [];
+        const collect = (row?: ObjectValue) => {
+            if (row)
+                for (const entry of collectObjectAttachments(options.ir, type, row))
+                    ids.push(entry.attachment.id);
+        };
+        collect(value);
+        if (value !== additional) collect(additional);
+        return { owner, group, ids, bytes: false };
+    };
     const retainRowBlobs = (
         tx: Transaction,
         type: string,
         key: Key,
         value: ObjectValue | undefined,
         kind: "base" | "overlay",
-        additional?: ObjectValue,
-        priorOwners?: ReadonlySet<string>
+        additional?: ObjectValue
     ) => {
         if (!options.blobs || !attachmentTypes.has(type)) return Effect.void;
-        const group = blobGroup(type, kind);
-        const owner = JSON.stringify([group, key]);
-        // With no inherited change, the composed row is the base row itself.
-        const rows = value === additional ? [value] : [value, additional];
-        const ids = rows.flatMap((row) =>
-            row === undefined
-                ? []
-                : collectObjectAttachments(options.ir, type, row).map((entry) => entry.attachment.id)
-        );
-        // A row losing its last attachment still needs to drop the old roots.
-        if (priorOwners && !ids.length && !priorOwners.has(owner)) return Effect.void;
-        const retention = options.blobs.in(tx);
-        return value === undefined && additional === undefined
-            ? retention.release(owner)
-            : retention.retain(owner, ids, { bytes: false, group });
+        const root = rowRoots(type, kind, key, value, additional);
+        return options.blobs.in(tx).retain(root.owner, root.ids, root);
+    };
+    const retainBaseBlobs = (
+        tx: Transaction,
+        type: string,
+        rows: readonly { key: Key; value?: ObjectValue; additional?: ObjectValue }[]
+    ) => {
+        if (!options.blobs || !attachmentTypes.has(type) || !rows.length) return Effect.void;
+        return options.blobs
+            .in(tx)
+            .retainMany(rows.map((row) => rowRoots(type, "base", row.key, row.value, row.additional)));
     };
     const clearRowBlobs = (tx: Transaction, type: string, kind: "base" | "overlay") =>
         options.blobs?.in(tx).releaseGroup(blobGroup(type, kind)) ?? Effect.void;
@@ -1362,8 +1377,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 // A later inherited override in this transaction can change the final roots.
                 for (const key of keys) selection.updateRoots(objectType, key);
             } else {
-                for (const [index, key] of keys.entries())
-                    yield* retainRowBlobs(tx, objectType, key, rows[index]?.value, "base");
+                if (attachmentTypes.has(objectType))
+                    yield* retainBaseBlobs(
+                        tx,
+                        objectType,
+                        keys.map((key, index) => ({ key, value: rows[index]?.value }))
+                    );
                 if (!rows.length) {
                     yield* remove(
                         retention,
@@ -2695,12 +2714,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             if (before === undefined || v.base.encode(before) !== v.base.encode(value)) {
                                 if (before === undefined) inserted++;
                                 else updated++;
-                                yield* retainRowBlobs(tx, subset.objectType, row.key, value, "base");
                                 changed.push({ key: row.key, value });
                             } else unchanged++;
                         }
                         return changed;
                     }).pipe(Effect.withSpan("Replica.snapshot.compare", { attributes }));
+                    yield* retainBaseBlobs(tx, subset.objectType, changed);
                     yield* tx.putMany(v.base, changed).pipe(
                         Effect.withSpan("Replica.snapshot.putBase", {
                             attributes: {
@@ -5470,8 +5489,6 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                             if (!options.blobs || !attachmentTypes.has(objectType)) continue;
                             const v = views.get(objectType)!;
                             const keys = [...changed];
-                            const group = blobGroup(objectType, "base");
-                            const roots = options.blobs.in(tx);
                             for (let offset = 0; offset < keys.length; offset += 128) {
                                 const page = keys.slice(offset, offset + 128);
                                 const bases = new Map(
@@ -5485,26 +5502,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                                           ])
                                       )
                                     : undefined;
-                                // Owners are distinct within the page. Check their existing
-                                // roots in the same transaction, before changing any of them.
-                                const priorOwners =
-                                    roots.ownersWithRoots && page.length > 1
-                                        ? yield* roots.ownersWithRoots(
-                                              page.map((key) => JSON.stringify([group, key]))
-                                          )
-                                        : undefined;
-                                for (const key of page) {
-                                    const entry = inherited?.get(key);
-                                    yield* retainRowBlobs(
-                                        tx,
-                                        objectType,
-                                        key,
-                                        bases.get(key),
-                                        "base",
-                                        entry ? (entry.deleted ? undefined : entry.value) : bases.get(key),
-                                        priorOwners
-                                    );
-                                }
+                                yield* retainBaseBlobs(
+                                    tx,
+                                    objectType,
+                                    page.map((key) => {
+                                        const entry = inherited?.get(key);
+                                        return {
+                                            key,
+                                            value: bases.get(key),
+                                            additional: entry?.deleted ? undefined : entry?.value,
+                                        };
+                                    })
+                                );
                             }
                         }
                     }).pipe(Effect.withSpan("Replica.delivery.retainAttachments"));

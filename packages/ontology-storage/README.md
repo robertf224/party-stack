@@ -210,6 +210,12 @@ permits recoverable byte eviction independently of retained identities. Staging,
 byte caching, alias mappings and GC use durable metadata and write/delete intents
 so external byte IO does not hold a row transaction open.
 
+For a page of attachments, call `blobs.in(tx).retainMany(changes)` in the
+transaction that writes the rows. Supply one entry per owner with its complete
+`ids` list. An empty list releases that owner. Use `bytes: false` to retain only
+the identity of a downloadable attachment. Other owners can keep its bytes
+pinned. A `group` lets the transaction release all matching roots together.
+
 `delete` explicitly deletes the local object. It does not infer a remote deletion
 or schedule row eviction. The backend/replica owns journaling, demand, row
 retention and GC scheduling; the blob service provides its own collection

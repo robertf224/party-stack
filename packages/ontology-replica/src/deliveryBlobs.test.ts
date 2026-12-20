@@ -110,12 +110,15 @@ const fixture = Effect.fnUntraced(function* (batch = true) {
             ...blobs,
             in: (tx) => ({
                 ...blobs.in(tx),
-                ownersWithRoots: batch
-                    ? (owners) => {
-                          ownerPages.push(owners.length);
-                          return blobs.in(tx).ownersWithRoots!(owners);
-                      }
-                    : undefined,
+                retainMany: (changes) => {
+                    ownerPages.push(changes.length);
+                    for (const { owner, ids, group } of changes)
+                        if (group === JSON.stringify(["replica-row", "delivery-child", "base", "Document"])) {
+                            retained.push(owner);
+                            rootIds.push([...ids]);
+                        }
+                    return blobs.in(tx).retainMany(changes);
+                },
                 retain: (owner, ids, settings) => {
                     if (
                         settings?.group ===
@@ -394,8 +397,8 @@ test.each([true, false])(
                         ...Array.from({ length: 129 }, (_, i) => plain("blank-" + i)),
                     ];
                     yield* f.patch(rows.map((record) => ({ kind: "put", record })));
-                    expect(f.ownerPages).toEqual(batch ? [128, 3] : []);
-                    expect(f.rootIds).toHaveLength(batch ? 2 : 131);
+                    expect(f.ownerPages).toEqual([128, 3]);
+                    expect(f.rootIds).toHaveLength(131);
                     expect(f.rootIds.filter((group) => group.length)).toEqual([["new"]]);
                     expect(yield* f.blobs.collectGarbage({ olderThanMs: 0, orphanGraceMs: 0 })).toBe(1);
                     expect((yield* f.blobs.metadata("old"))?.byteKey).toBeUndefined();

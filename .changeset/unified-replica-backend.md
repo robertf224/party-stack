@@ -31,3 +31,5 @@ Growing an ordered demand can reuse its fresh prefix and read just the missing s
 SQLite now batches initial index population, including case-insensitive entries, within the configured statement parameter budget.
 
 Generate variable-length text and shared or unique attachment handles in reproducible test workloads. Attachment bytes stay outside rows.
+
+Blob retention transactions now accept `retainMany` for a page of owners. Pass one complete list of handles for each owner, including an empty list to release an owner. This replaces the optional `ownersWithRoots` probe.

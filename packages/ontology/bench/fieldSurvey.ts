@@ -2,7 +2,9 @@
 /**
  * A deterministic field survey on a cold device replica and a memory child.
  * node bench/fieldSurvey.ts [rowsPerType=3000] [fields=80] [seed=42] [latencyMs=20]
- * SQLite is prepared per statement like the Expo bridge. No customer data or network.
+ * The source stores full rows in indexed SQLite on disk. Only independent sort
+ * keys and row numbers are kept in memory to verify returned pages.
+ * Device SQLite is prepared per statement like the Expo bridge. No customer data or network.
  */
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { crc32, deflateSync } from "node:zlib";
@@ -12,8 +14,7 @@ import { compileObjectSubset, objectSubset } from "@party-stack/ontology-backend
 import { seedOntology, type SeedDescription } from "@party-stack/ontology-backend/testing";
 import { makeOntologyServer } from "@party-stack/ontology-server";
 import { o, type OntologyIR, type TypeDef } from "@party-stack/ontology-spec";
-import { evaluateQuery } from "@party-stack/ontology-storage";
-import { field, like } from "@party-stack/ontology-storage/tables";
+import { Table, field, like } from "@party-stack/ontology-storage/tables";
 import { MemoryRuntime, Runtimes } from "@party-stack/runtime";
 import { Effect, Exit, Layer, Scope, Stream } from "effect";
 import { makePlatform, makeStallProbe, type StatementStats } from "./harness.ts";
@@ -111,11 +112,52 @@ const description: SeedDescription = {
 };
 const seedData = seedOntology(ir, description);
 const tables = new Map(
-    Object.keys(description.objects).map((name) => [
-        name,
-        Array.from(seedData.rows(name), (value) => ({ key: String(value.id), value })),
-    ])
+    Object.keys(description.objects).map((name) => [name, Table.make<Record<string, unknown>>({ name })])
 );
+const oracle = new Map<string, { key: string; title: string; index: number }[]>();
+const scope = Effect.runSync(Scope.make());
+const sourceSql: StatementStats = new Map();
+const store = makePlatform("sqlite", sourceSql);
+const photoIds = new Set<string>();
+const started = performance.now();
+let sourceBytes = 0;
+const load = Effect.gen(function* () {
+    const runtime = yield* (yield* Runtimes).acquire({ owner: "benchmark", namespace: "source" });
+    const api = runtime.tables;
+    for (const [name, table] of tables) {
+        const expected: { key: string; title: string; index: number }[] = [];
+        oracle.set(name, expected);
+        for (const prop of ["title", "id"]) yield* api.ensureIndex(table, { name: prop, field: field(prop) });
+        const total = description.objects[name]!.count;
+        for (let from = 0; from < total; from += 250) {
+            const rows = Array.from(seedData.rows(name, from, Math.min(total, from + 250)), (value, i) => {
+                const key = String(value.id);
+                expected.push({ key, title: String(value.title), index: from + i });
+                if (value.photo) photoIds.add((value.photo as attachment).id);
+                sourceBytes += Buffer.byteLength(JSON.stringify(value));
+                return { key, value };
+            });
+            yield* api.putMany(table, rows);
+        }
+        expected.sort((a, b) =>
+            a.title === b.title ? (a.key < b.key ? -1 : a.key === b.key ? 0 : 1) : a.title < b.title ? -1 : 1
+        );
+    }
+    return api;
+});
+const db = await Effect.runPromise(
+    Scope.provide(
+        Effect.gen(function* () {
+            return yield* load.pipe(Effect.provideContext(yield* Layer.build(store.layer)));
+        }),
+        scope
+    )
+).catch(async (e: unknown) => {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    store.cleanup();
+    throw e;
+});
+const loadedMs = Math.round(performance.now() - started);
 // A real, decodable image for the byte path. The deterministic noisy pixels
 // keep compressed payload sizes realistic without a file fixture or a source URL.
 function photo(id: string) {
@@ -147,11 +189,8 @@ function photo(id: string) {
 }
 
 // Prepare bytes before measuring the replica. Reading rows must never fetch them.
-const photoIds = new Set<string>();
-for (const name of kinds)
-    for (const row of tables.get(name)!) photoIds.add((row.value.photo as attachment).id);
 const images = new Map([...photoIds].map((id) => [id, photo(id)]));
-const remote = { rows: 0, calls: 0, bytes: 0, photos: 0, photoBytes: 0 };
+const remote = { decoded: 0, rows: 0, calls: 0, bytes: 0, photos: 0, photoBytes: 0 };
 const source = makeOntologyBackend({
     ir,
     name: "park",
@@ -165,7 +204,19 @@ const source = makeOntologyBackend({
             const subset = yield* compileObjectSubset(ir, request);
             remote.calls++;
             yield* Effect.sleep(latency);
-            const selected = evaluateQuery(tables.get(subset.objectType)!, subset.query ?? {});
+            const table = tables.get(subset.objectType)!;
+            const selected = yield* db
+                .query(
+                    {
+                        ...table,
+                        decode(data) {
+                            remote.decoded++;
+                            return table.decode(data);
+                        },
+                    },
+                    subset.query ?? {}
+                )
+                .pipe(Effect.orDie);
             remote.rows += selected.length;
             remote.bytes += Buffer.byteLength(JSON.stringify(selected));
             return { complete: true, rows: selected };
@@ -193,11 +244,11 @@ const profile = process.env.BENCH_PROFILE === "1";
 const statements: StatementStats = new Map();
 const platform = makePlatform("sqlite", statements);
 const probe = makeStallProbe();
-const scope = Effect.runSync(Scope.make());
 const phases: Record<string, unknown> = {};
 const phase = async <A>(name: string, run: () => Promise<A>) => {
     const before = { ...remote };
     statements.clear();
+    sourceSql.clear();
     probe.reset();
     const start = performance.now(),
         value = await run(),
@@ -205,6 +256,7 @@ const phase = async <A>(name: string, run: () => Promise<A>) => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     phases[name] = {
         ms: Number(ms.toFixed(2)),
+        sourceSql: [...sourceSql.values()].reduce((n, v) => n + v.count, 0),
         sql: [...statements.values()].reduce((n, item) => n + item.count, 0),
         ...Object.fromEntries(
             Object.keys(before).map((key) => [
@@ -214,7 +266,10 @@ const phase = async <A>(name: string, run: () => Promise<A>) => {
         ),
         stalls: probe.summary(),
     };
-    if (profile) platform.printStatements(name);
+    if (profile) {
+        store.printStatements("source " + name);
+        platform.printStatements(name);
+    }
     return value;
 };
 const stop: (() => void)[] = [];
@@ -265,26 +320,15 @@ try {
         });
     };
     const verify = (name: string, rows: Record<string, unknown>[], limit: number, prefix = false) => {
-        const expected = tables
+        const expected = oracle
             .get(name)!
-            .filter((r) => !prefix || String(r.value.title).startsWith("Pine"))
-            .sort((a, b) =>
-                a.value.title === b.value.title
-                    ? a.key < b.key
-                        ? -1
-                        : a.key === b.key
-                          ? 0
-                          : 1
-                    : String(a.value.title) < String(b.value.title)
-                      ? -1
-                      : 1
-            )
+            .filter((r) => !prefix || r.title.startsWith("Pine"))
             .slice(0, limit);
         deepStrictEqual(
             rows.map((r) => r.id),
             expected.map((row) => row.key)
         );
-        equal(rows[0]?.notes, expected[0]?.value.notes);
+        equal(rows[0]?.notes, seedData.row(name, expected[0]!.index).notes);
     };
     const first = await phase("list", () => read("BirdSurvey", 101));
     verify("BirdSurvey", first, 101);
@@ -315,6 +359,8 @@ try {
             latency,
             kinds,
             photos: images.size,
+            loadedMs,
+            sourceBytes,
             peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024),
             phases,
         })
@@ -324,4 +370,5 @@ try {
     probe.stop();
     await Effect.runPromise(Scope.close(scope, Exit.void));
     platform.cleanup();
+    store.cleanup();
 }

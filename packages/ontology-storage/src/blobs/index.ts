@@ -1,6 +1,6 @@
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { Clock, Context, Effect, Exit, Layer, Schema, Stream } from "effect";
-import { Table, eq, ne, field, lte, and, inArray, type Cursor } from "../model.js";
+import { Table, eq, ne, field, lte, and, inArray, type Cursor, type Row } from "../model.js";
 import { cursorOf } from "../query/evaluate.js";
 import { Tables, type TablesService, type ReadTransaction, type Transaction } from "../tables.js";
 import { tableUsage } from "../usage.js";
@@ -24,11 +24,22 @@ export { exclusiveOwnerLiveness } from "./owners.js";
 export { collectAttachments, collectActionAttachments, collectObjectAttachments } from "./attachments.js";
 export type { AttachmentReference } from "./attachments.js";
 type Failure = BlobStorageError | OntologyStorageError;
+export interface BlobRoots {
+    readonly owner: string;
+    readonly ids: readonly string[];
+    readonly bytes?: boolean;
+    readonly group?: string;
+}
+interface Root {
+    owner: string;
+    blob: string;
+    bytes: boolean;
+    group?: string;
+    process?: string;
+}
 export interface BlobRetentionTransaction {
-    /** Requested owners with at least one root in the current transaction, including metadata-only roots. */
-    readonly ownersWithRoots?: (
-        owners: readonly string[]
-    ) => Effect.Effect<ReadonlySet<string>, OntologyStorageError>;
+    /** Replace a page of distinct owners in one transaction. An empty id list releases that owner. */
+    readonly retainMany: (changes: readonly BlobRoots[]) => Effect.Effect<void, Failure>;
     /** Replace this owner's durable roots in the same transaction as its outbox entry. */
     readonly retain: (
         owner: string,
@@ -126,13 +137,7 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
             return record.byteKey ? (record.size ?? 0) : 0;
         },
     });
-    const roots = Table.make<{
-        owner: string;
-        blob: string;
-        bytes: boolean;
-        group?: string;
-        process?: string;
-    }>({ name: name("roots") });
+    const roots = Table.make<Root>({ name: name("roots") });
     const writes = Table.make<{ id: string; byteKey: string; owner: string }>({ name: name("writes") });
     const deletions = Table.make<{ byteKey: string }>({ name: name("deletions") });
     yield* tables.transaction((tx) =>
@@ -168,11 +173,6 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         const bytesRetained = byteReferences.length > 0;
         if (record.unreferencedAt !== unreferencedAt || record.bytesRetained !== bytesRetained)
             yield* tx.put(records, id, { ...record, unreferencedAt, bytesRetained });
-    });
-    const release = Effect.fnUntraced(function* (tx: Transaction, rootOwner: string) {
-        const previous = yield* tx.query(roots, { where: eq(field("owner"), rootOwner) });
-        for (const row of previous) yield* tx.delete(roots, row.key);
-        for (const id of new Set(previous.map((row) => row.value.blob))) yield* refreshRetention(tx, id);
     });
     const bindRemoteId = Effect.fnUntraced(function* (tx: Transaction, id: string, remote?: string) {
         const record = yield* find(tx, id);
@@ -228,16 +228,146 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
         unreferencedAt: now,
         bytesRetained: false,
     });
-    const retention = (tx: Transaction): BlobRetentionTransaction => ({
-        ownersWithRoots: Effect.fnUntraced(function* (owners: readonly string[]) {
-            const keys = [...new Set(owners)];
-            const found = new Set<string>();
-            for (let offset = 0; offset < keys.length; offset += 128) {
-                const where = inArray(field("owner"), keys.slice(offset, offset + 128));
-                for (const row of yield* tx.query(roots, { where })) found.add(row.value.owner);
+    const byField = Effect.fnUntraced(function* <A>(
+        tx: ReadTransaction,
+        table: Table<A>,
+        name: string,
+        keys: readonly string[]
+    ) {
+        const rows: Row<A>[] = [];
+        for (let offset = 0; offset < keys.length; offset += 128) {
+            const page = keys.slice(offset, offset + 128);
+            const where = page.length === 1 ? eq(field(name), page[0]!) : inArray(field(name), page);
+            for (const row of yield* tx.query(table, { where })) rows.push(row);
+        }
+        return rows;
+    });
+    // One surviving owner per id suffices. Prefer a native partitioned limit
+    // so a shared logo pinned by many rows never has to cross the SQL bridge.
+    const witnesses = Effect.fnUntraced(function* (
+        tx: ReadTransaction,
+        ids: readonly string[],
+        bytes: boolean
+    ) {
+        const found = new Set<string>();
+        for (let offset = 0; offset < ids.length; offset += 128) {
+            const page = ids.slice(offset, offset + 128);
+            const blob = field("blob");
+            const predicate = page.length === 1 ? eq(blob, page[0]!) : inArray(blob, page);
+            const where = bytes ? and(predicate, eq(field("bytes"), true)) : predicate;
+            const grouped =
+                page.length > 1 && tx.queryGrouped
+                    ? yield* tx.queryGrouped(roots, blob, { where, limit: 1 })
+                    : undefined;
+            const refs =
+                grouped ?? (yield* tx.query(roots, { where, limit: page.length === 1 ? 1 : undefined }));
+            for (const row of refs) found.add(row.value.blob);
+        }
+        return found;
+    });
+    // Changes in a page share aliases and often the same remote handles. Resolve each id and owner
+    // once. Validate the complete request before changing any roots, even if a caller catches errors.
+    const replaceRoots = Effect.fnUntraced(function* (
+        tx: Transaction,
+        update: readonly BlobRoots[] | { releaseGroup: string }
+    ) {
+        const changes = "releaseGroup" in update ? [] : update;
+        if (!changes.length && !("releaseGroup" in update)) return;
+        const owners = new Set<string>();
+        const requested = new Set<string>();
+        for (const { owner, ids } of changes) {
+            if (owners.has(owner))
+                return yield* blobFailure("InvalidValue", "A batch may update each owner only once.");
+            owners.add(owner);
+            for (const id of ids) {
+                if (!id) return yield* blobFailure("InvalidValue", "A blob handle needs an ID.");
+                requested.add(id);
             }
-            return found;
-        }),
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const previous =
+            "releaseGroup" in update
+                ? yield* tx.query(roots, { where: eq(field("group"), update.releaseGroup) })
+                : yield* byField(tx, roots, "owner", [...owners]);
+        if (!previous.length && !requested.size) return;
+        const recordIds = new Set(requested);
+        for (const { value } of previous) recordIds.add(value.blob);
+        const current = new Map(
+            (yield* tx.getMany(records, [...recordIds])).map((row) => [row.value.id, row.value])
+        );
+        const missing = [...requested].filter((id) => !current.has(id));
+        const aliases = new Map<string, string>();
+        for (const { value } of yield* byField(tx, records, "remoteId", missing)) {
+            current.set(value.id, value);
+            if (value.remoteId && !aliases.has(value.remoteId)) aliases.set(value.remoteId, value.id);
+        }
+        for (const id of requested) {
+            const record = current.get(aliases.get(id) ?? id);
+            if (options.attachmentBytesRetentionMode === "authoritative" && !record?.byteKey)
+                return yield* blobFailure("NotFound", "Authoritative attachment bytes are unavailable.");
+            if (record?.writing) return yield* blobFailure("Busy", "Blob staging has not completed.");
+            if (record?.state === "staged" && !record.byteKey)
+                return yield* blobFailure("NotFound", "Staged bytes are unavailable.");
+        }
+        const prior = new Map(previous.map((row) => [row.key, row.value]));
+        const writes: Row<Root>[] = [];
+        const touched = new Set<string>();
+        const known = new Set<string>();
+        const pinned = new Set<string>();
+        const lostBytes = new Set<string>();
+        for (const { owner, ids, bytes = true, group } of changes) {
+            for (const blob of new Set(ids.map((id) => aliases.get(id) ?? id))) {
+                const key = JSON.stringify([owner, blob]);
+                const old = prior.get(key);
+                prior.delete(key);
+                known.add(blob);
+                if (bytes) pinned.add(blob);
+                if (
+                    old &&
+                    old.bytes === bytes &&
+                    old.group === group &&
+                    old.process === undefined &&
+                    current.has(blob)
+                )
+                    continue;
+                if (old?.bytes && !bytes) lostBytes.add(blob);
+                writes.push({ key, value: { owner, blob, bytes, group } });
+                touched.add(blob);
+            }
+        }
+        for (const { blob, bytes } of prior.values()) {
+            touched.add(blob);
+            if (bytes) lostBytes.add(blob);
+        }
+        if (!touched.size) return;
+        if (prior.size) {
+            if (tx.deleteMany) yield* tx.deleteMany(roots, [...prior.keys()]);
+            else for (const key of prior.keys()) yield* tx.delete(roots, key);
+        }
+        if (writes.length) yield* tx.putMany(roots, writes);
+        // Positive evidence is already in the input. Consult other owners only after a
+        // removal or downgrade, preserving reader pins and outbox roots outside this page.
+        const unknown = [...touched].filter((id) => !known.has(id));
+        const unpinned = [...lostBytes].filter((id) => !pinned.has(id));
+        const remaining = yield* witnesses(tx, unknown, false);
+        const retained = yield* witnesses(tx, unpinned, true);
+        const metadata: Row<BlobRecord>[] = [];
+        for (const id of touched) {
+            const old = current.get(id);
+            if (!old && !known.has(id)) continue;
+            const record = old ?? empty(id, now);
+            const bytesRetained =
+                pinned.has(id) || (lostBytes.has(id) ? retained.has(id) : record.bytesRetained);
+            const unreferencedAt =
+                known.has(id) || remaining.has(id) ? undefined : (record.unreferencedAt ?? now);
+            if (!old || record.bytesRetained !== bytesRetained || record.unreferencedAt !== unreferencedAt)
+                metadata.push({ key: id, value: { ...record, bytesRetained, unreferencedAt } });
+        }
+        if (metadata.length) yield* tx.putMany(records, metadata);
+    });
+    const release = (tx: Transaction, owner: string) => replaceRoots(tx, [{ owner, ids: [] }]);
+    const retention = (tx: Transaction): BlobRetentionTransaction => ({
+        retainMany: (changes) => replaceRoots(tx, changes),
         requireBytes: Effect.fnUntraced(function* (ids: readonly string[]) {
             for (const id of new Set(ids))
                 if (!(yield* find(tx, id))?.byteKey)
@@ -247,62 +377,10 @@ export const makeBlobStorage = Effect.fn("BlobStorage.open")(function* (
                     );
         }),
         release: (rootOwner) => release(tx, rootOwner),
-        releaseGroup: Effect.fnUntraced(function* (group: string) {
-            const selected = yield* tx.query(roots, { where: eq(field("group"), group) });
-            for (const row of selected) yield* tx.delete(roots, row.key);
-            for (const id of new Set(selected.map((row) => row.value.blob))) yield* refreshRetention(tx, id);
-        }),
+        releaseGroup: (group) => replaceRoots(tx, { releaseGroup: group }),
         bindRemoteId: (id, remoteId) => bindRemoteId(tx, id, remoteId),
-        retain: Effect.fnUntraced(function* (
-            rootOwner: string,
-            ids: readonly string[],
-            settings?: { readonly bytes?: boolean; readonly group?: string }
-        ) {
-            const selected = new Map<string, { record: BlobRecord; missing: boolean }>();
-            const now = yield* Clock.currentTimeMillis;
-            for (const id of new Set(ids)) {
-                if (!id) return yield* blobFailure("InvalidValue", "A blob handle needs an ID.");
-                const existing = yield* find(tx, id);
-                const record = existing ?? empty(id, now);
-                if (options.attachmentBytesRetentionMode === "authoritative" && !record.byteKey)
-                    return yield* blobFailure("NotFound", "Authoritative attachment bytes are unavailable.");
-                if (record.writing) return yield* blobFailure("Busy", "Blob staging has not completed.");
-                if (record.state === "staged" && !record.byteKey)
-                    return yield* blobFailure("NotFound", "Staged bytes are unavailable.");
-                selected.set(record.id, { record, missing: !existing });
-            }
-            const previous = new Map(
-                (yield* tx.query(roots, { where: eq(field("owner"), rootOwner) })).map((row) => [
-                    row.value.blob,
-                    row,
-                ])
-            );
-            const changed = new Set<string>();
-            for (const [id, row] of previous)
-                if (!selected.has(id)) {
-                    yield* tx.delete(roots, row.key);
-                    changed.add(id);
-                }
-            for (const { record, missing } of selected.values()) {
-                const prior = previous.get(record.id)?.value;
-                if (missing) yield* tx.put(records, record.id, record);
-                if (
-                    !prior ||
-                    prior.bytes !== (settings?.bytes ?? true) ||
-                    prior.group !== settings?.group ||
-                    prior.process !== undefined
-                ) {
-                    yield* tx.put(roots, JSON.stringify([rootOwner, record.id]), {
-                        owner: rootOwner,
-                        blob: record.id,
-                        bytes: settings?.bytes ?? true,
-                        group: settings?.group,
-                    });
-                    changed.add(record.id);
-                } else if (missing) changed.add(record.id);
-            }
-            for (const id of changed) yield* refreshRetention(tx, id);
-        }),
+        retain: (owner, ids, settings) =>
+            replaceRoots(tx, [{ owner, ids, bytes: settings?.bytes, group: settings?.group }]),
     });
     const io = <A>(work: Effect.Effect<A, unknown>) =>
         work.pipe(Effect.mapError((cause) => blobFailure("Bytes", "Blob byte storage failed.", cause)));

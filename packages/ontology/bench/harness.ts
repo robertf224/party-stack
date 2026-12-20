@@ -189,7 +189,23 @@ export const makePlatform = (storage: "sqlite" | "memory", statementStats?: Stat
                         all: (...values) => {
                             const started = performance.now();
                             const result = statement.all(...(values as never[]));
-                            record(performance.now() - started);
+                            const elapsed = performance.now() - started;
+                            record(elapsed);
+                            if (
+                                process.env.BENCH_EXPLAIN === "1" &&
+                                elapsed > 2 &&
+                                /SELECT row_key,data .*ORDER BY/.test(query)
+                            )
+                                console.log(
+                                    "EXPLAIN",
+                                    JSON.stringify({
+                                        query,
+                                        elapsed,
+                                        plan: database
+                                            .prepare("EXPLAIN QUERY PLAN " + query)
+                                            .all(...(values as never[])),
+                                    })
+                                );
                             return result;
                         },
                         run: (...values) => {
