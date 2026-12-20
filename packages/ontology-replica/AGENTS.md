@@ -89,6 +89,15 @@ the state involved. Each fact below cites where to verify it.
   rows its order places at or before `windowEnd` that the source did not return (they would
   sort into the local window), not every cached row its filter matches. A journal source's
   windows are tied to their cursor instead, and a lookup by primary key is not a window.
+- **Growing windows.** When a larger window has the same filter, order and starting cursor as
+  a fresh window, `planWindow` fetches only the rows after `windowEnd`. The install rechecks the
+  original coverage. If the type changed during the fetch, `continues` verifies the retained
+  keys and checks that every other cached row in range was read by this load or is newer.
+  A failed check or a short suffix triggers one read of the whole window (`retryWindow`).
+  A row that moved ahead of the cursor between reads can be missing from both. Before marking
+  the filter complete, the replica must confirm the end with a single read. A full suffix keeps
+  the original confirmation time, so the next watch or refresh can fill any gap without
+  extending the stale period. See `staleCoverage/windows.oracle.test.ts`.
 - **Fetch stamps.** Loads outside the gate install in any order, so each fetch takes a
   sequence number when it starts and each base row remembers the newest fetch or watch
   change that wrote it (`rowFetches`). An install skips rows that a later fetch wrote.

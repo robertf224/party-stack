@@ -25,7 +25,7 @@ import { policyProperties } from "./policy.js";
 import { policyIndexes } from "./policy/indexes.js";
 import { evaluatePolicyView } from "./policy/view.js";
 import type { QueryReader } from "./query.js";
-import type { OntologyIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
+import type { OntologyIR, Query as QueryIR, QuerySelection, TypeDef } from "@party-stack/ontology-spec";
 import type { Query as Scan } from "@party-stack/ontology-storage";
 
 const property = (name: string, type: TypeDef = o.string({})) => ({ name, displayName: name, type });
@@ -588,6 +588,199 @@ it("reads only the ordered authorized prefix, then masks fields and applies the 
     expect(calls[0]?.returned).toBe(2);
     expect(calls[0]?.query?.orderBy?.[0]?.field).toEqual(scanField("title"));
 });
+
+it("reads only the authorized rows a cursor page can return, masked as before", async () => {
+    const ir = definition();
+    ir.policy = {
+        objects: {
+            select: [
+                sub("issues", {
+                    from: { source: { objectType: "Issue" }, binding: "i" },
+                    where: eq(field("i", "projectId"), literal("visible")),
+                    select: [selectField("title", field("i", "title"))],
+                }),
+            ],
+        },
+    };
+    const issues = [
+        ...["a", "b", "c", "d", "e"].map((id) => ({
+            id,
+            title: "T",
+            projectId: "visible",
+            secret: "masked",
+        })),
+        // Denied rows between and after the authorized ones never fill the page.
+        { id: "b2", title: "T", projectId: "denied", secret: "private" },
+        { id: "c2", title: "T", projectId: "denied", secret: "private" },
+        { id: "f", title: "U", projectId: "visible", secret: "masked" },
+    ];
+    const orderBy = [{ field: scanField("title") }];
+    const after = { values: ["T"], key: "b" };
+    for (const [scan, keys, pushed] of [
+        [{ orderBy, after, limit: 2 }, ["c", "d"], 2],
+        [{ orderBy, after, offset: 1, limit: 2 }, ["d", "e"], 3],
+        [{ orderBy, after }, ["c", "d", "e", "f"], undefined],
+        [{ orderBy, after, limit: 0 }, [], 0],
+    ] as const) {
+        const { source, calls } = reader(ir, { Issue: issues });
+        const rows = await Effect.runPromise(evaluatePolicyView(source, {}).tx.loadSubset("Issue", scan));
+        expect(rows).toEqual(keys.map((id) => ({ key: id, value: { id, title: id === "f" ? "U" : "T" } })));
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.query).toMatchObject({ after, orderBy: [{ field: scanField("title") }] });
+        expect(calls[0]!.query?.limit).toBe(pushed);
+        expect(calls[0]!.returned).toBe(pushed ?? keys.length);
+    }
+    // A cursor compares its order's values, so it needs the same access as ordering by them.
+    const { source, calls } = reader(ir, { Issue: issues });
+    await expect(
+        Effect.runPromise(
+            evaluatePolicyView(source, {}).tx.loadSubset("Issue", {
+                orderBy: [{ field: scanField("secret") }],
+                after: { values: ["masked"], key: "a" },
+                limit: 1,
+            })
+        )
+    ).rejects.toMatchObject({ kind: "Forbidden" });
+    expect(calls).toHaveLength(0);
+});
+
+const scalar = Schema.Literals(["A", "B", "C"]);
+const rank = Schema.optional(Schema.NullOr(Schema.Literals([0, 1, 2])));
+const keys = Schema.Literals(["a", "b", "c", "d", "e", "f", "g"]);
+it.effect.prop(
+    "a cursor page has the same rows and masks as evaluating every grant in full",
+    [
+        Schema.Array(
+            Schema.Struct({
+                id: keys,
+                title: scalar,
+                rank,
+                projectId: Schema.Literals(["p1", "p1", "p1", "p2", "denied"]),
+            })
+        ).check(Schema.isMinLength(4), Schema.isMaxLength(16)),
+        Schema.Struct({
+            grants: Schema.Literals([
+                "flat",
+                "residual",
+                "windowed",
+                "limited",
+                "conditional",
+                "nested",
+                "siblings",
+                "additional",
+            ]),
+            first: Schema.Literals(["title", "rank"]),
+            terms: Schema.Literals([1, 2]),
+            direction: Schema.Literals(["asc", "desc"]),
+            nulls: Schema.optional(Schema.Literals(["first", "last"])),
+            after: Schema.optional(Schema.Struct({ title: scalar, rank, key: keys })),
+            limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 }))),
+            offset: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))),
+            where: Schema.optional(Schema.Literals(["title", "rank"])),
+        }),
+    ],
+    ([generated, request]) =>
+        Effect.gen(function* () {
+            const ir = definition();
+            ir.objectTypes[1]!.properties.find((p) => p.name === "rank")!.type = o.optional({
+                type: o.integer({}),
+            });
+            const grant = (name: string, project: string, change: Partial<QueryIR> = {}) =>
+                sub(name, {
+                    from: { source: { objectType: "Issue" }, binding: name },
+                    where: eq(field(name, "projectId"), literal(project)),
+                    ...change,
+                    select: [
+                        selectField("title", field(name, "title")),
+                        selectField("rank", field(name, "rank")),
+                        ...(change.select ?? []),
+                    ],
+                });
+            const flat = grant("i", "p1");
+            const shapes: Record<typeof request.grants, readonly QuerySelection[]> = {
+                flat: [flat],
+                additional: [flat],
+                // A filter storage cannot apply, so the executor must window what it accepts.
+                residual: [
+                    grant("i", "p1", {
+                        where: eq(
+                            o.Expression.coalesce({
+                                expressions: [field("i", "projectId"), literal("none")],
+                            }),
+                            literal("p1")
+                        ),
+                    }),
+                ],
+                windowed: [
+                    grant("i", "p1", {
+                        orderBy: [{ expression: field("i", "title"), direction: "desc" }],
+                        page: { limit: 2 },
+                    }),
+                ],
+                limited: [grant("i", "p1", { page: { limit: 2 } })],
+                conditional: [
+                    grant("i", "p1", {
+                        select: [
+                            selectCase({
+                                branches: [
+                                    {
+                                        condition: eq(field("i", "title"), literal("A")),
+                                        select: [selectField("secret", field("i", "secret"))],
+                                    },
+                                ],
+                            }),
+                        ],
+                    }),
+                ],
+                nested: [
+                    grant("i", "p1", {
+                        select: [grant("j", "p2", { where: eq(field("j", "title"), field("i", "title")) })],
+                    }),
+                ],
+                siblings: [flat, grant("j", "p2", { select: [selectField("secret", field("j", "secret"))] })],
+            };
+            ir.policy = { objects: { select: [...shapes[request.grants]] } };
+            const options =
+                request.grants === "additional"
+                    ? { additionalObjects: { select: [grant("j", "p2")] } }
+                    : undefined;
+            const data = {
+                Issue: [...new Map(generated.map((row) => [row.id, { ...row, secret: "s" }])).values()],
+            };
+            const names = (
+                request.first === "title" ? (["title", "rank"] as const) : (["rank", "title"] as const)
+            ).slice(0, request.terms);
+            const { direction, nulls, after, limit, offset, where } = request;
+            const scan: Scan = {
+                orderBy: names.map((name) => ({ field: scanField(name), direction, nulls })),
+                limit,
+                offset,
+                ...(after ? { after: { values: names.map((name) => after[name]), key: after.key } } : {}),
+                ...(where
+                    ? {
+                          where:
+                              where === "title" ? scanEq(scanField("title"), "A") : lt(scanField("rank"), 2),
+                      }
+                    : {}),
+            };
+            const planned = reader(ir, data);
+            const load = (source: QueryReader, strategy: (typeof strategies)[number]) =>
+                evaluatePolicyView(source, {}, options, strategy).tx.loadSubset("Issue", scan);
+            const rows = yield* load(planned.source, "rewrite");
+            expect(rows).toEqual(yield* load(reader(ir, data).source, "eager"));
+            const pages = planned.calls.filter(({ query }) => query?.after || query?.limit !== undefined);
+            if (request.grants !== "flat" || where === "rank") {
+                // Only a grant's own page may reach storage: the caller's would drop rows
+                // another grant, an inexact filter or the mask still decides about.
+                if (request.grants !== "windowed" && request.grants !== "limited") expect(pages).toEqual([]);
+            } else if (after || limit !== undefined) {
+                expect(planned.calls).toEqual(pages);
+                if (limit !== undefined)
+                    expect(pages[0]!.returned).toBeLessThanOrEqual(limit + (offset ?? 0));
+            }
+        }),
+    { arbitrary: { runs: 1000, seed: "policy-cursor-v1" } }
+);
 
 it("leaves the caller's window outside multiple grants and an inexact caller filter", async () => {
     const ir = definition();
