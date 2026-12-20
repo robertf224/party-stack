@@ -156,6 +156,9 @@ export interface Transaction extends ReadTransaction {
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly clear: <A>(table: Table<A>) => Effect.Effect<void, OntologyStorageError>;
     readonly ensureIndex: <A>(table: Table<A>, index: Index) => Effect.Effect<void, OntologyStorageError>;
+    /** Module installation only, while holding the layout fence. */
+    readonly prepareColumns?: DriverTransaction["prepareColumns"];
+    readonly dropColumns?: DriverTransaction["dropColumns"];
     /** Optional batch registration for concurrent writers. Only inserts missing
      * schema records. An actual read or write still validates the table version. */
     readonly prepareTables?: (
@@ -968,9 +971,9 @@ function transaction(
                     const batch =
                         distinctKeys &&
                         raw.nativeIndexes &&
-                        raw.nativeUnique === false &&
                         raw.putMany &&
-                        raw.owners
+                        (!plans[0]?.indexes.some((index) => index.unique) ||
+                            (raw.nativeUnique === false && raw.owners))
                             ? yield* bulkSpan(diagnostic, "Tables.putMany.proof", nativeBatch(table, plans))
                             : undefined;
                     if (batch) {
@@ -1105,6 +1108,7 @@ function transaction(
                     );
                 return;
             }
+            if (raw.coversIndex?.(table.name, index)) return;
             const definition: StoredIndex = { ...index, table: table.name, version: table.version };
             const build = Effect.gen(function* () {
                 const backfill = raw.nativeIndexes && raw.backfill;
@@ -1215,6 +1219,26 @@ function transaction(
             ? { deleteMany: <A>(table: Table<A>, keys: readonly Key[]) => guarded(deleteMany(table, keys)) }
             : {}),
         clear: (table) => guarded(api.clear(table)),
+        ...(raw.prepareColumns && {
+            prepareColumns: (layout) =>
+                guarded(
+                    Effect.gen(function* () {
+                        yield* assertWrite();
+                        yield* raw.prepareColumns!(layout);
+                        knownDefinitions.delete(layout.table);
+                    })
+                ),
+        }),
+        ...(raw.dropColumns && {
+            dropColumns: (table) =>
+                guarded(
+                    Effect.gen(function* () {
+                        yield* assertWrite();
+                        yield* raw.dropColumns!(table);
+                        knownDefinitions.delete(table);
+                    })
+                ),
+        }),
         ...(raw.prepareSchemas && {
             prepareTables: (tables: readonly ReadTable<unknown>[]) =>
                 guarded(

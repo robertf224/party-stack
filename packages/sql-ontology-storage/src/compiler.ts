@@ -19,7 +19,7 @@ import {
     type FilterOperand,
     type Query,
 } from "@party-stack/ontology-storage/tables";
-
+import type { ObjectColumns } from "./columns.js";
 export type Dialect = "sqlite" | "pg";
 // Hex identifiers keep arbitrary logical index names out of SQL/JSON syntax.
 export const projectionKey = (index: string): string => `x${keyCode(index).slice(1)}`;
@@ -81,11 +81,23 @@ function encodedPattern(pattern: string) {
 }
 
 /** Let the engine plan a necessary predicate; leave only unsupported semantics as residuals. */
-export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], query: Query) {
+export function compileQuery(
+    dialect: Dialect,
+    indexes: readonly StoredIndex[],
+    query: Query,
+    columns?: ObjectColumns
+) {
     const params: (string | number)[] = [];
     const bind = (value: string | number): string => {
         params.push(value);
         return dialect === "pg" ? `$${params.length}` : "?";
+    };
+    const number = (value: number) => {
+        const parameter = bind(value);
+        // Do not let an integer column narrow a fractional or very large bound.
+        return dialect === "pg" && (value | 0) !== value
+            ? `CAST(${parameter} AS double precision)`
+            : parameter;
     };
     // Native index expressions this query uses; see `presentExpression`.
     const used = new Set<string>();
@@ -94,6 +106,8 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
         return expr;
     };
     const expression = (field: Field, insensitive = false): string | undefined => {
+        const column = !insensitive && columns?.orderBy(field);
+        if (column) return column;
         const index = indexes.find(
             (i) =>
                 fieldIndex(i) &&
@@ -111,8 +125,8 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
     /** Size index keys within any of the ranges. */
     const sizeCondition = (field: Field, ranges: readonly Range[] | undefined): Fragment | undefined => {
         const index = sizeIndex(field);
-        if (!index || !ranges) return undefined;
-        const expr = native(indexExpression(dialect, index.name));
+        const expr = columns?.size(field) ?? (index && native(indexExpression(dialect, index.name)));
+        if (!expr || !ranges) return undefined;
         const terms = ranges.map((range) => {
             const bounds = [
                 ...(range.lower === undefined
@@ -174,9 +188,15 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
         if (p.kind === "contains") {
             if (left.kind !== "field") return unsupported();
             const index = arrayIndex(left.field);
-            if (!index) return unsupported();
             const needle = operand(right);
             if (!needle) return unsupported();
+            const member = columns?.member(left.field);
+            if (member && right.kind === "literal")
+                return {
+                    sql: `row_key IN (SELECT row_key FROM "${member}" WHERE value_key = ${needle})`,
+                    complete: true,
+                };
+            if (!index) return unsupported();
             const array = arrayIndexExpression(dialect, index.name);
             return {
                 sql:
@@ -219,6 +239,14 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             const values = inValues(p);
             if (values.length === 0) return { sql: "1=0", complete: true };
             if (values.length > 400) return unsupported();
+            const direct = left.kind === "field" && columns?.numeric(left.field);
+            if (direct) {
+                const matching = values.filter((value): value is number => typeof value === "number");
+                return {
+                    sql: matching.length ? `${direct} IN (${matching.map(number).join(",")})` : "1=0",
+                    complete: true,
+                };
+            }
             const target = operand(left);
             if (!target) return unsupported();
             return {
@@ -258,9 +286,14 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
             );
             if (sized) return sized;
         }
-        const a = operand(left);
+        const leftNumber = left.kind === "field" && columns?.numeric(left.field);
+        const rightNumber = right.kind === "field" && columns?.numeric(right.field);
+        const nativeNumeric = leftNumber || rightNumber;
+        const numeric = (input: FilterOperand) =>
+            input.kind === "literal" && typeof input.value === "number" ? number(input.value) : undefined;
+        const a = nativeNumeric ? leftNumber || numeric(left) : operand(left);
         if (!a) return unsupported();
-        const b = operand(right);
+        const b = nativeNumeric ? rightNumber || numeric(right) : operand(right);
         if (!b) return unsupported();
         const operators = { eq: "=", ne: "<>", lt: "<", lte: "<=", gt: ">", gte: ">=" };
         return { sql: `${a} ${operators[p.kind]} ${b}`, complete: true };
@@ -273,6 +306,11 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
     }>((o, i) => {
         const expr = expression(o.field);
         const value = query.after?.values[i];
+        const direct = columns?.numeric(o.field);
+        if (direct && (!query.after || typeof value === "number"))
+            return [
+                { expr: direct, desc: o.direction === "desc", value: typeof value === "number" ? value : 0 },
+            ];
         if (!o.nulls || !expr) return [{ expr, desc: o.direction === "desc", value: scalarKey(value) }];
         const nullish = `${expr} IN ('0','1')`;
         return [
@@ -292,11 +330,17 @@ export function compileQuery(dialect: Dialect, indexes: readonly StoredIndex[], 
     let complete = where.complete && knownOrder;
     let condition = where.sql ?? "1=1";
     if (query.after && knownOrder) {
+        const cursorValue = (x: string | number) => (typeof x === "number" ? number(x) : bind(x));
         const terms = [
             ...ordering.map((o) => ({ expr: o.expr!, desc: o.desc, value: o.value })),
             { expr: "row_key", desc: false, value: keyCode(query.after.key) },
         ];
-        condition += ` AND (${terms.map((term, i) => `(${[...terms.slice(0, i).map((before) => `${before.expr} = ${bind(before.value)}`), `${term.expr} ${term.desc ? "<" : ">"} ${bind(term.value)}`].join(" AND ")})`).join(" OR ")})`;
+        // An ascending window is a single seek past the complete key, even
+        // when many rows share its first values. Mixed directions require DNF.
+        if (columns && terms.length > 1 && terms.every((term) => !term.desc)) {
+            condition += ` AND (${terms.map((t) => t.expr).join(",")}) > (${terms.map((t) => cursorValue(t.value)).join(",")})`;
+        } else
+            condition += ` AND (${terms.map((term, i) => `(${[...terms.slice(0, i).map((before) => `${before.expr} = ${cursorValue(before.value)}`), `${term.expr} ${term.desc ? "<" : ">"} ${cursorValue(term.value)}`].join(" AND ")})`).join(" OR ")})`;
     }
     const order = [
         ...(knownOrder ? ordering.map((o) => `${o.expr} ${o.desc ? "DESC" : "ASC"}`) : []),
@@ -338,7 +382,8 @@ export function compileGroupedQuery(
     dialect: Dialect,
     indexes: readonly StoredIndex[],
     partition: Field,
-    query: Query
+    query: Query,
+    columns?: ObjectColumns
 ) {
     if (query.after) return;
     const index = indexes.find(
@@ -347,8 +392,12 @@ export function compileGroupedQuery(
             index.field.path.length === partition.path.length &&
             index.field.path.every((part, i) => part === partition.path[i])
     );
-    if (!index) return;
-    const plan = compileQuery(dialect, indexes, { ...query, limit: undefined, offset: undefined });
+    const partitionExpression =
+        columns?.numeric(partition) ??
+        columns?.orderBy(partition) ??
+        (index && indexExpression(dialect, index.name));
+    if (!partitionExpression) return;
+    const plan = compileQuery(dialect, indexes, { ...query, limit: undefined, offset: undefined }, columns);
     if (!plan.complete) return;
     const offset = query.offset ?? 0;
     const end = query.limit === undefined ? undefined : offset + query.limit;
@@ -359,7 +408,6 @@ export function compileGroupedQuery(
     };
     const window = `row_rank > ${bind(offset)}${end === undefined ? "" : ` AND row_rank <= ${bind(end)}`}`;
     if (plan.params.length > 500) return;
-    const partitionExpression = indexExpression(dialect, index.name);
     return {
         ...plan,
         condition:

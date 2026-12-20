@@ -3,6 +3,7 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { transactionError } from "@party-stack/ontology-storage/driver";
+import { installModule, columnLayouts } from "@party-stack/ontology-storage/module";
 import {
     Table,
     applyQuery,
@@ -13,10 +14,12 @@ import {
     or,
     type Query,
 } from "@party-stack/ontology-storage/tables";
+import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { Deferred, Effect, Exit, Fiber, Redacted } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { expect, inject, test } from "vitest";
+import { compileColumns } from "./columns.js";
 import { makePostgresCapture } from "./postgres-capture.js";
 import { make } from "./tables.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -291,12 +294,14 @@ const ir: OntologyIR = {
     ],
 };
 
-const logical = Effect.fnUntraced(function* (id: string) {
+const logical = Effect.fnUntraced(function* (id: string, relation?: string) {
     const sql = yield* SqlClient.SqlClient;
     const publication = `${id}_pub`;
     const slot = `${id}_slot`;
     yield* Effect.acquireRelease(
-        sql`CREATE PUBLICATION ${sql(publication)} FOR TABLE ${sql(`${id}_rows`)} (table_name, row_key, data)`,
+        relation
+            ? sql`CREATE PUBLICATION ${sql(publication)} FOR TABLE ${sql(relation)}`
+            : sql`CREATE PUBLICATION ${sql(publication)} FOR TABLE ${sql(`${id}_rows`)} (table_name, row_key, data)`,
         () => sql`DROP PUBLICATION ${sql(publication)}`.pipe(Effect.orDie)
     );
     yield* Effect.acquireRelease(
@@ -730,6 +735,60 @@ test("a non-replication role gets journal capture even when the slot and publica
             const first = yield* owner.query(objectSubset("Counter"));
             yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "x", count: 1 }));
             expect((yield* owner.changes!.pull({ cursor: first.cursor })).commits).toHaveLength(1);
+        })
+    );
+});
+
+test("pgoutput reconstructs actual scalar columns, including the old value of a key updated twice", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id, maxParameters: 8 });
+            const namespace = "native-log";
+            const module = notesUpgradeFixture.contentAndPins;
+            const schema = yield* installModule({ tables, namespace, module });
+            const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
+            const { capture } = yield* logical(id, relation.name);
+            const owner = yield* ownedFixture({ namespace, tables, module, store: { capture } });
+            const first = yield* owner.query(objectSubset("Note"));
+            const a = { id: "a", content: "first", pinned: false };
+            const b = { ...a, content: "second", pinned: true };
+            yield* owner.storage.transaction((tx) => tx.put("Note", a));
+            yield* owner.storage.transaction((tx) => tx.put("Note", b));
+            yield* owner.storage.transaction((tx) => tx.delete("Note", "a"));
+            const page = yield* owner.changes!.pull({ cursor: first.cursor });
+            expect(page.commits.map((c) => c.changes)).toEqual([
+                [{ kind: "put", objectType: "Note", key: "a", value: a }],
+                [{ kind: "put", objectType: "Note", key: "a", value: b }],
+                [{ kind: "delete", objectType: "Note", key: "a" }],
+            ]);
+            expect(
+                yield* tables.query(Table.make({ name: JSON.stringify(["backend", namespace, "journal"]) }))
+            ).toHaveLength(0);
+        })
+    );
+});
+
+test("a publication limited to the old physical table blocks activation without breaking its owner", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const namespace = "guarded-log";
+            const { v1, contentAndPins } = notesUpgradeFixture;
+            const schema = yield* installModule({ tables, namespace, module: v1 });
+            const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
+            const { capture } = yield* logical(id, relation.name);
+            const config = { namespace, tables, store: { capture } };
+            const owner = yield* ownedFixture({ ...config, module: v1 });
+            const a = { id: "a", body: "first" };
+            yield* owner.storage.transaction((tx) => tx.put("Note", a));
+            expect((yield* Effect.flip(ownedFixture({ ...config, module: contentAndPins }))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            expect((yield* owner.query(objectSubset("Note"))).rows[0]?.value).toEqual(a);
+            yield* owner.storage.transaction((tx) => tx.delete("Note", "a"));
+            expect((yield* owner.changes!.pull({})).commits).toHaveLength(2);
         })
     );
 });

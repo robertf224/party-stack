@@ -17,6 +17,7 @@ import { Tables, OntologyStorageError, UniqueConstraint } from "@party-stack/ont
 import { Array as Arr, Effect, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
+import { columnCodecs, columnRecord, columnStore } from "./columnStore.js";
 import {
     arrayIndexExpression,
     compileQuery,
@@ -107,7 +108,11 @@ export const make = Effect.fnUntraced(function* (
         name.startsWith(nativePrefix) && name.slice(nativePrefix.length).startsWith("x");
     // putIndex gives native indexes random names. Find a logical index's native
     // indexes by the projection keys they cover and their partial-index table.
-    const nativeIndexes = Effect.fnUntraced(function* (table: string, keys: readonly string[]) {
+    const nativeIndexes = Effect.fnUntraced(function* (
+        table: string,
+        keys: readonly string[],
+        target = rows
+    ) {
         if (dialect === "sqlite") {
             // SQLite keeps CREATE INDEX text verbatim from the index name onward.
             const predicate = `WHERE table_name=${literal(dialect, table)}`;
@@ -115,7 +120,7 @@ export const make = Effect.fnUntraced(function* (
                 sql<{
                     name: string;
                     sql: string | null;
-                }>`SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name=${rows}`
+                }>`SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name=${target}`
             );
             return candidates.flatMap(({ name, sql: statement }) =>
                 name.startsWith(nativePrefix) &&
@@ -132,7 +137,7 @@ export const make = Effect.fnUntraced(function* (
                 name: string;
                 expressions: string;
                 predicate: string;
-            }>`SELECT n.nspname AS namespace,c.relname AS name,pg_get_expr(i.indexprs,i.indrelid) AS expressions,pg_get_expr(i.indpred,i.indrelid) AS predicate FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE i.indrelid=to_regclass(${rows}) AND i.indexprs IS NOT NULL AND i.indpred IS NOT NULL`
+            }>`SELECT n.nspname AS namespace,c.relname AS name,pg_get_expr(i.indexprs,i.indrelid) AS expressions,pg_get_expr(i.indpred,i.indrelid) AS predicate FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE i.indrelid=to_regclass(${target}) AND i.indexprs IS NOT NULL AND i.indpred IS NOT NULL`
         );
         const matches: string[] = [];
         for (const { namespace, name, expressions, predicate } of candidates) {
@@ -191,6 +196,7 @@ export const make = Effect.fnUntraced(function* (
                     )
                 );
     }
+    const compileLayout = columnCodecs(prefix, dialect);
     return makeTables({
         transaction: (mode, body) =>
             Postgres.retryTransactions(dialect === "pg", (noteFailure) =>
@@ -285,16 +291,54 @@ export const make = Effect.fnUntraced(function* (
                                 ])
                             )
                         );
+                    const columns = columnStore(sql, dialect, prefix, BATCH_PARAMETERS, compileLayout);
+                    const target = (table: string) => sql(columns.physical(table));
+                    const select = (table: string) => sql.literal(columns.select(table));
                     const raw: DriverTransaction = {
+                        prepareColumns: (spec) =>
+                            write(
+                                coordinate(
+                                    coordination?.predicate(spec.table),
+                                    Effect.gen(function* () {
+                                        const moved = yield* columns.prepare(spec);
+                                        if (!moved) return;
+                                        // Existing generic indexes moved with their projections.
+                                        // Install their physical constraints on the new relation.
+                                        const indexes = (yield* raw.indexes(
+                                            spec.table
+                                        )) as readonly StoredIndex[];
+                                        for (const index of indexes) {
+                                            if (!index.field.path.length) continue;
+                                            for (const old of yield* nativeIndexes(
+                                                spec.table,
+                                                [index.name, caseInsensitiveIndex(index.name)].map(
+                                                    projectionKey
+                                                )
+                                            ))
+                                                yield* run(sql.unsafe(`DROP INDEX ${old}`));
+                                            yield* raw.putIndex(index);
+                                        }
+                                    })
+                                )
+                            ),
+                        dropColumns: (table) =>
+                            write(coordinate(coordination?.predicate(table), columns.drop(table))),
+                        coversIndex: (table, index) => columns.layouts.get(table)?.covers(index) ?? false,
                         nativeIndexes: true,
                         nativeUnique: dialect !== "sqlite",
                         insert: (row) =>
                             write(
                                 coordinate(
                                     coordination?.point(row.table, row.key, true),
-                                    run(
-                                        sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${projection(row)}) ON CONFLICT DO NOTHING RETURNING row_key`
-                                    ).pipe(Effect.map((result) => result.length > 0))
+                                    columns.layouts.has(row.table)
+                                        ? columns.write(
+                                              columns.layouts.get(row.table)!,
+                                              [{ ...row, projection: projection(row) }],
+                                              true
+                                          )
+                                        : run(
+                                              sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${projection(row)}) ON CONFLICT DO NOTHING RETURNING row_key`
+                                          ).pipe(Effect.map((result) => result.length > 0))
                                 )
                             ),
                         ...(dialect === "pg"
@@ -333,9 +377,10 @@ export const make = Effect.fnUntraced(function* (
                             write(
                                 coordinate(
                                     coordination?.predicate(table),
-                                    run(sql`DELETE FROM ${sql(rows)} WHERE table_name=${table}`).pipe(
-                                        Effect.asVoid
-                                    )
+                                    Effect.andThen(
+                                        columns.remove(table),
+                                        run(sql`DELETE FROM ${target(table)} WHERE table_name=${table}`)
+                                    ).pipe(Effect.asVoid)
                                 )
                             ),
                         query: (table, indexes, query) =>
@@ -343,12 +388,21 @@ export const make = Effect.fnUntraced(function* (
                                 coordinate(
                                     coordination?.predicate(table.name),
                                     Effect.suspend(() => {
-                                        const compiled = compileQuery(dialect, indexes, query);
+                                        const compiled = compileQuery(
+                                            dialect,
+                                            indexes,
+                                            query,
+                                            columns.layouts.get(table.name)
+                                        );
+                                        const selected =
+                                            compiled.complete && table.columns
+                                                ? columns.layouts.get(table.name)?.project(table.columns)
+                                                : undefined;
                                         // Table/path literals are escaped and stable so the planner can
                                         // match the exact partial expression index created by ensureIndex.
                                         return run(
                                             sql.unsafe<{ row_key: string; data: string }>(
-                                                `SELECT row_key,data FROM ${q(rows)} WHERE table_name=${literal(dialect, table.name)} AND (${compiled.condition}) ORDER BY ${compiled.order}${compiled.pagination}`,
+                                                `SELECT ${selected ?? columns.select(table.name)} FROM ${q(columns.physical(table.name))} WHERE table_name=${literal(dialect, table.name)} AND (${compiled.condition}) ORDER BY ${compiled.order}${compiled.pagination}`,
                                                 compiled.params
                                             )
                                         ).pipe(
@@ -364,7 +418,7 @@ export const make = Effect.fnUntraced(function* (
                                                 rows: result.map((row): StoredRow => ({
                                                     table: table.name,
                                                     key: row.row_key,
-                                                    data: row.data,
+                                                    data: columns.data(table.name, row),
                                                 })),
                                             }))
                                         );
@@ -380,12 +434,13 @@ export const make = Effect.fnUntraced(function* (
                                             dialect,
                                             indexes,
                                             partition,
-                                            query
+                                            query,
+                                            columns.layouts.get(table.name)
                                         );
                                         if (!compiled) return Effect.succeed(undefined);
                                         return run(
                                             sql.unsafe<{ row_key: string; data: string }>(
-                                                `SELECT row_key,data FROM (SELECT row_key,data,ROW_NUMBER() OVER (PARTITION BY ${compiled.partition} ORDER BY ${compiled.order}) AS row_rank FROM ${q(rows)} WHERE table_name=${literal(dialect, table.name)} AND (${compiled.condition})) AS ranked WHERE ${compiled.window} ORDER BY row_key ASC`,
+                                                `SELECT ${columns.select(table.name)} FROM (SELECT ${columns.select(table.name)},ROW_NUMBER() OVER (PARTITION BY ${compiled.partition} ORDER BY ${compiled.order}) AS row_rank FROM ${q(columns.physical(table.name))} WHERE table_name=${literal(dialect, table.name)} AND (${compiled.condition})) AS ranked WHERE ${compiled.window} ORDER BY row_key ASC`,
                                                 compiled.params
                                             )
                                         ).pipe(
@@ -393,7 +448,7 @@ export const make = Effect.fnUntraced(function* (
                                                 result.map((row): StoredRow => ({
                                                     table: table.name,
                                                     key: row.row_key,
-                                                    data: row.data,
+                                                    data: columns.data(table.name, row),
                                                 }))
                                             )
                                         );
@@ -420,9 +475,9 @@ export const make = Effect.fnUntraced(function* (
                                                       sql<{
                                                           row_key: string;
                                                           data: string;
-                                                      }>`SELECT row_key,data FROM ${sql(rows)} WHERE table_name=${table} AND row_key IN ${sql.in(batch)}`
+                                                      }>`SELECT ${select(table)} FROM ${target(table)} WHERE table_name=${table} AND row_key IN ${sql.in(batch)}`
                                                   ))
-                                                      found.set(row.row_key, row.data);
+                                                      found.set(row.row_key, columns.data(table, row));
                                               }
                                               return keys.map((key): StoredRow | undefined => {
                                                   const data = found.get(key);
@@ -441,10 +496,13 @@ export const make = Effect.fnUntraced(function* (
                                     run(
                                         sql<{
                                             data: string;
-                                        }>`SELECT data FROM ${sql(rows)} WHERE table_name=${table} AND row_key=${key}`
+                                            row_key: string;
+                                        }>`SELECT ${select(table)} FROM ${target(table)} WHERE table_name=${table} AND row_key=${key}`
                                     ).pipe(
                                         Effect.map((result) =>
-                                            result[0] ? { table, key, data: result[0].data } : undefined
+                                            result[0]
+                                                ? { table, key, data: columns.data(table, result[0]) }
+                                                : undefined
                                         )
                                     )
                                 )
@@ -456,7 +514,7 @@ export const make = Effect.fnUntraced(function* (
                                     run(
                                         sql<{
                                             row_key: string;
-                                        }>`SELECT row_key FROM ${sql(rows)} WHERE table_name=${table} ${options.after === undefined ? sql.literal("") : sql`AND row_key>${options.after}`} ORDER BY row_key ${options.limit === undefined ? sql.literal("") : sql`LIMIT ${options.limit}`}`
+                                        }>`SELECT row_key FROM ${target(table)} WHERE table_name=${table} ${options.after === undefined ? sql.literal("") : sql`AND row_key>${options.after}`} ORDER BY row_key ${options.limit === undefined ? sql.literal("") : sql`LIMIT ${options.limit}`}`
                                     ).pipe(Effect.map((result) => result.map((row) => row.row_key)))
                                 )
                             ),
@@ -465,7 +523,7 @@ export const make = Effect.fnUntraced(function* (
                         dataBytes: (tables) =>
                             check(
                                 Effect.gen(function* () {
-                                    const result: Record<string, number> = {};
+                                    const result = yield* columns.sizes(tables);
                                     const bytes = sql.literal(
                                         dialect === "pg"
                                             ? "sum(octet_length(data))"
@@ -490,10 +548,14 @@ export const make = Effect.fnUntraced(function* (
                                         sql<{
                                             row_key: string;
                                             data: string;
-                                        }>`SELECT row_key,data FROM ${sql(rows)} WHERE table_name=${table} ORDER BY row_key`
+                                        }>`SELECT ${select(table)} FROM ${target(table)} WHERE table_name=${table} ORDER BY row_key`
                                     ).pipe(
                                         Effect.map((result): StoredRow[] =>
-                                            result.map((row) => ({ table, key: row.row_key, data: row.data }))
+                                            result.map((row) => ({
+                                                table,
+                                                key: row.row_key,
+                                                data: columns.data(table, row),
+                                            }))
                                         )
                                     )
                                 )
@@ -511,7 +573,7 @@ export const make = Effect.fnUntraced(function* (
                                             sql<{
                                                 row_key: string;
                                                 data: string;
-                                            }>`SELECT row_key,data FROM ${sql(rows)} WHERE ${where} ORDER BY row_key LIMIT ${INDEX_BACKFILL_BATCH_SIZE}`
+                                            }>`SELECT ${select(table)} FROM ${target(table)} WHERE ${where} ORDER BY row_key LIMIT ${INDEX_BACKFILL_BATCH_SIZE}`
                                         )
                                     ).pipe(
                                         Effect.map(
@@ -520,7 +582,7 @@ export const make = Effect.fnUntraced(function* (
                                                     page.map((row): StoredRow => ({
                                                         table,
                                                         key: row.row_key,
-                                                        data: row.data,
+                                                        data: columns.data(table, row),
                                                     })),
                                                     page.length === INDEX_BACKFILL_BATCH_SIZE
                                                         ? Option.some(page.at(-1)!.row_key)
@@ -548,28 +610,7 @@ export const make = Effect.fnUntraced(function* (
                                                       .slice(offset, offset + size)
                                                       .map((row) => sql`(${row.key},${projection(row)})`);
                                                   yield* run(
-                                                      sql`UPDATE ${sql(rows)} AS dest SET projection=json_patch(dest.projection,patch.column2) FROM (VALUES ${sql.csv(pairs)}) AS patch WHERE dest.table_name=${table} AND dest.row_key=patch.column1`
-                                                  );
-                                              }
-                                          })
-                                      ),
-                                  putMany: (batch: readonly StoredRow[]) =>
-                                      write(
-                                          Effect.gen(function* () {
-                                              // Four parameters a row.
-                                              const size = Math.floor(BATCH_PARAMETERS / 4);
-                                              for (let offset = 0; offset < batch.length; offset += size) {
-                                                  const chunk = batch
-                                                      .slice(offset, offset + size)
-                                                      .map((row) => ({
-                                                          table_name: row.table,
-                                                          row_key: row.key,
-                                                          data: row.data,
-                                                          projection: projection(row),
-                                                      }));
-                                                  if (!Arr.isArrayNonEmpty(chunk)) continue;
-                                                  yield* run(
-                                                      sql`INSERT INTO ${sql(rows)} ${sql.insert(chunk)} ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
+                                                      sql`UPDATE ${target(table)} AS dest SET projection=json_patch(dest.projection,patch.column2) FROM (VALUES ${sql.csv(pairs)}) AS patch WHERE dest.table_name=${table} AND dest.row_key=patch.column1`
                                                   );
                                               }
                                           })
@@ -588,7 +629,7 @@ export const make = Effect.fnUntraced(function* (
                                                       sql<{
                                                           value_key: string;
                                                           row_key: string;
-                                                      }>`SELECT ${expr} AS value_key,row_key FROM ${sql(rows)} WHERE ${sql.literal(`table_name=${literal(dialect, table)}`)} AND ${expr} IS NOT NULL AND ${expr} IN ${sql.in(values.slice(offset, offset + BATCH_PARAMETERS))}`
+                                                      }>`SELECT ${expr} AS value_key,row_key FROM ${target(table)} WHERE ${sql.literal(`table_name=${literal(dialect, table)}`)} AND ${expr} IS NOT NULL AND ${expr} IN ${sql.in(values.slice(offset, offset + BATCH_PARAMETERS))}`
                                                   ))
                                                       found.push({
                                                           table,
@@ -601,21 +642,63 @@ export const make = Effect.fnUntraced(function* (
                                       ),
                               }
                             : {}),
+                        putMany: (batch: readonly StoredRow[]) =>
+                            write(
+                                coordinate(
+                                    batch[0] ? coordination?.predicate(batch[0].table) : undefined,
+                                    Effect.gen(function* () {
+                                        const layout = batch[0] && columns.layouts.get(batch[0].table);
+                                        if (layout)
+                                            return yield* Effect.asVoid(
+                                                columns.write(
+                                                    layout,
+                                                    batch.map((row) => ({
+                                                        ...row,
+                                                        projection: projection(row),
+                                                    }))
+                                                )
+                                            );
+                                        // Four parameters a row.
+                                        const size = Math.floor(BATCH_PARAMETERS / 4);
+                                        for (let offset = 0; offset < batch.length; offset += size) {
+                                            const chunk = batch.slice(offset, offset + size).map((row) => ({
+                                                table_name: row.table,
+                                                row_key: row.key,
+                                                data: row.data,
+                                                projection: projection(row),
+                                            }));
+                                            if (!Arr.isArrayNonEmpty(chunk)) continue;
+                                            yield* run(
+                                                sql`INSERT INTO ${sql(rows)} ${sql.insert(chunk)} ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
+                                            );
+                                        }
+                                    })
+                                )
+                            ),
                         put: (row) =>
                             write(
                                 coordinate(
                                     coordination?.point(row.table, row.key, true),
-                                    run(
-                                        sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${projection(row)}) ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
-                                    ).pipe(Effect.asVoid)
+                                    columns.layouts.has(row.table)
+                                        ? columns
+                                              .write(columns.layouts.get(row.table)!, [
+                                                  { ...row, projection: projection(row) },
+                                              ])
+                                              .pipe(Effect.asVoid)
+                                        : run(
+                                              sql`INSERT INTO ${sql(rows)} (table_name,row_key,data,projection) VALUES (${row.table},${row.key},${row.data},${projection(row)}) ON CONFLICT (table_name,row_key) DO UPDATE SET data=excluded.data,projection=excluded.projection`
+                                          ).pipe(Effect.asVoid)
                                 )
                             ),
                         delete: (table, key) =>
                             write(
                                 coordinate(
                                     coordination?.point(table, key, true),
-                                    run(
-                                        sql`DELETE FROM ${sql(rows)} WHERE table_name=${table} AND row_key=${key}`
+                                    Effect.andThen(
+                                        columns.remove(table, key),
+                                        run(
+                                            sql`DELETE FROM ${target(table)} WHERE table_name=${table} AND row_key=${key}`
+                                        )
                                     ).pipe(Effect.asVoid)
                                 )
                             ),
@@ -625,12 +708,21 @@ export const make = Effect.fnUntraced(function* (
                                     coordination?.definition(table),
                                     run(
                                         sql<{
+                                            index_name: string;
                                             data: string;
-                                        }>`SELECT data FROM ${sql(definitions)} WHERE table_name=${table}`
+                                        }>`SELECT index_name,data FROM ${sql(definitions)} WHERE table_name=${table}`
                                     ).pipe(
                                         Effect.flatMap((result) =>
                                             Effect.try({
-                                                try: () => result.map((row): unknown => JSON.parse(row.data)),
+                                                try: () => {
+                                                    const metadata = result.find(
+                                                        (row) => row.index_name === columnRecord
+                                                    );
+                                                    if (metadata) columns.describe(table, metadata.data);
+                                                    return result
+                                                        .filter((row) => row.index_name !== columnRecord)
+                                                        .map((row): unknown => JSON.parse(row.data));
+                                                },
                                                 catch: (cause) =>
                                                     indexError("Invalid persisted index metadata", cause),
                                             })
@@ -659,7 +751,7 @@ export const make = Effect.fnUntraced(function* (
                                             run(
                                                 sql<{
                                                     duplicate: number;
-                                                }>`SELECT 1 AS duplicate FROM ${sql(rows)} WHERE table_name=${index.table} GROUP BY ${expression} HAVING COUNT(*) > 1 LIMIT 1`
+                                                }>`SELECT 1 AS duplicate FROM ${target(index.table)} WHERE table_name=${index.table} GROUP BY ${expression} HAVING COUNT(*) > 1 LIMIT 1`
                                             )
                                         );
                                         if (duplicates.length)
@@ -679,7 +771,7 @@ export const make = Effect.fnUntraced(function* (
                                                     const name = `${nativePrefix}${crypto.randomUUID().replaceAll("-", "")}`;
                                                     yield* run(
                                                         sql.unsafe(
-                                                            `CREATE INDEX ${q(name)} ON ${q(rows)} USING GIN ((${arrayIndexExpression(dialect, index.name)})) WHERE table_name=${literal(dialect, index.table)}`
+                                                            `CREATE INDEX ${q(name)} ON ${q(columns.physical(index.table))} USING GIN ((${arrayIndexExpression(dialect, index.name)})) WHERE table_name=${literal(dialect, index.table)}`
                                                         )
                                                     );
                                                 }
@@ -688,7 +780,10 @@ export const make = Effect.fnUntraced(function* (
                                                     : index.size
                                                       ? [index.name]
                                                       : [index.name, caseInsensitiveIndex(index.name)]) {
-                                                    if (dialect === "sqlite") {
+                                                    if (
+                                                        dialect === "sqlite" &&
+                                                        !columns.layouts.has(index.table)
+                                                    ) {
                                                         yield* createSharedIndex(projectionKey(variant));
                                                         continue;
                                                     }
@@ -697,7 +792,7 @@ export const make = Effect.fnUntraced(function* (
                                                     const unique = index.unique && variant === index.name;
                                                     yield* run(
                                                         sql.unsafe(
-                                                            `CREATE ${unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${q(rows)} (table_name, ${expr}${unique ? "" : ",row_key"}) WHERE table_name=${literal(dialect, index.table)}`
+                                                            `CREATE ${unique ? "UNIQUE " : ""}INDEX ${q(name)} ON ${q(columns.physical(index.table))} (table_name, ${expr}${unique ? "" : ",row_key"}) WHERE table_name=${literal(dialect, index.table)}`
                                                         )
                                                     );
                                                 }
@@ -715,14 +810,18 @@ export const make = Effect.fnUntraced(function* (
                                     coordination?.predicate(table),
                                     Effect.gen(function* () {
                                         const keys = [name, caseInsensitiveIndex(name)].map(projectionKey);
-                                        for (const index of yield* nativeIndexes(table, keys))
+                                        for (const index of yield* nativeIndexes(
+                                            table,
+                                            keys,
+                                            columns.physical(table)
+                                        ))
                                             yield* run(sql.unsafe(`DROP INDEX ${index}`));
                                         const projection =
                                             dialect === "sqlite"
                                                 ? sql`json_remove(projection, ${`$.${keys[0]}`}, ${`$.${keys[1]}`})`
                                                 : sql`projection - ${keys[0]}::text - ${keys[1]}::text`;
                                         yield* run(
-                                            sql`UPDATE ${sql(rows)} SET projection=${projection} WHERE table_name=${table}`
+                                            sql`UPDATE ${target(table)} SET projection=${projection} WHERE table_name=${table}`
                                         );
                                         yield* run(
                                             sql`DELETE FROM ${sql(definitions)} WHERE table_name=${table} AND index_name=${name}`
@@ -753,11 +852,11 @@ export const make = Effect.fnUntraced(function* (
                                     run(
                                         entry.multiEntry
                                             ? dialect === "sqlite"
-                                                ? sql`UPDATE ${sql(rows)} SET projection=json_insert(CASE WHEN json_type(projection, ${`$.${projectionKey(entry.index)}`}) IS NULL THEN json_set(projection, ${`$.${projectionKey(entry.index)}`}, json('[]')) ELSE projection END, ${`$.${projectionKey(entry.index)}[#]`}, ${entry.value}) WHERE table_name=${entry.table} AND row_key=${entry.key}`
-                                                : sql`UPDATE ${sql(rows)} SET projection=jsonb_set(projection, ARRAY[${projectionKey(entry.index)}]::text[], COALESCE(projection -> ${projectionKey(entry.index)}, '[]'::jsonb) || to_jsonb(${entry.value}::text)) WHERE table_name=${entry.table} AND row_key=${entry.key}`
+                                                ? sql`UPDATE ${target(entry.table)} SET projection=json_insert(CASE WHEN json_type(projection, ${`$.${projectionKey(entry.index)}`}) IS NULL THEN json_set(projection, ${`$.${projectionKey(entry.index)}`}, json('[]')) ELSE projection END, ${`$.${projectionKey(entry.index)}[#]`}, ${entry.value}) WHERE table_name=${entry.table} AND row_key=${entry.key}`
+                                                : sql`UPDATE ${target(entry.table)} SET projection=jsonb_set(projection, ARRAY[${projectionKey(entry.index)}]::text[], COALESCE(projection -> ${projectionKey(entry.index)}, '[]'::jsonb) || to_jsonb(${entry.value}::text)) WHERE table_name=${entry.table} AND row_key=${entry.key}`
                                             : dialect === "sqlite"
-                                              ? sql`UPDATE ${sql(rows)} SET projection=json_set(projection, ${`$.${projectionKey(entry.index)}`}, ${entry.value}) WHERE table_name=${entry.table} AND row_key=${entry.key}`
-                                              : sql`UPDATE ${sql(rows)} SET projection=jsonb_set(projection, ARRAY[${projectionKey(entry.index)}]::text[], to_jsonb(${entry.value}::text)) WHERE table_name=${entry.table} AND row_key=${entry.key}`
+                                              ? sql`UPDATE ${target(entry.table)} SET projection=json_set(projection, ${`$.${projectionKey(entry.index)}`}, ${entry.value}) WHERE table_name=${entry.table} AND row_key=${entry.key}`
+                                              : sql`UPDATE ${target(entry.table)} SET projection=jsonb_set(projection, ARRAY[${projectionKey(entry.index)}]::text[], to_jsonb(${entry.value}::text)) WHERE table_name=${entry.table} AND row_key=${entry.key}`
                                     ).pipe(Effect.asVoid)
                                 )
                             ),
@@ -774,9 +873,9 @@ export const make = Effect.fnUntraced(function* (
                             return write(
                                 coordinate(
                                     coordination?.predicate(table),
-                                    run(sql`UPDATE ${sql(rows)} SET projection=${value} WHERE ${where}`).pipe(
-                                        Effect.asVoid
-                                    )
+                                    run(
+                                        sql`UPDATE ${target(table)} SET projection=${value} WHERE ${where}`
+                                    ).pipe(Effect.asVoid)
                                 )
                             );
                         },
@@ -787,7 +886,7 @@ export const make = Effect.fnUntraced(function* (
                                     run(
                                         sql<{
                                             count: number | string;
-                                        }>`SELECT COUNT(*) AS count FROM ${sql(rows)} WHERE ${conditions(table, index, range)}`
+                                        }>`SELECT COUNT(*) AS count FROM ${target(table)} WHERE ${conditions(table, index, range)}`
                                     ).pipe(Effect.map((result) => Number(result[0]!.count)))
                                 )
                             ),
@@ -799,7 +898,7 @@ export const make = Effect.fnUntraced(function* (
                                         sql<{
                                             value_key: string;
                                             row_key: string;
-                                        }>`SELECT ${sql.literal(indexExpression(dialect, index))} AS value_key,row_key FROM ${sql(rows)} WHERE ${conditions(table, index, range)} ORDER BY ${sql.literal(range.direction === "desc" ? "value_key DESC,row_key DESC" : "value_key,row_key")} ${range.limit === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`}`
+                                        }>`SELECT ${sql.literal(indexExpression(dialect, index))} AS value_key,row_key FROM ${target(table)} WHERE ${conditions(table, index, range)} ORDER BY ${sql.literal(range.direction === "desc" ? "value_key DESC,row_key DESC" : "value_key,row_key")} ${range.limit === undefined ? sql.literal("") : sql`LIMIT ${range.limit}`}`
                                     ).pipe(
                                         Effect.map((result) =>
                                             result.map((entry): Entry => ({

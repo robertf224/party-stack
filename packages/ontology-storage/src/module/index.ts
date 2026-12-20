@@ -8,5 +8,6 @@ export {
     retireLayouts,
     type ModuleInstallationOptions,
 } from "./install.js";
+export { columnLayouts, type ColumnLayout } from "./columns.js";
 export { moduleIdentity } from "./layout.js";
 export type { Installation, ModuleRequest, ModuleState, RevisionGuard } from "./layout.js";

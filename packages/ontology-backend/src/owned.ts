@@ -25,7 +25,7 @@ import {
     sliceByteSource,
 } from "@party-stack/ontology-storage/blobs";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
-import { installModule, type Installation, type ModuleRequest } from "@party-stack/ontology-storage/module";
+import { installModuleIn, type Installation, type ModuleRequest } from "@party-stack/ontology-storage/module";
 import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
@@ -91,7 +91,8 @@ export interface OwnedReadTransaction {
     get(objectType: string, key: Key): Effect.Effect<Record<string, unknown> | undefined, BackendError>;
     loadSubset(
         objectType: string,
-        query?: Query
+        query?: Query,
+        columns?: readonly string[]
     ): Effect.Effect<readonly { readonly key: Key; readonly value: Record<string, unknown> }[], BackendError>;
 }
 export interface OwnedTransaction extends OwnedReadTransaction {
@@ -184,6 +185,7 @@ interface OwnedCoreOptions {
     readonly namespace: string;
     readonly ir: OntologyIR;
     readonly installation?: Installation;
+    readonly installedHistory?: Effect.Success<ReturnType<typeof openHistory>>;
     readonly tables: TablesService;
     /** Reuse an existing authoritative store for this namespace when supplied. */
     readonly blobs?: BlobStorageService;
@@ -335,18 +337,20 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         },
     });
     const generation = options.installation?.state.dataGeneration ?? 0;
-    const history = yield* boundary(
-        storage.transaction(() =>
-            openHistory({
-                tables,
-                model,
-                generation,
-                maxCommits,
-                maxAgeMs: options.history?.maxAgeMs,
-                capture: store?.capture,
-            })
-        )
-    );
+    const history =
+        options.installedHistory ??
+        (yield* boundary(
+            storage.transaction(() =>
+                openHistory({
+                    tables,
+                    model,
+                    generation,
+                    maxCommits,
+                    maxAgeMs: options.history?.maxAgeMs,
+                    capture: store?.capture,
+                })
+            )
+        ));
     const { current, cursor, source } = history;
     const wakes = yield* PubSub.sliding<void>(1);
     yield* Effect.addFinalizer(() => PubSub.shutdown(wakes));
@@ -367,8 +371,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
     };
     const read = (native: ReadStorageTransaction): OwnedReadTransaction => ({
         get: (name, key) => boundary(Effect.flatMap(object(name), (store) => native.get(store, key))),
-        loadSubset: (name, query) =>
-            boundary(Effect.flatMap(object(name), (store) => native.query(store, query))),
+        loadSubset: (name, query, columns) =>
+            boundary(
+                Effect.flatMap(object(name), (store) =>
+                    columns && native.project
+                        ? native.project(store, query ?? {}, columns)
+                        : native.query(store, query)
+                )
+            ),
         ...(native.queryGrouped
             ? {
                   loadGroupedSubset: (name: string, partition: Field, query: Query) =>
@@ -1122,7 +1132,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
 
 export interface OwnedBackendOptions extends Omit<
     OwnedCoreOptions,
-    "revisions" | "customActions" | "retention" | "mutators" | "namespace" | "tables" | "installation"
+    | "revisions"
+    | "customActions"
+    | "retention"
+    | "mutators"
+    | "namespace"
+    | "tables"
+    | "installation"
+    | "installedHistory"
 > {
     /** Defaults to the runtime partition's namespace. */
     readonly namespace?: string;
@@ -1355,19 +1372,34 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
             )
                 return yield* fault("module", "InvalidConfiguration", `Unresolved function binding ${name}.`);
         }
-    const installation =
+    const release =
         "module" in request
             ? yield* ownedBoundary(
-                  installModule({
-                      tables,
-                      namespace,
-                      blobs,
-                      module: module!,
-                      adopt: request.adopt,
-                      expected: request.expected,
-                  })
+                  tables.transaction((tx) =>
+                      Effect.gen(function* () {
+                          const installed = yield* installModuleIn(tx, {
+                              namespace,
+                              blobs,
+                              module: module!,
+                              adopt: request.adopt,
+                              expected: request.expected,
+                          });
+                          // A publication covering only the old physical tables cannot
+                          // serve the new layout. Roll back activation if binding fails.
+                          const history = yield* openHistory({
+                              tables,
+                              model: installed.model,
+                              generation: installed.state.dataGeneration,
+                              maxCommits,
+                              maxAgeMs: options.history?.maxAgeMs,
+                              capture: options.store?.capture,
+                          });
+                          return { installed, history };
+                      })
+                  )
               )
             : undefined;
+    const installation = release?.installed;
     const customActions = new Set(Object.keys(options.mutators ?? {}));
     const revisions = installation && revisionHistory(installation, customActions);
     const core: OwnedCoreService = yield* makeOwnedCore({
@@ -1377,6 +1409,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
         revisions,
         namespace,
         installation,
+        installedHistory: release?.history,
         retention: { maxCommits, resultRetentionMs },
         context: options.context,
         delivery: options.delivery,

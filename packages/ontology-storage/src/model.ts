@@ -85,6 +85,9 @@ export interface ReadTable<A> {
     /** If declared, this top-level property of every decoded row equals its storage key.
      * This must also hold for existing rows of this version. Checked on writes. */
     readonly keyField?: string;
+    /** Finite query hint. This table's decoder accepts these columns alone
+     * as well as a whole row. Never install on an entity or writable handle. */
+    readonly columns?: readonly string[];
     readonly decode: (encoded: string) => A;
 }
 export interface Table<A> extends ReadTable<A> {

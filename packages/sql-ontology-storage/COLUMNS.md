@@ -1,0 +1,100 @@
+# Storing module objects in SQL
+
+Install a versioned module in an SQL-backed runtime. The same installation plan
+works on SQLite and PostgreSQL. Use the runtime's existing Tables service for
+both installation and subsequent calls.
+
+```ts
+const tasks = defineModule({
+    revision: "2026-12",
+    ontology: tasksIR,
+    indexes: [
+        { name: "queue", objectType: "Task", kind: "ordered", properties: ["owner", "rank"] },
+        { name: "label", objectType: "Task", kind: "membership", property: "labels" },
+        { name: "length", objectType: "Task", kind: "size", property: "labels" },
+    ],
+});
+
+const backend = yield * makeOwnedBackend({ module: tasks });
+```
+
+An existing unversioned store requires explicit adoption. For example, pass
+`adopt: ["2026-12"]` when the old stored definition matches this version.
+For a different source version, supply the corresponding transition and adopt
+the matching source. Use `expected` to guard a deployment against stale state.
+The installer migrates existing rows in pages, retaining ad hoc indexes and
+their uniqueness constraints. All pages in an atomic installation share the
+activation transaction. A failed deployment rolls back data, DDL and catalog.
+
+## What is stored
+
+- A module has a physical relation for each object layout. Each top-level scalar
+  uses a column named by a digest of its stable ID. Required numbers use their SQL
+  value directly for ordering. Booleans use 0 and 1. Dates and instants use ISO
+  text at full precision. SQL table names include the driver prefix and a digest
+  of the object layout identity. A row rewrite allocates a separate generation.
+- `data` holds a sparse remainder including lists, maps, attachments, opaque
+  encrypted values, explicit nulls and text such as a string containing NUL.
+  A null cell alone cannot distinguish every missing or exceptional value.
+  Scalar projections read the remainder only if a selected cell needs it.
+  A request for complete entities still gets every field. `stored_bytes` tracks
+  the size of the portable encoding for accounting across drivers.
+- The installed layout is part of the database's table definitions. Each
+  transaction obtains it with the existing version check. Pure compiled codecs
+  are reused only for byte-identical descriptions. Module names and field names
+  pass through the storage codec, never directly into SQL as identifiers.
+- Very wide objects beyond the driver's column limit stay on generic rows.
+  Unversioned data and infrastructure such as receipts and outboxes use
+  generic tables. A bridge with a low bind limit can expand a single wide row
+  in SQL. The normal batch path counts actual columns per statement.
+
+## Choosing an access path
+
+The query planner offers complete documents to the optional native executor,
+then lowers independent roots and identifies required fields. SQL resolves those
+fields against this transaction's layout. A declared compound B-tree stores the
+complete order with the primary key as the final tie-breaker. Ascending keyset
+windows can use one row comparison. Mixed directions expand into comparisons
+at each key. Unsupported predicates still get exact residual evaluation.
+
+Canonical keys maintain the portable order of optional fields, UTF-16 strings,
+dates and nanosecond timestamps. A size index counts duplicate list elements.
+Membership has one physical row per distinct element and key, indexed in both
+directions. Updating the object updates its membership in the same transaction.
+Ad hoc indexes can coexist with declared indexes. Avoid B-tree indexes on very
+long text. PostgreSQL imposes a per-entry size limit.
+
+An existing native logical publication has to cover every target relation and
+its scalar columns. The owned constructor validates this before committing
+activation. Keep old physical tables until the application has drained users
+of the old generation, then call `retireLayouts`.
+
+## Measured workload
+
+From the repository root, build with `vp run @party-stack/sql-ontology-storage#build`.
+In this package run `node benchmarks/columns.mjs sqlite 100000` or
+`node benchmarks/columns.mjs pg 100000`. Repeat with 10000. The latter database
+uses `PARTY_STACK_TEST_POSTGRES_URL` for a disposable test server and creates
+then drops its own isolated schema. The benchmark includes plans in its JSON.
+
+Local run on 2026-12-20 using in-memory SQLite and loopback PostgreSQL 18.
+Each read used the public Tables query path and the same object codec.
+Three warm-ups and 20 timed samples per layout alternated the read order.
+Every result was compared with the snapshot evaluator. A page held 101 rows.
+The deep cursor started 82% into the ordered dataset. Times are milliseconds
+(median / p95) and include SQL and decoding.
+
+| Engine and rows    | Two independent projection indexes | Typed table with a compound index |
+| ------------------ | ---------------------------------: | --------------------------------: |
+| SQLite 10,000      |                        7.73 / 7.95 |                       0.93 / 1.16 |
+| SQLite 100,000     |                      91.54 / 94.56 |                       0.93 / 1.22 |
+| PostgreSQL 10,000  |                        7.33 / 7.76 |                       3.29 / 3.56 |
+| PostgreSQL 100,000 |                      66.83 / 73.00 |                       3.16 / 4.05 |
+
+At 100,000 rows PostgreSQL used an index scan touching 106 buffers. The
+baseline used an incremental sort and touched 87,666 buffers. Both the physical
+representation and available index changed. This workload measures their combined
+effect. The gain is concentrated in deep pages. Single-key reads stayed close
+(SQLite 0.075 and 0.079 ms, PostgreSQL 0.883 and 0.814 ms). Loading 100,000
+objects took about 1.89 seconds for both layouts in SQLite and 3.85 and 3.41
+seconds in PostgreSQL. These measurements exclude network delivery and UI work.

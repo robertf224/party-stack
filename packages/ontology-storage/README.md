@@ -147,11 +147,10 @@ finite execution; the reference strategy remains available for oracle tests.
 
 Index creation streams existing rows within one transaction. IndexedDB and SQL
 use 128-row batches; memory iterates its stored rows in bounded chunks. This
-avoids a second table-sized row/entry array. SQL still prepares portable projection
-values before native index creation; native object columns remain deferred with
-schema/data migrations. An index is published only after success, and caught
-failed builds remove partial entries/projections before a retry. The transaction
-still lasts for the full build; this is not an online or resumable migration.
+avoids a second table-sized row/entry array. On SQL, module releases can install [physical columns and compound indexes](../sql-ontology-storage/COLUMNS.md).
+Ad hoc indexes on generic Tables still prepare portable projections. A failed
+build cleans up unpublished entries before a retry. Use `installModule` for
+atomic installation where one transaction can cover the entire change.
 
 ## Transactions and schema identity
 

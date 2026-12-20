@@ -36,6 +36,12 @@ export interface ReadStorageTransaction {
         key: NoInfer<K>
     ) => Effect.Effect<A | undefined, OntologyStorageError>;
     readonly query: StorageQuery;
+    /** The shared planner requests encoded fields for finite projections. */
+    readonly project?: (
+        object: ObjectStore<unknown>,
+        query: Query,
+        columns: readonly string[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[], OntologyStorageError>;
     /** Optional optimizer capability; no window is applied unless the native read is exact. */
     readonly queryGrouped?: <A>(
         object: ObjectStore<A>,
@@ -161,6 +167,19 @@ export function makeOntologyStorage(
             );
         });
 
+        const project = Effect.fnUntraced(function* (
+            object: ObjectStore<unknown>,
+            query: Query,
+            columns?: readonly string[]
+        ) {
+            const definition = yield* store(object);
+            yield* checkQuery(() => validateObjectQuery(compiled.ir, object, query));
+            yield* guard;
+            const reader = columns
+                ? yield* convert("decode", () => definition.project(columns))
+                : definition.table;
+            return yield* tx.query(reader, query);
+        });
         function query(
             document: QueryDocument,
             options?: StorageQueryOptions
@@ -181,16 +200,12 @@ export function makeOntologyStorage(
                     error: (failure) => queryError("query", new Error(failure.message, { cause: failure })),
                     reader: {
                         ir: compiled.ir,
-                        loadSubset: (name, query) =>
+                        loadSubset: (name, query, columns) =>
                             Effect.gen(function* () {
                                 const object = model.objects[name];
                                 if (!object)
                                     return yield* queryError("query", `Unknown object type: ${name}`);
-                                yield* checkQuery(() =>
-                                    validateObjectQuery(compiled.ir, object, query ?? {})
-                                );
-                                const definition = yield* store(object);
-                                return yield* tx.query(definition.table, query);
+                                return yield* project(object, query ?? {}, columns);
                             }),
                         ...(tx.queryGrouped
                             ? {
@@ -243,6 +258,7 @@ export function makeOntologyStorage(
                     : ((yield* convert("decode", () => definition.decode(value))) as A);
             }),
             query,
+            project,
             ...(tx.queryGrouped
                 ? {
                       queryGrouped: <A>(

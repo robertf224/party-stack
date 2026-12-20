@@ -3,6 +3,7 @@ import { collectObjectAttachments } from "../blobs/index.js";
 import { attachmentError, configurationError } from "../errors.js";
 import { Table, field } from "../model.js";
 import { compiledModel } from "../ontology/model.js";
+import { prepareColumns } from "./columns.js";
 import {
     catalog,
     checked,
@@ -167,6 +168,7 @@ export const publish = Effect.fnUntraced(function* (
         }
     const compiled = compiledModel(model);
     if (tx.prepareTables) yield* tx.prepareTables([...compiled.stores.values()].map((s) => s.table));
+    yield* prepareColumns(tx, prepared);
     yield* installIndexes(tx, prepared);
     yield* tx.put(compiled.stamp, "definition", { signature: compiled.signature });
     yield* tx.put(catalog(namespace), "active", state);
@@ -192,6 +194,7 @@ export const installModuleIn = Effect.fn("Module.installIn")(function* (
     if (!prepared.changed) return installationOf(prepared);
     yield* fence(tx, prepared);
     yield* reserveHistory(tx, prepared);
+    yield* prepareColumns(tx, prepared, true);
     for (const [object, target] of copyTargets(prepared)) {
         let after: Key | undefined;
         do {
@@ -245,6 +248,7 @@ export const retireLayouts = Effect.fn("Module.retire")(function* (options: {
                 }
                 for (const { name } of yield* tx.indexes(table)) yield* tx.dropIndex(table, name);
                 yield* tx.clear(table);
+                if (tx.dropColumns) yield* tx.dropColumns(value.table);
                 yield* tx.delete(retired, key);
                 count++;
             }

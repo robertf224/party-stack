@@ -1,9 +1,9 @@
 import { cloneDefinition } from "@party-stack/ontology-spec";
-import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
+import { compileEffectSchemas, compileEffectStruct } from "@party-stack/ontology-spec/effect";
 import { hasAttachments } from "@party-stack/ontology-spec/utils";
 import { Effect, Predicate, Schema } from "effect";
 import { configurationError, type OntologyStorageError } from "../errors.js";
-import { Table, type Key } from "../model.js";
+import { Table, type Key, type ReadTable } from "../model.js";
 import type { ObjectTypeDef, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
 export type ObjectCodecs = Readonly<
@@ -40,6 +40,7 @@ export interface CompiledObject {
     readonly owner: string;
     readonly hasAttachments: boolean;
     readonly table: Table<Record<string, unknown>>;
+    readonly project: (fields: readonly string[]) => ReadTable<Record<string, unknown>>;
     readonly key: (input: unknown) => Key;
     readonly encode: (value: unknown) => Record<string, unknown>;
     readonly decode: (value: unknown) => Record<string, unknown>;
@@ -173,19 +174,45 @@ export const makeStorageModel = Effect.fnUntraced(function* <
                     const binding = options.layout?.objects[definition.name];
                     if (options.layout && (!binding || !binding.table || !binding.owner))
                         throw new TypeError(`Missing layout binding for ${definition.name}.`);
+                    const table = Table.make({
+                        name:
+                            binding?.table ??
+                            JSON.stringify(["ontology", options.namespace, "object", definition.name]),
+                        keyField: definition.primaryKey,
+                        codec: { encode: core, decode: core },
+                    });
+                    const readers = new Map<string, ReadTable<Record<string, unknown>>>();
                     stores.set(object, {
                         owner: binding?.owner ?? definition.name,
                         // Even an empty value can release previous roots. Skip root queries only
                         // when the schema rules out attachments for every row of this object type.
                         hasAttachments: definition.properties.some(({ type }) => hasAttachments(type, types)),
                         key,
-                        table: Table.make({
-                            name:
-                                binding?.table ??
-                                JSON.stringify(["ontology", options.namespace, "object", definition.name]),
-                            keyField: definition.primaryKey,
-                            codec: { encode: core, decode: core },
-                        }),
+                        table,
+                        project: (fields) => {
+                            const columns = Array.from(new Set([definition.primaryKey, ...fields]));
+                            const id = JSON.stringify(columns);
+                            const cached = readers.get(id);
+                            if (cached) return cached;
+                            const selected = definition.properties.filter((p) => columns.includes(p.name));
+                            if (selected.length !== columns.length)
+                                throw new Error("Unknown projected property.");
+                            if (columns.length === definition.properties.length) return table;
+                            const decode = Schema.decodeUnknownSync(
+                                Schema.toEncoded(compileEffectStruct(ir, selected))
+                            );
+                            const reader = {
+                                ...Table.make<Record<string, unknown>>({
+                                    name: table.name,
+                                    keyField: table.keyField,
+                                    codec: { encode: (value) => value, decode },
+                                }),
+                                columns,
+                            };
+                            if (readers.size >= 64) readers.delete(readers.keys().next().value!);
+                            readers.set(id, reader);
+                            return reader;
+                        },
                         encode: Schema.encodeUnknownSync(schema),
                         decode: Schema.decodeUnknownSync(schema),
                     });

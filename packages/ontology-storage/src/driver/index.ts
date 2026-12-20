@@ -2,6 +2,17 @@ import type { Field, Index, Query, ReadTable, Row, OntologyStorageError } from "
 /** Backend implementor API. Versioned with the core package, not an application API. */
 import type { Effect, Stream } from "effect";
 export const INDEX_BACKFILL_BATCH_SIZE = 128;
+export type { ColumnLayout } from "../module/columns.js";
+export { sizeKey } from "../query/evaluate.js";
+export {
+    encodeValue,
+    decodeValue,
+    utf8Bytes,
+    parseInstant,
+    parsePlainDate,
+    instantText,
+} from "../storage/values.js";
+export { digestBytesSync } from "../blobs/bytes.js";
 export { compiledModel } from "../ontology/model.js";
 export { makeTables } from "../tables.js";
 // Encoding and native projection naming are part of the driver storage contract.
@@ -56,6 +67,15 @@ export interface DriverQueryResult<A> {
     readonly orderedBatch?: { readonly exhausted: boolean };
 }
 export interface DriverTransaction {
+    /** Optional physical object tables. Implementations can use the generic
+     * row layout for unsupported shapes. Every operation joins this transaction. */
+    readonly prepareColumns?: (
+        layout: import("../module/columns.js").ColumnLayout
+    ) => Effect.Effect<void, OntologyStorageError>;
+    readonly dropColumns?: (table: string) => Effect.Effect<void, OntologyStorageError>;
+    /** A declared access path can satisfy a lazy query index without a second
+     * projection and backfill. Application-defined indexes still use the full API. */
+    readonly coversIndex?: (table: string, index: Index) => boolean;
     /** Exact per-partition windows only. Undefined declines the optimization;
      * callers must keep the ordinary per-parent execution path. */
     readonly queryGrouped?: <A>(
@@ -113,10 +133,9 @@ export interface DriverTransaction {
     readonly scanRows: (table: string) => Stream.Stream<StoredRow, OntologyStorageError>;
     readonly put: (row: StoredRow) => Effect.Effect<void, OntologyStorageError>;
     /** Write several rows with distinct keys in as few native requests as the driver can, each
-     * replacing any row with its key as `put` does. Optional, and used only together with
-     * `owners` by drivers whose native indexes do not enforce `unique` themselves
-     * (`nativeIndexes` with `nativeUnique: false`): the shared boundary proves the batch's unique
-     * values free first. A driver whose every statement crosses a native bridge implements both. */
+     * replacing any row with its key as `put` does. With a unique index, only
+     * used alongside `owners` on drivers with `nativeUnique: false`. The shared
+     * boundary proves the batch's unique values free before writing. */
     readonly putMany?: (rows: readonly StoredRow[]) => Effect.Effect<void, OntologyStorageError>;
     /** Every entry of `index` holding one of `values`: which rows own those values now. One
      * request for a whole batch's unique probes, where `entries` takes one per value. */
