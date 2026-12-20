@@ -21,13 +21,43 @@ export function orderedIndex<A>(query: Query) {
             for (const item of ordered) entries.set(item.cursor.key, item);
             tree = BTree.fromSorted(ordered.map((item) => item.cursor));
         },
+        /** Merge a dense batch in one sorted pass. Identity distinguishes a
+         * retained cursor from its replacement, even for a value-only edit.
+         * Report just the predecessor of each placement in incoming order. */
+        merge(changed: readonly { cursor: Cursor; value: A }[], removed: readonly Key[]) {
+            for (const key of removed) entries.delete(key);
+            for (const entry of changed) entries.set(entry.cursor.key, entry);
+            const retained = entries.size === changed.length ? [] : BTree.slice(tree, 0, BTree.size(tree));
+            const next: Cursor[] = [];
+            let at = 0;
+            const take = (until?: Cursor) => {
+                while (at < retained.length) {
+                    const cursor = retained[at]!;
+                    if (until && compare(cursor, until) >= 0) break;
+                    if (entries.get(cursor.key)?.cursor === cursor) next.push(cursor);
+                    at++;
+                }
+            };
+            const predecessors = changed.map(({ cursor }) => {
+                take(cursor);
+                const after = next.at(-1)?.key ?? null;
+                next.push(cursor);
+                return after;
+            });
+            take();
+            tree = BTree.fromSorted(next);
+            return predecessors;
+        },
         set(cursor: Cursor, value: A) {
             const previous = entries.get(cursor.key);
             if (!previous || compare(previous.cursor, cursor) !== 0) {
                 if (previous) tree = BTree.remove(tree, previous.cursor, compare);
                 tree = BTree.set(tree, cursor, compare);
+                entries.set(cursor.key, { cursor, value });
+            } else {
+                // merge() recognizes cursors still resident in the tree by identity.
+                entries.set(cursor.key, { cursor: previous.cursor, value });
             }
-            entries.set(cursor.key, { cursor, value });
         },
         remove(key: Key) {
             const item = entries.get(key);

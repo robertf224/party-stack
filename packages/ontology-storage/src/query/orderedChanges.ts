@@ -34,24 +34,35 @@ export function orderedChanges<A, B>(query: Query, project: (row: Row<A>, previo
         return { rows: initial, removed: [] };
     };
     const update = (rows: readonly Row<A>[], removed: readonly Key[]): OrderedChanges<B> => {
-        const gone = removed.filter(state.remove);
-        const changed: Cursor[] = [];
+        const gone = removed.length ? new Set(removed.filter((key) => state.get(key))) : undefined;
+        const deleted = gone ? [...gone] : [];
+        const changed: { cursor: Cursor; value: B }[] = [];
         for (const row of rows) {
             const { key } = row;
-            const previous = state.get(key);
+            const previous = gone?.has(key) ? undefined : state.get(key);
             const cursor = cursorOf(row, query);
             const value = project(row, previous?.value);
             if (previous && !state.compare(previous.cursor, cursor) && equalValues(previous.value, value))
                 continue;
-            state.set(cursor, value);
-            changed.push(cursor);
+            changed.push({ cursor, value });
         }
-        const placed = changed.sort(state.compare).map((cursor) => ({
+        changed.sort((a, b) => state.compare(a.cursor, b.cursor));
+        // Decide from the actual output edits. A full refresh can be an
+        // exact no-op. Sparse edits seek into the tree, while bulk imports
+        // and reorders can replace it without resetting any subscriber.
+        const work = changed.length + deleted.length;
+        const dense = work >= 64 && work * 10 >= state.size;
+        const predecessors = dense ? state.merge(changed, deleted) : undefined;
+        if (!dense) {
+            for (const key of deleted) state.remove(key);
+            for (const { cursor, value } of changed) state.set(cursor, value);
+        }
+        const placed = changed.map(({ cursor, value }, i) => ({
             key: cursor.key,
-            value: state.get(cursor.key)!.value,
-            after: state.preceding(cursor),
+            value,
+            after: predecessors ? predecessors[i]! : state.preceding(cursor),
         }));
-        return { removed: gone, rows: placed };
+        return { removed: deleted, rows: placed };
     };
     /** Diff a replacement in a bounded window, without publishing a second reset. */
     const replace = (rows: readonly Row<A>[]) => {

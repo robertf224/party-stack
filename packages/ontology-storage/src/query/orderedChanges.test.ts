@@ -31,3 +31,22 @@ test("an unchanged row crosses the offset when another row moves past the previo
     expect(inserted.refill).toBeUndefined();
     expect(inserted.finish([])).toEqual({ removed: ["d"], rows: [row("b", 1)] });
 });
+
+test("merging a dense batch keeps a previously edited value whose position never changed", () => {
+    const state = orderedChanges(order, (r: Row<Value>) => r.value.display);
+    state.start(Array.from({ length: 100 }, (_, i) => row(String(i), i)));
+    const first = { key: "0", value: { rank: 0, display: "renamed" } };
+    state.update([first], []);
+    const incoming = Array.from({ length: 70 }, (_, i) => row(String(i + 1), -i - 1));
+    const delta = state.update(incoming, ["71"]);
+    expect(delta.removed).toEqual(["71"]);
+    expect(delta.rows.map((r) => r.key)).toEqual(incoming.map((r) => r.key).reverse());
+    expect(delta.rows[1]?.after).toBe("70");
+    expect(state.snapshot().rows.map((r) => r.key)).toEqual([
+        ...incoming.map((r) => r.key).reverse(),
+        "0",
+        ...Array.from({ length: 28 }, (_, i) => String(72 + i)),
+    ]);
+    expect(state.snapshot().rows[70]).toEqual({ key: "0", value: "renamed", after: "1" });
+    expect(state.update([row("1", 200)], []).rows[0]?.after).toBe("99");
+});

@@ -171,3 +171,63 @@ test("progress preserves identity and a reset discards every old root", () => {
     state.apply({ reset: true, roots: { items: { kind: "rows", rows: [], removed: [] } } });
     expect(state.read()).toEqual({ items: [] });
 });
+
+it.effect.prop(
+    "bulk reorders preserve unchanged cursors across sparse edits, ties, deletes and reinserts",
+    [
+        Schema.Struct({
+            dir: Schema.Literals(["asc", "desc"]),
+            salt: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 })),
+            size: Schema.Int.check(Schema.isBetween({ minimum: 250, maximum: 400 })),
+        }),
+    ],
+    ([{ dir, salt, size }]) =>
+        Effect.sync(() => {
+            const state = start(size);
+            const query: Query = { orderBy: [{ field: field("rank"), direction: dir }] };
+            const plan = orderedChanges(query, project);
+            const material = queryMaterializer();
+            const verify = () => {
+                const sorted = snapshot(state, query);
+                expect(material.read()).toEqual({ rows: sorted.map(project) });
+                expect(plan.snapshot().rows.map((r) => r.key)).toEqual(sorted.map((r) => r.key));
+                expect(plan.size).toBe(sorted.length);
+            };
+            material.apply({
+                reset: true,
+                roots: { rows: { kind: "rows", ...plan.start(snapshot(state, query)) } },
+            });
+            const change = (edits: number[], removed: number[]) => {
+                for (const key of removed) state.delete(key);
+                const rows = edits.map((key) => {
+                    const value: Task =
+                        key === 0
+                            ? { ...state.get(0)!, color: "b" }
+                            : {
+                                  key,
+                                  rank: key % 7 ? (key * 31 + salt) % 23 : null,
+                                  color: key % 2 ? "g" : "b",
+                                  hidden: false,
+                                  remove: false,
+                              };
+                    state.set(key, value);
+                    return { key, value };
+                });
+                const delta = plan.update(rows, removed);
+                material.apply({ reset: false, roots: { rows: { kind: "rows", ...delta } } });
+                verify();
+                return delta;
+            };
+            change([0], []); // change only the projection, keeping its old cursor
+            const keys = Array.from({ length: size }, (_, i) => i + 1);
+            change(
+                keys.filter((k) => k % 2 === 0).reverse(),
+                keys.filter((k) => k % 5 === 0)
+            );
+            change([1], [3]);
+            expect(plan.replace(snapshot(state, query))).toEqual({ rows: [], removed: [] });
+            change([], keys);
+            change(keys, []);
+            change([3], [0]);
+        })
+);
