@@ -10,17 +10,12 @@ import { Effect } from "effect";
 import { boundedInput, exactInput, type BoundedInput } from "./inputPlan.js";
 import { projectFields } from "./projection.js";
 import type { LiveQueryOptions } from "./liveQuery.js";
-import type { LiveQueryChange } from "./queryChanges.js";
-import type { QueryInput, Entity } from "./queryInput.js";
+import type { QueryInput, Entity, IncrementalQuery, Read, Roots } from "./queryInput.js";
 import type { ReplicaService } from "./service.js";
 import type { BackendError, ReadLimits } from "@party-stack/ontology-backend";
 import type { OntologyIR, QueryDocument, QuerySelection } from "@party-stack/ontology-spec";
 
-type Read = (request: BoundedInput) => Effect.Effect<QueryInput, BackendError>;
 type Selection = Extract<QuerySelection, { kind: "sub" }>;
-type Roots = Readonly<Record<string, LiveQueryChange>>;
-export type IncrementalQuery = (read: Read) => Effect.Effect<() => Roots, BackendError>;
-
 // A general equality can compare structs and lists as well. The indexed
 // join needs to know both sides can be faithfully keyed *before* subscribing.
 function scalar(ir: OntologyIR, name: string, path: readonly string[]) {

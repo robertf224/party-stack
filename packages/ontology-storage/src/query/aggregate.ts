@@ -86,11 +86,19 @@ export function timeBucketValue(
 
 export type AggregateKind = "count" | "sum" | "avg" | "min" | "max" | "percentile";
 
-const numeric = (value: unknown): number => {
+export const numeric = (value: unknown): number => {
     if (typeof value === "number" && Number.isFinite(value)) return value;
     if (typeof value === "bigint") return Number(value);
     throw new Error("SUM, AVG and PERCENTILE require numeric values.");
 };
+
+/** Shared interpolation for a sorted snapshot and an index with rank access. */
+export function percentileValue(size: number, fraction: number, valueAt: (i: number) => number) {
+    const position = fraction * (size - 1);
+    const lower = Math.floor(position);
+    const first = valueAt(lower);
+    return first + (valueAt(Math.ceil(position)) - first) * (position - lower);
+}
 
 /**
  * Reduce one group's values. `values` holds the aggregate's expression for each input row that
@@ -132,10 +140,7 @@ export function reduceAggregate(
         case "percentile": {
             // Continuous interpolation between the two nearest ranks, as PERCENTILE_CONT.
             const sorted = present.map(numeric).sort((a, b) => a - b);
-            const position = (options.fraction ?? 0.5) * (sorted.length - 1);
-            const lower = Math.floor(position);
-            const upper = Math.ceil(position);
-            return sorted[lower]! + (sorted[upper]! - sorted[lower]!) * (position - lower);
+            return percentileValue(sorted.length, options.fraction ?? 0.5, (i) => sorted[i]!);
         }
     }
 }

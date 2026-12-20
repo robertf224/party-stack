@@ -11,6 +11,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Exit, Fiber, Option, Predicate, Queue, Scope, Stream } from "effect";
 import { correlatedQuery } from "./correlatedQuery.js";
 import { flatQuery } from "./flatQuery.js";
+import { groupedQuery } from "./groupedQuery.js";
 import { materializeQuery, resultChanges, type LiveQueryBatch } from "./queryChanges.js";
 import { QueryInput } from "./queryInput.js";
 import { complete, local, sameProgress, satisfies, type QueryProgress } from "./queryProgress.js";
@@ -172,8 +173,10 @@ const observe = Effect.fnUntraced(function* (
     options: LiveQueryOptions,
     publish: (result: LiveQueryBatch) => Effect.Effect<boolean>
 ) {
-    const incremental = yield* correlatedQuery(replica, document, options, backend.readLimits);
     const localOnly = options.readFrom === "local";
+    const incremental =
+        (localOnly ? yield* groupedQuery(replica, document, options) : undefined) ??
+        (yield* correlatedQuery(replica, document, options, backend.readLimits));
     const owner = yield* Effect.scope;
     const context = yield* Effect.context<never>();
     const hints = localOnly ? undefined : referenceKeyHints(replica.query);
@@ -389,7 +392,16 @@ const observe = Effect.fnUntraced(function* (
             const evidence =
                 !localOnly && !mixed && [...used.keys()].every((d) => d.covered) ? complete : local;
             if (published || !options.waitFor || satisfies(evidence, options.waitFor)) {
-                const update = commit(revision, evidence);
+                const update = yield* Effect.try({
+                    try: () => commit(revision, evidence),
+                    catch: (cause) =>
+                        new BackendError({
+                            operation: "query",
+                            kind: "InvalidRequest",
+                            message: cause instanceof Error ? cause.message : "Query evaluation failed.",
+                            retryable: false,
+                        }),
+                });
                 for (const answer of used.values()) if (Exit.isSuccess(answer)) answer.value.before.clear();
                 if (update.reset || Object.keys(update.roots).length || !sameProgress(published, evidence))
                     yield* publish(update);

@@ -2,6 +2,7 @@ import { compileEffectSchemas } from "@party-stack/ontology-spec/effect";
 import {
     resolveQuerySource,
     booleanValue,
+    equalValues,
     evaluateOperator,
     validateQueryDocument,
     selectedProperty,
@@ -984,14 +985,13 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         q.orderBy?.forEach((order) => visit(order.expression));
         return found;
     };
-    /** Native aggregation, when the reader has it and every part of the query lowers exactly. */
-    const pushGrouped = Effect.fnUntraced(function* (
+    /** Lower once for both native readers and maintained local groups.
+     * The result maps every use of a measure back to its single computed value. */
+    const lowerGroup = Effect.fnUntraced(function* (
         q: Query & { groupBy: NonNullable<Query["groupBy"]> },
         parent: Scope
-    ): Effect.fn.Return<{ groups: Scope[]; approximate: boolean; truncated: boolean } | undefined, E> {
-        if (options.strategy === "reference" || options.canReadProperty) return undefined;
-        const reader = yield* attempt(() => source(q.from.source));
-        if (!reader.aggregateSubset) return undefined;
+    ) {
+        if (options.strategy === "reference" || options.canReadProperty) return;
         const where = q.where ? yield* lower(q.where, q.from, parent) : { exact: true };
         if (!where.exact) return undefined;
         const keys: { name: string; expression: Expression }[] = [];
@@ -1002,18 +1002,21 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }
         const nodes = aggregatesOf(q);
         // Identical aggregates (one in select, one in orderBy) are one measure.
-        const measureOf = new Map<Aggregate, string>();
-        const named = new Map<string, string>();
+        const measureOf = new Map<Expression, string>();
+        // Providers return keys and measures together in one row.
+        const reserved = new Set(keys.map((key) => key.name));
+        const named: { node: Expression; name: string }[] = [];
+        let ordinal = 0;
         const measures: { name: string; expression: Expression }[] = [];
         for (const node of nodes) {
-            const identity = JSON.stringify(node);
-            const existing = named.get(identity);
+            const existing = named.find((candidate) => equalValues(candidate.node, node));
             if (existing) {
-                measureOf.set(node, existing);
+                measureOf.set(node, existing.name);
                 continue;
             }
-            const name = `m${measures.length}`;
-            named.set(identity, name);
+            while (reserved.has(`m${ordinal}`)) ordinal++;
+            const name = `m${ordinal++}`;
+            named.push({ node, name });
             measureOf.set(node, name);
             const expression = node.value.expression
                 ? yield* lowerScalar(node.value.expression, q.from, parent)
@@ -1033,18 +1036,34 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
                 } as Expression,
             });
         }
-        const result = yield* reader.aggregateSubset(objectType(q.from.source), {
+        const query: AggregateQuery = {
             ...(where.where ? { where: where.where } : {}),
             keys,
             measures,
             accuracy: q.accuracy ?? "exact",
-        });
+        };
+        return { query, measureOf };
+    });
+    /** Native aggregation, when the reader has it and every part of the query lowers exactly. */
+    const pushGrouped = Effect.fnUntraced(function* (
+        q: Query & { groupBy: NonNullable<Query["groupBy"]> },
+        parent: Scope
+    ): Effect.fn.Return<{ groups: Scope[]; approximate: boolean; truncated: boolean } | undefined, E> {
+        if (options.strategy === "reference" || options.canReadProperty) return undefined;
+        const reader = yield* attempt(() => source(q.from.source));
+        if (!reader.aggregateSubset) return undefined;
+        const plan = yield* lowerGroup(q, parent);
+        if (!plan) return undefined;
+        const result = yield* reader.aggregateSubset(objectType(q.from.source), plan.query);
         if ((q.accuracy ?? "exact") === "exact" && (result.approximate || result.truncated))
             return yield* fail("An exact aggregate returned an estimate.", "InvalidResponse");
         const groups = result.rows.map((row) => {
             const scope: Scope = new Map(parent);
-            scope.set(q.groupBy.binding, Object.fromEntries(keys.map((key) => [key.name, row[key.name]])));
-            groupValues.set(scope, new Map(nodes.map((node) => [node, row[measureOf.get(node)!]])));
+            scope.set(
+                q.groupBy.binding,
+                Object.fromEntries(plan.query.keys.map((key) => [key.name, row[key.name]]))
+            );
+            groupValues.set(scope, new Map([...plan.measureOf].map(([node, name]) => [node, row[name]])));
             return scope;
         });
         return { groups, approximate: result.approximate, truncated: result.truncated };
@@ -1238,6 +1257,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
     return {
         evaluate,
         lower,
+        lowerGroup,
         run: Effect.fnUntraced(function* (document: QueryDocument) {
             const issues = yield* attempt(() =>
                 validateQueryDocument(ir, document, {
@@ -1285,7 +1305,8 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         }),
     };
 }
-export const executeQuery = Effect.fn("Query.execute")(function* <E>(
+/** Bind and validate inputs once for a physical plan or a finite execution. */
+export const prepareQuery = Effect.fnUntraced(function* <E>(
     document: QueryDocument,
     options: QueryExecutionOptions<E>
 ) {
@@ -1306,9 +1327,17 @@ export const executeQuery = Effect.fn("Query.execute")(function* <E>(
             options.error({ kind: "InvalidRequest", message: "Query inputs do not match their definition." })
         )
     );
-    return yield* queryExecutor({
+    return queryExecutor({
         ...options,
         inputs: inputs as Record<string, unknown>,
         inputDefinitions: fields,
-    }).run(document);
+    });
+});
+
+export const executeQuery = Effect.fn("Query.execute")(function* <E>(
+    document: QueryDocument,
+    options: QueryExecutionOptions<E>
+) {
+    const executor = yield* prepareQuery(document, options);
+    return yield* executor.run(document);
 });

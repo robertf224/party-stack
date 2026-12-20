@@ -1,11 +1,20 @@
 import { equalValues } from "@party-stack/ontology-spec/query/ir";
 import { evaluateQuery, type Key, type Row, type Query } from "@party-stack/ontology-storage";
 import { afterCursor } from "@party-stack/ontology-storage/query";
+import type { BoundedInput } from "./inputPlan.js";
+import type { LiveQueryChange } from "./queryChanges.js";
 import type { Evidence } from "./queryProgress.js";
 import type { ReplicaRowsBatch } from "./visible.js";
+import type { BackendError } from "@party-stack/ontology-backend";
+import type { Effect } from "effect";
 
 export type Entity = Record<string, unknown>;
 export type SourceRow = Row<Entity>;
+export type Read = (request: BoundedInput) => Effect.Effect<QueryInput, BackendError>;
+export type Roots = Readonly<Record<string, LiveQueryChange>>;
+// Reading may suspend and retry. The synchronous commit runs exactly once,
+// after all inputs have settled and the result is ready to publish.
+export type IncrementalQuery = (read: Read) => Effect.Effect<() => Roots, BackendError>;
 
 /** One physical input. Preserve the value before the first edit until the
  * whole evaluation commits. A move A → B → C in one delivery only needs

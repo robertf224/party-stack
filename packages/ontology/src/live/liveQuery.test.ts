@@ -922,6 +922,51 @@ test("localOnly reads the rows on this device, and groups them, without upstream
     }
 });
 
+test("an offline group window and singleton retract predictions together when the action is removed", async () => {
+    const f = await open(
+        [],
+        asRuntimeLayer(() => ({
+            owner: "user",
+            namespace: "group-rollback",
+            blobBytes: new MemoryBlobBytesStore(),
+            connectivity: { isConnected: false, subscribe: () => () => undefined },
+        }))
+    );
+    const source = query.from({ task: "Task" });
+    const totals = {
+        top: source
+            .groupBy(({ task }) => ({ projectId: task.projectId }))
+            .orderBy(() => count(), "desc")
+            .orderBy(({ projectId }) => projectId)
+            .limit(1)
+            .select(({ projectId }) => ({ projectId, n: count() })),
+        all: source.aggregate(() => ({ n: count() })),
+    };
+    try {
+        const seen = record();
+        const entries = record<{ id: string; sequence: number }[]>();
+        f.live.outbox.entries.subscribe(entries);
+        f.live.liveQuery(totals, { readFrom: "local" }).subscribe(seen);
+        const initial = { top: [], all: { n: 0 } };
+        const first = { top: [{ projectId: "a", n: 1 }], all: { n: 2 } };
+        const moved = { top: [{ projectId: "b", n: 2 }], all: { n: 2 } };
+        await expect.poll(() => seen.results).toEqual([initial]);
+        f.save({ ...task("1", "a"), create: true }, { ...task("2", "b"), create: true });
+        await expect.poll(() => seen.results).toEqual([initial, first]);
+        f.save(task("1", "b"));
+        await expect.poll(() => seen.results).toEqual([initial, first, moved]);
+        await expect.poll(() => entries.results.at(-1)).toHaveLength(2);
+        const [create, edit] = [...entries.results.at(-1)!].sort((a, b) => a.sequence - b.sequence);
+        await f.live.outbox.remove(edit!.id);
+        await expect.poll(() => seen.results).toEqual([initial, first, moved, first]);
+        await f.live.outbox.remove(create!.id);
+        await expect.poll(() => seen.results).toEqual([initial, first, moved, first, initial]);
+        expect([f.loads, f.source.queries, f.watches.size, seen.errors]).toEqual([[], 0, 0, []]);
+    } finally {
+        await f.live.cleanup();
+    }
+});
+
 test("a lagging page cannot publish the same task twice while the next page catches up", async () => {
     const f = await open([]);
     try {

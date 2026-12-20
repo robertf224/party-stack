@@ -59,7 +59,7 @@ const provider = (
 });
 
 describe("provider grouped queries", () => {
-    it.effect("push down to aggregateSubset over the row binding", () =>
+    it.effect("push down grouped measures over the row binding", () =>
         Effect.gen(function* () {
             const requests: AggregateSubset[] = [];
             const backend = makeOntologyBackend({
@@ -91,6 +91,46 @@ describe("provider grouped queries", () => {
                 keys: [{ name: "region", expression: q.field("row", "region") }],
                 measures: [{ name: "m0", expression: q.sum(q.field("row", "beds")) }],
                 accuracy: "exact",
+            });
+        })
+    );
+
+    it.effect("never let internal measures overwrite a user-defined group key", () =>
+        Effect.gen(function* () {
+            const backend = makeOntologyBackend({
+                ir,
+                ...provider({
+                    group: ({ keys, measures }) =>
+                        Effect.sync(() => {
+                            expect(keys.map((key) => key.name)).toEqual(["m0"]);
+                            expect(measures).toHaveLength(1);
+                            const measure = measures[0]!.name;
+                            expect(measure).not.toBe("m0");
+                            return {
+                                rows: [
+                                    { m0: "north", [measure]: 40 },
+                                    { m0: "south", [measure]: 5 },
+                                ],
+                                approximate: false,
+                                truncated: false,
+                            };
+                        }),
+                }),
+            });
+            const regions = q.sub("regions", {
+                from: { source: { objectType: "Facility" }, binding: "f" },
+                groupBy: { binding: "g", keys: [{ name: "m0", expression: q.field("f", "region") }] },
+                orderBy: [{ expression: q.sum(q.field("f", "beds")), direction: "desc" }],
+                select: [
+                    q.selectField("region", q.field("g", "m0")),
+                    q.selectField("total", q.sum(q.field("f", "beds"))),
+                ],
+            });
+            expect(yield* backend.query({ select: [regions] })).toEqual({
+                regions: [
+                    { region: "north", total: 40 },
+                    { region: "south", total: 5 },
+                ],
             });
         })
     );

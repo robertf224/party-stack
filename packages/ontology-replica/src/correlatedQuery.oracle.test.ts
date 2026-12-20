@@ -1,13 +1,12 @@
 import { it } from "@effect/vitest";
-import { executeQuery, type QueryReader } from "@party-stack/ontology-backend/query";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { evaluateQuery, type Key } from "@party-stack/ontology-storage";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vitest";
 import { correlatedQuery } from "./correlatedQuery.js";
-import { queryMaterializer } from "./queryChanges.js";
 import { QueryInput, type SourceRow } from "./queryInput.js";
+import { queryOracle } from "./queryOracle.js";
+import type { Key } from "@party-stack/ontology-storage";
 
 const ir: OntologyIR = {
     linkTypes: [
@@ -97,48 +96,9 @@ it.effect.prop(
             for (let n = 0; n < 5; n++) put(projects, "p" + n, String(n % 2));
             for (let n = 0; n < 14; n++) put(tasks, "t" + n, String(n % 3), "p" + (n % 3));
             const rows = (name: string) => [...(name === "Task" ? tasks : projects).values()];
-            const materialized = queryMaterializer();
-            const reader: QueryReader = {
-                ir,
-                loadSubset: (type, scan) => Effect.succeed(evaluateQuery(rows(type), scan)),
-            };
-            const open = new Map<string, QueryInput>();
-            let revision = 0;
-            const tick = Effect.fnUntraced(function* (replacement: boolean, retry: boolean) {
-                const used = new Set<string>();
-                const commit = yield* plan(({ scan }) =>
-                    Effect.sync(() => {
-                        const key = JSON.stringify(scan);
-                        const input = open.get(key) ?? new QueryInput(scan.query);
-                        const reset = !open.has(key) || replacement;
-                        const fresh = evaluateQuery(rows(scan.objectType), scan.query);
-                        const next = new Set(fresh.map((r) => r.key));
-                        input.apply({
-                            revision,
-                            reset,
-                            rows: reset ? fresh : fresh.filter((r) => r !== input.current.get(r.key)),
-                            removed: reset ? [] : [...input.current.keys()].filter((k) => !next.has(k)),
-                        });
-                        used.add(key);
-                        open.set(key, input);
-                        return input;
-                    })
-                );
-                if (retry) return;
-                const last = materialized.read();
-                const previous = structuredClone(last);
-                materialized.apply({ revision, reset: revision === 0, roots: commit() });
-                for (const [id, input] of open) {
-                    if (!used.has(id)) open.delete(id);
-                    else input.before.clear();
-                }
-                const snapshot = yield* executeQuery(document, { reader, strategy: "reference" });
-                expect(materialized.read()).toEqual(snapshot.value);
-                expect(last).toEqual(previous);
-            });
+            const tick = queryOracle(ir, document, plan, rows);
             yield* tick(true, false);
             for (const commit of trial.commits) {
-                revision++;
                 for (const event of commit.edits) {
                     const { parent, id, label, owner } = event;
                     const target = parent ? projects : tasks;

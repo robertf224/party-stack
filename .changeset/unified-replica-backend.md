@@ -47,6 +47,8 @@ Use `replica.liveQuery(document)` to receive change batches. Apply removals firs
 
 Continue a typed query with `.after(lastRow)` for stored fields. The SDK uses the ontology primary key. For projections or computed orders, use `.afterCursor({ values: [last.title], key: last.id })`. Pass one value per order in declaration order. Increase the limit instead when earlier rows should stay in the view.
 
+Live queries with `readFrom: "local"` can maintain grouped results, distinct choices, counts, sums, averages, extrema and percentiles as rows change. Edits update affected groups and their ordered page. The default grouped read continues to aggregate at the source, so opening a summary does not pull a table onto the device.
+
 Pass `{ checkpoint: true }` to a live query to recover local input membership after restart. The replica keeps bounded lists of keys, replays changed identities against the current visible rows and falls back to a fresh read if it cannot prove continuity.
 
 The definition follower now uses the public query feed. `replica.demand.acquire` returns a local `{ revision }` receipt so a mirror can wait until it has applied an acquired result. Query the private `PendingAction.entry` on `replica.outbox.liveQuery` only from the local owner. Public system queries continue to return summaries.
