@@ -68,6 +68,26 @@ supply a missing deployment artifact. An orphan does not time out. Resolve its
 provider outcome before resuming it or requesting cancellation. Retiring old physical
 layouts after activation is a separate operation. It leaves operation receipts intact.
 
+### Scheduling
+
+With `prepareOwnedUpgrade({ ...request, schedule: { limit: 256, intervalMs: 1000 } })`,
+the driver uses the runtime's shared alarm. The deadline is the last committed
+`updatedAt` plus the interval. Restarting cannot postpone work. One delivery
+advances at most one step. A copy parks at `ready` until the host approves
+activation. The host restores its approved request on every cold start. Its
+registry owns the desired phase. Recovery still reconciles commands already
+issued to an external provider. Never forget an outstanding provider command.
+
+The source registers before reservation. A running scheduler receives a refresh
+inside each checkpoint transaction. Transactional alarms can roll back with that
+write. A host still starting up calls `scheduler.start` after installing its
+sources. A process timer needs another process activation to recover after exit.
+This mechanism makes no stronger wake guarantee than its runtime. Source scope
+release leaves the reservation intact. Persist cancellation in the host and
+resume it explicitly to free the staging layout and log retention pin.
+
+### Physical renames
+
 The default rename path preserves a field's stored spelling indefinitely. Set
 `rewriteRenames: true` on the reviewed request to copy aliased fields into their
 current spellings, either immediately or as a later operation on the same revision.

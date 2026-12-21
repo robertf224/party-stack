@@ -190,6 +190,7 @@ the namespace and requested module. A subsequent deployment checks the guard aga
 type OwnedUpgradeOptions = Omit<OwnedModuleOptions, "adopt" | "expected"> & {
     expected: RevisionGuard; // Required because a source must exist
     operationId: string; // Stable across retries
+    schedule?: UpgradeRequest & { intervalMs?: number }; // Drive a bounded pass on each due wake
 };
 
 interface UpgradeRequest {
@@ -198,6 +199,7 @@ interface UpgradeRequest {
 }
 interface UpgradeProgress {
     operationId: string;
+    updatedAt: number; // Epoch ms of the last committed checkpoint
     from: RevisionGuard;
     to: RevisionGuard;
     phase:
@@ -256,6 +258,33 @@ A reservation has no implicit timeout. To abandon a reversible operation keep ad
 with `desired: "cancelled"` until cancellation completes. Drain old handles before
 `retireLayouts`. See [cutover and recovery](../ontology-storage/MIGRATIONS.md).
 
+### Drive the same upgrade from a runtime
+
+```ts
+// Restore the approved request from the host's deployment registry on each cold start.
+const deployment =
+    yield *
+    prepareOwnedUpgrade({
+        ...request,
+        schedule: { desired: "prepared", intervalMs: 1000, limit: 256 },
+    });
+const runtime = yield * Runtime;
+yield * runtime.scheduler.start; // Once, after registering this instance's other sources
+const progress = yield * deployment.status;
+```
+
+The schedule belongs to this scope. Omitting it keeps manual stepping. The host owns
+the approved target phase. To publish, close the preparer's scope, persist approval
+and reattach with the same operation ID and `desired: "active"`. An approved host
+can also request that target from the outset. A cancelled deployment reattaches
+with `desired: "cancelled"` until cleanup finishes. Keep one active owner of the
+schedule per namespace. Read the status to decide when to switch traffic.
+
+A Durable Object can drive the whole process in its existing runtime. Forward its
+alarm event to `runtime.scheduler.wake`. A different process can also drive the
+same controller explicitly with `advance`. See the [cold-start test](../durable-object-runtime/test/runtime.test.ts)
+and [failure tests](./src/upgradeSchedule.test.ts).
+
 ## Administrative metadata
 
 Ordinary metadata has no schema mutation action. The optional `makeModuleMetadataBackend`
@@ -267,12 +296,18 @@ Effect.gen(function* () {
     yield* admin.applyAction({
         name: "activateModule",
         id: operationId, // Deduplicate a retry within the principal's receipt partition
-        parameters: { ifMatch: active.version, revision: "2" },
+        parameters: { expectedVersion: active.version, targetRevision: "2" },
     });
 });
 ```
 
-`ifMatch` guards against a conflicting deployment. The caller treats it as opaque.
+Read `Module { id, revision, version }` first. The active revision is the author’s
+name for the schema. Copy the opaque version string into `expectedVersion`. Choose
+`targetRevision` from the reviewed releases. Even an index-only change can replace
+the installation while keeping the same schema revision. A stale token conflicts.
+An identical, authorized retry with the same action ID returns the first receipt.
+After a conflict, review the new state and use a new action ID for a new attempt.
+
 This endpoint performs a single-transaction install of a registered schema with the
 same implementation. Use the host deployment path for large copies or code changes.
 Provider-specific metadata editing requires a separate binding with its own supported edits.

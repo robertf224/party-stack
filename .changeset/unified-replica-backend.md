@@ -105,6 +105,6 @@ Versioned modules use typed scalar columns on SQLite and PostgreSQL with compoun
 
 Single-tag membership windows seek directly to the cursor. Built-in IndexedDB and Web Runtime tables upgrade to v3 automatically. This replaces the layout option. A v1 upgrade rewrites each indexed row once in an exclusive transaction. V2 rows already have the required format. Older writers cannot reopen upgraded partitions. Indexes added to populated tables use compact records. Failed native request creation aborts the full batch, including earlier pages.
 
-Use `prepareOwnedUpgrade` to deploy a versioned authority in resumable steps. A stable property rename can reuse the existing row encoding. Other changes can copy to a new layout while the old contract keeps serving. The host explicitly requests activation or cancellation.
+Use `prepareOwnedUpgrade` to deploy a versioned authority in resumable steps. A stable property rename can reuse the existing row encoding. Other changes can copy to a new layout while the old contract keeps serving. The host explicitly requests activation or cancellation. Supply `schedule` to drive bounded steps from the runtime scheduler, or call `advance` manually.
 
 A store can supply `store.migrations` to own a physical upgrade. The `@party-stack/sql-ontology-storage/postgres-migrations` entry supports concurrent PostgreSQL index builds over existing columns and verifies the resulting indexes before activation.

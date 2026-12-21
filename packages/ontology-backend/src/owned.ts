@@ -29,7 +29,6 @@ import { configurationError, compiledModel } from "@party-stack/ontology-storage
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import {
     installModuleIn,
-    prepareOnlineUpgrade,
     type Installation,
     type ManagedChange,
     type ModuleRequest,
@@ -62,6 +61,7 @@ import {
     actionIdentity,
     type RevisionBinding,
 } from "./revision.js";
+import { openUpgrade } from "./upgradeSchedule.js";
 export type { RevisionBinding } from "./revision.js";
 import { actionReferenceIssues } from "./references.js";
 import { compileObjectSubset, compileSubscription } from "./subset.js";
@@ -1375,6 +1375,10 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
 export interface OwnedUpgradeOptions extends Omit<OwnedModuleOptions, "adopt" | "expected"> {
     readonly operationId: string;
     readonly expected: RevisionGuard;
+    /** Attach a bounded driver to the runtime scheduler for this scope.
+     * Reattach from the host's approved deployment on every cold start.
+     * No promotion by default. Without this option, use advance manually. */
+    readonly schedule?: UpgradeRequest & { readonly intervalMs?: number };
 }
 
 /** Open or resume a host-controlled upgrade of a versioned authority.
@@ -1383,7 +1387,7 @@ export interface OwnedUpgradeOptions extends Omit<OwnedModuleOptions, "adopt" | 
 export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(function* (
     request: OwnedUpgradeOptions
 ) {
-    const { module, tables, namespace, blobs, history } = yield* ownedBinding(request);
+    const { module, tables, namespace, blobs, history, scheduler } = yield* ownedBinding(request);
     const bind = (model: StorageModel, state: Installation["state"]) =>
         history(model, state.dataGeneration).pipe(
             Effect.catchTag("BackendError", (cause) =>
@@ -1391,7 +1395,7 @@ export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(func
             )
         );
     const controller = yield* ownedBoundary(
-        prepareOnlineUpgrade({
+        openUpgrade(scheduler, request.schedule, {
             operationId: request.operationId,
             expected: request.expected,
             rewriteRenames: request.rewriteRenames,

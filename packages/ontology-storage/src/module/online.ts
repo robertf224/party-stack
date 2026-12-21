@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { configurationError } from "../errors.js";
 import { Table } from "../model.js";
 import { compiledModel } from "../ontology/model.js";
@@ -56,6 +56,9 @@ export interface UpgradeCommit {
 }
 export interface UpgradeProgress {
     readonly operationId: string;
+    /** Commit time of the latest recorded progress, in epoch milliseconds.
+     * A host uses it to resume a cadence without postponing work on restart. */
+    readonly updatedAt: number;
     readonly from: RevisionGuard;
     readonly to: RevisionGuard;
     /** Present only when an adapter owns this physical change. */
@@ -92,6 +95,9 @@ export interface OnlineUpgradeOptions extends Omit<ModuleInstallationOptions, "a
     readonly expected: RevisionGuard;
     /** Stable across retries, including an unobserved activation commit. */
     readonly operationId: string;
+    /** Optional notification in the transaction that saves each checkpoint.
+     * Use this for a co-located scheduler, never for remote I/O. */
+    readonly onCheckpoint?: Effect.Effect<void>;
     /** May opt in to managing the entire physical transition. */
     readonly migrations?: ManagedChange;
     readonly capture?: (binding: {
@@ -114,6 +120,7 @@ const operations = (namespace: string) =>
     Table.make<Checkpoint>({ name: JSON.stringify(["ontology", namespace, "upgrades"]) });
 const progress = ({
     operationId,
+    updatedAt = 0,
     from,
     to,
     phase,
@@ -123,6 +130,7 @@ const progress = ({
     managed,
 }: Checkpoint): UpgradeProgress => ({
     operationId,
+    updatedAt,
     from,
     to,
     phase,
@@ -523,6 +531,7 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
             yield* tx.put(ledger, operationId, {
                 intent,
                 sequence: 0,
+                updatedAt: yield* Clock.currentTimeMillis,
                 source: log?.id,
                 ...start,
                 operationId,
@@ -535,6 +544,7 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
                 replayedCommits: 0,
                 restarts: 0,
             });
+            if (options.onCheckpoint) yield* options.onCheckpoint;
             return { capture: log, provider };
         })
     );
@@ -558,9 +568,14 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
                 if (active !== operationId) return yield* invalid("A competing upgrade owns the layout.");
                 const updated = yield* update(tx, latest);
                 if (updated === latest) return latest;
-                const next = { ...updated, sequence: latest.sequence + 1 };
+                const next = {
+                    ...updated,
+                    sequence: latest.sequence + 1,
+                    updatedAt: yield* Clock.currentTimeMillis,
+                };
                 if (terminal(next)) yield* tx.delete(owner, "active");
                 yield* tx.put(ledger, operationId, next);
+                if (options.onCheckpoint) yield* options.onCheckpoint;
                 return next;
             })
         );

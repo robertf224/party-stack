@@ -15,10 +15,10 @@ import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 
 const { v1, contentAndPins } = notesUpgradeFixture;
-const activate = (ifMatch: unknown) => ({
+const activate = (expectedVersion: unknown) => ({
     name: "activateModule",
     id: "install",
-    parameters: { ifMatch, revision: "2" },
+    parameters: { expectedVersion, targetRevision: "2" },
 });
 
 it.effect(
@@ -65,7 +65,7 @@ it.effect(
                 (yield* Effect.flip(
                     meta.applyAction({
                         ...request,
-                        parameters: { ...request.parameters, ifMatch: after },
+                        parameters: { ...request.parameters, expectedVersion: after },
                     })
                 )).kind
             ).toBe("Conflict");
@@ -112,7 +112,7 @@ it.effect(
                 (yield* Effect.flip(
                     meta.applyAction({
                         ...request,
-                        parameters: { ...request.parameters, revision: "unknown" },
+                        parameters: { ...request.parameters, targetRevision: "unknown" },
                     })
                 )).kind
             ).toBe("NotFound");
@@ -131,4 +131,36 @@ it.effect(
                 initial.installation?.state
             );
         })
+);
+
+it.effect("an index-only deployment fences a reviewed edit without changing its contract revision", () =>
+    Effect.gen(function* () {
+        const options = { tables: yield* memory(), namespace: "same-contract" };
+        const before = yield* ownedFixture({ ...options, module: v1 });
+        const open = (first: typeof v1) =>
+            makeModuleMetadataBackend({
+                ...options,
+                releases: [first, contentAndPins],
+                authorize: () => Effect.succeed("operator"),
+            });
+        const module = objectSubset("Module");
+        const original = (yield* open(v1).query(module)).rows[0]!.value;
+        const indexed = {
+            ...v1,
+            indexes: [{ name: "text", kind: "ordered" as const, properties: ["body"], objectType: "Note" }],
+        };
+        yield* ownedFixture({
+            ...options,
+            module: indexed,
+            expected: { revision: v1.revision, generation: before.installation!.state.layout.generation },
+        });
+        const current = open(indexed);
+        const next = (yield* current.query(module)).rows[0]!.value;
+        expect(next.revision).toBe(original.revision);
+        expect(next.version).not.toBe(original.version);
+        expect((yield* Effect.flip(current.applyAction(activate(true)))).kind).toBe("InvalidRequest");
+        expect((yield* Effect.flip(current.applyAction(activate(original.version)))).kind).toBe("Conflict");
+        const changed = yield* current.applyAction({ ...activate(next.version), id: "reviewed-again" });
+        expect(changed.result).toMatchObject({ revision: "2" });
+    })
 );

@@ -378,7 +378,7 @@ Ordinary metadata is read-only. The `/meta` export also provides
 administrative endpoint with the namespace's tables, blob store, immutable staged
 releases and an `authorize` effect. The effect authenticates each read and activation,
 returning the principal's stable receipt partition. Read the active `Module` row,
-then apply `activateModule` with `ifMatch: active.version` and the target `revision`.
+then apply `activateModule` with `expectedVersion: active.version` and `targetRevision`.
 The version is an opaque token for this installation. Read it again after any deployment. Each command needs a unique invocation ID. The change
 and its receipt commit together. Retry the original request after a lost reply.
 

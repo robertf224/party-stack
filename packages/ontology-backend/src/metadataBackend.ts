@@ -137,7 +137,7 @@ export const moduleMetadataOntology: OntologyIR = {
         {
             name: "activateModule",
             displayName: "Activate a staged ontology revision",
-            parameters: [text("ifMatch"), text("revision")],
+            parameters: [text("expectedVersion"), text("targetRevision")],
             logic: [],
             returnType: o.struct({ fields: version }),
         },
@@ -145,8 +145,8 @@ export const moduleMetadataOntology: OntologyIR = {
 };
 
 const activationSchema = Schema.Struct({
-    ifMatch: Schema.NonEmptyString,
-    revision: Schema.NonEmptyString,
+    expectedVersion: Schema.NonEmptyString,
+    targetRevision: Schema.NonEmptyString,
 });
 type Activation = typeof activationSchema.Type;
 export interface ModuleMetadataOptions {
@@ -185,6 +185,7 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
             metadata: new Map(),
         });
     }
+    // Retain the receipt partition used by the initial activation endpoint.
     const receipts = Table.make<{ fingerprint: string; result: Active }>({
         name: JSON.stringify(["ontology", namespace, "patches"]),
     });
@@ -237,9 +238,9 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
             }).pipe(Effect.mapError(() => activationError("InvalidRequest", "Invalid activation request.")));
             const scope = yield* principal({ kind: "activate", activation });
             const key = JSON.stringify([scope, request.id]);
-            const target = releases.get(activation.revision);
+            const target = releases.get(activation.targetRevision);
             if (!target) return yield* activationError("NotFound", "Unknown staged revision.");
-            const fingerprint = JSON.stringify([activation.ifMatch, target.release]);
+            const fingerprint = JSON.stringify([activation.expectedVersion, target.release]);
             const receipt = (result: Active): ActionReceipt => ({
                 operationId: request.id,
                 outcome: "committed",
@@ -258,10 +259,10 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
                             return receipt(previous.result);
                         }
                         const active = yield* readModuleState(tables, namespace);
-                        if (!active || installed(namespace, active).version !== activation.ifMatch)
+                        if (!active || installed(namespace, active).version !== activation.expectedVersion)
                             return yield* activationError(
                                 "Conflict",
-                                "The active revision changed. Reload before activating."
+                                "The installation changed. Reload before activating."
                             );
                         if (active.release !== releases.get(active.revision)?.release)
                             return yield* activationError("SchemaMismatch", "Unknown active implementation.");
