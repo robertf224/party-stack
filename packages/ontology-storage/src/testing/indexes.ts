@@ -1,6 +1,6 @@
 import { Effect, Exit } from "effect";
 import { applyQuery } from "../query/evaluate.js";
-import { Table, field, where, type Query } from "../table-api.js";
+import { Table, field, where, indexSweep, type Query } from "../table-api.js";
 import type { TablesService } from "../tables.js";
 
 const assert = (value: unknown, message: string): void => {
@@ -24,6 +24,25 @@ const names = (rows: readonly { readonly key: unknown }[]) => rows.map((row) => 
  * same name can later index another field without stale entries or constraints. */
 export const runIndexRemovalContract = Effect.fnUntraced(function* (tables: TablesService) {
     yield* runAutomaticIndexContract(tables);
+    const wide = Array.from({ length: 19 }, (_, i) => {
+        const name = "wide-" + i;
+        return [name, Table.make<Employee>({ name })] as const;
+    });
+    const end = wide[18]![1];
+    yield* tables.ensureIndex(end, { name: "query:tail", field: field("badge") }, { automatic: true });
+    // Each call represents a cold start. A failed pass must preserve
+    // both the automatic index and the cursor that will find it again.
+    const sweep = () => indexSweep("wide", wide, 0);
+    for (let i = 0; i < 2; i++)
+        assert(
+            (yield* tables.transaction((tx) => sweep()(tx))) === undefined,
+            "Index sweep exceeded its table budget."
+        );
+    yield* Effect.exit(tables.transaction((tx) => Effect.andThen(sweep()(tx), Effect.fail("abort"))));
+    assert(
+        (yield* tables.transaction((tx) => sweep()(tx)))?.index === "query:tail",
+        "Cold starts starved an index near the end of the model."
+    );
     const staff = Table.make<Employee>({ name: "index-removal" });
     let rows = [...employees];
     const expect = (query: Query, message: string) =>

@@ -4,8 +4,9 @@ import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { inputPath, o } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
+import { transactionError } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Table } from "@party-stack/ontology-storage/tables";
+import { Table, eq, field, type TablesService } from "@party-stack/ontology-storage/tables";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
 import { makeNetworkConnectivity } from "@party-stack/runtime";
 import { Effect, Exit, Scope } from "effect";
@@ -485,5 +486,187 @@ it.effect("a new grant cannot inherit private offline data from the old definiti
         expect(yield* replica.confirmed.get("Note", "a")).toBeUndefined();
         expect(yield* tables.keys(table("pins"))).toEqual([]);
         expect((yield* replica.pending)[0]?.invocation.id).toBe("offline");
+    })
+);
+
+const rowsTable = table<{ id: string; body?: string; content?: string; pinned?: boolean; message?: string }>(
+    "base:Note"
+);
+const positionTable = table<{ progressKey?: string; after?: string; generation?: string }>("position");
+const item = (n: number) => "id-" + String(n).padStart(4, "0");
+const offlineRows = Effect.fnUntraced(function* () {
+    const remote = { namespace: "release", tables: yield* Memory.make() };
+    const tables = yield* Memory.make();
+    const first = yield* ownedFixture({ ...remote, module: v1 });
+    const inputs = Array.from({ length: 601 }, (_, i) => ({ id: item(i), body: "value" + i }));
+    yield* first.storage.transaction((tx) => tx.append("Note", inputs));
+    const open = (
+        backend: OntologyBackendService,
+        module: OntologyModule,
+        store = tables,
+        live = false,
+        registered = true
+    ) =>
+        makeReplica({
+            tables: store,
+            namespace,
+            backend,
+            ir: module.ontology,
+            startSync: live,
+            onDefinitionChange: registered ? { migrate: module } : "error",
+            execute: () => Effect.die("Unexpected action"),
+        });
+    yield* Effect.scoped(
+        Effect.gen(function* () {
+            const before = yield* open(first, v1);
+            yield* before.demand(all);
+            yield* before.syncSubset(all);
+        })
+    );
+    const second = yield* ownedFixture({ ...remote, module: contentAndPins });
+    return {
+        remote,
+        tables,
+        open,
+        second,
+        count: tables
+            .query(rowsTable)
+            .pipe(Effect.map((rows) => rows.filter((r) => r.value.body !== undefined).length)),
+        checkpoint: tables.get(positionTable, "rewrite"),
+    };
+});
+
+it.effect(
+    "a mixed cache is immediately queryable, rolls back a failed page and resumes without the deployment module",
+    () =>
+        Effect.gen(function* () {
+            const { second, tables, open, count, checkpoint } = yield* offlineRows();
+            let fail = false;
+            const injected: TablesService = {
+                ...tables,
+                transaction: (body) =>
+                    tables.transaction((tx) =>
+                        body({
+                            ...tx,
+                            put: (table, key, value) =>
+                                fail && table.name === positionTable.name && key === "rewrite"
+                                    ? Effect.fail(transactionError("Backend", "Lost checkpoint."))
+                                    : tx.put(table, key, value),
+                        })
+                    ),
+            };
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const current = yield* open(second, contentAndPins, injected);
+                    expect(yield* count).toBe(601);
+                    expect(yield* current.confirmed.get("Note", item(600))).toEqual({
+                        id: item(600),
+                        content: "value600",
+                        pinned: false,
+                    });
+                    const scan = { where: eq(field("content"), "value400") };
+                    yield* current.ensureIndex("Note", { name: "by-content", field: field("content") });
+                    expect((yield* current.loadSubset("Note", scan)).map((row) => row.key)).toEqual([
+                        item(400),
+                    ]);
+                    expect((yield* tables.get(positionTable, "head"))!.progressKey).toMatch(/^rewriting:/);
+                    const start = yield* checkpoint;
+                    expect(start?.after).toBeUndefined();
+                    fail = true;
+                    expect(Exit.isFailure(yield* Effect.exit(current.syncOnce))).toBe(true);
+                    fail = false;
+                    expect(yield* count).toBe(601);
+                    expect(yield* checkpoint).toEqual(start);
+                    yield* current.syncOnce;
+                    expect(yield* count).toBe(345);
+                    expect((yield* checkpoint)?.after).toBe(item(255));
+                })
+            );
+            // Restart without passing the migration. Neither a changed row ahead
+            // of the cursor nor a new row behind it may be converted as old data.
+            const resumed = yield* open(second, contentAndPins, tables, false, false);
+            const updated = { id: item(450), content: "edited", pinned: true };
+            const inserted = { id: "aa", content: "inserted", pinned: true };
+            yield* second.storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    yield* tx.put("Note", updated);
+                    yield* tx.put("Note", inserted);
+                    yield* tx.delete("Note", item(599));
+                })
+            );
+            for (const key of [updated.id, inserted.id, item(599)]) {
+                const request = { objectType: "Note", query: { where: eq(field("id"), key) } };
+                yield* resumed.demand(request);
+                yield* resumed.syncSubset(request);
+            }
+            // The worker must finish within the original three pages, even if
+            // the new release appends more than a page between passes.
+            yield* tables.putMany(
+                rowsTable,
+                Array.from({ length: 512 }, (_, i) => ({
+                    key: item(601 + i),
+                    value: { id: item(601 + i), content: "appended", pinned: true },
+                }))
+            );
+            expect(yield* resumed.confirmed.get("Note", item(600))).toMatchObject({ content: "value600" });
+            yield* resumed.syncOnce;
+            yield* resumed.syncOnce;
+            expect(yield* count).toBe(0);
+            expect(yield* checkpoint).toBeUndefined();
+            expect((yield* tables.get(positionTable, "head"))!.progressKey).toMatch(/^progress:/);
+            expect(yield* tables.get(rowsTable, updated.id)).toEqual(updated);
+            expect(yield* tables.get(rowsTable, inserted.id)).toEqual(inserted);
+            expect(yield* tables.get(rowsTable, item(599))).toBeUndefined();
+            expect(yield* tables.get(rowsTable, item(600))).toMatchObject({
+                content: "value600",
+                pinned: false,
+            });
+        })
+);
+
+it.effect("a later release drains the prior rewrite before using its source codec", () =>
+    Effect.gen(function* () {
+        const { second, tables, open, count, remote, checkpoint } = yield* offlineRows();
+        yield* Effect.scoped(
+            Effect.gen(function* () {
+                const current = yield* open(second, contentAndPins);
+                yield* current.syncOnce;
+            })
+        );
+        expect(yield* count).toBe(345);
+        const third = {
+            ...notes("3", "message"),
+            transitions: [...contentAndPins.transitions, { id: "message", from: v2 }],
+        };
+        const backend = yield* ownedFixture({ ...remote, module: third });
+        const current = yield* open(backend, third);
+        expect(yield* count).toBe(0);
+        expect(yield* current.confirmed.get("Note", item(0))).toMatchObject({
+            message: "value0",
+            pinned: false,
+        });
+        expect(yield* current.confirmed.get("Note", item(600))).toMatchObject({
+            message: "value600",
+            pinned: false,
+        });
+        expect(yield* tables.get(rowsTable, item(600))).toMatchObject({ content: "value600", pinned: false });
+        for (let i = 0; i < 3; i++) yield* current.syncOnce;
+        expect(yield* tables.get(rowsTable, item(600))).toEqual({
+            id: item(600),
+            message: "value600",
+            pinned: false,
+        });
+        expect(yield* checkpoint).toBeUndefined();
+    })
+);
+
+it.effect("a live owner finishes the local rewrite without waiting for network demand", () =>
+    Effect.gen(function* () {
+        const { second, tables, open, checkpoint, count } = yield* offlineRows();
+        yield* open(second, contentAndPins, tables, true);
+        for (let i = 0; i < 100 && (yield* checkpoint); i++) yield* Effect.yieldNow;
+        expect(yield* checkpoint).toBeUndefined();
+        expect(yield* count).toBe(0);
+        expect(yield* tables.get(rowsTable, item(300))).toMatchObject({ content: "value300", pinned: false });
     })
 );

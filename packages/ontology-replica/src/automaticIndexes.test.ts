@@ -284,6 +284,12 @@ it.effect("owned reads refresh the idle clock and a collected index can be prepa
         expect(yield* usage).toBeUndefined();
         yield* read;
         expect((yield* usage)!.id).not.toBe(initial!.id);
+        // A peer can also collect the index. Recheck at the local sweep.
+        yield* tables.maintainIndexes(table, { maxIdleMs: 0 });
+        expect(yield* usage).toBeUndefined();
+        yield* owner.collectGarbage();
+        yield* read;
+        expect(yield* usage).toBeDefined();
     })
 );
 

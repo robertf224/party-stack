@@ -515,7 +515,7 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         changes: ReadonlyMap<string, ChangeTarget>,
         operationId?: string
     ) => history.append(changes, read(native).get, operationId);
-    // Install query indexes once per owned instance. Keep the set bounded
+    // Remember prepared indexes between maintenance passes. Keep the set bounded
     // by the declared fields, never by query literals. An aborted build
     // must not make a future read skip preparation.
     const preparedIndexes = new Set<string>();
@@ -955,15 +955,14 @@ const makeOwnedCore = Effect.fnUntraced(function* (
         }
     });
     const sweepIndexes = indexSweep(
+        JSON.stringify(["owned", options.namespace]),
         Array.from(compiledModel(model).stores, ([object, store]) => [object.name, store.table] as const),
         options.indexIdleMs
     );
     const maintainIndexes = boundary(storage.transaction(() => sweepIndexes(tables))).pipe(
-        Effect.tap((removed) =>
-            Effect.sync(() => {
-                if (removed) preparedIndexes.delete(JSON.stringify([removed.objectType, removed.index]));
-            })
-        )
+        // A different owner can also retire an index. Revalidate on the
+        // next demand, never on every read or during the sweep itself.
+        Effect.tap(() => Effect.sync(() => preparedIndexes.clear()))
     );
     const maintenance = expireRows.pipe(
         Effect.andThen(maintainIndexes),

@@ -177,3 +177,44 @@ as proof of rollback.
 The [PostgreSQL implementation](../sql-ontology-storage/README.md#building-postgresql-indexes-online)
 exercises atomic activation. The backend conformance tests also cover simulated
 gated and automatic operations, lost replies and competing commands.
+
+## Opening an offline replica
+
+Pass `onDefinitionChange: { migrate: module }` to a replica. The same `planUpgrade`
+that checks the source definition for an owned installation also translates a
+replica's queued inputs and saved selections. This runs locally, without an
+old server or a network connection. The replica stores the definition and
+revision that actually produced its cache. An unknown path fails closed.
+
+A single startup transaction switches the read contract, drops invalid indexes,
+invalidates stale coverage, translates the outbox and pins and reinstalls
+predictions. It can leave old physical rows in place for **one unambiguous step**.
+
+- Each existing field must have one direct, type-preserving path with a stable ID.
+  The object and primary key keep their names. A renamed field must use a fresh
+  spelling. Added fields may be absent optional properties or required scalar
+  literals checked against the target schema.
+- Readers recognize both spellings, including on inherited parent predictions.
+  They move encoded values before decoding so a local encrypted copy travels
+  with its property. New writes always use the target. Reads can filter and build
+  a fresh index before cleanup finishes. A missing optional value with a default
+  would be ambiguous after a user clears it, so that case stays eager.
+- A checkpoint stores the moves and defaults, the last key at activation for
+  each table, and a cursor fenced to this replica generation. A live owner yields
+  between pages of up to 256 rows. A one-shot replica advances during explicit
+  sync. No extra network fetch is required to translate the old rows.
+  Each page re-reads current rows and saves its cursor in the same transaction.
+  Inserts on either side of the cursor, deleted rows and failed commits are safe.
+  The last-key bound prevents new appends from extending the rewrite.
+- A crash needs only the current definition to reopen the mixed cache. A later
+  upgrade finishes outstanding pages in separate transactions before changing the
+  reader again. A client that cannot read a mixed cache rejects its header.
+  The last page removes the checkpoint. The rewrite never adds a logical event.
+
+Conversions that can fail for individual rows, name collisions, multiple steps,
+object renames and destructive edits keep the atomic startup path. A policy or
+context change can require discarding cached results and reauthorizing demand.
+Large outboxes and rebuilding a requested index can still take time at startup.
+This optimization targets row rewrites, not every part of opening an app.
+
+See the [replica recovery tests](../ontology-replica/src/upgrade.test.ts).

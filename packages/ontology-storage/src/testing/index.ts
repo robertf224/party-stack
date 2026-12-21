@@ -92,6 +92,7 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
         "Deleting the tail invalidates the maximum."
     );
     const keyRows = Table.make<number>({ name: "primary-key-pages" });
+    assert((yield* tables.lastKey(keyRows)) === undefined, "A new table has no key boundary.");
     const unorderedKeys = [
         3,
         -2,
@@ -108,6 +109,10 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
         unorderedKeys.map((key, value) => ({ key, value }))
     );
     const orderedKeys = applyQuery(unorderedKeys.map((key) => ({ key, value: 0 }))).map((row) => row.key);
+    assert(
+        (yield* tables.lastKey(keyRows)) === orderedKeys.at(-1),
+        "The key boundary must agree with portable order."
+    );
     const pagedKeys: typeof orderedKeys = [];
     yield* tables.read((tx) =>
         Effect.gen(function* () {
@@ -152,6 +157,10 @@ export const runContract = Effect.fnUntraced(function* (tables: TablesService) {
     assert(
         Exit.isFailure(yield* Effect.exit(tables.keys(wrongKeyVersion, { limit: 1 }))),
         "Key enumeration validates the table version"
+    );
+    assert(
+        Exit.isFailure(yield* Effect.exit(tables.lastKey(wrongKeyVersion))),
+        "Reading the last key validates the table version."
     );
     const escapedKeyTransaction = yield* tables.read((tx) => Effect.succeed(tx));
     assert(

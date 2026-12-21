@@ -1,7 +1,7 @@
 import { Clock, Effect, Schema } from "effect";
+import { Table, type Index, type ReadTable } from "./model.js";
 import { caseInsensitiveIndex } from "./query/evaluate.js";
 import type { StoredIndex } from "./driver/index.js";
-import type { Index, ReadTable } from "./model.js";
 import type { Transaction } from "./tables.js";
 
 /** Advisory, scoped to one physical build. Key bytes are a logical estimate
@@ -80,20 +80,37 @@ export function indexActivity() {
     return { current, touch, observations };
 }
 
-/** Bound a maintenance pass across a large model. Check eight tables and drop
- * at most one index. A long-lived owner moves on to the next slice each pass. */
-export function indexSweep(tables: Iterable<readonly [string, ReadTable<unknown>]>, maxIdleMs?: number) {
+const sweepPosition = Table.make<number>({ name: "party-stack:storage:index-sweeps" });
+
+/** Check up to eight tables and drop at most one index. The cursor commits
+ * with the drop. Even an owner evicted after every alarm reaches the tail. */
+export function indexSweep(
+    owner: string,
+    tables: Iterable<readonly [string, ReadTable<unknown>]>,
+    maxIdleMs?: number
+) {
     const list = [...tables];
-    let position = 0;
     return Effect.fnUntraced(function* (
-        tx: Pick<Transaction, "maintainIndexes">,
+        tx: Pick<Transaction, "maintainIndexes" | "get" | "put">,
         keep?: ReadonlyMap<string, ReadonlySet<string>>
     ) {
+        if (!list.length) return;
+        const start =
+            list.length === 1
+                ? 0
+                : ((yield* tx.get(sweepPosition, owner, { forUpdate: true })) ?? 0) % list.length;
+        let position = start;
+        let removed;
         for (let i = 0; i < Math.min(list.length, 8); i++) {
             const [name, table] = list[position]!;
             position = (position + 1) % list.length;
             const dropped = yield* tx.maintainIndexes(table, { maxIdleMs, limit: 1, keep: keep?.get(name) });
-            if (dropped.length) return { objectType: name, index: dropped[0]! };
+            if (dropped.length) {
+                removed = { objectType: name, index: dropped[0]! };
+                break;
+            }
         }
+        if (position !== start) yield* tx.put(sweepPosition, owner, position);
+        return removed;
     });
 }

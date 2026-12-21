@@ -104,9 +104,11 @@ export interface ReplicaConfiguration {
      * definition, so a changed primary key also opens.
      *
      * `{migrate: module}` requires the target and stored definitions to match the module's history.
-     * It upgrades confirmed rows and pending inputs, preserves compatible pin demand, replays
-     * predictions and invalidates old coverage in one startup transaction. Incompatible inputs
-     * remain blocked for inspection. An unknown source revision fails without altering the cache.
+     * At open, switch the read contract, translate pending inputs and compatible pins,
+     * replay predictions and invalidate old coverage together. Unambiguous field
+     * renames and scalar additions can rewrite cached rows in the background.
+     * Other conversions finish before opening. Incompatible inputs remain blocked
+     * for inspection. An unknown source revision fails without altering the cache.
      */
     readonly onDefinitionChange?: import("./upgrade.js").DefinitionChange;
     readonly context?: Record<string, unknown>;

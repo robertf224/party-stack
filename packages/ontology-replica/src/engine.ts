@@ -135,6 +135,7 @@ import {
     resetPosition,
     type DefinitionResetPlan,
 } from "./reset.js";
+import { adaptRow, type RowReader, type RowRewrite } from "./rowRewrite.js";
 import { superviseWatch } from "./watch.js";
 import type { BoundParent } from "./parent.js";
 export type { DemandPolicy } from "./demandCache.js";
@@ -874,11 +875,13 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     }).pipe(Effect.withSpan("Replica.make.compileSchemas"));
     const definitions = new Map(options.ir.objectTypes.map((type) => [type.name, type]));
     const encryptedProperties = new Map<string, readonly string[]>();
+    const rowReaders = new Map<string, RowReader>();
     yield* Effect.sync(() => {
         for (const type of options.ir.objectTypes) {
             const cached = cacheView(options.ir, type, schemas, name, !!parentSession);
             encryptedProperties.set(type.name, cached.encrypted);
             views.set(type.name, cached.view);
+            rowReaders.set(type.name, cached.reader);
         }
     }).pipe(Effect.withSpan("Replica.make.setupTypes"));
     // Object types whose overlay may hold predictions, so a rebase clears only those instead of
@@ -896,6 +899,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         catch: (cause) => fault("InvalidConfiguration", "Invalid replica index pin.", cause),
     });
     const sweepIndexes = indexSweep(
+        JSON.stringify(["replica", options.namespace]),
         Array.from(views, ([name, view]) => [name, view.base] as const),
         indexIdleMs
     );
@@ -1700,6 +1704,41 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* checkSource(stored);
         return stored;
     });
+    let rewriting = false;
+    // Another release may arrive before the previous one has finished its
+    // physical rewrite. Drain that revision one bounded transaction at a time
+    // with its own codecs before interpreting the next edge.
+    const finishPriorRewrite = Effect.gen(function* () {
+        const change = options.onDefinitionChange;
+        if (!change || change === "error" || !(yield* options.tables.get(positions.work, "rewrite"))) return;
+        const previous = yield* options.tables.transaction(positions.open);
+        if (!previous?.rewrite) return;
+        if (previous.position.source !== sourceId)
+            return yield* fault("SourceMismatch", "Unexpected replica source.");
+        if (
+            sameDefinitionContract(previous.signature) &&
+            (change === "reset" || change.migrate.revision === previous.revision)
+        )
+            return;
+        const prior = yield* Effect.try({
+            try: () => {
+                if (change !== "reset") resolveUpgrade(change.migrate, options.ir, previous);
+                const ir = Table.make<OntologyIR>({ name: "prior" }).decode(previous.signature);
+                const schemas = compileEffectSchemas(ir);
+                return new Map(
+                    previous.rewrite!.remaining.map((rule) => {
+                        const type = ir.objectTypes.find((t) => t.name === rule.objectType)!;
+                        const old = cacheView(ir, type, schemas, name, previous.position.mode === "parent");
+                        old.reader.adapt = adaptRow(rule);
+                        return [rule.objectType, old.view] as const;
+                    })
+                );
+            },
+            catch: (cause) => fault("SchemaMismatch", "Cannot finish the previous row rewrite.", cause),
+        });
+        while (yield* options.tables.transaction((tx) => positions.advance(tx, previous.progressKey!, prior)))
+            yield* Effect.yieldNow;
+    });
     const openPosition = Effect.fnUntraced(function* (tx: Transaction) {
         const stored = yield* positions.open(tx);
         let current: Position = stored?.position ?? {
@@ -1736,9 +1775,12 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         }
         yield* checkSource(current);
         let plan: DefinitionResetPlan | undefined;
+        let rules: readonly RowRewrite[] | undefined;
+        if (stored?.rewrite && (migrating || !sameDefinitionContract(stored.signature)))
+            return yield* missingPosition();
         if (upgrade && migrating) {
             (tx as Transaction & { readonly resetVisible?: () => void }).resetVisible?.();
-            yield* upgradeReplica(tx, {
+            rules = yield* upgradeReplica(tx, {
                 namespace: options.namespace,
                 name,
                 plan: upgrade,
@@ -1790,8 +1832,19 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             signature,
             current,
             plan !== undefined || migrating,
-            upgrade?.module.revision
+            upgrade?.module.revision,
+            rules
         );
+        // Do not clear an installed reader on completion. A concurrent read
+        // may still hold a pre-rewrite snapshot. Reopening drops the adapter.
+        for (const reader of rowReaders.values()) reader.adapt = undefined;
+        const active = rules ?? stored?.rewrite?.remaining ?? [];
+        for (const rule of active) {
+            const reader = rowReaders.get(rule.objectType);
+            if (!reader) return yield* missingPosition();
+            reader.adapt = adaptRow(rule);
+        }
+        rewriting = active.length > 0;
         return plan && { plan };
     });
     const reader = (tx: ReadTransaction, confirmed: boolean): OwnedReadTransaction => ({
@@ -2109,6 +2162,7 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             });
         }
     });
+    yield* boundary(finishPriorRewrite);
     yield* boundary(
         tables.transaction((tx) =>
             Effect.gen(function* () {
@@ -3323,7 +3377,16 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
         yield* access(tables.transaction((tx) => sweepIndexes(tx, keep)));
         lastIndexSweep = now;
     });
+    // Physical cleanup cannot change the logical row, its attachment
+    // references, query coverage or the visible revision.
+    const rewritePage = Effect.gen(function* () {
+        if (!rewriting) return;
+        rewriting = yield* access(
+            options.tables.transaction((tx) => positions.advance(tx, progressKey, views))
+        );
+    }).pipe(Effect.withSpan("Replica.rewriteRows"));
     const maintain = Effect.fn("Replica.maintenance")(function* () {
+        if (options.startSync === false) yield* rewritePage;
         yield* maintainIndexes;
         const clients = yield* service.collectClientGarbage;
         const records = yield* collectResults;
@@ -8079,6 +8142,21 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                     Effect.withSpan("Replica.expireStaleCoverage")
                 )
             )
+        );
+    if (options.startSync !== false && rewriting)
+        yield* Effect.forkScoped(
+            Effect.gen(function* () {
+                while (rewriting) {
+                    yield* Effect.yieldNow;
+                    yield* rewritePage.pipe(
+                        Effect.catch((error) =>
+                            Effect.logWarning("Replica row rewrite interrupted", { kind: error.kind }).pipe(
+                                Effect.andThen(Effect.sleep(maintenanceIntervalMs))
+                            )
+                        )
+                    );
+                }
+            })
         );
     if (options.startSync !== false)
         yield* Effect.forkScoped(

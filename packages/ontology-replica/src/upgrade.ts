@@ -10,6 +10,7 @@ import { Table } from "@party-stack/ontology-storage/tables";
 import { Clock, Effect, Schema } from "effect";
 import { cachedCopy, withCachedCopy, encryptedCacheCodec } from "./encryptedCache.js";
 import { resetReplicaHead } from "./reset.js";
+import { planRewrite, type RowReader, type RowRewrite } from "./rowRewrite.js";
 import type { PinState } from "./pins.js";
 import type { ActionRequest, OntologyBackendService, ActionReceipt } from "@party-stack/ontology-backend";
 import type { PendingAction } from "@party-stack/ontology-backend/protocol";
@@ -78,18 +79,23 @@ export function cacheView(
         })
         .map((p) => p.name);
     const schema = Schema.toEncoded(schemas.objectSchemas[type.name]!);
+    const reader: RowReader = {};
+    const codec = encryptedCacheCodec(
+        { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
+        encrypted
+    );
     const base = Table.make<Value>({
         name: name(`${parent ? "parent-base" : "base"}:${type.name}`),
         keyField: type.primaryKey,
-        codec: encryptedCacheCodec(
-            { encode: Schema.encodeSync(schema), decode: Schema.decodeUnknownSync(schema) },
-            encrypted
-        ),
+        codec: {
+            encode: codec.encode,
+            decode: (row) => codec.decode(reader.adapt ? reader.adapt(row) : row),
+        },
     });
     const inherited = parent
         ? overlay(base, { name: name(`parent-overlay:${type.name}`) }).overrides
         : undefined;
-    return { encrypted, view: overlay(base, { name: name(`overlay:${type.name}`), inherited }) };
+    return { reader, encrypted, view: overlay(base, { name: name(`overlay:${type.name}`), inherited }) };
 }
 
 const pageSize = 256;
@@ -426,6 +432,10 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
     const scope = Table.make({ name: "authorization" });
     const keep = !from.policy && !ir.policy && scope.encode(from.context) === scope.encode(ir.context);
     const keepBase = new Set<string>();
+    const rewrites: RowRewrite[] = [];
+    const dropIndexes = Effect.fnUntraced(function* <A>(table: Table<A>) {
+        for (const index of yield* tx.indexes(table)) yield* tx.dropIndex(table, index.name);
+    });
     const pending: Array<() => Effect.Effect<void, OntologyStorageError | BlobStorageError | BackendError>> =
         [];
     const retention = Table.make<Member & { accessedAt: number }>({ name: name("retention") });
@@ -437,8 +447,23 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
         const renamed = dest !== source;
         if (!renamed) keepBase.add(source);
         if (!renamed && !plan.steps.some((step) => step.rewrites.includes(source))) continue;
-        const previous = cacheView(from, type, schemas, name, parent);
         const target = views.get(dest)!;
+        const step = plan.steps.length === 1 ? plan.steps[0]!.objects.get(source) : undefined;
+        const rewrite = step && planRewrite(step);
+        if (rewrite) {
+            // Base rows and parent predictions stay in the same place. The new
+            // codec can identify both encodings. Old projections cannot.
+            yield* dropIndexes(target.base);
+            if (target.inherited) yield* dropIndexes(target.inherited);
+            const through = (yield* tx.lastKey(target.base)) ?? null;
+            const inheritedThrough = target.inherited
+                ? ((yield* tx.lastKey(target.inherited)) ?? null)
+                : null;
+            if (through !== null || inheritedThrough !== null)
+                rewrites.push({ ...rewrite, through, inheritedThrough });
+            continue;
+        }
+        const previous = cacheView(from, type, schemas, name, parent);
         const old = previous.view;
         const convert = (row: Value) => {
             const value = plan.row(source, row)!.value;
@@ -467,9 +492,6 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
         const inherited = old.inherited && (yield* stage("parent", old.inherited));
         pending.push(() =>
             Effect.gen(function* () {
-                const dropIndexes = Effect.fnUntraced(function* <A>(table: Table<A>) {
-                    for (const index of yield* tx.indexes(table)) yield* tx.dropIndex(table, index.name);
-                });
                 yield* dropIndexes(target.base);
                 if (target.inherited) yield* dropIndexes(target.inherited);
                 const remember = (keys: readonly Key[]) =>
@@ -548,4 +570,5 @@ export const upgradeReplica = Effect.fn("Replica.upgrade")(function* (
             yield* tx.clear(Table.make({ name: name(part) }));
     }
     yield* migrateActions(tx, name, plan, backend, custom);
+    return rewrites;
 });

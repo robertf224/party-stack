@@ -94,6 +94,9 @@ export interface ReadTransaction {
         table: ReadTable<A>,
         options?: TableKeysOptions
     ) => Effect.Effect<Key[], OntologyStorageError>;
+    /** Upper bound for a forward copy in this snapshot. Includes tables
+     * without a key field, such as replica overrides and tombstones. */
+    readonly lastKey: <A>(table: ReadTable<A>) => Effect.Effect<Key | undefined, OntologyStorageError>;
     readonly query: TableQuery;
     readonly semijoin?: <A>(
         table: ReadTable<A>,
@@ -424,6 +427,12 @@ function transaction(
             rows.flatMap((row, i) => (row ? [{ key: keys[i]!, value: table.decode(row.data) }] : []))
         );
     });
+    const lastKey: ReadTransaction["lastKey"] = Effect.fnUntraced(function* <A>(table: ReadTable<A>) {
+        if (!raw.lastKey) return (yield* keys(table)).at(-1);
+        yield* definitions(table);
+        const key = yield* raw.lastKey(table.name);
+        if (key !== undefined) return yield* attempt("key", () => decodeKey(key));
+    });
     const scan = Effect.fnUntraced(function* <A>(table: ReadTable<A>, query: Query = {}) {
         yield* attempt("query", () => validateQuery(query));
         if (query.limit === 0) return [];
@@ -441,10 +450,8 @@ function transaction(
                 order.field.path.length === 1 &&
                 order.field.path[0] === table.keyField
             ) {
-                yield* definitions(table);
-                const key = yield* raw.lastKey(table.name);
-                if (key === undefined) return [];
-                return yield* getMany(table, [yield* attempt("key", () => decodeKey(key))]);
+                const key = yield* lastKey(table);
+                return key === undefined ? [] : yield* getMany(table, [key]);
             }
             const keys = candidateKeys(query.where, table.keyField);
             if (keys) {
@@ -1037,6 +1044,7 @@ function transaction(
             return knownDefinitions.get(table.name)?.find((index) => index.name === schemaIndex)?.changeToken;
         }),
         keys,
+        lastKey,
         query,
         put: (table, key, value) => Effect.asVoid(writeRow(table, key, value, false)),
         putMany: <A>(table: Table<A>, rows: readonly Row<A>[]) => {
@@ -1384,6 +1392,7 @@ function transaction(
         get: (table, key, options) => guarded(api.get(table, key, options)),
         getMany: (table, keys) => guarded(api.getMany(table, keys)),
         keys: (table, options) => guarded(api.keys(table, options)),
+        lastKey: (table) => guarded(api.lastKey(table)),
         changeToken: (table) => guarded(api.changeToken!(table)),
         query: guardedQuery,
         ...(raw.semijoin && {
@@ -1559,6 +1568,7 @@ export function makeTables(driver: Driver): TablesService {
             operation(options?.forUpdate ? "readwrite" : "readonly", (tx) => tx.get(table, key, options)),
         getMany: (table, keys) => operation("readonly", (tx) => tx.getMany(table, keys)),
         keys: (table, options) => operation("readonly", (tx) => tx.keys(table, options)),
+        lastKey: (table) => operation("readonly", (tx) => tx.lastKey(table)),
         changeToken: (table) => operation("readonly", (tx) => tx.changeToken!(table)),
         query,
         put: (table, key, value) => operation("readwrite", (tx) => tx.put(table, key, value)),

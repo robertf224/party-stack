@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { configurationError } from "../errors.js";
-import { Table, field } from "../model.js";
+import { Table } from "../model.js";
 import { compiledModel } from "../ontology/model.js";
 import { CurrentTransactions, TransactionIdentity } from "../transactionContext.js";
 import { prepareColumns } from "./columns.js";
@@ -208,11 +208,7 @@ const snapshot = Effect.fnUntraced(function* (
     const entries = yield* Effect.forEach(copyTargets(prepared).keys(), (name) =>
         Effect.gen(function* () {
             const { table } = store(prepared.source!, name);
-            const page = yield* tx.query(table, {
-                orderBy: [{ field: field(table.keyField!), direction: "desc" }],
-                limit: 1,
-            });
-            return [name, page[0]?.key ?? null] as const;
+            return [name, (yield* tx.lastKey(table)) ?? null] as const;
         })
     );
     return { position: current, through: Object.fromEntries(entries) };
