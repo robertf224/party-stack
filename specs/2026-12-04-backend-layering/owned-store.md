@@ -101,7 +101,13 @@ const capture = yield* makePostgresCapture({ prefix, publication, slot })
 const owner = yield* makeOwnedBackend({ module, store: { capture } })
 ```
 
-Only use this prototype on a bounded, disposable log. It uses
+The [shared replication manager](../../packages/sql-ontology-storage/REPLICATION.md)
+can consume one dedicated slot for all authorities using the same database and prefix.
+It persists filtered replay batches and a checkpoint before acknowledging WAL. Pass
+`mode: "shared"` to the reader after initializing the operator. Test this on a disposable
+database first.
+
+The direct mode in the example above uses
 [non-consuming reads](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-REPLICATION)
 that revisit retained WAL. The owner enforces replay windows. A database operator still
 owns physical retention, replication access, reader fan-out, lag monitoring and slot

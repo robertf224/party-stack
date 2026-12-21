@@ -1,36 +1,29 @@
-import { compiledModel, configurationError, storageError } from "@party-stack/ontology-storage/driver";
+import { compiledModel, configurationError } from "@party-stack/ontology-storage/driver";
 import { Effect, Option } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { isSqlError } from "effect/sql/SqlError";
+import { failure, replayLog, validateLog, type PostgresLog } from "./replication.js";
+export { makePostgresReplicationManager, type ReplicationOptions } from "./replication.js";
 import { storedColumns } from "./columns.js";
-import { decodeCommits } from "./pgoutput.js";
+import { decodeCommits, imageBindings } from "./pgoutput.js";
 import type { CaptureTag, StoreCapture } from "@party-stack/ontology-storage";
-
-const failure = (cause: unknown) =>
-    storageError("sql", "logical-replication", cause, isSqlError(cause) && cause.isRetryable);
 
 /** Experimental pgoutput reader for a dedicated, independently provisioned
  * logical slot. The publication must cover the complete physical rows table.
  * No replication privilege is required to open a new journal-backed store.
  *
- * Reading peeks at retained WAL. This adapter never creates, drops, consumes
- * or advances a slot. Limit retention externally, including during outages.
- * Use an isolated database for tests. A large backlog requires a streaming
- * consumer and durable fan-out before this is suitable for production. */
-export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (options: {
-    readonly prefix?: string;
-    readonly publication: string;
-    readonly slot: string;
-}) {
+ * Direct mode repeatedly peeks at retained WAL. Shared mode reads a
+ * bounded replay log populated by a separate replication manager. The
+ * reader never creates, drops or advances a slot. */
+export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (
+    options: PostgresLog & { readonly mode?: "direct" | "shared" }
+) {
     const sql = yield* SqlClient.SqlClient;
     const { publication, slot, prefix = "party_tables" } = options;
-    if (
-        ![publication, slot].every((name) => /^[a-z][a-z0-9_]{0,62}$/.test(name)) ||
-        !/^[a-z][a-z0-9_]{0,39}$/.test(prefix)
-    )
-        return yield* configurationError("capture", "Invalid PostgreSQL slot, publication or table prefix.");
+    yield* validateLog(options);
+    if (options.mode !== undefined && options.mode !== "direct" && options.mode !== "shared")
+        return yield* configurationError("capture", "Unsupported replication mode.");
+    const shared = options.mode === "shared" ? replayLog(sql, options) : undefined;
     const table = `${prefix}_rows`;
-    const marker = `party-stack:${slot}`;
     const transaction = Effect.gen(function* () {
         if (Option.isNone(yield* Effect.serviceOption(sql.transactionService)))
             return yield* configurationError(
@@ -44,7 +37,9 @@ export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (opti
           JOIN pg_catalog.pg_publication pub ON pub.pubname = p.pubname
           JOIN pg_catalog.pg_replication_slots s ON s.database = current_database()
           JOIN pg_catalog.pg_roles r ON r.rolname = current_user
-         WHERE (r.rolreplication OR r.rolsuper)
+          JOIN pg_catalog.pg_class c ON c.oid=to_regclass(format('%I.%I', p.schemaname,p.tablename))
+         WHERE (${!!shared} OR r.rolreplication OR r.rolsuper)
+         AND (${!shared} OR (c.relreplident='f' AND p.schemaname=current_schema()))
          AND s.slot_name = ${slot} AND s.plugin = 'pgoutput'
          AND current_setting('wal_level') = 'logical'
          AND s.wal_status IS DISTINCT FROM 'lost'
@@ -57,7 +52,14 @@ export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (opti
         yield* transaction;
         const published = yield* ready;
         const schema = published[0]?.schema_name;
-        if (!schema) return;
+        if (!schema) {
+            if (shared)
+                return yield* configurationError(
+                    "capture",
+                    "Shared replay requires a complete publication with REPLICA IDENTITY FULL."
+                );
+            return;
+        }
         const available = new Map(
             published.map((row) => [row.relation_name, new Set(JSON.parse(row.attributes) as string[])])
         );
@@ -73,17 +75,37 @@ export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (opti
             if (
                 !fields ||
                 [...layout.columns.keys()].some((name) => name.startsWith("c_") && !fields.has(name))
-            )
+            ) {
+                if (shared)
+                    return yield* configurationError(
+                        "capture",
+                        "Missing a published physical object table or column."
+                    );
                 return;
+            }
             columns.set(layout.name, layout);
             tables.delete(layout.spec.table);
         }
-        if (tables.size && !available.has(table)) return;
+        if (tables.size && !available.has(table)) {
+            if (shared)
+                return yield* configurationError("capture", "Missing the published generic rows table.");
+            return;
+        }
+        const epoch = shared && (yield* shared.identity)[0]?.epoch;
+        if (shared && !epoch)
+            return yield* configurationError("capture", "Initialize the shared replication manager first.");
+        const marker = "party-stack:" + slot + (epoch ? ":" + epoch : "");
+        const binding = { schema, table, columns, prefix: marker, source, generation, model };
+        const targets = shared && imageBindings(binding);
+        const replay = shared && shared.read(epoch!, binding);
         return {
-            id: JSON.stringify(["pgoutput", schema, table, publication, slot]),
+            id: JSON.stringify(["pgoutput", schema, table, publication, slot, ...(epoch ? [epoch] : [])]),
             tag: Effect.fnUntraced(function* (commit: CaptureTag) {
                 yield* transaction;
-                const body = JSON.stringify({ source, generation, ...commit });
+                const bindings =
+                    targets &&
+                    [...new Set(commit.keys.map((k) => k.objectType))].map((name) => targets.get(name));
+                const body = JSON.stringify({ source, generation, ...commit, bindings });
                 const tagged = yield* sql`SELECT pg_logical_emit_message(true, ${marker}, ${body})::text
                     FROM pg_catalog.pg_replication_slots WHERE slot_name=${slot}
                     AND database=current_database() AND plugin='pgoutput' AND wal_status IS DISTINCT FROM 'lost'`.pipe(
@@ -97,6 +119,7 @@ export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (opti
             }),
             read: Effect.fnUntraced(function* (range) {
                 yield* transaction;
+                if (replay) return yield* replay(range);
                 // A slot has one reader at a time, including non-consuming reads.
                 yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${marker},0))`.pipe(
                     Effect.mapError(failure)
@@ -107,17 +130,7 @@ export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (opti
                     Effect.mapError(failure)
                 );
                 return yield* Effect.try({
-                    try: () =>
-                        decodeCommits(messages, {
-                            schema,
-                            table,
-                            columns,
-                            prefix: marker,
-                            source,
-                            generation,
-                            model,
-                            ...range,
-                        }),
+                    try: () => decodeCommits(messages, { ...binding, ...range }),
                     catch: failure,
                 });
             }),

@@ -34,7 +34,7 @@ and setup reference is in [TABLES.md](./TABLES.md).
 See [ontology-storage](../ontology-storage/README.md) for the object API, transactions,
 schema drift guards, and the attachment/GC boundary. The runtime supplies blob
 storage and the scheduler. See [owned store adapters](../../specs/2026-12-04-backend-layering/owned-store.md)
-for the experimental PostgreSQL logical capture provider.
+for the experimental PostgreSQL logical capture provider. A [shared replication manager](./REPLICATION.md) can consume one slot across tenant namespaces.
 
 ## Building PostgreSQL indexes online
 

@@ -38,25 +38,48 @@ class Message {
         return value;
     }
 }
+const key = Schema.Union([Schema.String, Schema.Finite]);
+const entry = Schema.Struct({
+    kind: Schema.Literals(["put", "delete"]),
+    objectType: Schema.String,
+    key,
+});
+const header = {
+    source: Schema.String,
+    generation: Schema.Int,
+    previous: Schema.Int,
+    revision: Schema.Int,
+    operationId: Schema.optional(Schema.String),
+    committedAt: Schema.Finite,
+};
+const binding = Schema.Struct({ objectType: Schema.String, logical: Schema.String, relation: Schema.String });
 const decodeTag = Schema.decodeUnknownSync(
     Schema.fromJsonString(
         Schema.Struct({
-            source: Schema.String,
-            generation: Schema.Int,
-            previous: Schema.Int,
-            revision: Schema.Int,
-            operationId: Schema.optional(Schema.String),
-            committedAt: Schema.Finite,
-            keys: Schema.Array(
-                Schema.Struct({
-                    kind: Schema.Literals(["put", "delete"]),
-                    objectType: Schema.String,
-                    key: Schema.Union([Schema.String, Schema.Finite]),
-                })
-            ),
+            ...header,
+            keys: Schema.Array(entry),
+            bindings: Schema.optional(Schema.Array(binding)),
         })
     )
 );
+const batch = Schema.Struct({
+    ...header,
+    changes: Schema.Array(
+        Schema.Struct({
+            ...entry.fields,
+            image: Schema.optional(
+                Schema.Struct({
+                    relation: Schema.String,
+                    logical: Schema.String,
+                    data: Schema.String,
+                    columns: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
+                })
+            ),
+        })
+    ),
+});
+export type CapturedBatch = typeof batch.Type;
+export const decodeBatch = Schema.decodeUnknownSync(Schema.fromJsonString(batch));
 
 type Relation = { readonly schema: string; readonly name: string; readonly columns: string[] };
 function relation(message: Message): Relation {
@@ -97,7 +120,7 @@ function tuple(message: Message, columns: string[]) {
     }
     return values;
 }
-type Request = {
+export type Binding = {
     readonly model: StorageModel;
     readonly schema: string;
     readonly table: string;
@@ -105,42 +128,128 @@ type Request = {
     readonly prefix: string;
     readonly source: string;
     readonly generation: number;
-    readonly after: number;
-    readonly through: number;
-    readonly limit: number;
 };
-const address = (table: string, key: string) => JSON.stringify([table, key]);
 
-/** Only emit transactions tagged by this binding. A multi-write transaction
- * can have many row images and only one final change per object. This decoder
- * deliberately ignores writes to bookkeeping and inactive module layouts. */
-export function decodeCommits(messages: readonly { readonly data: Uint8Array }[], request: Request) {
-    const stores = new Map(
-        [...compiledModel(request.model).stores].map(([object, store]) => [object.name, store])
+const address = (relation: string, table: string, key: string) => JSON.stringify([relation, table, key]);
+
+export function imageBindings(request: Binding) {
+    const physical = new Map([...request.columns].map(([name, layout]) => [layout.spec.table, name]));
+    return new Map(
+        [...compiledModel(request.model).stores].map(([object, store]) => [
+            object.name,
+            {
+                objectType: object.name,
+                logical: store.table.name,
+                relation: physical.get(store.table.name) ?? request.table,
+            },
+        ])
     );
-    const objects = new Set([...stores.values()].map((store) => store.table.name));
+}
+
+type Tag = ReturnType<typeof decodeTag>;
+type Images = Map<string, ReturnType<typeof tuple> | null>;
+function captureBatch(
+    tag: Tag,
+    rows: Images,
+    generic: string,
+    bindings: ReadonlyMap<string, typeof binding.Type>
+): CapturedBatch {
+    const { source, generation, previous, revision, committedAt, operationId } = tag;
+    const changes = tag.keys.map((change) => {
+        const target = bindings.get(change.objectType);
+        if (!target) throw new Error("Unknown object type in captured commit.");
+        const { logical, relation } = target;
+        const row = rows.get(
+            address(relation, relation === generic ? logical : relation, keyCode(change.key))
+        );
+        if (change.kind === "delete") {
+            // Deleting an absent key need not write a tuple.
+            if (row) throw new Error("Unexpected row after deletion.");
+            return change;
+        }
+        const data = row?.get("data");
+        if (!row || typeof data !== "string") throw new Error("Missing WAL image for a published key.");
+        // Retain only the tagged final value. Never spool the other tenants,
+        // projections, receipts or intermediate values in this transaction.
+        const columns: Record<string, string | null> = {};
+        for (const [name, value] of row) {
+            if (!name.startsWith("c_")) continue;
+            if (value === unchanged) throw new Error("Missing WAL image for a published column.");
+            columns[name] = value;
+        }
+        return { ...change, image: { relation, logical, data, columns } };
+    });
+    return { source, generation, previous, revision, committedAt, operationId, changes };
+}
+
+export function readBatch(batch: CapturedBatch, request: Binding): CapturedCommit {
+    if (batch.source !== request.source || batch.generation !== request.generation)
+        throw new Error("Mismatched capture source.");
+    const stores = compiledModel(request.model);
+    const changes = batch.changes.map(({ kind, objectType, key, image }): CapturedChange => {
+        const object = Object.hasOwn(request.model.objects, objectType)
+            ? request.model.objects[objectType]
+            : undefined;
+        const store = object && stores.stores.get(object);
+        if (!store) throw new Error("Unknown object type in captured commit.");
+        if (kind === "delete") return { kind, objectType, key };
+        if (!image || image.logical !== store.table.name)
+            throw new Error("Mismatched row in captured commit.");
+        const { relation, logical, data, columns } = image;
+        const layout = request.columns.get(relation);
+        if (layout ? layout.spec.table !== logical : relation !== request.table)
+            throw new Error("Mismatched physical relation in captured commit.");
+        const encoded = layout ? layout.unpack({ ...columns, data, row_key: keyCode(key) }) : data;
+        return { kind, objectType, key, value: store.decode(store.table.decode(encoded)) };
+    });
+    const { previous, revision, committedAt, operationId } = batch;
+    return { previous, revision, committedAt, operationId, changes };
+}
+
+interface Decoder {
+    readonly schema: string;
+    readonly prefix: string;
+    readonly table: string;
+    readonly typed: (relation: string) => boolean;
+    readonly exclusiveSlot?: string;
+    readonly bindings: (tag: Tag) => ReadonlyMap<string, typeof binding.Type> | undefined;
+    readonly limit?: number;
+}
+
+/** Each peek begins with a fresh relation dictionary. A batch boundary must
+ * be a commit. Its end LSN is safe to acknowledge only after durable storage. */
+export function decodeBatches(messages: readonly { readonly data: Uint8Array }[], request: Decoder) {
     const relations = new Map<number, Relation>();
-    const rows = new Map<string, Map<string, string | null | typeof unchanged> | null>();
-    let tag: ReturnType<typeof decodeTag> | undefined;
-    const commits: CapturedCommit[] = [];
+    const rows: Images = new Map();
+    const tags = new Map<string, { tag: Tag; bindings: ReadonlyMap<string, typeof binding.Type> }>();
+    const batches: CapturedBatch[] = [];
+    let open = false;
+    let end: string | undefined;
     for (const { data } of messages) {
         const message = new Message(data);
         const kind = String.fromCharCode(message.byte());
         switch (kind) {
             case "B":
-                tag = undefined;
+                if (open) throw new Error("Nested pgoutput transaction.");
+                open = true;
+                tags.clear();
                 rows.clear();
                 break;
             case "R":
                 relations.set(message.int(), relation(message));
+                break;
+            case "Y": // Type metadata. Text tuples are decoded with the installed layout.
                 break;
             case "I":
             case "U":
             case "D": {
                 const table = relations.get(message.int());
                 if (!table) throw new Error("Missing pgoutput relation.");
-                const layout = request.columns.get(table.name);
-                if ((!layout && table.name !== request.table) || table.schema !== request.schema) break;
+                if (
+                    table.schema !== request.schema ||
+                    (table.name !== request.table && !request.typed(table.name))
+                )
+                    break;
                 let role = String.fromCharCode(message.byte());
                 let before: ReturnType<typeof tuple> | undefined;
                 if (kind === "U" && (role === "K" || role === "O")) {
@@ -150,64 +259,97 @@ export function decodeCommits(messages: readonly { readonly data: Uint8Array }[]
                 if (kind === "D" ? role !== "K" && role !== "O" : role !== "N")
                     throw new Error("Missing pgoutput tuple.");
                 const row = tuple(message, table.columns);
-                const type = layout?.spec.table ?? row.get("table_name");
+                const type = row.get("table_name");
                 const key = row.get("row_key");
-                if (typeof type !== "string" || typeof key !== "string")
-                    throw new Error("Missing row identity in publication.");
-                if (!objects.has(type)) break;
-                const id = address(type, key);
-                // A full old tuple or the preceding update in this transaction
-                // may supply TOASTed data absent in this record.
+                if (typeof key !== "string") throw new Error("Missing published row key.");
+                // A typed table may publish only row_key for a delete. It
+                // has exactly one logical table, unlike the generic relation.
+                const logical = table.name === request.table ? type : table.name;
+                if (typeof logical !== "string") throw new Error("Missing published table identity.");
+                const id = address(table.name, logical, key);
                 const previous = rows.get(id) ?? before;
                 for (const [name, value] of row)
                     if (value === unchanged && previous?.has(name)) row.set(name, previous.get(name)!);
-                if (layout) row.set("physical", layout.name);
                 rows.set(id, kind === "D" ? null : row);
                 break;
             }
             case "M": {
                 if (message.byte() !== 1) break;
                 message.int();
-                message.int(); // message LSN
-                if (message.name() !== request.prefix) break;
-                const item = decodeTag(message.string(message.int()));
-                if (item.source !== request.source || item.generation !== request.generation) break;
-                if (tag) throw new Error("Multiple capture tags for one authority in one transaction.");
-                tag = item;
+                message.int();
+                const prefix = message.name();
+                if (prefix !== request.prefix) {
+                    if (request.exclusiveSlot) {
+                        const owner = "party-stack:" + request.exclusiveSlot;
+                        if (prefix === owner || prefix.startsWith(owner + ":"))
+                            throw new Error("Another capture binding owns this slot.");
+                    }
+                    break;
+                }
+                const tag = decodeTag(message.string(message.int()));
+                const bindings = request.bindings(tag);
+                if (!bindings) break;
+                if (!open || tags.has(tag.source)) throw new Error("Invalid or duplicate capture tag.");
+                tags.set(tag.source, { tag, bindings });
                 break;
             }
             case "C": {
-                if (!tag || tag.revision <= request.after || tag.revision > request.through) break;
-                const changes = tag.keys.map(({ kind, objectType, key }): CapturedChange => {
-                    const store = stores.get(objectType);
-                    if (!store) throw new Error("Unknown object type in captured commit.");
-                    const row = rows.get(address(store.table.name, keyCode(key)));
-                    if (kind === "delete") {
-                        // Deleting an absent key need not write a tuple.
-                        if (row) throw new Error("Unexpected row after deletion.");
-                        return { kind, objectType, key };
-                    }
-                    if (!row || typeof row.get("data") !== "string")
-                        throw new Error("Missing WAL image for a published key.");
-                    const physical = row.get("physical");
-                    const layout = typeof physical === "string" ? request.columns.get(physical) : undefined;
-                    if (layout) {
-                        for (const [name, value] of row)
-                            if (value === unchanged && name.startsWith("c_"))
-                                throw new Error("Missing WAL image for a published column.");
-                    }
-                    const data = row.get("data") as string;
-                    const encoded = layout
-                        ? layout.unpack({ ...Object.fromEntries(row), data, row_key: keyCode(key) })
-                        : data;
-                    return { kind, objectType, key, value: store.decode(store.table.decode(encoded)) };
-                });
-                const { previous, revision, committedAt, operationId } = tag;
-                commits.push({ previous, revision, committedAt, operationId, changes });
-                if (commits.length === request.limit || revision === request.through) return commits;
+                if (!open) throw new Error("Missing pgoutput transaction.");
+                open = false;
+                message.byte();
+                message.int();
+                message.int(); // Commit LSN
+                end = message.int().toString(16) + "/" + message.int().toString(16);
+                for (const { tag, bindings } of tags.values()) {
+                    batches.push(captureBatch(tag, rows, request.table, bindings));
+                    if (batches.length === request.limit) return { batches, end };
+                }
                 break;
             }
+            case "T": {
+                const count = message.int();
+                message.byte();
+                for (let i = 0; i < count; i++) {
+                    const relation = relations.get(message.int());
+                    if (
+                        !relation ||
+                        (relation.schema === request.schema &&
+                            (request.table === relation.name || request.typed(relation.name)))
+                    )
+                        throw new Error("TRUNCATE is unsupported on a captured relation.");
+                }
+                break;
+            }
+            case "O": // Origin metadata.
+                break;
+            default:
+                throw new Error("Unsupported pgoutput message.");
         }
     }
-    return commits;
+    if (open) throw new Error("Incomplete pgoutput transaction.");
+    return { batches, end };
+}
+
+/** Direct adapter for a single namespace over retained WAL. */
+export function decodeCommits(
+    messages: readonly { readonly data: Uint8Array }[],
+    request: Binding & {
+        readonly after: number;
+        readonly through: number;
+        readonly limit: number;
+    }
+) {
+    const bindings = imageBindings(request);
+    const decoded = decodeBatches(messages, {
+        ...request,
+        typed: (name) => request.columns.has(name),
+        bindings: (tag) =>
+            tag.source === request.source &&
+            tag.generation === request.generation &&
+            tag.revision > request.after &&
+            tag.revision <= request.through
+                ? bindings
+                : undefined,
+    });
+    return decoded.batches.map((batch) => readBatch(batch, request));
 }

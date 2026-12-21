@@ -32,7 +32,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import { expect, inject, test } from "vitest";
 import { compileColumns } from "./columns.js";
-import { makePostgresCapture } from "./postgres-capture.js";
+import { makePostgresCapture, makePostgresReplicationManager } from "./postgres-capture.js";
 import { makePostgresMigrations } from "./postgres-migrations.js";
 import { make } from "./tables.js";
 import type { OwnedTransaction } from "@party-stack/ontology-backend/owned";
@@ -647,10 +647,15 @@ test("journal compaction preserves the head after all entries expire", async () 
 test("pgoutput and the journal agree on replay, including a rollback after tagging and a lost response", async () => {
     await run(
         Effect.gen(function* () {
-            const record = Effect.fnUntraced(function* (wal: boolean) {
+            const record = Effect.fnUntraced(function* (wal: false | "direct" | "shared") {
                 const id = prefix();
                 const tables = yield* make({ prefix: id });
-                const log = wal ? yield* logical(id) : undefined;
+                const shared = wal === "shared" ? yield* sharedSlot(id, undefined, 3) : undefined;
+                const log = shared
+                    ? { ...shared.config, capture: shared.capture }
+                    : wal
+                      ? yield* logical(id)
+                      : undefined;
                 let abort = false;
                 const capture: StoreCapture = Effect.fnUntraced(function* (binding) {
                     if (!log) return;
@@ -708,6 +713,12 @@ test("pgoutput and the journal agree on replay, including a rollback after taggi
                     })
                 );
                 yield* owner.storage.transaction((tx) => tx.delete("Counter", "a"));
+                if (shared) {
+                    expect((yield* shared.manager.step).commits).toBe(4);
+                    // Four successful commits and one sequence gap. Retain exactly
+                    // three actual commits, excluding the rolled-back operation.
+                    expect((yield* Effect.flip(owner.changes!.pull({}))).kind).toBe("HistoryExpired");
+                }
                 const pageRequest = { cursor: snapshot.cursor, limit: 1 };
                 const first = yield* owner.changes!.pull(pageRequest);
                 expect(first.hasMore).toBe(true);
@@ -721,6 +732,7 @@ test("pgoutput and the journal agree on replay, including a rollback after taggi
                               prefix: id,
                               slot: log.slot,
                               publication: log.publication,
+                              mode: shared ? "shared" : "direct",
                           })
                         : undefined;
                     const next = yield* ownedFixture({ ...config, tables: fresh, store: { capture } });
@@ -739,8 +751,9 @@ test("pgoutput and the journal agree on replay, including a rollback after taggi
                 }));
             });
             const journal = yield* record(false);
-            const native = yield* record(true);
+            const native = yield* record("direct");
             expect(native).toEqual(journal);
+            expect(yield* record("shared")).toEqual(journal);
             expect(native[0]).toMatchObject({
                 operationId: "second",
                 changes: [{ kind: "put", value: { count: 2 } }],
@@ -1688,3 +1701,280 @@ test("native PostgreSQL reduces and semijoins requested roots without reading ca
         })
     );
 });
+
+const sharedSlot = Effect.fnUntraced(function* (
+    id: string,
+    relation = id + "_rows",
+    maxCommits = 2,
+    maxMessages = 10000
+) {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE ${sql(relation)} REPLICA IDENTITY FULL`;
+    const { slot, publication } = yield* logical(id, relation);
+    const config = { prefix: id, slot, publication, maxMessages, maxCommits };
+    const manager = yield* makePostgresReplicationManager(config);
+    const capture = yield* makePostgresCapture({ ...config, mode: "shared" });
+    const position = sql<{ confirmed: string; saved: string }>`
+        SELECT s.confirmed_flush_lsn::text AS confirmed, r.saved::text AS saved
+        FROM pg_replication_slots s JOIN party_stack_replay_slots r ON r.slot=s.slot_name
+        WHERE s.slot_name=${slot}`.pipe(Effect.map((rows) => rows[0]!));
+    return { config, manager, capture, position };
+});
+
+test("a shared slot persists only tagged commits, distinguishes lag from retention and never advances on reads", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const { config, manager, capture, position } = yield* sharedSlot(id);
+            const open = (namespace: string) => ownedFixture({ namespace, tables, ir, store: { capture } });
+            const one = yield* open("one"),
+                two = yield* open("two");
+            const a = yield* one.query(objectSubset("Counter")),
+                b = yield* two.query(objectSubset("Counter"));
+            const initial = yield* position;
+            const put = (count: number) =>
+                one.storage.transaction((tx) => tx.put("Counter", { id: "a", count }));
+            yield* one.storage.transaction((tx) =>
+                Effect.gen(function* () {
+                    yield* tx.put("Counter", { id: "a", count: 1234567 });
+                    yield* tx.put("Counter", { id: "a", count: 1 });
+                })
+            );
+            yield* two.storage.transaction((tx) => tx.put("Counter", { id: "private-other", count: 8 }));
+            const read = one.changes!.pull({ cursor: a.cursor });
+            expect((yield* Effect.flip(read)).retryable).toBe(true);
+            expect(yield* position).toEqual(initial);
+            const next = yield* manager.step;
+            expect(next.commits).toBe(2);
+            const advanced = yield* position;
+            expect(advanced.confirmed).not.toBe(initial.confirmed);
+            expect(advanced.confirmed).toBe(advanced.saved);
+            const first = yield* read;
+            expect(first.commits.map((c) => c.changes)).toEqual([
+                [{ kind: "put", objectType: "Counter", key: "a", value: { id: "a", count: 1 } }],
+            ]);
+            expect(yield* read).toEqual(first);
+            expect(yield* position).toEqual(advanced);
+            const sql = yield* SqlClient.SqlClient;
+            const spooled = yield* sql<{
+                payload: string;
+            }>`SELECT payload FROM ${sql(id + "_replay_commits")}`;
+            expect(spooled).toHaveLength(2);
+            expect(spooled.filter((r) => r.payload.includes("private-other"))).toHaveLength(1);
+            expect(spooled.every((r) => !r.payload.includes('count\\":1234567'))).toBe(true);
+            yield* put(2);
+            yield* one.storage.transaction((tx) => tx.delete("Counter", "a"));
+            const other = yield* makePostgresReplicationManager(config);
+            const passes = yield* Effect.all([manager.step, other.step], { concurrency: "unbounded" });
+            expect(passes.reduce((n, p) => n + p.commits, 0)).toBe(2);
+            expect((yield* Effect.flip(read)).kind).toBe("HistoryExpired");
+            const more = yield* one.changes!.pull({ cursor: first.cursor });
+            expect(more.commits.map((c) => c.changes)).toEqual([
+                [{ kind: "put", objectType: "Counter", key: "a", value: { id: "a", count: 2 } }],
+                [{ kind: "delete", objectType: "Counter", key: "a" }],
+            ]);
+            const reopened = yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const db = yield* make({ prefix: id });
+                    const fresh = yield* makePostgresCapture({ ...config, mode: "shared" });
+                    const owner = yield* ownedFixture({
+                        namespace: "two",
+                        tables: db,
+                        ir,
+                        store: { capture: fresh },
+                    });
+                    return yield* owner.changes!.pull({ cursor: b.cursor });
+                })
+            ).pipe(Effect.provide(layer()));
+            expect(reopened.commits.map((c) => c.changes)).toMatchObject([
+                [{ key: "private-other", value: { count: 8 } }],
+            ]);
+            expect((yield* manager.step).commits).toBe(0);
+            expect(yield* sql`SELECT revision FROM ${sql(id + "_replay_commits")}`).toHaveLength(3);
+        })
+    );
+}, 30000);
+
+test("a shared slot survives rollback before staging and a crash after staging but before WAL acknowledgement", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const { config, manager, capture, position } = yield* sharedSlot(id, undefined, 10);
+            const owner = yield* ownedFixture({ namespace: "crash", tables, ir, store: { capture } });
+            const before = yield* owner.query(objectSubset("Counter"));
+            expect((yield* manager.step).commits).toBe(0);
+            const original = yield* position;
+            const sql = yield* SqlClient.SqlClient;
+            const testTable = sql(id + "_replay_commits");
+            // Force the server to abort a staged batch after decoding the WAL.
+            yield* sql`ALTER TABLE ${testTable} ADD CONSTRAINT abort_stage CHECK (FALSE)`;
+            yield* owner.storage.transaction((tx) =>
+                tx.append(
+                    "Counter",
+                    Array.from({ length: 20 }, (_, i) => ({ id: "r" + i, count: i }))
+                )
+            );
+            expect(Exit.isFailure(yield* Effect.exit(manager.step))).toBe(true);
+            expect(yield* position).toEqual(original);
+            expect(yield* sql`SELECT source FROM ${testTable}`).toHaveLength(0);
+            yield* sql`ALTER TABLE ${testTable} DROP CONSTRAINT abort_stage`;
+
+            // Lose the result of the first COMMIT. There is no application hook
+            // between the checkpoint and acknowledgement in the manager.
+            let crash = false;
+            const client = new Proxy(sql, {
+                get(target, property) {
+                    if (property !== "withTransaction") return Reflect.get(target, property);
+                    return <A, E, R>(action: Effect.Effect<A, E, R>) =>
+                        target
+                            .withTransaction(action)
+                            .pipe(
+                                Effect.tap(() =>
+                                    crash
+                                        ? Effect.fail(transactionError("Backend", "Crash after commit."))
+                                        : Effect.void
+                                )
+                            );
+                },
+            });
+            const interrupted = yield* makePostgresReplicationManager(config).pipe(
+                Effect.provideService(SqlClient.SqlClient, client)
+            );
+            crash = true;
+            expect(Exit.isFailure(yield* Effect.exit(interrupted.step))).toBe(true);
+            const gap = yield* position;
+            expect(gap.saved).not.toBe(original.saved);
+            expect(gap.confirmed).toBe(original.confirmed);
+            const page = yield* owner.changes!.pull({ cursor: before.cursor });
+            expect(page.commits).toHaveLength(1);
+            expect(page.commits[0]!.changes).toHaveLength(20);
+            expect(yield* position).toEqual(gap);
+
+            const recovered = yield* Effect.flatMap(
+                makePostgresReplicationManager(config),
+                (m) => m.step
+            ).pipe(Effect.provide(layer()));
+            expect(recovered.commits).toBe(0);
+            expect(yield* position).toEqual({ saved: gap.saved, confirmed: gap.saved });
+            expect(yield* owner.changes!.pull({ cursor: before.cursor })).toEqual(page);
+            expect(yield* sql`SELECT source FROM ${testTable}`).toHaveLength(1);
+            expect(
+                yield* sql.withTransaction(Effect.exit(manager.step)).pipe(Effect.map(Exit.isFailure))
+            ).toBe(true);
+        })
+    );
+}, 30000);
+
+test("a shared slot reconstructs typed rows with unchanged large TOAST values and a one-message target", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix(),
+                namespace = "shared-typed";
+            const tables = yield* make({ prefix: id });
+            const module = notesUpgradeFixture.contentAndPins;
+            const schema = yield* installModule({ tables, namespace, module });
+            const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
+            const { manager, capture } = yield* sharedSlot(id, relation.name, 10, 1);
+            const owner = yield* ownedFixture({ namespace, tables, module, store: { capture } });
+            const before = yield* owner.query(objectSubset("Note"));
+            const initial = {
+                id: "a",
+                content: Array.from(
+                    { length: 1000 },
+                    (_, i) => i.toString(16) + "/" + (i ** 3).toString(32)
+                ).join(","),
+                pinned: false,
+            };
+            yield* owner.storage.transaction((tx) => tx.put("Note", initial));
+            yield* owner.storage.transaction((tx) => tx.put("Note", { ...initial, pinned: true }));
+            yield* owner.storage.transaction((tx) => tx.delete("Note", "a"));
+            for (let i = 0; i < 3; i++) {
+                const next = yield* manager.step;
+                expect(next.commits).toBe(1);
+                expect(next.messages).toBeGreaterThan(1);
+            }
+            const page = yield* owner.changes!.pull({ cursor: before.cursor });
+            expect(page.commits.map((c) => c.changes)).toEqual([
+                [{ kind: "put", objectType: "Note", key: "a", value: initial }],
+                [{ kind: "put", objectType: "Note", key: "a", value: { ...initial, pinned: true } }],
+                [{ kind: "delete", objectType: "Note", key: "a" }],
+            ]);
+        })
+    );
+}, 30000);
+
+test("a shared slot rejects a conflicting owner, publication drift, outside advancement and nested pumps", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const { manager, capture, config } = yield* sharedSlot(id);
+            const sql = yield* SqlClient.SqlClient;
+            const options = { namespace: "fence", tables, ir, store: { capture } };
+            const owner = yield* ownedFixture(options);
+            const first = yield* manager.status;
+            expect(first.checkpoint).toBe(first.confirmed);
+            expect(first.lagBytes).toBeGreaterThanOrEqual(0);
+            expect(first.retainedWalBytes).toBeGreaterThanOrEqual(first.lagBytes);
+            for (const other of [
+                { prefix: prefix() },
+                { maxCommits: 100 },
+                { maxMessages: 0 },
+                { pollMs: -1 },
+            ])
+                expect(
+                    Exit.isFailure(
+                        yield* Effect.exit(makePostgresReplicationManager({ ...config, ...other }))
+                    )
+                ).toBe(true);
+            expect(Exit.isFailure(yield* Effect.exit(sql.withTransaction(manager.step)))).toBe(true);
+            yield* sql`ALTER TABLE ${sql(id + "_rows")} REPLICA IDENTITY DEFAULT`;
+            expect(Exit.isFailure(yield* Effect.exit(ownedFixture(options)))).toBe(true);
+            yield* sql`ALTER TABLE ${sql(id + "_rows")} REPLICA IDENTITY FULL`;
+            yield* owner.storage.transaction((tx) => tx.put("Counter", { id: "a", count: 1 }));
+            yield* sql`SELECT end_lsn::text FROM pg_replication_slot_advance(${config.slot},pg_current_wal_flush_lsn())`;
+            expect(Exit.isFailure(yield* Effect.exit(manager.status))).toBe(true);
+            expect(Exit.isFailure(yield* Effect.exit(manager.step))).toBe(true);
+            expect(Exit.isFailure(yield* Effect.exit(makePostgresReplicationManager(config)))).toBe(true);
+        })
+    );
+}, 30000);
+
+test("a shared slot can run in a scoped worker and recover after an interrupted reader", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const { capture, config } = yield* sharedSlot(id);
+            const owner = yield* ownedFixture({ namespace: "worker", tables, ir, store: { capture } });
+            const before = yield* owner.query(objectSubset("Counter"));
+            const put = (count: number) =>
+                owner.storage.transaction((tx) => tx.put("Counter", { id: "job", count }));
+            const request = owner.changes!.pull({ cursor: before.cursor });
+            const wait = (size: number) =>
+                Effect.gen(function* () {
+                    for (let n = 0; n < 100; n++) {
+                        const result = yield* Effect.exit(request);
+                        if (Exit.isSuccess(result) && result.value.commits.length === size)
+                            return result.value;
+                        yield* Effect.sleep(10);
+                    }
+                    return yield* Effect.die("Timed out reading the shared replay log.");
+                });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const worker = yield* makePostgresReplicationManager({ ...config, pollMs: 5 });
+                    yield* Effect.forkScoped(worker.run);
+                    yield* put(1);
+                    expect((yield* wait(1)).commits[0]?.changes).toMatchObject([{ value: { count: 1 } }]);
+                })
+            );
+            yield* put(2);
+            const manager = yield* makePostgresReplicationManager(config);
+            yield* manager.step;
+            expect((yield* wait(2)).commits[1]?.changes).toMatchObject([{ value: { count: 2 } }]);
+        })
+    );
+}, 30000);

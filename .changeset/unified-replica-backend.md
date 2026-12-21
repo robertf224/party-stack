@@ -93,7 +93,7 @@ Open a replica with `onDefinitionChange: { migrate: module }` to retain compatib
 
 Owned stores can now supply exact whole-document execution, planning hints, native committed live queries, bulk append and expiration independently. Build lazy indexes only for the query roots left to the shared evaluator. Use `tx.append` for a batch of new keys and `rowRetention` to schedule bounded expiration by a required timestamp. Both paths preserve journal and attachment ownership semantics.
 
-Use the optional `store.capture` factory for commit-ordered native change logs. The initial choice is durable. The PostgreSQL `/postgres-capture` export is an experimental pgoutput reader for dedicated, externally managed test slots.
+Use the optional `store.capture` factory for commit-ordered native change logs. The initial choice is durable. The PostgreSQL `/postgres-capture` export is an experimental pgoutput reader for dedicated test slots. Opt into `mode: "shared"` only with a separately started `makePostgresReplicationManager`. This operator writes an indexed replay log and advances its assigned slot after commit.
 
 Automatic query projections now expose build and usage measurements. Idle cleanup is bounded and keeps explicit indexes. Configure an owned backend with `maintenance.indexIdleMs` or a replica with `cache.indexes`, including optional module pins.
 
