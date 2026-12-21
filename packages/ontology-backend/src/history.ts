@@ -39,29 +39,22 @@ const fault = (kind: BackendError["kind"], message: string) =>
 const expired = () =>
     fault("HistoryExpired", "Requested changes are unavailable. Acquire a fresh coordinated snapshot.");
 
-/** Run once inside the same transaction that checks the active model. Subsequent
- * calls join the caller's read or write transaction. One source, one atomically
- * published log, one position for receipts, snapshots and selected views. */
-export const openHistory = Effect.fnUntraced(function* (options: {
+interface HistoryBinding {
     readonly model: StorageModel;
     readonly generation: number;
     readonly tables: TablesService;
-    readonly maxCommits: number;
-    readonly maxAgeMs?: number;
     readonly capture?: StoreCapture;
-}) {
-    const { model, generation, tables, maxCommits, maxAgeMs } = options;
-    const namespace = model.namespace;
-    const metadata = Table.make<Head>({ name: JSON.stringify(["backend", namespace, "metadata"]) });
-    const journal = Table.make<Entry>({
-        name: JSON.stringify(["backend", namespace, "journal"]),
-        codec: {
-            encode: Schema.encodeSync(JournalSchema),
-            decode: (value) => Schema.decodeUnknownSync(JournalSchema)(value) as Entry,
-        },
-    });
-    const installed = yield* tables.get(metadata, "head");
-    const source = installed?.source ?? `${namespace}:${crypto.randomUUID()}`;
+}
+
+const heads = (namespace: string) =>
+    Table.make<Head>({ name: JSON.stringify(["backend", namespace, "metadata"]) });
+
+const resolveCapture = Effect.fnUntraced(function* (
+    options: HistoryBinding,
+    installed: Head | undefined,
+    source: string
+) {
+    const { model, generation } = options;
     // A previously opened journal stays a journal, including on installations
     // created before driver identity was recorded. Never mix histories.
     const capture =
@@ -73,6 +66,39 @@ export const openHistory = Effect.fnUntraced(function* (options: {
             "InvalidConfiguration",
             "The configured change log is unavailable or has changed identity."
         );
+    return capture;
+});
+
+/** A metadata activation can change the physical layout without opening an
+ * owner. Check any existing native binding before writing a success receipt.
+ * The first owner still chooses the log for a previously unbound store. */
+export const checkInstalledCapture = Effect.fnUntraced(function* (options: HistoryBinding) {
+    const installed = yield* options.tables.get(heads(options.model.namespace), "head");
+    if (installed?.capture) yield* resolveCapture(options, installed, installed.source);
+});
+
+/** Run once inside the same transaction that checks the active model. Subsequent
+ * calls join the caller's read or write transaction. One source, one atomically
+ * published log, one position for receipts, snapshots and selected views. */
+export const openHistory = Effect.fnUntraced(function* (
+    options: HistoryBinding & {
+        readonly maxCommits: number;
+        readonly maxAgeMs?: number;
+    }
+) {
+    const { model, generation, tables, maxCommits, maxAgeMs } = options;
+    const namespace = model.namespace;
+    const metadata = heads(namespace);
+    const installed = yield* tables.get(metadata, "head");
+    const source = installed?.source ?? `${namespace}:${crypto.randomUUID()}`;
+    const capture = yield* resolveCapture(options, installed, source);
+    const journal = Table.make<Entry>({
+        name: JSON.stringify(["backend", namespace, "journal"]),
+        codec: {
+            encode: Schema.encodeSync(JournalSchema),
+            decode: (value) => Schema.decodeUnknownSync(JournalSchema)(value) as Entry,
+        },
+    });
     if (!capture) {
         yield* tables.ensureIndex(journal, { name: "revision", field: field("revision"), unique: true });
         yield* tables.ensureIndex(journal, { name: "committedAt", field: field("committedAt") });

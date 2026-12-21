@@ -173,3 +173,42 @@ it.effect("an index-only deployment fences a reviewed edit without changing its 
         expect(changed.result).toMatchObject({ revision: "2" });
     })
 );
+
+it.effect(
+    "a staged change cannot strand an existing native log, and a failed binding leaves no receipt",
+    () =>
+        Effect.gen(function* () {
+            const setup = { tables: yield* memory(), namespace: "native" };
+            const log = { id: "log", tag: () => Effect.void, read: () => Effect.succeed([]) };
+            const initial = yield* ownedFixture({
+                ...setup,
+                module: v1,
+                store: { capture: () => Effect.succeed(log) },
+            });
+            const releases = [v1, contentAndPins];
+            const admin = { ...setup, releases, authorize: () => Effect.succeed("admin") };
+            const missing = makeModuleMetadataBackend(admin);
+            const request = activate(yield* missing.check!({ select: [] })!.version);
+            expect((yield* Effect.flip(missing.applyAction(request))).kind).toBe("InvalidConfiguration");
+            const open = (id: string) =>
+                makeModuleMetadataBackend({
+                    ...admin,
+                    store: { capture: () => Effect.succeed({ ...log, id }) },
+                });
+            expect((yield* Effect.flip(open("different").applyAction(request))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            expect(yield* readModuleState(setup.tables, setup.namespace)).toEqual(
+                initial.installation?.state
+            );
+            const receipt = yield* open("log").applyAction(request);
+            expect(receipt.result).toMatchObject({ revision: "2" });
+            expect(yield* missing.applyAction(request)).toEqual(receipt);
+            const current = yield* ownedFixture({
+                ...setup,
+                module: contentAndPins,
+                store: { capture: () => Effect.succeed(log) },
+            });
+            expect(current.installation?.changed).toBe(false);
+        })
+);

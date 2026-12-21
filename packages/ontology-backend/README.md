@@ -376,7 +376,9 @@ replay values and attachment bytes stable on retry.
 Ordinary metadata is read-only. The `/meta` export also provides
 `makeModuleMetadataBackend` and `moduleMetadataOntology`. Supply this separate
 administrative endpoint with the namespace's tables, blob store, immutable staged
-releases and an `authorize` effect. The effect authenticates each read and activation,
+releases, the owner's `store.capture` if using a native log and an `authorize` effect.
+Activation checks that log against the new physical layout before committing.
+The effect authenticates each read and activation,
 returning the principal's stable receipt partition. Read the active `Module` row,
 then apply `activateModule` with `expectedVersion: active.version` and `targetRevision`.
 The version is an opaque token for this installation. Read it again after any deployment. Each command needs a unique invocation ID. The change

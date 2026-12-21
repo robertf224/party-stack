@@ -415,25 +415,20 @@ export const testIndexedDbUpgrade = () => {
             const old = await openNative(databaseName);
             try {
                 expect(old.version).toBe(1);
-                expect(old.transaction("rows").objectStore("rows").indexNames.contains("projections")).toBe(
-                    false
-                );
-            } finally {
-                old.close();
-            }
-            const untouched = await openNative(databaseName);
-            try {
+                // Wait for the transaction to finish before closing the connection.
+                // WebKit can still block the next upgrade after request success.
+                const tx = old.transaction(["rows", "entries"]);
+                expect(tx.objectStore("rows").indexNames.contains("projections")).toBe(false);
                 const count = await new Promise<number>((resolve, reject) => {
-                    const req = untouched
-                        .transaction("entries")
+                    const req = tx
                         .objectStore("entries")
                         .count(IDBKeyRange.bound([rows.name, "tags"], [rows.name, "tags", []]));
-                    req.onsuccess = () => resolve(req.result);
-                    req.onerror = () => reject(req.error);
+                    tx.oncomplete = () => resolve(req.result);
+                    tx.onabort = () => reject(tx.error);
                 });
                 expect(count).toBe(257 * 2);
             } finally {
-                untouched.close();
+                old.close();
             }
         };
         await checkOld();

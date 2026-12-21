@@ -95,3 +95,9 @@ consumer, substitute a new slot with the same name or delete its checkpoint.
 - The [integration tests](src/postgres.test.ts) cover disconnects, a forced rollback,
   a lost checkpoint reply, a competing worker, unchanged TOAST values, tenant
   isolation, lag, pruning, interrupted workers and comparison with journal replay.
+  A two-namespace test reuses a key and operation ID on the same slot. One namespace
+  upgrades to a different physical layout while the other keeps writing. An incomplete
+  publication blocks activation. After the operator adds the target with full replica
+  identity, a new controller and manager resume work. Each reader sees its own rows.
+  This exercises data routing inside the authority. Enforce tenant access and
+  placement fencing separately in the host.

@@ -10,9 +10,11 @@ import {
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, Stream } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
+import { checkInstalledCapture } from "./history.js";
 import { makeOntologyBackend, queryHandler } from "./query.js";
 import { compileObjectSubset } from "./subset.js";
 import type { OntologyBackendService, SubsetWatchEvent, ActionReceipt } from "./index.js";
+import type { OwnedStoreAdapter } from "./owned.js";
 import type { OntologyIR, OntologyModule } from "@party-stack/ontology-spec";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
 import type { ModuleState } from "@party-stack/ontology-storage/module";
@@ -153,6 +155,8 @@ export interface ModuleMetadataOptions {
     readonly namespace: string;
     readonly tables: TablesService;
     readonly blobs?: BlobStorageService;
+    /** Pass the authority's capture binding when it uses a native log. */
+    readonly store?: Pick<OwnedStoreAdapter, "capture">;
     /** Immutable releases registered by this deployment. No caller-supplied code, expressions or locators. */
     readonly releases: readonly OntologyModule[];
     /** Authenticate every read, activation and retry. Return the principal's stable receipt partition. */
@@ -276,6 +280,12 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
                             blobs,
                             module: target.module,
                             expected: revisionGuard(active),
+                        });
+                        yield* checkInstalledCapture({
+                            model: installation.model,
+                            generation: installation.state.dataGeneration,
+                            tables,
+                            capture: options.store?.capture,
                         });
                         const result = installed(namespace, installation.state);
                         yield* tx.put(receipts, key, { fingerprint, result });

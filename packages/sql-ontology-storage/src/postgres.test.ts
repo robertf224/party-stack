@@ -1,4 +1,5 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
+import { makeModuleMetadataBackend } from "@party-stack/ontology-backend/meta";
 import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
@@ -891,6 +892,19 @@ test("a publication limited to the old physical table blocks activation without 
             expect((yield* Effect.flip(ownedFixture({ ...config, module: contentAndPins }))).kind).toBe(
                 "InvalidConfiguration"
             );
+            const admin = makeModuleMetadataBackend({
+                ...config,
+                releases: [v1, contentAndPins],
+                authorize: () => Effect.succeed("operator"),
+            });
+            const expectedVersion = yield* admin.check!({ select: [] })!.version;
+            const activation = admin.applyAction({
+                name: "activateModule",
+                id: "stage",
+                parameters: { expectedVersion, targetRevision: "2" },
+            });
+            expect((yield* Effect.flip(activation)).kind).toBe("InvalidConfiguration");
+            expect(yield* admin.check!({ select: [] })!.version).toBe(expectedVersion);
             expect((yield* owner.query(objectSubset("Note"))).rows[0]?.value).toEqual(a);
             yield* owner.storage.transaction((tx) => tx.delete("Note", "a"));
             expect((yield* owner.changes!.pull({})).commits).toHaveLength(2);
@@ -2041,6 +2055,86 @@ test("a concurrent PostgreSQL build uses the nullable value column and serves pa
             );
             expect(JSON.stringify(plan)).toContain(index.name);
             expect(JSON.stringify(plan)).not.toContain("Sort Key");
+        })
+    );
+}, 30000);
+
+test("two namespaces share a slot while only one changes its active module and physical generation", async () => {
+    await run(
+        Effect.gen(function* () {
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const sql = yield* SqlClient.SqlClient;
+            const { v1, contentAndPins } = notesUpgradeFixture;
+            const stage = Effect.fnUntraced(function* (namespace: string) {
+                const schema = yield* installModule({ namespace, tables, module: v1 });
+                return compileColumns(id, columnLayouts(schema)[0]!, "pg").name;
+            });
+            const a = yield* stage("one");
+            const b = yield* stage("two");
+            const { config, capture, manager } = yield* sharedSlot(id, a, 12);
+            const publish = (table: string) =>
+                Effect.gen(function* () {
+                    yield* sql`ALTER TABLE ${sql(table)} REPLICA IDENTITY FULL`;
+                    yield* sql`ALTER PUBLICATION ${sql(config.publication)} ADD TABLE ${sql(table)}`;
+                });
+            yield* publish(b);
+            const store = { capture };
+            const first = yield* ownedFixture({ namespace: "one", tables, module: v1, store });
+            const second = yield* ownedFixture({ namespace: "two", tables, module: v1, store });
+            const all = objectSubset("Note");
+            const before = yield* second.query(all);
+            // Reuse both a primary key and an invocation ID across the two partitions.
+            const create = (body: string) => ({ id: "same", name: "create", parameters: { id: "a", body } });
+            yield* first.applyAction(create("alpha"));
+            yield* second.applyAction(create("beta"));
+            expect((yield* manager.step).commits).toBe(2);
+            const deployment = {
+                namespace: "one",
+                tables,
+                store,
+                expected: { revision: v1.revision, generation: 1 },
+                module: contentAndPins,
+                operationId: "only-one",
+            };
+            const target = compileColumns(
+                id,
+                (yield* planStorageChange(deployment)).target.columns[0]!,
+                "pg"
+            );
+            const job = yield* upgradeFixture(deployment);
+            expect((yield* job.advance({ limit: 1 })).phase).toBe("catchingUp");
+            yield* first.storage.transaction((tx) => tx.put("Note", { id: "a", body: "alpha2" }));
+            yield* second.storage.transaction((tx) => tx.put("Note", { id: "a", body: "beta2" }));
+            expect((yield* manager.step).commits).toBe(2);
+            expect((yield* job.advance()).phase).toBe("ready");
+            expect((yield* Effect.flip(job.advance({ desired: "active" }))).kind).toBe(
+                "InvalidConfiguration"
+            );
+            // The unrelated namespace keeps serving while the target is missing.
+            yield* second.storage.transaction((tx) => tx.put("Note", { id: "a", body: "beta3" }));
+            yield* publish(target.name);
+            const resumed = yield* upgradeFixture({ ...deployment, tables: yield* make({ prefix: id }) });
+            expect((yield* resumed.advance({ desired: "active" })).phase).toBe("active");
+            const current = yield* ownedFixture({ namespace: "one", tables, module: contentAndPins, store });
+            expect((yield* Effect.flip(first.query(all))).kind).toBe("SchemaMismatch");
+            const start = yield* current.query(all);
+            expect(start.rows.map((r) => r.value)).toEqual([{ id: "a", content: "alpha2", pinned: false }]);
+            expect((yield* second.query(all)).rows.map((r) => r.value)).toEqual([{ id: "a", body: "beta3" }]);
+            const edited = { id: "a", content: "alpha3", pinned: true };
+            yield* current.storage.transaction((tx) => tx.put("Note", edited));
+            const restart = yield* makePostgresReplicationManager(config);
+            expect((yield* restart.step).commits).toBe(2);
+            const stream = yield* current.changes!.pull({ cursor: start.cursor });
+            expect(stream.commits.map((c) => c.changes)).toEqual([
+                [{ kind: "put", objectType: "Note", key: "a", value: edited }],
+            ]);
+            const other = yield* second.changes!.pull({ cursor: before.cursor });
+            expect(other.commits.map((c) => c.changes)).toEqual(
+                ["beta", "beta2", "beta3"].map((body) => [
+                    { kind: "put", objectType: "Note", key: "a", value: { id: "a", body } },
+                ])
+            );
         })
     );
 }, 30000);

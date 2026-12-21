@@ -342,5 +342,7 @@ An identical, authorized retry with the same action ID returns the first receipt
 After a conflict, review the new state and use a new action ID for a new attempt.
 
 This endpoint performs a single-transaction install of a registered schema with the
-same implementation. Use the host deployment path for large copies or code changes.
+same implementation. For an authority with native change capture, pass its
+`store.capture` binding to the metadata backend. The target layout must remain covered
+by that log. A missing or incompatible binding aborts both the install and receipt. Use the host deployment path for large copies or code changes.
 Provider-specific metadata editing requires a separate binding with its own supported edits.
