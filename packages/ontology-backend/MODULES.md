@@ -84,6 +84,39 @@ plan.action("edit", { note: "a", body: "updated" });
 // { actionType: "edit", parameters: { note: "a", content: "updated" }, explicit: false }
 ```
 
+### Edit one definition
+
+Use [`patchOntology`](../ontology-spec/src/ir/patch.ts) for authoring. For example,
+add a property to Note and leave every unrelated definition intact. The patch
+contains just the changed metadata row. A replacement includes all its properties.
+
+```ts
+import { patchOntology } from "@party-stack/ontology-spec";
+
+const note = v2.ontology.objectTypes.find((type) => type.name === "Note")!;
+const summary = {
+    name: "summary",
+    displayName: "Summary",
+    type: o.optional({ type: o.string({}) }),
+};
+const draft = patchOntology(v2.ontology, {
+    objectTypes: { update: [{ ...note, properties: [...note.properties, summary] }] },
+});
+
+const next = defineModule({
+    ...notes,
+    revision: "3",
+    ontology: draft,
+    transitions: [...notes.transitions, { id: "add-summary", from: v2 }],
+});
+planUpgrade(next, v2);
+```
+
+The helper checks edits by ID and validates the resulting IR together. It performs
+no writes. Review the migration plan and stage the resulting release before activation.
+The [activation test](./src/metadataBackend.test.ts) edits an object type and two
+actions and adds a third action together.
+
 ## Inspect the logical plan
 
 [`planUpgrade(module, installed)`](../ontology-storage/src/module/plan.ts) is synchronous. It
@@ -262,15 +295,15 @@ with `desired: "cancelled"` until cancellation completes. Drain old handles befo
 
 ```ts
 // Restore the approved request from the host's deployment registry on each cold start.
-const deployment =
-    yield *
-    prepareOwnedUpgrade({
+Effect.gen(function* () {
+    const deployment = yield* prepareOwnedUpgrade({
         ...request,
         schedule: { desired: "prepared", intervalMs: 1000, limit: 256 },
     });
-const runtime = yield * Runtime;
-yield * runtime.scheduler.start; // Once, after registering this instance's other sources
-const progress = yield * deployment.status;
+    const runtime = yield* Runtime;
+    yield* runtime.scheduler.start; // Once, after registering this instance's other sources
+    return yield* deployment.status;
+});
 ```
 
 The schedule belongs to this scope. Omitting it keeps manual stepping. The host owns

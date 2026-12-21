@@ -59,6 +59,18 @@ are deferred. Query execution, semantic validation and
 authorization are still being implemented; these constructors alone do not enforce
 permissions. The `/query` entry does not require Effect.
 
+## Edit a definition
+
+`patchOntology(ir, edits)` returns an independent draft. Use `create`, `update` and
+`remove` on object types, actions, links, functions or named value types. Supply complete
+changed rows to `update` and IDs to `remove`. A rename needs a stable ID. Omitting a
+collection leaves it alone. Set a top-level descriptor such as `description` to `null`
+to clear it. Unknown, duplicate and conflicting edits throw a `TypeError`. The helper
+runs `validate` on the combined result so references can change in the same batch.
+
+See [the field addition and release example](../ontology-backend/MODULES.md#edit-one-definition).
+Publishing a draft separately checks storage compatibility, permissions and provider support.
+
 ## Code generation and bootstrap
 
 Codegen stays in this package for now. Generator imports are isolated under

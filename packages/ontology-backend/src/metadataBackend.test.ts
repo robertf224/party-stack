@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { validate } from "@party-stack/ontology-spec";
+import { defineModule, patchOntology, validate } from "@party-stack/ontology-spec";
 import { make as memory } from "@party-stack/ontology-storage/memory/tables";
 import { readModuleState } from "@party-stack/ontology-storage/module";
 import { notesUpgradeFixture } from "@party-stack/ontology-storage/testing";
@@ -26,6 +26,15 @@ it.effect(
     () =>
         Effect.gen(function* () {
             expect(validate(moduleMetadataOntology)).toMatchObject({ kind: "ok" });
+            // Author only the changed definitions. Review and stage the resulting
+            // module before making it available for activation.
+            const { objectTypes, actionTypes } = contentAndPins.ontology;
+            const draft = patchOntology(v1.ontology, {
+                objectTypes: { update: objectTypes },
+                actionTypes: { update: actionTypes.slice(0, 2), create: [actionTypes[2]!] },
+            });
+            expect(draft).toEqual(contentAndPins.ontology);
+            const staged = defineModule({ ...contentAndPins, ontology: draft });
             const options = { namespace: "patch", tables: yield* memory() };
             const initial = yield* ownedFixture({ ...options, module: v1 });
             yield* initial.applyAction({
@@ -37,7 +46,7 @@ it.effect(
             const open = () =>
                 makeModuleMetadataBackend({
                     ...options,
-                    releases: [v1, contentAndPins],
+                    releases: [v1, staged],
                     authorize: () => Effect.succeed(scope),
                 });
             const meta = open();
