@@ -32,8 +32,9 @@ export function compileAggregate(
         if (!field || !value) return;
         const encoded =
             value.kind === "string" && orderedExpression(dialect, layout, indexes, field, useIndex);
-        // The encoded key retains highly unusual strings SQL cannot represent
-        // and separates explicit null from absence. Raw SQL NULL is ambiguous.
+        // SQL NULL can stand for an exceptional string encoded in the
+        // remainder. For numeric and boolean object properties it always
+        // means absent.
         const sql = encoded || identifier(value.column);
         const decode = encoded ? textValue : (v: unknown) => fromCell(value.kind, v);
         return { sql, encoded, kind: value.kind, decode };
@@ -52,8 +53,8 @@ export function compileAggregate(
         if (!input || input.kind === "date" || input.kind === "timestamp") return;
         const result = project(input.sql);
         groups.push(input.sql);
-        if (!input.encoded) checks.push((row) => row[result] != null);
-        results.set(name, (row) => input.decode(row[result]));
+        if (input.kind === "string" && !input.encoded) checks.push((row) => row[result] != null);
+        results.set(name, (row) => (row[result] == null ? undefined : input.decode(row[result])));
     }
     let needsBound = false;
     for (const { name, expression } of query.measures) {

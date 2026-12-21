@@ -17,12 +17,17 @@ import {
     retireLayouts,
 } from "@party-stack/ontology-storage/module";
 import {
+    Table,
     applyQuery,
     and,
     contains,
     cursorOf,
     field,
     eq,
+    ne,
+    not,
+    lte,
+    gte,
     gt,
     ilike,
     inArray,
@@ -34,8 +39,9 @@ import { notesUpgradeFixture, runRenameContract } from "@party-stack/ontology-st
 import { Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { test, expect } from "vitest";
-import { compileColumns } from "./columns.js";
+import { compileColumns, identifier, indexKeys } from "./columns.js";
 import { compileQuery, literal, type Dialect } from "./compiler.js";
+import { inspectIndex } from "./postgres-index.js";
 import { layer as bridge, type SQLiteDatabase } from "./sqlite.js";
 import { make } from "./tables.js";
 
@@ -63,6 +69,9 @@ const queue = defineModule({
                     property("n", o.integer({})),
                     property("day", o.date({})),
                     property("seen", o.timestamp({})),
+                    property("priority", o.optional({ type: o.integer({}) })),
+                    property("budget", o.optional({ type: o.double({}) })),
+                    property("billable", o.optional({ type: o.boolean({}) })),
                     property("suffix", o.optional({ type: o.string({}) })),
                     property("tags", o.list({ elementType: o.string({}) })),
                 ],
@@ -74,6 +83,7 @@ const queue = defineModule({
         functions: [],
     },
     indexes: [
+        { name: "priority", objectType: "Job", kind: "ordered", properties: ["priority", "billable"] },
         { name: "number", objectType: "Job", kind: "ordered", properties: ["n"] },
         { name: "queue", objectType: "Job", kind: "ordered", properties: ["group", "cost"] },
         { name: "recent", objectType: "Job", kind: "ordered", properties: ["seen"] },
@@ -91,6 +101,9 @@ const rows = Array.from({ length: 32 }, (_, n) => {
             n,
             cost: (n % 5) * 0.625 - 1.25,
             enabled: n % 2 === 0,
+            ...(n % 3 ? { priority: (n % 5) - 2 } : {}),
+            ...(n % 4 ? { budget: n % 2 ? -1.25 : 3 } : {}),
+            ...(n % 5 ? { billable: n % 2 === 0 } : {}),
             group: ["A", "😆", "\ue001", "Apollo"][n % 4]!,
             seen: parseInstant(`2026-01-01T00:00:00.0000000${String(n).padStart(2, "0")}Z`),
             day: parsePlainDate("2026-01-01"),
@@ -116,6 +129,70 @@ const verify = (dialect: Dialect, maxParameters: number) =>
             yield* sql`SELECT row_key FROM ${sql(`${prefix}_rows`)} WHERE table_name=${table.name}`
         ).toHaveLength(0);
         expect(yield* tables.get(table, rows[3]!.key)).toEqual(rows[3]!.value);
+        const priority = field("priority"),
+            billable = field("billable"),
+            budget = field("budget");
+        const keys = info.indexes.get("priority")!;
+        expect(keys.columns).toEqual([
+            info.nativeKey(priority)?.column,
+            info.nativeKey(billable)?.column,
+            "row_key",
+        ]);
+        expect(keys.columns[0]).toMatch(/^c_/);
+        expect(keys.columns[1]).toMatch(/^c_/);
+        if (dialect === "pg") {
+            expect(yield* inspectIndex(sql, info.name, keys.name, keys)).toBe("ready");
+            expect(
+                yield* Effect.isFailure(inspectIndex(sql, info.name, keys.name, { ...keys, nullsFirst: [] }))
+            ).toBe(true);
+        }
+        if (maxParameters > 8) {
+            const predicates = [
+                not(eq(priority, 1)),
+                not(inArray(priority, [1, 2, null])),
+                inArray(priority, [null, false, -1, undefined]),
+                not(eq(billable, true)),
+                inArray(billable, [undefined, false, 0]),
+                not(lt(false, billable)),
+                eq(field("enabled"), billable),
+            ];
+            for (const compare of [eq, ne, gt, lt, lte, gte]) {
+                for (const test of [
+                    compare(priority, budget),
+                    compare(1, priority),
+                    compare(priority, undefined),
+                    compare(null, priority),
+                    compare(billable, false),
+                ])
+                    predicates.push(test, not(test));
+            }
+            for (const where of predicates) {
+                const query = { where, limit: 11 };
+                const plan = compileQuery(dialect, [], query, info);
+                expect(plan.complete).toBe(true);
+                expect(plan.condition).not.toContain("projection");
+                expect(yield* tables.query(table, query)).toEqual(applyQuery(rows, query));
+            }
+            for (const direction of ["asc", "desc"] as const)
+                for (const nulls of [undefined, "first", "last"] as const) {
+                    const orderBy = [
+                        { field: priority, direction, nulls },
+                        { field: billable, direction: "desc" as const },
+                        { field: budget },
+                    ];
+                    const ordered = applyQuery(rows, { orderBy });
+                    for (const offset of [-1, 0, 3, 7, 10, 19, 21, 25, 30, 31]) {
+                        const after = offset < 0 ? undefined : cursorOf(ordered[offset]!, { orderBy });
+                        const query = { orderBy, after, limit: 6 };
+                        const native = compileQuery(dialect, [], query, info);
+                        expect(native.complete).toBe(true);
+                        expect(native.order).toContain("NULLS");
+                        expect(yield* tables.query(table, query)).toEqual(
+                            ordered.slice(offset + 1, offset + 7)
+                        );
+                    }
+                }
+        }
         const selected = applyQuery(rows, { orderBy });
         const after = cursorOf(selected[9]!, { orderBy });
         const window: Query = { orderBy, after, limit: 4 };
@@ -141,8 +218,8 @@ const verify = (dialect: Dialect, maxParameters: number) =>
         expect((yield* tables.storedBytes([table]))[table.name]).toBe(
             rows.reduce((n, row) => n + utf8Bytes(table.encode(row.value)), 0)
         );
-        expect(info.indexes.get("queue")!.columns[1]).toBe(info.numeric(cost));
-        expect(info.numeric(cost)).toMatch(/^c_/);
+        expect(info.indexes.get("queue")!.columns[1]).toBe(info.nativeKey(cost)?.column);
+        expect(info.nativeKey(cost)?.column).toMatch(/^c_/);
         const compiled = compileQuery(dialect, [], window, info);
         expect(compiled.complete).toBe(true);
         expect(compiled.condition).not.toContain("projection");
@@ -376,6 +453,9 @@ const grouped = (key: string | undefined, threshold: number, floatingPoint = fal
                 ),
                 q.selectField("low", q.min(q.field("j", "suffix"))),
                 q.selectField("high", q.max(q.field("j", "cost"))),
+                q.selectField("budgetMinimum", q.min(q.field("j", "budget"))),
+                q.selectField("ballots", q.count(q.field("j", "billable"), { distinct: true })),
+                q.selectField("sumPriorities", q.sum(q.field("j", "priority"))),
                 q.selectField("total", q.sum(q.field("j", floatingPoint ? "cost" : "n"))),
                 q.selectField(
                     "mean",
@@ -469,7 +549,16 @@ test.each(["pg", "sqlite"] as const)(
                         })).value;
                     })
                 );
-            for (const key of ["group", "suffix", "enabled", "n", undefined]) {
+            for (const key of [
+                "group",
+                "suffix",
+                "enabled",
+                "n",
+                "priority",
+                "billable",
+                "budget",
+                undefined,
+            ]) {
                 for (const threshold of [-1, 15, 50]) {
                     const doc = grouped(key, threshold);
                     const expected = yield* run(doc, true);
@@ -498,6 +587,98 @@ test.each(["pg", "sqlite"] as const)(
             dialect === "sqlite"
                 ? Effect.scoped(verify).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
                 : Effect.scoped(verify).pipe(Effect.provide(PgliteClient.layer()))
+        );
+    },
+    30000
+);
+
+test.each(["sqlite", "pg"] as const)(
+    "%s moves old optional sort columns to native B-trees transactionally",
+    async (dialect) => {
+        const migrate = Effect.gen(function* () {
+            const prefix = "nullable";
+            const tables = yield* make({ prefix });
+            const sql = yield* SqlClient.SqlClient;
+            const table = Table.make<{ id: string; rank?: number; flag?: boolean }>({
+                name: "entry",
+                keyField: "id",
+            });
+            const spec = {
+                table: table.name,
+                primaryKey: "id",
+                columns: [
+                    { name: "id", id: "id", kind: "string", optional: false },
+                    { name: "rank", id: "rank", kind: "integer", optional: true },
+                    { name: "flag", id: "flag", kind: "boolean", optional: true },
+                ],
+                indexes: [
+                    { name: "order", objectType: "Entry", kind: "ordered", properties: ["rank", "flag"] },
+                ],
+            } as const;
+            // Set up a pre-native order descriptor, then use the real writer. A
+            // reader must keep using that format until the new DDL commits.
+            const initial = compileColumns(prefix, spec, dialect, false, false);
+            const old = initial.indexes.get("order")!;
+            const metadata = sql(prefix + "_definitions");
+            const relation = identifier(initial.name);
+            const previous = JSON.stringify(dialect === "pg" ? { ...spec, postgresFormat: 2 } : spec);
+            yield* sql.unsafe(
+                `CREATE TABLE ${relation} (table_name TEXT, row_key TEXT PRIMARY KEY, data TEXT, projection ${dialect === "pg" ? "JSONB" : "TEXT"},stored_bytes INTEGER,${Array.from(initial.columns, ([field, type]) => identifier(field) + " " + type).join(",")})`
+            );
+            yield* sql.unsafe(`CREATE INDEX ${identifier(old.name)} ON ${relation} (${indexKeys(old)})`);
+            yield* sql`INSERT INTO ${metadata} (table_name,index_name,data) VALUES (${table.name},'',${previous})`;
+            const values = [
+                { id: "n", rank: -3 },
+                { id: "b", rank: 2, flag: false },
+                { id: "a" },
+                { id: "c", rank: 2, flag: true },
+                { id: "d", flag: false },
+            ].map((value) => ({ key: value.id, value }));
+            yield* tables.putMany(table, values);
+            const orderBy = [{ field: field("rank") }, { field: field("flag") }];
+            const check = Effect.gen(function* () {
+                const expected = applyQuery(values, { orderBy });
+                expect(yield* tables.query(table, { orderBy })).toEqual(expected);
+                for (let i = 0; i < expected.length; i++)
+                    expect(
+                        yield* tables.query(table, {
+                            orderBy,
+                            after: cursorOf(expected[i]!, { orderBy }),
+                            limit: 2,
+                        })
+                    ).toEqual(expected.slice(i + 1, i + 3));
+            });
+            yield* check;
+            const description = sql<{
+                data: string;
+            }>`SELECT data FROM ${metadata} WHERE table_name=${table.name} AND index_name=''`;
+            yield* Effect.flip(
+                tables.transaction((tx) =>
+                    Effect.andThen(
+                        tx.prepareColumns!(spec),
+                        Effect.fail(transactionError("Backend", "rollback"))
+                    )
+                )
+            );
+            expect((yield* description)[0]!.data).toBe(previous);
+            yield* check;
+            yield* tables.transaction((tx) => tx.prepareColumns!(spec));
+            expect(JSON.parse((yield* description)[0]!.data)).toMatchObject({ scalarFormat: 1 });
+            yield* check;
+            const current = compileColumns(prefix, spec, dialect);
+            const actual = yield* sql.unsafe(`SELECT * FROM ${relation} LIMIT 1`);
+            expect(Object.keys(actual[0]!).some((name) => name.startsWith("s_"))).toBe(false);
+            const path = current.indexes.get("order")!;
+            expect(path.name).not.toBe(old.name);
+            const insertion = { id: "late", rank: 0 };
+            yield* tables.put(table, insertion.id, insertion);
+            values.push({ key: insertion.id, value: insertion });
+            yield* check;
+        });
+        await Effect.runPromise(
+            dialect === "sqlite"
+                ? migrate.pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
+                : migrate.pipe(Effect.provide(PgliteClient.layer()))
         );
     },
     30000

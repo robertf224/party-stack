@@ -20,6 +20,21 @@ type Prop = Exclude<Column["kind"], "encoded">;
 type Cell = number | string | boolean | null;
 type Data = Record<string, unknown>;
 type FieldCell = { field: string; column: string; kind: Prop; array: boolean };
+export interface NativeKey {
+    readonly column: string;
+    readonly kind: "number" | "boolean";
+    readonly optional: boolean;
+}
+export interface OrderedIndex {
+    name: string;
+    columns: string[];
+    /** PostgreSQL defaults to NULLS LAST. SQLite already sorts absent values first. */
+    nullsFirst?: string[];
+}
+export const indexKeys = ({ columns, nullsFirst }: OrderedIndex) =>
+    columns
+        .map((column) => identifier(column) + (nullsFirst?.includes(column) ? " NULLS FIRST" : ""))
+        .join(",");
 type Domain = {
     base: string;
     label: string;
@@ -120,7 +135,13 @@ const portableColumn = (kind: Prop, text: string, dialect: Dialect) => {
  * for lists, objects, absent/null distinctions, and strings SQL cannot represent.
  * Sort columns preserve the portable total order, including UTF-16 and Temporal
  * nanoseconds. Only declared access paths incur the cost of these keys. */
-export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dialect, legacy = false) {
+export function compileColumns(
+    prefix: string,
+    spec: ColumnLayout,
+    dialect: Dialect,
+    legacy = false,
+    nativeValues = !legacy
+) {
     const pg = dialect === "pg" && !legacy;
     const name = `${prefix.slice(0, 20)}_o_${hash(prefix, spec.table)}`;
     const text = dialect === "pg" ? 'TEXT COLLATE "C"' : "TEXT COLLATE BINARY";
@@ -128,10 +149,10 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
     const columns = new Map<string, string>();
     const domains = new Map<string, Domain>();
     const order = new Map<string, SortField>();
-    const numbers = new Map<string, string>();
+    const direct = new Map<string, NativeKey>();
     const members = new Map<string, MemberField>();
     const sizes = new Map<string, SortField>();
-    const indexes = new Map<string, { name: string; columns: string[] }>();
+    const indexes = new Map<string, OrderedIndex>();
     const properties = new Map(spec.columns.map((p) => [p.name, p]));
     for (const p of spec.columns) {
         const scalar = p.kind === "encoded" && pg ? p.element : p;
@@ -158,16 +179,24 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
         }
         columns.set(column, type);
         fields.push({ field: p.name, kind: scalar.kind, column, array });
+        const number = p.kind === "integer" || p.kind === "double";
+        if (
+            p.name !== spec.primaryKey &&
+            (nativeValues ? number || p.kind === "boolean" : number && !p.optional)
+        )
+            direct.set(p.name, { column, kind: number ? "number" : "boolean", optional: p.optional });
     }
+    const materialized = new Set<string>();
+    const nullable = new Set<string>();
     const key = (property: string, size: boolean) => {
         if (!size && property === spec.primaryKey) return "row_key";
-        const prop = properties.get(property)!;
-        // Required finite numbers already have the portable value order. Reuse
-        // the physical value in the B-tree, including as a compound suffix.
-        if (!size && !prop.optional && (prop.kind === "integer" || prop.kind === "double")) {
-            const native = `c_${hash(prop.id)}`;
-            numbers.set(property, native);
-            return native;
+        // Typed optional object properties admit absence, never a second
+        // explicit null. Numeric and boolean cells have no exceptional payload.
+        const native = !size && direct.get(property);
+        if (native) {
+            materialized.add(property);
+            if (native.optional) nullable.add(native.column);
+            return native.column;
         }
         const column = `${size ? "n" : "s"}_${hash(properties.get(property)!.id)}`;
         (size ? sizes : order).set(property, { name: property, size, column });
@@ -187,9 +216,12 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
                 ? index.properties.map((p) => key(p, false))
                 : [key(index.property, true)];
         if (!keys.includes("row_key")) keys.push("row_key");
+        const nullsFirst = dialect === "pg" ? keys.filter((column) => nullable.has(column)) : [];
+        const shape = nullsFirst.length ? { keys, nullsFirst } : keys;
         indexes.set(index.name, {
-            name: `${prefix.slice(0, 20)}_a_${hash(name, index.name, keys)}`,
+            name: `${prefix.slice(0, 20)}_a_${hash(name, index.name, shape)}`,
             columns: keys,
+            ...(nullsFirst.length && { nullsFirst }),
         });
     }
     const byName = new Map(fields.map((f) => [f.field, f]));
@@ -202,7 +234,11 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
         const prop = path(field);
         return prop === spec.primaryKey ? "row_key" : prop && order.get(prop)?.column;
     };
-    const numeric = (field: Field) => numbers.get(path(field) ?? "");
+    const nativeKey = (field: Field, allowScan = false) => {
+        const property = path(field);
+        if (property === undefined) return;
+        if (materialized.has(property) || (allowScan && nativeValues)) return direct.get(property);
+    };
     const member = (field: Field) => members.get(path(field) ?? "")?.table;
     const size = (field: Field) => sizes.get(path(field) ?? "")?.column;
     const covers = (index: Index) => {
@@ -213,7 +249,7 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
             ? member(index.field)
             : index.size
               ? size(index.field)
-              : (numeric(index.field) ?? orderBy(index.field)));
+              : (nativeKey(index.field) ?? orderBy(index.field)));
     };
 
     const storedAs = (name: string) => properties.get(name)?.storedAs ?? name;
@@ -298,7 +334,8 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
         members,
         indexes,
         orderBy,
-        numeric,
+        nativeKey,
+        nativeValues,
         size,
         member,
         covers,
@@ -313,8 +350,18 @@ export type ObjectColumns = ReturnType<typeof compileColumns>;
 /** Initial SQL layouts represented booleans as 0/1 and lists in the sparse
  * remainder. Decode those layouts until their install transaction commits. */
 export function storedColumns(prefix: string, data: string, dialect: Dialect) {
-    const { postgresFormat, ...spec } = JSON.parse(data) as ColumnLayout & { postgresFormat?: number };
+    const { postgresFormat, scalarFormat, ...spec } = JSON.parse(data) as ColumnLayout & {
+        postgresFormat?: number;
+        scalarFormat?: number;
+    };
+    if (scalarFormat !== undefined && scalarFormat !== 1) throw new Error("Unsupported scalar key format.");
     if (postgresFormat !== undefined && postgresFormat !== 2)
         throw new Error("Unsupported PostgreSQL column format.");
-    return compileColumns(prefix, spec, dialect, dialect === "pg" && postgresFormat === undefined);
+    return compileColumns(
+        prefix,
+        spec,
+        dialect,
+        dialect === "pg" && postgresFormat === undefined,
+        scalarFormat === 1
+    );
 }

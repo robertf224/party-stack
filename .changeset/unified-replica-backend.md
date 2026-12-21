@@ -19,6 +19,8 @@
 "@party-stack/salesforce-ontology": minor
 ---
 
+SQL indexes now use native numeric and boolean values for both required and optional object properties. Older installations switch comparison keys transactionally.
+
 Define schema revisions, ordered transitions and desired indexes with `defineModule`. Preview a release using `planUpgrade` from `@party-stack/ontology-storage/module`. Existing unversioned definitions remain valid.
 
 Use `projectFields("id", { name: "displayName" })` in place of `LensOp` move and select lists. A lens is a struct expression with disjoint input paths. Omit the lens for an identity view in Better Auth and Foundry user integrations. Action parameters accept stable `id` values. The new `toInteger` expression converts strict decimal text to a signed 32-bit integer.

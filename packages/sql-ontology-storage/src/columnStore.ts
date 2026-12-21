@@ -11,6 +11,7 @@ import { isSqlError } from "effect/sql/SqlError";
 import {
     compileColumns,
     identifier as q,
+    indexKeys,
     safeValue,
     storedColumns,
     type ColumnRow,
@@ -28,7 +29,7 @@ const run = <A extends object>(query: Effect.Effect<readonly A[], unknown>) =>
         )
     );
 
-const contents = (layout: ColumnLayout & { postgresFormat?: 2 }) => JSON.stringify(layout);
+const contents = (layout: ColumnLayout & { postgresFormat?: 2; scalarFormat?: 1 }) => JSON.stringify(layout);
 const chunked = <A>(values: readonly A[], size: number) => {
     const result: A[][] = [];
     for (let i = 0; i < values.length; i += size) result.push(values.slice(i, i + size));
@@ -219,7 +220,13 @@ export function columnStore(
     });
     const prepare = Effect.fnUntraced(function* (spec: ColumnLayout) {
         const previous = yield* load(spec.table);
-        if (previous && !previous.legacy && contents(previous.spec) === contents(spec)) return false;
+        if (
+            previous &&
+            !previous.legacy &&
+            previous.nativeValues &&
+            contents(previous.spec) === contents(spec)
+        )
+            return false;
         const next = compileColumns(prefix, spec, dialect);
         if (next.columns.size + 5 > (dialect === "pg" ? 1500 : 1900)) {
             if (!previous) return false;
@@ -320,17 +327,15 @@ export function columnStore(
             if (previous && dialect === "pg") {
                 // A managed deployment can have installed this B-tree already.
                 // Avoid another CREATE (and its stronger table lock).
-                const status = yield* inspectIndex(sql, next.name, index.name, index.columns);
+                const status = yield* inspectIndex(sql, next.name, index.name, index);
                 if (status === "ready") continue;
                 if (status === "invalid")
                     return yield* configurationError("columns", "Existing PostgreSQL index is invalid.");
             }
-            yield* run(
-                sql.unsafe(`CREATE INDEX ${q(index.name)} ON ${name} (${index.columns.map(q).join(",")})`)
-            );
+            yield* run(sql.unsafe(`CREATE INDEX ${q(index.name)} ON ${name} (${indexKeys(index)})`));
         }
         yield* run(sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)
-            VALUES (${spec.table},${columnRecord},${contents(dialect === "pg" ? { ...spec, postgresFormat: 2 } : spec)})
+            VALUES (${spec.table},${columnRecord},${contents({ ...spec, scalarFormat: 1, ...(dialect === "pg" && { postgresFormat: 2 as const }) })})
             ON CONFLICT (table_name,index_name) DO UPDATE SET data=excluded.data`);
         layouts.set(spec.table, next);
         return !previous;

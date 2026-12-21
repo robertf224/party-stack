@@ -31,8 +31,9 @@ activation transaction. A failed deployment rolls back data, DDL and catalog.
 ## What is stored
 
 - A module has a physical relation for each object layout. Each top-level scalar
-  uses a column named by a digest of its stable ID. Required numbers use their SQL
-  value directly for ordering. PostgreSQL stores booleans natively and SQLite
+  uses a column named by a digest of its stable ID. Numeric and boolean properties
+  use their SQL values directly for ordering, including optional fields. PostgreSQL
+  stores booleans natively and SQLite
   uses 0 and 1. Dates and instants use ISO text at full precision. SQL table names include the driver prefix and a digest
   of the object layout identity. A row rewrite allocates a separate generation.
 - PostgreSQL creates a domain per named scalar and physical table. A representable
@@ -65,8 +66,20 @@ complete order with the primary key as the final tie-breaker. Ascending keyset
 windows can use one row comparison. Mixed directions expand into comparisons
 at each key. Unsupported predicates still get exact residual evaluation.
 
-Canonical keys maintain the portable order of optional fields, UTF-16 strings,
-dates and nanosecond timestamps. A size index counts duplicate list elements.
+Optional object properties accept absence. Optional action parameters also admit
+explicit null and live in separate payloads. A nullable number or boolean column
+can therefore use SQL NULL for absence. The compiler handles membership, negation,
+cross-column comparisons and cursor ties with explicit presence tests. A numeric
+or boolean group can decode its empty bucket directly as undefined. Generic Tables
+retain their own distinction between null and missing values.
+
+PostgreSQL creates these optional index components with `NULLS FIRST`. SQLite
+already uses this order. Each query can request a different order. Older physical
+descriptions keep using encoded comparison columns until an installation upgrades
+their indexes in a single transaction. A failed switch preserves the old reader.
+
+Canonical keys maintain the portable order of UTF-16 strings, dates and
+nanosecond timestamps. A size index counts duplicate list elements.
 Membership has one physical row per distinct element and key, indexed in both
 directions. Updating the object updates its membership in the same transaction.
 Ad hoc indexes can coexist with declared indexes. Avoid B-tree indexes on very

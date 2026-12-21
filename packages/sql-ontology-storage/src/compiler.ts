@@ -19,6 +19,7 @@ import {
     type FilterOperand,
     type Query,
 } from "@party-stack/ontology-storage/tables";
+import { nativeComparison, nativeMembership, operators, scalarLiteral } from "./nativeComparison.js";
 import type { ObjectColumns } from "./columns.js";
 export type Dialect = "sqlite" | "pg";
 // Hex identifiers keep arbitrary logical index names out of SQL/JSON syntax.
@@ -123,6 +124,10 @@ export function compileQuery(
     };
     const sameField = (a: Field, b: Field) =>
         a.path.length === b.path.length && a.path.every((part, n) => part === b.path[n]);
+    // Prefer a declared typed column, then an existing lazy projection.
+    // Without either index the SQL engine can still filter a native cell.
+    const typed = (field: Field) =>
+        columns?.nativeKey(field, !indexes.some((i) => fieldIndex(i) && sameField(i.field, field)));
     const arrayIndex = (field: Field) => indexes.find((i) => i.multiEntry && sameField(i.field, field));
     const sizeIndex = (field: Field) => indexes.find((i) => i.size && sameField(i.field, field));
     /** Size index keys within any of the ranges. */
@@ -246,14 +251,8 @@ export function compileQuery(
             const values = inValues(p);
             if (values.length === 0) return { sql: "1=0", complete: true };
             if (values.length > 400) return unsupported();
-            const direct = left.kind === "field" && columns?.numeric(left.field);
-            if (direct) {
-                const matching = values.filter((value): value is number => typeof value === "number");
-                return {
-                    sql: matching.length ? `${direct} IN (${matching.map(number).join(",")})` : "1=0",
-                    complete: true,
-                };
-            }
+            const direct = left.kind === "field" && typed(left.field);
+            if (direct) return { sql: nativeMembership(direct, values, number), complete: true };
             const target = operand(left);
             if (!target) return unsupported();
             return {
@@ -272,7 +271,14 @@ export function compileQuery(
             if (empty === undefined || !length) return unsupported();
             return { sql: `${length} ${empty ? "=" : ">"} 0`, complete: true };
         }
-        // A list has no field index; its size index keys a missing list as the missing value.
+        const a = left.kind === "field" ? typed(left.field) : undefined;
+        const b = right.kind === "field" ? typed(right.field) : undefined;
+        if (a || b) {
+            const comparison = nativeComparison(p.kind, left, right, a, b, number);
+            if (comparison) return { sql: comparison, complete: true };
+            return unsupported();
+        }
+        // A list has no field index. Its size index keys a missing list as missing.
         const [checked, other] = left.kind === "field" ? [left, right] : [right, left];
         // Lowering an ontology range adds explicit guards against null and
         // absence. Required scalar properties cannot be either, even when
@@ -304,64 +310,99 @@ export function compileQuery(
             );
             if (sized) return sized;
         }
-        const leftNumber = left.kind === "field" && columns?.numeric(left.field);
-        const rightNumber = right.kind === "field" && columns?.numeric(right.field);
-        const nativeNumeric = leftNumber || rightNumber;
-        const numeric = (input: FilterOperand) =>
-            input.kind === "literal" && typeof input.value === "number" ? number(input.value) : undefined;
-        const a = nativeNumeric ? leftNumber || numeric(left) : operand(left);
-        if (!a) return unsupported();
-        const b = nativeNumeric ? rightNumber || numeric(right) : operand(right);
-        if (!b) return unsupported();
-        const operators = { eq: "=", ne: "<>", lt: "<", lte: "<=", gt: ">", gte: ">=" };
-        return { sql: `${a} ${operators[p.kind]} ${b}`, complete: true };
+        const first = operand(left);
+        if (!first) return unsupported();
+        const second = operand(right);
+        if (!second) return unsupported();
+        return { sql: `${first} ${operators[p.kind]} ${second}`, complete: true };
     };
     const where = query.where ? predicate(query.where) : { sql: "1=1", complete: true };
-    const ordering = (query.orderBy ?? []).flatMap<{
-        expr: string | undefined;
+    type Term = {
+        expr: string;
         desc: boolean;
-        value: string | number;
-    }>((o, i) => {
-        const expr = expression(o.field);
-        const value = query.after?.values[i];
-        const direct = columns?.numeric(o.field);
-        if (direct && (!query.after || typeof value === "number"))
+        value: string | number | boolean | undefined;
+        nulls?: "first" | "last";
+    };
+    const ordering = (query.orderBy ?? []).flatMap<Omit<Term, "expr"> & { expr: string | undefined }>(
+        (o, i) => {
+            const value = query.after?.values[i];
+            const direct = typed(o.field);
+            const desc = o.direction === "desc";
+            if (direct) {
+                if (
+                    !query.after ||
+                    (typeof value === "number" && direct.kind === "number") ||
+                    (typeof value === "boolean" && direct.kind === "boolean") ||
+                    (direct.optional && (value === undefined || (value === null && o.nulls)))
+                ) {
+                    return [
+                        {
+                            expr: direct.column,
+                            desc,
+                            value:
+                                typeof value === "number" || typeof value === "boolean" ? value : undefined,
+                            nulls: direct.optional ? (o.nulls ?? (desc ? "last" : "first")) : undefined,
+                        },
+                    ];
+                }
+                // A hand-written cross-type cursor can fall between distinct
+                // empty states. Defer that unusual case to the row comparator.
+                return [{ expr: undefined, desc, value: undefined }];
+            }
+            const expr = expression(o.field);
+            if (!o.nulls || !expr) return [{ expr, desc: o.direction === "desc", value: scalarKey(value) }];
+            const nullish = `${expr} IN ('0','1')`;
             return [
-                { expr: direct, desc: o.direction === "desc", value: typeof value === "number" ? value : 0 },
+                {
+                    expr: `(CASE WHEN ${nullish} THEN ${o.nulls === "first" ? 0 : 1} ELSE ${o.nulls === "first" ? 1 : 0} END)`,
+                    desc: false,
+                    value: value == null ? (o.nulls === "first" ? 0 : 1) : o.nulls === "first" ? 1 : 0,
+                },
+                {
+                    expr: `(CASE WHEN ${nullish} THEN '' ELSE ${expr} END)`,
+                    desc: o.direction === "desc",
+                    value: value == null ? "" : scalarKey(value),
+                },
             ];
-        if (!o.nulls || !expr) return [{ expr, desc: o.direction === "desc", value: scalarKey(value) }];
-        const nullish = `${expr} IN ('0','1')`;
-        return [
-            {
-                expr: `(CASE WHEN ${nullish} THEN ${o.nulls === "first" ? 0 : 1} ELSE ${o.nulls === "first" ? 1 : 0} END)`,
-                desc: false,
-                value: value == null ? (o.nulls === "first" ? 0 : 1) : o.nulls === "first" ? 1 : 0,
-            },
-            {
-                expr: `(CASE WHEN ${nullish} THEN '' ELSE ${expr} END)`,
-                desc: o.direction === "desc",
-                value: value == null ? "" : scalarKey(value),
-            },
-        ];
-    });
+        }
+    );
     const knownOrder = ordering.every((o) => o.expr !== undefined);
     let complete = where.complete && knownOrder;
     let condition = where.sql ?? "1=1";
     if (query.after && knownOrder) {
-        const cursorValue = (x: string | number) => (typeof x === "number" ? number(x) : bind(x));
-        const terms = [
-            ...ordering.map((o) => ({ expr: o.expr!, desc: o.desc, value: o.value })),
+        const cursorValue = (x: NonNullable<Term["value"]>) =>
+            typeof x === "string" ? bind(x) : scalarLiteral(x, number);
+        const terms: Term[] = [
+            ...ordering.map((o) => ({ ...o, expr: o.expr! })),
             { expr: "row_key", desc: false, value: keyCode(query.after.key) },
         ];
-        // An ascending window is a single seek past the complete key, even
-        // when many rows share its first values. Mixed directions require DNF.
-        if (columns && terms.length > 1 && terms.every((term) => !term.desc)) {
-            condition += ` AND (${terms.map((t) => t.expr).join(",")}) > (${terms.map((t) => cursorValue(t.value)).join(",")})`;
-        } else
-            condition += ` AND (${terms.map((term, i) => `(${[...terms.slice(0, i).map((before) => `${before.expr} = ${cursorValue(before.value)}`), `${term.expr} ${term.desc ? "<" : ">"} ${cursorValue(term.value)}`].join(" AND ")})`).join(" OR ")})`;
+        // A tuple seek is valid when any NULL encountered before the first
+        // mismatch belongs before the cursor. Otherwise compare each prefix
+        // explicitly, including ties between absent values.
+        if (
+            columns &&
+            terms.length > 1 &&
+            terms.every((t) => !t.desc && t.value !== undefined && t.nulls !== "last")
+        ) {
+            condition += ` AND (${terms.map((t) => t.expr).join(",")}) > (${terms.map((t) => cursorValue(t.value!)).join(",")})`;
+        } else {
+            const equal = (t: Term) =>
+                t.value === undefined ? `${t.expr} IS NULL` : `${t.expr} = ${cursorValue(t.value)}`;
+            const after = (t: Term) => {
+                if (t.value === undefined) return t.nulls === "first" ? `${t.expr} IS NOT NULL` : "1=0";
+                const comparison = `${t.expr} ${t.desc ? "<" : ">"} ${cursorValue(t.value)}`;
+                return t.nulls === "last" ? `(${t.expr} IS NULL OR ${comparison})` : comparison;
+            };
+            condition += ` AND (${terms.map((term, i) => `(${[...terms.slice(0, i).map(equal), after(term)].join(" AND ")})`).join(" OR ")})`;
+        }
     }
     const order = [
-        ...(knownOrder ? ordering.map((o) => `${o.expr} ${o.desc ? "DESC" : "ASC"}`) : []),
+        ...(knownOrder
+            ? ordering.map(
+                  (o) =>
+                      `${o.expr} ${o.desc ? "DESC" : "ASC"}${o.nulls ? " NULLS " + o.nulls.toUpperCase() : ""}`
+              )
+            : []),
         "row_key ASC",
     ].join(",");
     let pagination = "";
@@ -394,8 +435,6 @@ export function compileQuery(
     return { condition, order, pagination, params, complete, batch };
 }
 
-/** Rank only after the complete predicate and portable ordering are native.
- * Unsupported predicates/projections must never consume a partition's window. */
 /** Canonical scalar key from either a declared path or a lazy projection. */
 export function orderedExpression(
     dialect: Dialect,
@@ -417,6 +456,8 @@ export function orderedExpression(
     return indexExpression(dialect, index.name);
 }
 
+/** Rank only after the complete predicate and portable ordering are native.
+ * Unsupported predicates/projections must never consume a partition's window. */
 export function compileGroupedQuery(
     dialect: Dialect,
     indexes: readonly StoredIndex[],
@@ -427,7 +468,9 @@ export function compileGroupedQuery(
 ) {
     if (query.after) return;
     const partitionExpression =
-        columns?.numeric(partition) ?? orderedExpression(dialect, columns, indexes, partition, useIndex);
+        columns?.nativeKey(partition)?.column ??
+        orderedExpression(dialect, columns, indexes, partition, useIndex) ??
+        columns?.nativeKey(partition, true)?.column;
     if (!partitionExpression) return;
     const plan = compileQuery(
         dialect,

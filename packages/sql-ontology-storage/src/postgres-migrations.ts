@@ -8,7 +8,7 @@ import {
 import { Effect, Option } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
-import { compileColumns, identifier } from "./columns.js";
+import { compileColumns, identifier, indexKeys, type OrderedIndex } from "./columns.js";
 import { inspectIndex } from "./postgres-index.js";
 import type { OntologyStorageError } from "@party-stack/ontology-storage";
 import type {
@@ -19,10 +19,8 @@ import type {
 } from "@party-stack/ontology-storage/module";
 import type { SqlError } from "effect/sql/SqlError";
 
-interface Index {
+interface Index extends OrderedIndex {
     table: string;
-    name: string;
-    columns: string[];
 }
 const digest = (...values: readonly unknown[]) =>
     digestBytesSync(new TextEncoder().encode(encodeValue(values)));
@@ -131,8 +129,7 @@ export const makePostgresMigrations = Effect.fn("Postgres.migrations")(function*
         };
     };
 
-    const inspect = (index: Index, name: string) =>
-        inspectIndex(sql, index.table, name, index.columns, schema);
+    const inspect = (index: Index, name: string) => inspectIndex(sql, index.table, name, index, schema);
 
     const busy = () =>
         transactionError("Backend", "A PostgreSQL migration is already being reconciled.", undefined, true);
@@ -175,7 +172,7 @@ export const makePostgresMigrations = Effect.fn("Postgres.migrations")(function*
             if (state === "invalid" || (cancel && state === "ready"))
                 yield* sql`DROP INDEX CONCURRENTLY ${qualified(index.stage)}`;
             if (cancel || state === "ready") continue;
-            const columns = sql.literal(index.columns.map(identifier).join(","));
+            const columns = sql.literal(indexKeys(index));
             yield* sql`CREATE INDEX CONCURRENTLY ${sql(index.stage)} ON ${qualified(index.table)} (${columns})`;
             if ((yield* inspect(index, index.stage)) !== "ready")
                 return yield* invalid("The concurrent index build did not produce a ready index.");

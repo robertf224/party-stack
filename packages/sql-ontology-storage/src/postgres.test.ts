@@ -328,7 +328,7 @@ test("a native document, a split root and ordinary object reads share the Postgr
             };
             const install = yield* installModule({ tables, namespace, module });
             const layout = compileColumns(id, columnLayouts(install)[0]!, "pg");
-            const column = layout.numeric(field("count"))!;
+            const column = layout.nativeKey(field("count"))!.column;
             const root = (name: string) =>
                 q.sub(name, {
                     from: { binding: "c", source: { objectType: "Counter" } },
@@ -1975,6 +1975,72 @@ test("a shared slot can run in a scoped worker and recover after an interrupted 
             const manager = yield* makePostgresReplicationManager(config);
             yield* manager.step;
             expect((yield* wait(2)).commits[1]?.changes).toMatchObject([{ value: { count: 2 } }]);
+        })
+    );
+}, 30000);
+
+test("a concurrent PostgreSQL build uses the nullable value column and serves pages across the missing bucket", async () => {
+    await run(
+        Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const id = prefix();
+            const tables = yield* make({ prefix: id });
+            const namespace = "optional-build";
+            const module = notesUpgradeFixture.notes("1", "rank", o.optional({ type: o.integer({}) }));
+            const options = {
+                namespace,
+                tables,
+                store: { migrations: yield* makePostgresMigrations({ prefix: id }) },
+            };
+            const owner = yield* ownedFixture({ ...options, module });
+            const data = Array.from({ length: 1000 }, (_, n) => ({
+                id: String(n).padStart(4, "0"),
+                ...(n % 5 ? { rank: (n % 21) - 10 } : {}),
+            }));
+            yield* owner.storage.transaction((tx) => tx.append("Note", data));
+            const request = {
+                ...options,
+                expected: { revision: "1", generation: 1 },
+                operationId: "rank-online",
+                module: {
+                    ...module,
+                    indexes: [
+                        { name: "sort", objectType: "Note", kind: "ordered" as const, properties: ["rank"] },
+                    ],
+                },
+            };
+            const step = yield* planStorageChange(request);
+            const columns = compileColumns(id, step.target.columns[0]!, "pg");
+            const index = columns.indexes.get("sort")!;
+            const column = index.columns[0]!;
+            expect(column).toMatch(/^c_/);
+            expect(index.nullsFirst).toEqual([column]);
+            const job = yield* upgradeFixture(request);
+            expect((yield* job.advance()).managed?.observed).toBe("ready");
+            yield* owner.storage.transaction((tx) => tx.put("Note", { id: "late" }));
+            data.push({ id: "late" });
+            const activated = yield* job.advance({ desired: "active" });
+            expect(activated.phase).toBe("active");
+            const current = yield* ownedFixture({ ...request, expected: activated.to });
+            const orderBy = [{ field: field("rank") }];
+            const expected = applyQuery(
+                data.map((value) => ({ key: value.id, value })),
+                { orderBy }
+            );
+            for (const n of [0, 192, 200, 201, 539, 990]) {
+                const row = expected[n]!;
+                const window = { orderBy, after: { key: row.key, values: [row.value.rank] }, limit: 17 };
+                const selected = yield* current.query(objectSubset("Note", window));
+                expect(selected.rows).toEqual(expected.slice(n + 1, n + 18));
+            }
+            const plan = yield* sql.withTransaction(
+                Effect.gen(function* () {
+                    yield* sql`SET LOCAL enable_seqscan=off`;
+                    return yield* sql`EXPLAIN SELECT row_key FROM ${sql(columns.name)} ORDER BY ${sql(column)} ASC NULLS FIRST,row_key LIMIT 25`;
+                })
+            );
+            expect(JSON.stringify(plan)).toContain(index.name);
+            expect(JSON.stringify(plan)).not.toContain("Sort Key");
         })
     );
 }, 30000);
