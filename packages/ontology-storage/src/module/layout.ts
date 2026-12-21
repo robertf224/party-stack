@@ -31,6 +31,12 @@ export interface RevisionGuard {
     readonly generation: number;
 }
 
+/** Capture once when planning. Reuse this guard on every retry, including after a lost activation reply. */
+export const revisionGuard = (state: ModuleState): RevisionGuard => ({
+    revision: state.revision,
+    generation: state.layout.generation,
+});
+
 export interface ModuleRequest {
     readonly namespace: string;
     readonly module: OntologyModule;
@@ -39,6 +45,8 @@ export interface ModuleRequest {
     readonly adopt?: readonly string[];
     /** When supplied, require this active revision and generation. null means a new installation. */
     readonly expected?: RevisionGuard | null;
+    /** Copy aliased fields to their current spellings, including on a later maintenance release. */
+    readonly rewriteRenames?: boolean;
 }
 
 export interface Installation {
@@ -153,6 +161,7 @@ function allocateLayout(
     namespace: string,
     plan: UpgradePlan,
     generation: number,
+    rewriteRenames: boolean,
     source?: StorageModel,
     previous?: ModuleState
 ) {
@@ -163,7 +172,8 @@ function allocateLayout(
     if (old)
         for (const [object, store] of old.stores) {
             const fields = reuseFields(plan, object.name, previous?.layout.objects[object.name]);
-            if (fields) reused.set(object.name, { table: store.table.name, owner: store.owner, ...fields });
+            if (fields && !(rewriteRenames && fields.fields))
+                reused.set(object.name, { table: store.table.name, owner: store.owner, ...fields });
             else retired.push(object.name);
         }
     for (const object of plan.module.ontology.objectTypes) {
@@ -250,7 +260,14 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
     }
     const plan = yield* checked(() => planUpgrade(module, from));
     const { definition, release } = yield* checked(() => moduleIdentity(module));
-    if (previous?.release === release && source)
+    if (
+        previous?.release === release &&
+        source &&
+        !(
+            request.rewriteRenames &&
+            Object.values(previous.layout.objects).some((o) => o.fields && Object.keys(o.fields).length)
+        )
+    )
         return {
             request,
             source,
@@ -263,7 +280,14 @@ export const prepareInstallation = Effect.fn("Module.prepare")(function* (
             changed: false,
         } satisfies Prepared;
     const generation = (previous?.layout.generation ?? 0) + 1;
-    const { layout, retired } = allocateLayout(namespace, plan, generation, source, previous);
+    const { layout, retired } = allocateLayout(
+        namespace,
+        plan,
+        generation,
+        request.rewriteRenames === true,
+        source,
+        previous
+    );
     const state: ModuleState = {
         revision: module.revision,
         definition,

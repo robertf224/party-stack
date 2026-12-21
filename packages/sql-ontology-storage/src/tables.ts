@@ -17,6 +17,7 @@ import { Tables, OntologyStorageError, UniqueConstraint } from "@party-stack/ont
 import { Array as Arr, Effect, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
+import { compileAggregate } from "./aggregate.js";
 import { columnCodecs, columnRecord, columnStore } from "./columnStore.js";
 import {
     arrayIndexExpression,
@@ -29,6 +30,7 @@ import {
     projectionKey,
 } from "./compiler.js";
 import * as Postgres from "./postgres.js";
+import { compileSemijoin } from "./semijoin.js";
 
 /** Bound parameters in one batched statement, unless `maxParameters` says the engine takes more.
  * Some hosted SQLite engines allow only a hundred. */
@@ -383,7 +385,7 @@ export const make = Effect.fnUntraced(function* (
                                     ).pipe(Effect.asVoid)
                                 )
                             ),
-                        query: (table, indexes, query) =>
+                        query: (table, indexes, query, useIndex) =>
                             check(
                                 coordinate(
                                     coordination?.predicate(table.name),
@@ -392,7 +394,9 @@ export const make = Effect.fnUntraced(function* (
                                             dialect,
                                             indexes,
                                             query,
-                                            columns.layouts.get(table.name)
+                                            columns.layouts.get(table.name),
+                                            0,
+                                            useIndex
                                         );
                                         const selected =
                                             compiled.complete && table.columns
@@ -425,7 +429,64 @@ export const make = Effect.fnUntraced(function* (
                                     })
                                 )
                             ),
-                        queryGrouped: (table, indexes, partition, query) =>
+                        semijoin: (table, indexes, query, targets, useIndex) =>
+                            check(
+                                Effect.suspend(() => {
+                                    const plan = compileSemijoin(
+                                        dialect,
+                                        columns.layouts.get(table.name),
+                                        columns.layouts,
+                                        indexes,
+                                        query,
+                                        targets,
+                                        BATCH_PARAMETERS,
+                                        useIndex
+                                    );
+                                    if (!plan) return Effect.succeed(undefined);
+                                    const names = [
+                                        ...new Set([table.name, ...targets.map((t) => t.table.name)]),
+                                    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+                                    return coordinate(
+                                        coordination &&
+                                            Effect.forEach(names, coordination.predicate, { discard: true }),
+                                        run(
+                                            sql.unsafe<{ row_key: string; data: string }>(
+                                                plan.statement,
+                                                plan.params
+                                            )
+                                        ).pipe(
+                                            Effect.map((result) =>
+                                                result.map((row): StoredRow => ({
+                                                    table: table.name,
+                                                    key: row.row_key,
+                                                    data: columns.data(table.name, row),
+                                                }))
+                                            )
+                                        )
+                                    );
+                                })
+                            ),
+                        aggregate: (table, indexes, query, useIndex) =>
+                            check(
+                                coordinate(
+                                    coordination?.predicate(table.name),
+                                    Effect.suspend(() => {
+                                        const plan = compileAggregate(
+                                            dialect,
+                                            indexes,
+                                            query,
+                                            columns.layouts.get(table.name),
+                                            BATCH_PARAMETERS,
+                                            useIndex
+                                        );
+                                        if (!plan) return Effect.succeed(undefined);
+                                        return run(
+                                            sql.unsafe<Record<string, unknown>>(plan.statement, plan.params)
+                                        ).pipe(Effect.map(plan.decode));
+                                    })
+                                )
+                            ),
+                        queryGrouped: (table, indexes, partition, query, useIndex) =>
                             check(
                                 coordinate(
                                     coordination?.predicate(table.name),
@@ -435,7 +496,8 @@ export const make = Effect.fnUntraced(function* (
                                             indexes,
                                             partition,
                                             query,
-                                            columns.layouts.get(table.name)
+                                            columns.layouts.get(table.name),
+                                            useIndex
                                         );
                                         if (!compiled) return Effect.succeed(undefined);
                                         return run(
@@ -741,7 +803,7 @@ export const make = Effect.fnUntraced(function* (
                                     )
                                 )
                             ),
-                        replaceSchema: (index) =>
+                        replaceDefinition: (index) =>
                             write(
                                 coordinate(
                                     coordination?.predicate(index.table),

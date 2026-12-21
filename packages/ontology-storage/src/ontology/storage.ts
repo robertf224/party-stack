@@ -8,13 +8,13 @@ import {
     OntologyStorageError,
     queryError,
 } from "../errors.js";
-import { executeQuery } from "../query/execute.js";
+import { executeQuery, type QueryReader } from "../query/execute.js";
 import { Tables, type TablesService, type Transaction } from "../tables.js";
 import { useTransaction } from "../transactionContext.js";
 import { appendObjects, expireObjects, type StoreWrites, type Expiration } from "./batches.js";
 import { validateField, validateObjectQuery } from "./fields.js";
 import { compiledModel, type ObjectStore, type StorageModel } from "./model.js";
-import type { Field, Index, Key, Query, Row } from "../model.js";
+import type { AggregateQuery, AggregateResult, Field, Index, Key, Query, Row } from "../model.js";
 import type { TransactionState } from "../transactionContext.js";
 import type { QueryDocument } from "@party-stack/ontology-spec";
 
@@ -31,6 +31,7 @@ export interface StorageQuery {
     <A>(object: ObjectStore<A>, scan?: Query): Effect.Effect<Row<A>[], OntologyStorageError>;
 }
 export interface ReadStorageTransaction {
+    readonly semijoin?: QueryReader<OntologyStorageError>["semijoin"];
     readonly get: <A, K extends Key>(
         object: ObjectStore<A, K>,
         key: NoInfer<K>
@@ -42,6 +43,11 @@ export interface ReadStorageTransaction {
         query: Query,
         columns: readonly string[]
     ) => Effect.Effect<readonly Row<Record<string, unknown>>[], OntologyStorageError>;
+    /** Only at a trusted object binding, after validating the source. */
+    readonly aggregate?: (
+        object: ObjectStore<unknown>,
+        query: AggregateQuery
+    ) => Effect.Effect<AggregateResult | undefined, OntologyStorageError>;
     /** Optional optimizer capability; no window is applied unless the native read is exact. */
     readonly queryGrouped?: <A>(
         object: ObjectStore<A>,
@@ -69,7 +75,8 @@ export interface StorageTransaction extends ReadStorageTransaction {
     ) => Effect.Effect<void, OntologyStorageError>;
     readonly ensureIndex: <A>(
         object: ObjectStore<A>,
-        index: Index
+        index: Index,
+        options?: { readonly automatic?: boolean }
     ) => Effect.Effect<void, OntologyStorageError>;
 }
 export interface OntologyStorageService extends StorageTransaction {
@@ -180,6 +187,40 @@ export function makeOntologyStorage(
                 : definition.table;
             return yield* tx.query(reader, query);
         });
+        const semijoin: NonNullable<ReadStorageTransaction["semijoin"]> = Effect.fnUntraced(
+            function* (name, scan, targets) {
+                yield* guard;
+                const object = model.objects[name];
+                if (!object) return yield* queryError("query", "Unknown object type: " + name);
+                const root = yield* store(object);
+                yield* checkQuery(() => validateObjectQuery(compiled.ir, object, scan));
+                const sources = yield* Effect.forEach(
+                    targets,
+                    Effect.fnUntraced(function* (target) {
+                        const other = model.objects[target.objectType];
+                        if (!other)
+                            return yield* queryError("query", "Unknown object type: " + target.objectType);
+                        yield* checkQuery(() => {
+                            validateField(compiled.ir, object, { _tag: "Field", path: [target.rootKey] });
+                            validateField(compiled.ir, other, { _tag: "Field", path: [target.relatedKey] });
+                            validateObjectQuery(compiled.ir, other, { where: target.where });
+                        });
+                        return { ...target, table: (yield* store(other)).table };
+                    })
+                );
+                const rows = yield* tx.semijoin!(root.table, scan, sources);
+                if (rows === undefined) return;
+                return yield* convert("decode", () =>
+                    rows.map((row) => ({ key: row.key, value: root.decode(row.value) }))
+                );
+            }
+        );
+        const aggregate = Effect.fnUntraced(function* (object: ObjectStore<unknown>, query: AggregateQuery) {
+            const definition = yield* store(object);
+            yield* guard;
+            yield* checkQuery(() => validateObjectQuery(compiled.ir, object, { where: query.where }));
+            return yield* tx.aggregate!(definition.table, query);
+        });
         function query(
             document: QueryDocument,
             options?: StorageQueryOptions
@@ -207,6 +248,15 @@ export function makeOntologyStorage(
                                     return yield* queryError("query", `Unknown object type: ${name}`);
                                 return yield* project(object, query ?? {}, columns);
                             }),
+                        ...(tx.semijoin && { semijoin }),
+                        ...(tx.aggregate && {
+                            aggregateSubset: (name: string, group: AggregateQuery) => {
+                                const object = model.objects[name];
+                                return object
+                                    ? aggregate(object, group)
+                                    : Effect.fail(queryError("query", "Unknown object type: " + name));
+                            },
+                        }),
                         ...(tx.queryGrouped
                             ? {
                                   loadGroupedSubset: (name: string, partition: Field, query: Query) =>
@@ -259,6 +309,8 @@ export function makeOntologyStorage(
             }),
             query,
             project,
+            ...(tx.semijoin && { semijoin }),
+            ...(tx.aggregate && { aggregate }),
             ...(tx.queryGrouped
                 ? {
                       queryGrouped: <A>(
@@ -319,13 +371,17 @@ export function makeOntologyStorage(
                         .pipe(Effect.mapError((cause) => attachmentError("attachment.release", cause)));
                 yield* tx.delete(definition.table, selected);
             }, mutation),
-            ensureIndex: Effect.fnUntraced(function* <A>(object: ObjectStore<A>, index: Index) {
+            ensureIndex: Effect.fnUntraced(function* <A>(
+                object: ObjectStore<A>,
+                index: Index,
+                settings?: { readonly automatic?: boolean }
+            ) {
                 const definition = yield* store(object);
                 yield* checkQuery(() =>
                     validateField(compiled.ir, object, index.field, index.size ? "size" : index.multiEntry)
                 );
                 yield* guard;
-                yield* tx.ensureIndex(definition.table, index);
+                yield* tx.ensureIndex(definition.table, index, settings);
             }, mutation),
         };
         return { api, guard };
@@ -368,7 +424,8 @@ export function makeOntologyStorage(
         expire: (object, request) => operation(true, (tx) => tx.expire(object, request)),
         put: (object, value) => operation(true, (tx) => tx.put(object, value)),
         delete: (object, key) => operation(true, (tx) => tx.delete(object, key)),
-        ensureIndex: (object, index) => operation(true, (tx) => tx.ensureIndex(object, index)),
+        ensureIndex: (object, index, settings) =>
+            operation(true, (tx) => tx.ensureIndex(object, index, settings)),
         transaction: (body) => run(true, body),
         read: (body) => operation(false, body, true),
         withTransaction: (effect) => run(true, () => effect),

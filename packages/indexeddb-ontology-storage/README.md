@@ -20,9 +20,9 @@ Supply `IndexedDb.layerWindow` from `@effect/platform-browser/IndexedDb` in a
 browser, or an injected IndexedDb platform in tests. Transactions retain the
 existing request scheduling/commit handling and user-space index planner.
 
-Use `indexLayout: "multiEntry"` to [opt in to the v2 layout](./TABLES.md#choosing-an-index-layout).
-Opening v2 upgrades existing v1 data in a browser version change. Omit the
-option to preserve the installed layout.
+The built-in [multiEntry layout](./TABLES.md#native-multientry-layout) opens
+version 3. This is an exclusive upgrade for older databases. Close older clients
+before opening a partition and allow time for existing v1 rows to convert.
 
 The main `make(model, options)` / `layer(model, options)` expose `OntologyStorage`.
 The explicit `/tables` entry retains the raw engine `make(options)` / `layer(options)`

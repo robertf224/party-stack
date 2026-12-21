@@ -1,7 +1,12 @@
 import { cloneDefinition, defineModule, o, withDefinitionIds } from "@party-stack/ontology-spec";
 import metaOntology from "@party-stack/ontology-spec/meta";
 import { evaluateQuery } from "@party-stack/ontology-storage";
-import { installModuleIn, readModuleState, moduleIdentity } from "@party-stack/ontology-storage/module";
+import {
+    installModuleIn,
+    readModuleState,
+    moduleIdentity,
+    revisionGuard,
+} from "@party-stack/ontology-storage/module";
 import { Table } from "@party-stack/ontology-storage/tables";
 import { Effect, Schema, Stream } from "effect";
 import { BackendError, classifyBackendFailure } from "./errors.js";
@@ -10,6 +15,7 @@ import { compileObjectSubset } from "./subset.js";
 import type { OntologyBackendService, SubsetWatchEvent, ActionReceipt } from "./index.js";
 import type { OntologyIR, OntologyModule } from "@party-stack/ontology-spec";
 import type { BlobStorageService } from "@party-stack/ontology-storage/blobs";
+import type { ModuleState } from "@party-stack/ontology-storage/module";
 import type { TablesService } from "@party-stack/ontology-storage/tables";
 export interface MetadataBackendOptions {
     /** Emits when the definition this backend describes has been replaced. Watches report it as
@@ -29,7 +35,7 @@ function metadataRows(
     options: MetadataBackendOptions,
     module?: {
         readonly meta: OntologyIR;
-        readonly active: { revision: string; generation: number };
+        readonly active: Active;
     }
 ): OntologyBackendService {
     const schema = module?.meta ?? metaOntology;
@@ -108,8 +114,12 @@ function metadataRows(
 }
 
 const text = (name: string) => ({ name, displayName: name, type: o.string({}) });
-const number = (name: string) => ({ name, displayName: name, type: o.integer({}) });
-const version = [text("revision"), number("generation")];
+const version = [text("revision"), text("version")];
+type Active = { revision: string; version: string };
+const installed = (namespace: string, state: ModuleState): Active => ({
+    revision: state.revision,
+    version: JSON.stringify([namespace, state.layout.generation, state.release]),
+});
 /** Administrative metadata is an opt-in capability. Ordinary metadata stays read-only. */
 export const moduleMetadataOntology: OntologyIR = {
     ...metaOntology,
@@ -125,41 +135,40 @@ export const moduleMetadataOntology: OntologyIR = {
     ],
     actionTypes: [
         {
-            name: "patchOntology",
+            name: "activateModule",
             displayName: "Activate a staged ontology revision",
-            parameters: [text("expectedRevision"), number("expectedGeneration"), text("revision")],
+            parameters: [text("ifMatch"), text("revision")],
             logic: [],
             returnType: o.struct({ fields: version }),
         },
     ],
 };
 
-const patchSchema = Schema.Struct({
-    expectedRevision: Schema.NonEmptyString,
-    expectedGeneration: Schema.Int,
+const activationSchema = Schema.Struct({
+    ifMatch: Schema.NonEmptyString,
     revision: Schema.NonEmptyString,
 });
-type Patch = typeof patchSchema.Type;
+type Activation = typeof activationSchema.Type;
 export interface ModuleMetadataOptions {
     readonly namespace: string;
     readonly tables: TablesService;
     readonly blobs?: BlobStorageService;
     /** Immutable releases registered by this deployment. No caller-supplied code, expressions or locators. */
     readonly releases: readonly OntologyModule[];
-    /** Authenticate every read, patch and retry. Return the principal's stable receipt partition. */
+    /** Authenticate every read, activation and retry. Return the principal's stable receipt partition. */
     readonly authorize: (
-        request: { readonly kind: "read" } | { readonly kind: "patch"; readonly patch: Patch }
+        request: { readonly kind: "read" } | { readonly kind: "activate"; readonly activation: Activation }
     ) => Effect.Effect<string, BackendError>;
 }
-const patchError = (kind: BackendError["kind"], message: string) =>
+const activationError = (kind: BackendError["kind"], message: string) =>
     new BackendError({
         kind,
         message,
-        operation: "patchOntology",
+        operation: "activateModule",
         retryable: false,
     });
-const patchBoundary = <A>(effect: Effect.Effect<A, unknown>) =>
-    effect.pipe(Effect.mapError((cause) => classifyBackendFailure("patchOntology", cause)));
+const activationBoundary = <A>(effect: Effect.Effect<A, unknown>) =>
+    effect.pipe(Effect.mapError((cause) => classifyBackendFailure("activateModule", cause)));
 export function makeModuleMetadataBackend(options: ModuleMetadataOptions): OntologyBackendService {
     const { tables, namespace, blobs, authorize } = options;
     const releases = new Map<
@@ -176,21 +185,21 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
             metadata: new Map(),
         });
     }
-    const receipts = Table.make<{ fingerprint: string; result: { revision: string; generation: number } }>({
+    const receipts = Table.make<{ fingerprint: string; result: Active }>({
         name: JSON.stringify(["ontology", namespace, "patches"]),
     });
     const principal = (request: Parameters<typeof authorize>[0]) =>
         Effect.flatMap(authorize(request), (scope) =>
             scope
                 ? Effect.succeed(scope)
-                : Effect.fail(patchError("Forbidden", "An authorized scope is required."))
+                : Effect.fail(activationError("Forbidden", "An authorized scope is required."))
         );
     const read = Effect.gen(function* () {
         yield* principal({ kind: "read" });
-        const state = yield* patchBoundary(readModuleState(tables, namespace));
+        const state = yield* activationBoundary(readModuleState(tables, namespace));
         const entry = state && releases.get(state.revision);
         if (!state || !entry || entry.release !== state.release)
-            return yield* patchError(
+            return yield* activationError(
                 "SchemaMismatch",
                 "The active release is unavailable in this deployment."
             );
@@ -200,12 +209,12 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
             backend = metadataRows(
                 entry.module.ontology,
                 {},
-                { meta: moduleMetadataOntology, active: { revision: state.revision, generation } }
+                { meta: moduleMetadataOntology, active: installed(namespace, state) }
             );
             entry.metadata.clear();
             entry.metadata.set(generation, backend);
         }
-        return { backend, generation };
+        return { backend, version: installed(namespace, state).version };
     });
     return {
         name: "module-metadata",
@@ -216,56 +225,48 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
             (document, settings) => Effect.flatMap(read, (r) => r.backend.query(document, settings)),
             (selection, settings) => Effect.flatMap(read, (r) => r.backend.query(selection, settings))
         ),
-        check: () => ({ intervalMs: 1000, version: Effect.map(read, (r) => String(r.generation)) }),
-        applyAction: Effect.fn("Module.patchOntology")(function* (request) {
-            if (request.name !== "patchOntology" || !request.id || request.attachmentUploads?.length)
-                return yield* patchError(
+        check: () => ({ intervalMs: 1000, version: Effect.map(read, (r) => r.version) }),
+        applyAction: Effect.fn("Module.activateModule")(function* (request) {
+            if (request.name !== "activateModule" || !request.id || request.attachmentUploads?.length)
+                return yield* activationError(
                     "InvalidRequest",
-                    "A patch requires a stable invocation ID and no attachments."
+                    "Activation requires a stable invocation ID and no attachments."
                 );
-            const patch = yield* Schema.decodeUnknownEffect(patchSchema)(request.parameters, {
+            const activation = yield* Schema.decodeUnknownEffect(activationSchema)(request.parameters, {
                 onExcessProperty: "error",
-            }).pipe(Effect.mapError(() => patchError("InvalidRequest", "Invalid patch request.")));
-            const scope = yield* principal({ kind: "patch", patch });
+            }).pipe(Effect.mapError(() => activationError("InvalidRequest", "Invalid activation request.")));
+            const scope = yield* principal({ kind: "activate", activation });
             const key = JSON.stringify([scope, request.id]);
-            const target = releases.get(patch.revision);
-            if (!target) return yield* patchError("NotFound", "Unknown staged revision.");
-            const fingerprint = JSON.stringify([
-                patch.expectedRevision,
-                patch.expectedGeneration,
-                target.release,
-            ]);
-            const receipt = (result: { revision: string; generation: number }): ActionReceipt => ({
+            const target = releases.get(activation.revision);
+            if (!target) return yield* activationError("NotFound", "Unknown staged revision.");
+            const fingerprint = JSON.stringify([activation.ifMatch, target.release]);
+            const receipt = (result: Active): ActionReceipt => ({
                 operationId: request.id,
                 outcome: "committed",
                 result,
             });
-            return yield* patchBoundary(
+            return yield* activationBoundary(
                 tables.transaction((tx) =>
                     Effect.gen(function* () {
                         const previous = yield* tx.get(receipts, key, { forUpdate: true });
                         if (previous) {
                             if (previous.fingerprint !== fingerprint)
-                                return yield* patchError(
+                                return yield* activationError(
                                     "Conflict",
-                                    "This operation ID identifies another patch."
+                                    "This operation ID identifies another activation."
                                 );
                             return receipt(previous.result);
                         }
                         const active = yield* readModuleState(tables, namespace);
-                        if (
-                            !active ||
-                            active.revision !== patch.expectedRevision ||
-                            active.layout.generation !== patch.expectedGeneration
-                        )
-                            return yield* patchError(
+                        if (!active || installed(namespace, active).version !== activation.ifMatch)
+                            return yield* activationError(
                                 "Conflict",
-                                "The active revision changed. Reload before patching."
+                                "The active revision changed. Reload before activating."
                             );
                         if (active.release !== releases.get(active.revision)?.release)
-                            return yield* patchError("SchemaMismatch", "Unknown active implementation.");
+                            return yield* activationError("SchemaMismatch", "Unknown active implementation.");
                         if (target.module.implementation?.id !== active.implementation?.id)
-                            return yield* patchError(
+                            return yield* activationError(
                                 "InvalidRequest",
                                 "Implementation changes require deployment."
                             );
@@ -273,21 +274,16 @@ export function makeModuleMetadataBackend(options: ModuleMetadataOptions): Ontol
                             namespace,
                             blobs,
                             module: target.module,
-                            expected: {
-                                revision: patch.expectedRevision,
-                                generation: patch.expectedGeneration,
-                            },
+                            expected: revisionGuard(active),
                         });
-                        const result = {
-                            revision: installation.state.revision,
-                            generation: installation.state.layout.generation,
-                        };
+                        const result = installed(namespace, installation.state);
                         yield* tx.put(receipts, key, { fingerprint, result });
                         return receipt(result);
                     })
                 )
             );
         }),
-        executeFunction: () => Effect.fail(patchError("NotImplemented", "Module metadata has no functions.")),
+        executeFunction: () =>
+            Effect.fail(activationError("NotImplemented", "Module metadata has no functions.")),
     };
 }

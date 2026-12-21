@@ -24,8 +24,21 @@ export const queryRows = Effect.fnUntraced(function* <A>(
     raw: DriverTransaction,
     table: ReadTable<A>,
     indexes: readonly StoredIndex[],
-    query: Query
+    query: Query,
+    useIndex?: (name: string) => void
 ): Effect.fn.Return<DriverQueryResult<A>, OntologyStorageError> {
+    if (useIndex) {
+        // Count the entries actually read. Estimates alone do not justify
+        // retaining an index that loses every cost comparison.
+        const source = raw;
+        raw = {
+            ...source,
+            entries: (table, index, range) => {
+                useIndex(index);
+                return source.entries(table, index, range);
+            },
+        };
+    }
     yield* attempt("query", () => validateQuery(query));
     if (query.limit === 0) return { rows: [], complete: true, decodedRows: [] };
     // Without value predicates/order, encoded row keys already define the full

@@ -16,7 +16,7 @@ const item = (id: number, changed = false) => ({
         notes: String(id).padStart(512 + (id % 1024), "x"),
     },
 });
-const label = ["entries", "multiEntry"] as const;
+
 const pageSize = 101;
 export const sizes = [10_000, 100_000] as const;
 export const iterations = 40;
@@ -26,39 +26,33 @@ export async function measure(
     sample: (operation: string, run: () => Promise<void>) => Promise<void>
 ) {
     const scope = Scope.makeUnsafe();
-    const names = label.map((layout) => layout + crypto.randomUUID());
+    const databaseName = crypto.randomUUID();
     try {
-        const stores = await Effect.runPromise(
-            Effect.forEach(names, (databaseName, i) =>
-                make({ databaseName, indexLayout: label[i] }).pipe(
-                    Scope.provide(scope),
-                    Effect.provideService(IndexedDb.IndexedDb, IndexedDb.make({ indexedDB, IDBKeyRange }))
-                )
+        const store = await Effect.runPromise(
+            make({ databaseName }).pipe(
+                Scope.provide(scope),
+                Effect.provideService(IndexedDb.IndexedDb, IndexedDb.make({ indexedDB, IDBKeyRange }))
             )
         );
-        for (const db of stores) {
-            await Effect.runPromise(db.ensureIndex(rows, { name: "title", field: field("title") }));
-            await Effect.runPromise(
-                db.ensureIndex(rows, { name: "tags", field: field("tags"), multiEntry: true })
-            );
-        }
+        await Effect.runPromise(store.ensureIndex(rows, { name: "title", field: field("title") }));
+        await Effect.runPromise(
+            store.ensureIndex(rows, { name: "tags", field: field("tags"), multiEntry: true })
+        );
         const write = async (size: number, changed: boolean) => {
-            const ms = [0, 0];
-            for (let from = 0; from < size; from += 500) {
-                const batch = Array.from({ length: 500 }, (_, i) => item(from + i, changed));
-                for (const index of from % 1000 ? [0, 1] : [1, 0]) {
-                    const at = performance.now();
-                    await Effect.runPromise(stores[index]!.putMany(rows, batch));
-                    ms[index] = ms[index]! + performance.now() - at;
-                }
-            }
+            const start = performance.now();
+            for (let from = 0; from < size; from += 500)
+                await Effect.runPromise(
+                    store.putMany(
+                        rows,
+                        Array.from({ length: 500 }, (_, i) => item(from + i, changed))
+                    )
+                );
             console.log(
                 JSON.stringify({
                     count,
                     operation: changed ? "update" : "insert",
                     size,
-                    entries: ms[0],
-                    multiEntry: ms[1],
+                    ms: performance.now() - start,
                 })
             );
         };
@@ -83,158 +77,130 @@ export async function measure(
             ],
         };
         for (const [operation, [query, expected]] of Object.entries(cases)) {
-            const times: number[][] = [[], []];
-            let n = 0;
+            const times: number[] = [];
             await sample(operation, async () => {
-                for (const index of ++n % 2 ? [0, 1] : [1, 0]) {
-                    const at = performance.now();
-                    const actual = await Effect.runPromise(stores[index]!.query(rows, query));
-                    times[index]!.push(performance.now() - at);
-                    if (
-                        actual.length !== pageSize ||
-                        actual.some(({ key, value }, i) => key !== expected(i) || value.id !== key)
-                    )
-                        throw new Error("Wrong " + label[index] + " page for " + operation);
-                }
+                const start = performance.now();
+                const result = await Effect.runPromise(store.query(rows, query));
+                times.push(performance.now() - start);
+                if (
+                    result.length !== pageSize ||
+                    result.some(({ key, value }, i) => key !== expected(i) || value.id !== key)
+                )
+                    throw new Error("Wrong page for " + operation);
             });
-            const stats = times.map((samples) => {
-                const sorted = samples.slice(-iterations).sort((a, b) => a - b);
-                return {
+            const sorted = times.slice(-iterations).sort((a, b) => a - b);
+            console.log(
+                JSON.stringify({
+                    count,
+                    operation,
                     samples: sorted.length,
                     median: sorted[Math.floor(sorted.length / 2)],
                     p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
-                };
-            });
-            console.log(JSON.stringify({ count, operation, entries: stats[0], multiEntry: stats[1] }));
+                })
+            );
         }
         await write(5000, true);
-        for (const store of stores) {
-            for (const [tag, start, length] of [
-                ["changed", 0, 5000],
-                ["sample", 5000, count - 5000],
-            ] as const) {
-                let read = 0;
-                while (read < length) {
-                    const actual = await Effect.runPromise(
-                        store.query(rows, {
-                            where: contains(field("tags"), tag),
-                            limit: 500,
-                            after: read ? { key: start + read - 1, values: [] } : undefined,
-                        })
-                    );
-                    if (
-                        !actual.length ||
-                        actual.some(
-                            ({ key, value }, i) =>
-                                key !== start + read + i || key !== value.id || !value.tags.includes(tag)
-                        )
-                    )
-                        throw new Error("Bad index after update");
-                    read += actual.length;
-                }
-                if (
-                    read !== length ||
-                    (
-                        await Effect.runPromise(
-                            store.query(rows, {
-                                where: contains(field("tags"), tag),
-                                limit: 1,
-                                after: { key: start + length - 1, values: [] },
-                            })
-                        )
-                    ).length
-                )
-                    throw new Error("Wrong cardinality after update");
-            }
-        }
-    } finally {
-        await Effect.runPromise(Scope.close(scope, Exit.void));
-        for (const name of names) indexedDB.deleteDatabase(name);
-    }
-}
-
-/** Time a cold v1 -> v2 open independently of the steady-state comparisons. */
-export async function measureUpgrade(count: (typeof sizes)[number]) {
-    const databaseName = crypto.randomUUID();
-    const open = (indexLayout: (typeof label)[number], scope: Scope.Scope) =>
-        Effect.runPromise(
-            make({ databaseName, indexLayout }).pipe(
-                Scope.provide(scope),
-                Effect.provideService(IndexedDb.IndexedDb, IndexedDb.make({ indexedDB, IDBKeyRange }))
-            )
-        );
-    try {
-        const original = Scope.makeUnsafe();
-        try {
-            const db = await open("entries", original);
-            await Effect.runPromise(db.ensureIndex(rows, { name: "title", field: field("title") }));
-            await Effect.runPromise(
-                db.ensureIndex(rows, { name: "tags", field: field("tags"), multiEntry: true })
-            );
-            for (let from = 0; from < count; from += 500)
-                await Effect.runPromise(
-                    db.putMany(
-                        rows,
-                        Array.from({ length: 500 }, (_, i) => item(from + i))
-                    )
-                );
-        } finally {
-            await Effect.runPromise(Scope.close(original, Exit.void));
-        }
-        const used = async () => (await navigator.storage.estimate()).usage;
-        const before = await used();
-        const scope = Scope.makeUnsafe();
-        const start = performance.now();
-        let last = start;
-        let maxGap = 0;
-        const tick = () => {
-            const now = performance.now();
-            maxGap = Math.max(maxGap, now - last);
-            last = now;
-        };
-        const timer = setInterval(tick, 16);
-        try {
-            const db = await open("multiEntry", scope);
-            tick();
-            clearInterval(timer);
-            const duration = last - start;
-            const after = await used();
-            for (let offset = 0; offset < count; offset += 500) {
+        for (const [tag, start, length] of [
+            ["changed", 0, 5000],
+            ["sample", 5000, count - 5000],
+        ] as const) {
+            let read = 0;
+            while (read < length) {
                 const actual = await Effect.runPromise(
-                    db.query(rows, {
-                        where: contains(field("tags"), "sample"),
+                    store.query(rows, {
+                        where: contains(field("tags"), tag),
                         limit: 500,
-                        after: offset ? { key: offset - 1, values: [] } : undefined,
+                        after: read ? { key: start + read - 1, values: [] } : undefined,
                     })
                 );
                 if (
-                    actual.length !== 500 ||
+                    !actual.length ||
                     actual.some(
                         ({ key, value }, i) =>
-                            key !== i + offset ||
-                            value.id !== key ||
-                            value.title !== Math.floor((i + offset) / 2500) ||
-                            value.notes !== item(i + offset).value.notes ||
-                            value.tags.join(",") !== item(i + offset).value.tags.join(",")
+                            key !== start + read + i || key !== value.id || !value.tags.includes(tag)
                     )
                 )
-                    throw new Error("Wrong row after v2 conversion");
+                    throw new Error("Bad index after update");
+                read += actual.length;
             }
-            const result = await Effect.runPromise(
-                db.query(rows, {
-                    limit: pageSize,
-                    orderBy: [{ field: field("title") }],
-                    after: { key: count - pageSize - 1, values: [Math.floor((count - pageSize - 1) / 2500)] },
-                })
-            );
-            if (result.length !== pageSize || result.some(({ key }, i) => key !== count - pageSize + i))
-                throw new Error("Wrong title after v2 conversion");
-            console.log(JSON.stringify({ count, operation: "upgrade", duration, maxGap, before, after }));
-        } finally {
-            clearInterval(timer);
-            await Effect.runPromise(Scope.close(scope, Exit.void));
+            if (
+                read !== length ||
+                (
+                    await Effect.runPromise(
+                        store.query(rows, {
+                            where: contains(field("tags"), tag),
+                            limit: 1,
+                            after: { key: start + length - 1, values: [] },
+                        })
+                    )
+                ).length
+            )
+                throw new Error("Wrong cardinality after update");
         }
     } finally {
+        await Effect.runPromise(Scope.close(scope, Exit.void));
         indexedDB.deleteDatabase(databaseName);
+    }
+}
+
+/** Include a late-created index, wide unindexed text, and edits that keep the indexed values. */
+export async function measureChurn() {
+    for (const width of [1024, 16384]) {
+        const databaseName = crypto.randomUUID();
+        const scope = Scope.makeUnsafe();
+        const count = 10000;
+        const stats: Record<string, number> = {};
+        try {
+            const db = await Effect.runPromise(
+                make({ databaseName }).pipe(
+                    Scope.provide(scope),
+                    Effect.provideService(IndexedDb.IndexedDb, IndexedDb.make({ indexedDB, IDBKeyRange }))
+                )
+            );
+            const timed = async (name: string, run: () => Promise<unknown>) => {
+                const start = performance.now();
+                await run();
+                stats[name] = performance.now() - start;
+            };
+            const batch = (start: number, changed: boolean) =>
+                Array.from({ length: 250 }, (_, i) => {
+                    const row = item(start + i);
+                    row.value.notes =
+                        (changed ? "after " : "before ") + String(row.key).padStart(width, "ab");
+                    return row;
+                });
+            await timed("insert", async () => {
+                for (let i = 0; i < count; i += 250)
+                    await Effect.runPromise(db.putMany(rows, batch(i, false)));
+            });
+            await timed("build", () =>
+                Effect.runPromise(db.ensureIndex(rows, { name: "title", field: field("title") }))
+            );
+            await timed("buildTags", () =>
+                Effect.runPromise(
+                    db.ensureIndex(rows, { name: "tags", field: field("tags"), multiEntry: true })
+                )
+            );
+            await timed("edit", async () => {
+                for (let i = 0; i < 1000; i += 250) await Effect.runPromise(db.putMany(rows, batch(i, true)));
+            });
+            const verify = async () => {
+                const result = await Effect.runPromise(
+                    db.query(rows, { where: contains(field("tags"), "group0"), limit: 101 })
+                );
+                if (
+                    result.length !== 101 ||
+                    result.some(({ key, value }, i) => key !== 5 * i || !value.notes.startsWith("after"))
+                )
+                    throw new Error("incorrect membership");
+            };
+            await verify();
+            await timed("drop", () => Effect.runPromise(db.dropIndex(rows, "title")));
+            await verify();
+            console.log(JSON.stringify({ width, count, stats }));
+        } finally {
+            await Effect.runPromise(Scope.close(scope, Exit.void));
+            indexedDB.deleteDatabase(databaseName);
+        }
     }
 }

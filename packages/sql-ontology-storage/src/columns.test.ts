@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { policyView } from "@party-stack/ontology-backend/policy";
+import { executeQuery, type QueryReader } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
-import { defineModule, o, type TypeDef } from "@party-stack/ontology-spec";
+import { defineModule, o, type TypeDef, type QueryDocument } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
 import { makeStorageModel, makeOntologyStorage } from "@party-stack/ontology-storage";
 import { compiledModel, parseInstant, parsePlainDate, utf8Bytes } from "@party-stack/ontology-storage/driver";
@@ -108,7 +110,7 @@ const verify = (dialect: Dialect, maxParameters: number) =>
         const table = compiledModel(installed.model).stores.get(installed.model.objects.Job!)!.table;
         yield* tables.putMany(table, rows);
         const raw = yield* sql<{ data: string }>`SELECT data FROM ${sql(info.name)} LIMIT 1`;
-        expect(raw[0]!.data).toContain("tags");
+        expect(raw[0]!.data.includes("tags")).toBe(dialect === "sqlite");
         expect(raw[0]!.data).not.toContain("cost");
         expect(
             yield* sql`SELECT row_key FROM ${sql(`${prefix}_rows`)} WHERE table_name=${table.name}`
@@ -353,3 +355,150 @@ test("a complete document projection crosses the SQLite bridge without the unsel
         db.close();
     }
 });
+
+const grouped = (key: string | undefined, threshold: number, floatingPoint = false): QueryDocument => ({
+    select: [
+        q.sub("results", {
+            from: { source: { objectType: "Job" }, binding: "j" },
+            groupBy: { binding: "g", keys: key ? [{ name: "bucket", expression: q.field("j", key) }] : [] },
+            where: q.gt(q.field("j", "n"), q.literal(threshold)),
+            orderBy: [{ expression: q.count(), direction: "desc" }],
+            select: [
+                ...(key ? [q.selectField("bucket", q.field("g", "bucket"))] : []),
+                q.selectField("count", q.count()),
+                q.selectField("idCount", q.count(q.field("j", "id"), { distinct: true })),
+                q.selectField(
+                    "suffixCount",
+                    q.count(q.field("j", "suffix"), {
+                        distinct: true,
+                        where: q.lt(q.field("j", "cost"), q.literal(0.5)),
+                    })
+                ),
+                q.selectField("low", q.min(q.field("j", "suffix"))),
+                q.selectField("high", q.max(q.field("j", "cost"))),
+                q.selectField("total", q.sum(q.field("j", floatingPoint ? "cost" : "n"))),
+                q.selectField(
+                    "mean",
+                    q.avg(q.field("j", "n"), { where: q.gt(q.field("j", "cost"), q.literal(-0.75)) })
+                ),
+            ],
+        }),
+    ],
+});
+
+test.each(["pg", "sqlite"] as const)(
+    "%s performs exact aggregate reads, declines unsafe measures and honors policy",
+    async (dialect) => {
+        const verify = Effect.gen(function* () {
+            const tables = yield* make({ prefix: "reduced" });
+            const owner = yield* ownedFixture({
+                namespace: "reduced",
+                tables,
+                module: {
+                    ...queue,
+                    indexes: queue.indexes.filter((index) => index.name !== "suffix"),
+                },
+            });
+            const model = owner.installation!.model;
+            const jobs = compiledModel(model).stores.get(model.objects.Job!)!.table;
+            const lazy = { name: 'query:scalar:["suffix"]', field: suffix };
+            yield* tables.ensureIndex(jobs, lazy, { automatic: true });
+            const usage = tables
+                .indexes(jobs)
+                .pipe(Effect.map((all) => all.find((i) => i.name === lazy.name)!.usage!));
+            yield* owner.storage.transaction((tx) =>
+                tx.append(
+                    "Job",
+                    rows.map((r) => r.value)
+                )
+            );
+            const source = { objectType: "Job" };
+            const ir = queue.ontology;
+            let groups = 0,
+                scans = 0;
+            const run = (doc: QueryDocument, reference = false, restricted = false) =>
+                owner.storage.read((tx) =>
+                    Effect.gen(function* () {
+                        const reader: QueryReader = {
+                            ir,
+                            loadSubset: (type, scan, select) => {
+                                scans++;
+                                return tx.loadSubset(type, scan, select);
+                            },
+                            aggregateSubset: (name, query) =>
+                                tx.aggregateSubset!(name, query).pipe(
+                                    Effect.tap((result) =>
+                                        Effect.sync(() => {
+                                            if (result) groups++;
+                                        })
+                                    )
+                                ),
+                        };
+                        const policy = restricted
+                            ? yield* policyView(
+                                  {
+                                      ...reader,
+                                      ir: {
+                                          ...ir,
+                                          policy: {
+                                              objects: {
+                                                  select: [
+                                                      q.sub("visible", {
+                                                          from: { source, binding: "job" },
+                                                          where: q.eq(
+                                                              q.field("job", "enabled"),
+                                                              q.literal(true)
+                                                          ),
+                                                          select: ir.objectTypes[0]!.properties.map(
+                                                              ({ name }) =>
+                                                                  q.selectField(name, q.field("job", name))
+                                                          ),
+                                                      }),
+                                                  ],
+                                              },
+                                          },
+                                      },
+                                  },
+                                  {}
+                              )
+                            : undefined;
+                        return (yield* executeQuery(doc, {
+                            reader: policy?.reader ?? reader,
+                            canReadProperty: policy?.canReadProperty,
+                            strategy: reference ? "reference" : "planned",
+                        })).value;
+                    })
+                );
+            for (const key of ["group", "suffix", "enabled", "n", undefined]) {
+                for (const threshold of [-1, 15, 50]) {
+                    const doc = grouped(key, threshold);
+                    const expected = yield* run(doc, true);
+                    groups = scans = 0;
+                    const before = yield* usage;
+                    expect(yield* run(doc)).toEqual(expected);
+                    expect((yield* usage).reads).toBe(before.reads + 1);
+                    expect({ groups, scans }, JSON.stringify({ key, threshold })).toEqual({
+                        groups: 1,
+                        scans: 0,
+                    });
+                    expect(yield* owner.query(doc)).toEqual(expected);
+                }
+            }
+            const local = grouped("group", 0, true);
+            groups = scans = 0;
+            expect(yield* run(local)).toEqual(yield* run(local, true));
+            expect({ groups, scans }).toEqual({ groups: 0, scans: 2 });
+            const protectedQuery = grouped(undefined, -1);
+            expect(yield* run(protectedQuery, false, true)).toEqual(yield* run(protectedQuery, true, true));
+            expect(groups).toBe(0);
+            const authorized = (yield* run(protectedQuery, false, true)).results;
+            expect(authorized).toMatchObject([{ count: 16 }]);
+        });
+        await Effect.runPromise(
+            dialect === "sqlite"
+                ? Effect.scoped(verify).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" })))
+                : Effect.scoped(verify).pipe(Effect.provide(PgliteClient.layer()))
+        );
+    },
+    30000
+);

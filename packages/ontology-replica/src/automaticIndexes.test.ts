@@ -1,10 +1,14 @@
+import { it } from "@effect/vitest";
 import { objectDocument } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture } from "@party-stack/ontology-backend/testing";
 import { o, type OntologyIR } from "@party-stack/ontology-spec";
 import { eq, field, gt } from "@party-stack/ontology-storage";
+import { compiledModel } from "@party-stack/ontology-storage/driver";
 import * as Memory from "@party-stack/ontology-storage/memory/tables";
-import { Effect, Option, Stream } from "effect";
+import { Table } from "@party-stack/ontology-storage/tables";
+import { Effect, Exit, Option, Scope, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect, test } from "vitest";
 import { makeReplica } from "./testing.js";
 import type { Index, Query } from "@party-stack/ontology-storage";
@@ -39,22 +43,22 @@ test("point lookups use the row key, secondary PK indexes install on demand and 
                 let decoded = 0;
                 const track = (tx: Transaction): Transaction => ({
                     ...tx,
-                    ensureIndex: (table, index) =>
+                    ensureIndex: (table, index, settings) =>
                         Effect.andThen(
                             Effect.sync(() => {
                                 if (table.name === baseName) installed.push(index);
                             }),
-                            tx.ensureIndex(table, index)
+                            tx.ensureIndex(table, index, settings)
                         ),
                 });
                 const tables: TablesService = {
                     ...memory,
-                    ensureIndex: (table, index) =>
+                    ensureIndex: (table, index, settings) =>
                         Effect.andThen(
                             Effect.sync(() => {
                                 if (table.name === baseName) installed.push(index);
                             }),
-                            memory.ensureIndex(table, index)
+                            memory.ensureIndex(table, index, settings)
                         ),
                     transaction: (body) => memory.transaction((tx) => body(track(tx))),
                     read: (body) =>
@@ -246,4 +250,108 @@ test.each(["committed", "speculative"] as const)(
             ).pipe(Effect.timeout("5 seconds"))
         );
     }
+);
+
+const ranked = { where: gt(field("rank"), 0) };
+const automatic = 'query:scalar:["rank"]';
+
+it.effect("owned reads refresh the idle clock and a collected index can be prepared again", () =>
+    Effect.gen(function* () {
+        const tables = yield* Memory.make();
+        const owner = yield* ownedFixture({
+            namespace: "index-sweep",
+            module: { revision: "1", ontology: ir },
+            tables,
+            maintenance: { indexIdleMs: 1000 },
+        });
+        const model = owner.installation!.model;
+        const table = compiledModel(model).stores.get(model.objects.Item!)!.table;
+        const usage = tables
+            .indexes(table)
+            .pipe(Effect.map((entries) => entries.find((i) => i.name === automatic)?.usage));
+        yield* owner.storage.transaction((tx) => tx.put("Item", { id: "item", rank: 1 }));
+        const read = owner.query(objectSubset("Item", ranked));
+        yield* read;
+        const initial = yield* usage;
+        expect(initial?.reads).toBeGreaterThan(0);
+        yield* TestClock.adjust(750);
+        yield* read;
+        yield* TestClock.adjust(750);
+        yield* owner.collectGarbage();
+        expect((yield* usage)?.id).toBe(initial!.id);
+        yield* TestClock.adjust(251);
+        yield* owner.collectGarbage();
+        expect(yield* usage).toBeUndefined();
+        yield* read;
+        expect((yield* usage)!.id).not.toBe(initial!.id);
+    })
+);
+
+it.effect(
+    "replica maintenance retains active demand and configured module indexes only while requested",
+    () =>
+        Effect.gen(function* () {
+            const tables = yield* Memory.make();
+            const namespace = "index-sweep";
+            const base = Table.make({ name: JSON.stringify(["replica", namespace, "base:Item"]) });
+            const installed = tables
+                .indexes(base)
+                .pipe(Effect.map((entries) => entries.some((i) => i.name === automatic)));
+            const backend = yield* ownedFixture({
+                namespace: "source",
+                ir,
+                tables: yield* Memory.make(),
+                mutators: {},
+            });
+            const open = (pinned = false) =>
+                makeReplica({
+                    namespace,
+                    ir,
+                    tables,
+                    backend,
+                    live: false,
+                    startSync: false,
+                    execute: () => Effect.die("Unexpected action"),
+                    indexCache: {
+                        maxIdleMs: 1000,
+                        pinned: pinned
+                            ? [
+                                  {
+                                      name: "priority",
+                                      objectType: "Item",
+                                      kind: "ordered",
+                                      properties: ["rank", "id"],
+                                  },
+                              ]
+                            : [],
+                    },
+                });
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const replica = yield* open();
+                    const lease = yield* Scope.make();
+                    yield* Scope.provide(replica.demand({ objectType: "Item", query: ranked }), lease);
+                    yield* replica.syncOnce;
+                    yield* TestClock.adjust(61_000);
+                    yield* replica.syncOnce;
+                    expect(yield* installed).toBe(true);
+                    yield* Scope.close(lease, Exit.void);
+                    yield* TestClock.adjust(61_000);
+                    yield* replica.syncOnce;
+                    expect(yield* installed).toBe(false);
+                })
+            );
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const replica = yield* open(true);
+                    yield* TestClock.adjust(61_000);
+                    yield* replica.syncOnce;
+                    expect(yield* installed).toBe(true);
+                })
+            );
+            const unpinned = yield* open();
+            yield* TestClock.adjust(61_000);
+            yield* unpinned.syncOnce;
+            expect(yield* installed).toBe(false);
+        })
 );

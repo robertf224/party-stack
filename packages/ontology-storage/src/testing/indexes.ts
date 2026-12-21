@@ -23,6 +23,7 @@ const names = (rows: readonly { readonly key: unknown }[]) => rows.map((row) => 
 /** Index removal: definitions, entries and native structures leave together, so the
  * same name can later index another field without stale entries or constraints. */
 export const runIndexRemovalContract = Effect.fnUntraced(function* (tables: TablesService) {
+    yield* runAutomaticIndexContract(tables);
     const staff = Table.make<Employee>({ name: "index-removal" });
     let rows = [...employees];
     const expect = (query: Query, message: string) =>
@@ -166,4 +167,73 @@ export const runIndexRemovalContract = Effect.fnUntraced(function* (tables: Tabl
             { where: where.contains(field("teams"), value) },
             `Array redefinition membership for ${value}`
         );
+});
+
+/** The same names can belong to different builds, or become owned by the
+ * application. A cache observation must not outlive the build it described. */
+const runAutomaticIndexContract = Effect.fnUntraced(function* (tables: TablesService) {
+    const table = Table.make<Employee>({ name: "automatic-index-lifecycle" });
+    yield* tables.putMany(table, employees);
+    const lazy = { name: "query:badge", field: field("badge") };
+    const pin = { name: "query:skills", field: field("skills"), multiEntry: true };
+    const constraint = { name: "query:constraint", field: field("desk"), unique: true };
+    for (const index of [lazy, pin, constraint]) yield* tables.ensureIndex(table, index, { automatic: true });
+    const info = () =>
+        tables.indexes(table).pipe(Effect.map((indexes) => indexes.find((i) => i.name === lazy.name)?.usage));
+    const first = yield* info();
+    assert(
+        first?.rowsAtBuild === 3 && first.keysAtBuild === 6 && first.keyBytesAtBuild > 0,
+        "Automatic index records row, regular and folded key costs."
+    );
+    const matches = yield* tables.query(table, { where: where.eq(field("badge"), "Alpha") });
+    assert(names(matches) === "a", "Automatic index is readable.");
+    const used = yield* info();
+    assert(
+        used?.reads === 1 && used.rowsReturned === 1 && used.lastUsedAt >= first!.builtAt,
+        "A logical read records the access path and candidate count."
+    );
+    yield* tables.maintainIndexes(table, { limit: 0, maxIdleMs: 0 });
+    yield* tables.ensureIndex(table, pin);
+    const dropped = yield* Effect.exit(
+        tables.transaction((tx) =>
+            Effect.gen(function* () {
+                assert(
+                    (yield* tx.maintainIndexes(table, { maxIdleMs: 0 })).join() === lazy.name,
+                    "Reclaim only automatic indexes."
+                );
+                return yield* Effect.fail("abort removal");
+            })
+        )
+    );
+    assert(
+        Exit.isFailure(dropped) && (yield* info())?.id === first!.id,
+        "Rollback preserves automatic index identity."
+    );
+    assert(
+        (yield* tables.maintainIndexes(table, { maxIdleMs: 0, keep: new Set([lazy.name]) })).length === 0,
+        "Active demand pins automatic indexes."
+    );
+    assert(
+        (yield* tables.maintainIndexes(table, { maxIdleMs: 0 })).join() === lazy.name,
+        "Idle automatic index is dropped."
+    );
+    assert(
+        (yield* tables.indexes(table)).every((i) => i.usage === undefined),
+        "Explicit and unique indexes are pinned."
+    );
+    yield* tables.ensureIndex(table, lazy, { automatic: true });
+    const rebuilt = yield* info();
+    assert(
+        rebuilt?.id !== first?.id && rebuilt?.reads === 0,
+        "Recreating a name does not inherit observations."
+    );
+    yield* tables.put(table, "a", { ...employees[0]!.value, badge: "changed", skills: ["typing"] });
+    assert(
+        names(yield* tables.query(table, { where: where.contains(field("skills"), "typing") })) === "a,b",
+        "Promoting an index keeps its storage metadata."
+    );
+    assert(
+        names(yield* tables.query(table, { where: where.eq(field("badge"), "changed") })) === "a",
+        "Rebuilding preserves all row values."
+    );
 });

@@ -1,13 +1,8 @@
-import {
-    compiledModel,
-    type ColumnLayout,
-    configurationError,
-    storageError,
-} from "@party-stack/ontology-storage/driver";
+import { compiledModel, configurationError, storageError } from "@party-stack/ontology-storage/driver";
 import { Effect, Option } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { isSqlError } from "effect/sql/SqlError";
-import { compileColumns } from "./columns.js";
+import { storedColumns } from "./columns.js";
 import { decodeCommits } from "./pgoutput.js";
 import type { CaptureTag, StoreCapture } from "@party-stack/ontology-storage";
 
@@ -71,9 +66,9 @@ export const makePostgresCapture = Effect.fn("Postgres.capture")(function* (opti
             WHERE index_name='' AND table_name IN (SELECT json_array_elements_text(${JSON.stringify([...tables])}::json))`.pipe(
             Effect.mapError(failure)
         );
-        const columns = new Map<string, ReturnType<typeof compileColumns>>();
+        const columns = new Map<string, ReturnType<typeof storedColumns>>();
         for (const { data } of physical) {
-            const layout = compileColumns(prefix, JSON.parse(data) as ColumnLayout, "pg");
+            const layout = storedColumns(prefix, data, "pg");
             const fields = available.get(layout.name);
             if (
                 !fields ||

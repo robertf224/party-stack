@@ -70,7 +70,7 @@ export {
 } from "./query/filter.js";
 export type { FilterOperand, ComparisonKind } from "./query/filter.js";
 export { QuerySchema } from "./query/codec.js";
-export { indexesForQuery } from "./query/indexes.js";
+export { indexesForQuery, indexesForModule } from "./query/indexes.js";
 export {
     OntologyStorageError,
     OntologyStorageErrorReason,

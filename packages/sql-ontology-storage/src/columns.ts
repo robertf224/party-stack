@@ -11,21 +11,27 @@ import {
     type ColumnLayout,
     type StoredRow,
 } from "@party-stack/ontology-storage/driver";
-import type { Dialect } from "./compiler.js";
+import { parse as parseArray } from "postgres-array";
+import { literal, type Dialect } from "./compiler.js";
 import type { Field, Index } from "@party-stack/ontology-storage";
 
 type Column = ColumnLayout["columns"][number];
 type Prop = Exclude<Column["kind"], "encoded">;
-type Cell = number | string | null;
+type Cell = number | string | boolean | null;
 type Data = Record<string, unknown>;
-type FieldCell = { field: string; column: string; kind: Prop };
+type FieldCell = { field: string; column: string; kind: Prop; array: boolean };
+type Domain = {
+    base: string;
+    label: string;
+    check: string;
+};
 export type ColumnRow = { row_key: string; data: string };
 export const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const encoder = new TextEncoder();
 const hash = (...id: readonly unknown[]) => digestBytesSync(encoder.encode(JSON.stringify(id))).slice(0, 32);
-const safeValue = (value: string) => !value.includes("\0") && !/[\ud800-\udfff]/u.test(value);
+export const safeValue = (value: string) => !value.includes("\0") && !/[\ud800-\udfff]/u.test(value);
 
-const toCell = (kind: Prop, value: unknown): Cell => {
+const toCell = (kind: Prop, value: unknown, pg: boolean): Cell => {
     if (value == null) return null;
     switch (kind) {
         case "integer":
@@ -36,7 +42,7 @@ const toCell = (kind: Prop, value: unknown): Cell => {
             if (typeof value === "string") return safeValue(value) ? value : null;
             break;
         case "boolean":
-            if (typeof value === "boolean") return value ? 1 : 0;
+            if (typeof value === "boolean") return pg ? value : value ? 1 : 0;
             break;
         case "date":
             if (Object.prototype.toString.call(value) === "[object Temporal.PlainDate]") return String(value);
@@ -49,13 +55,17 @@ const toCell = (kind: Prop, value: unknown): Cell => {
     throw new Error("Encoded value does not match the installed column type.");
 };
 
-const fromCell = (kind: Prop, value: unknown) => {
+export const fromCell = (kind: Prop, value: unknown): unknown => {
     switch (kind) {
         case "integer":
         case "double":
             return Number(value);
         case "boolean":
-            return Number(value) === 1;
+            if (value === "t" || value === "true" || value === true || value === "1" || value === 1)
+                return true;
+            if (value === "f" || value === "false" || value === false || value === "0" || value === 0)
+                return false;
+            throw new Error("Invalid stored boolean.");
         case "string":
             return String(value);
         case "timestamp":
@@ -65,6 +75,31 @@ const fromCell = (kind: Prop, value: unknown) => {
     }
 };
 
+// The same bound text works with native SQL parameters, json_populate_record
+// for very wide rows and user-defined array OIDs. Never interpolate cell data.
+function toArray(kind: Prop, value: unknown) {
+    if (value == null) return null;
+    if (!Array.isArray(value)) throw new Error("Expected a scalar list.");
+    const cells: string[] = [];
+    for (const item of value) {
+        const cell = toCell(kind, item, true);
+        if (cell === null) return null; // preserve the entire exceptional list in data
+        cells.push('"' + String(cell).replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"');
+    }
+    return "{" + cells.join(",") + "}";
+}
+
+function fromArray(kind: Prop, value: unknown) {
+    // Native drivers can decode built-in arrays. pgoutput and unknown domain
+    // OIDs supply the PostgreSQL wire text, including escaped commas and quotes.
+    const cells = typeof value === "string" ? parseArray(value) : value;
+    if (!Array.isArray(cells)) throw new Error("Invalid stored array.");
+    return cells.map((cell) => {
+        if (cell == null || Array.isArray(cell)) throw new Error("Invalid stored array element.");
+        return fromCell(kind, cell);
+    });
+}
+
 type SortField = { name: string; size: boolean; column: string };
 type MemberField = { name: string; table: string };
 const path = (field: Field) => (field.path.length === 1 ? field.path[0] : undefined);
@@ -73,8 +108,9 @@ const portableColumn = (kind: Prop, text: string, dialect: Dialect) => {
         case "double":
             return dialect === "pg" ? "DOUBLE PRECISION" : "REAL";
         case "integer":
-        case "boolean":
             return "INTEGER";
+        case "boolean":
+            return dialect === "pg" ? "BOOLEAN" : "INTEGER";
         default:
             return text;
     }
@@ -84,11 +120,13 @@ const portableColumn = (kind: Prop, text: string, dialect: Dialect) => {
  * for lists, objects, absent/null distinctions, and strings SQL cannot represent.
  * Sort columns preserve the portable total order, including UTF-16 and Temporal
  * nanoseconds. Only declared access paths incur the cost of these keys. */
-export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dialect) {
+export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dialect, legacy = false) {
+    const pg = dialect === "pg" && !legacy;
     const name = `${prefix.slice(0, 20)}_o_${hash(prefix, spec.table)}`;
     const text = dialect === "pg" ? 'TEXT COLLATE "C"' : "TEXT COLLATE BINARY";
     const fields: FieldCell[] = [];
     const columns = new Map<string, string>();
+    const domains = new Map<string, Domain>();
     const order = new Map<string, SortField>();
     const numbers = new Map<string, string>();
     const members = new Map<string, MemberField>();
@@ -96,10 +134,30 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
     const indexes = new Map<string, { name: string; columns: string[] }>();
     const properties = new Map(spec.columns.map((p) => [p.name, p]));
     for (const p of spec.columns) {
-        if (p.kind === "encoded") continue;
+        const scalar = p.kind === "encoded" && pg ? p.element : p;
+        if (!scalar || scalar.kind === "encoded") continue;
+        const array = p.kind === "encoded";
         const column = `c_${hash(p.id)}`;
-        columns.set(column, portableColumn(p.kind, text, dialect));
-        fields.push({ field: p.name, kind: p.kind, column });
+        const base =
+            legacy && scalar.kind === "boolean" ? "INTEGER" : portableColumn(scalar.kind, text, dialect);
+        let type = array ? (base === text ? 'TEXT[] COLLATE "C"' : base + "[]") : base;
+        const domain = scalar.domain;
+        if (pg && domain) {
+            // Each physical layout owns its domains. A retiring generation can
+            // never invalidate an active table, even with a different enum.
+            const label = domain.name;
+            const values = domain.values?.filter(safeValue);
+            const check = !values
+                ? ""
+                : values.length
+                  ? ` CHECK (VALUE IN (${values.map((v) => literal("pg", v)).join(",")}))`
+                  : " CHECK (VALUE IS NULL)";
+            const id = `${prefix.slice(0, 20)}_d_${hash(name, domain.id, base, check)}`;
+            domains.set(id, { base, label, check });
+            type = identifier(id) + (array ? "[]" : "");
+        }
+        columns.set(column, type);
+        fields.push({ field: p.name, kind: scalar.kind, column, array });
     }
     const key = (property: string, size: boolean) => {
         if (!size && property === spec.primaryKey) return "row_key";
@@ -134,6 +192,12 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
             columns: keys,
         });
     }
+    const byName = new Map(fields.map((f) => [f.field, f]));
+    const scalar = (field: Field) => {
+        const name = path(field);
+        const f = name === undefined ? undefined : byName.get(name);
+        return f && !f.array ? { ...f, optional: properties.get(f.field)!.optional } : undefined;
+    };
     const orderBy = (field: Field) => {
         const prop = path(field);
         return prop === spec.primaryKey ? "row_key" : prop && order.get(prop)?.column;
@@ -168,8 +232,8 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
             const key = storedAs(name);
             return Object.hasOwn(object, key) ? object[key] : undefined;
         };
-        for (const { field, column, kind } of fields) {
-            const cell = toCell(kind, get(field));
+        for (const { field, column, kind, array } of fields) {
+            const cell = array ? toArray(kind, get(field)) : toCell(kind, get(field), pg);
             attrs[column] = cell;
             if (cell !== null) delete residual[storedAs(field)];
         }
@@ -189,13 +253,29 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
     };
     const unpack = (row: ColumnRow) => {
         const entries = Object.entries(decodeValue(row.data) as Data);
-        for (const { field, column, kind } of fields) {
+        for (const { field, column, kind, array } of fields) {
             const value = (row as Data)[column];
-            if (value != null) entries.push([storedAs(field), fromCell(kind, value)]);
+            if (value != null)
+                entries.push([storedAs(field), array ? fromArray(kind, value) : fromCell(kind, value)]);
         }
         return encodeValue(Object.fromEntries(entries));
     };
-    const select = ["row_key", "data", ...fields.map((f) => f.column)].map(identifier).join(",");
+    // A domain recreated after rollback has a new OID. Expose built-in
+    // types to cached statements and use text for unregistered array OIDs.
+    // The explicit boolean cast also separates old INT and new BOOL reads.
+    const selected = (f: FieldCell) => {
+        const column = identifier(f.column);
+        const prop = properties.get(f.field)!;
+        const cast = f.array
+            ? prop.element?.domain
+                ? "TEXT"
+                : undefined
+            : prop.domain || f.kind === "boolean"
+              ? portableColumn(f.kind, "TEXT", "pg")
+              : undefined;
+        return pg && cast ? `${column}::${cast} AS ${column}` : column;
+    };
+    const select = ["row_key", "data", ...fields.map(selected)].join(",");
     const project = (names: readonly string[]) => {
         const wanted = new Set(names);
         const cells = fields.filter((f) => wanted.has(f.field));
@@ -205,12 +285,16 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
             cells.length !== wanted.size || !cells.length
                 ? "data"
                 : `CASE WHEN ${cells.map((c) => `${identifier(c.column)} IS NULL`).join(" OR ")} THEN data ELSE '${encodeValue({})}' END AS data`;
-        return ["row_key", payload, ...cells.map((c) => identifier(c.column))].join(",");
+        return ["row_key", payload, ...cells.map(selected)].join(",");
     };
     return {
         name,
         spec,
+        legacy,
         columns,
+        fields,
+        scalar,
+        domains,
         members,
         indexes,
         orderBy,
@@ -225,3 +309,12 @@ export function compileColumns(prefix: string, spec: ColumnLayout, dialect: Dial
     };
 }
 export type ObjectColumns = ReturnType<typeof compileColumns>;
+
+/** Initial SQL layouts represented booleans as 0/1 and lists in the sparse
+ * remainder. Decode those layouts until their install transaction commits. */
+export function storedColumns(prefix: string, data: string, dialect: Dialect) {
+    const { postgresFormat, ...spec } = JSON.parse(data) as ColumnLayout & { postgresFormat?: number };
+    if (postgresFormat !== undefined && postgresFormat !== 2)
+        throw new Error("Unsupported PostgreSQL column format.");
+    return compileColumns(prefix, spec, dialect, dialect === "pg" && postgresFormat === undefined);
+}

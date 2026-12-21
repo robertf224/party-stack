@@ -16,9 +16,6 @@ import type { Scope } from "effect";
 export interface WebRuntimeOptions {
     /** Selects the built-in tables and ancillary blob/keyring/capacity persistence. */
     readonly storage?: "indexeddb" | "memory";
-    /** Built-in IndexedDB only. Choosing multiEntry upgrades this partition's
-     * tables once. Omit to keep the database's installed index layout. */
-    readonly indexLayout?: IndexedDbTables.Options["indexLayout"];
     /** Replace table acquisition without changing browser capabilities or opening built-in tables.
      * The acquisition Scope owns open resources. Destroy must also work after that Scope closes;
      * it deletes this partition's custom tables when the replica is forgotten.
@@ -90,7 +87,6 @@ export const make = Effect.fn("WebRuntime.make")(function* (options: WebRuntimeO
             (persistent
                 ? yield* IndexedDbTables.make({
                       databaseName: `${name}:storage`,
-                      indexLayout: options.indexLayout,
                   }).pipe(Effect.provide(indexedDb))
                 : yield* Memory.make()),
         destroy:

@@ -66,30 +66,21 @@ test("interrupting a program closes the whole runtime without an explicit cleanu
     expect(p.remove).toHaveBeenCalledTimes(2);
 });
 
-test.each([
-    ["entries", 1],
-    ["multiEntry", 2],
-    [undefined, undefined],
-] as const)(
-    "the %s layout opens the requested database version and cleans up on failure",
-    async (indexLayout, version) => {
-        const p = platform();
-        vi.stubGlobal("navigator", { onLine: true, storage: { getDirectory: vi.fn() } });
-        const open = vi.fn(() => {
-            throw new Error("Storage denied");
-        });
-        vi.stubGlobal("indexedDB", { open });
-        vi.stubGlobal("IDBKeyRange", {});
-        const result = await Effect.runPromise(
-            Effect.result(
-                Runtime.pipe(Effect.provide(layer({ owner: "test", namespace: "denied", indexLayout })))
-            )
-        );
-        expect(result._tag).toBe("Failure");
-        expect(open).toHaveBeenCalledWith('party-stack:["test","denied"]:storage', version);
-        expect(p.remove).toHaveBeenCalledTimes(2);
-    }
-);
+test("the native multiEntry layout opens v3 and cleans up on failure", async () => {
+    const p = platform();
+    vi.stubGlobal("navigator", { onLine: true, storage: { getDirectory: vi.fn() } });
+    const open = vi.fn(() => {
+        throw new Error("Storage denied");
+    });
+    vi.stubGlobal("indexedDB", { open });
+    vi.stubGlobal("IDBKeyRange", {});
+    const result = await Effect.runPromise(
+        Effect.result(Runtime.pipe(Effect.provide(layer({ owner: "test", namespace: "denied" }))))
+    );
+    expect(result._tag).toBe("Failure");
+    expect(open).toHaveBeenCalledWith('party-stack:["test","denied"]:storage', 3);
+    expect(p.remove).toHaveBeenCalledTimes(2);
+});
 
 test("unavailable persistent storage requires an explicit isolated-memory choice", async () => {
     const p = platform();

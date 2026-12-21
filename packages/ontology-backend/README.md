@@ -326,6 +326,7 @@ counts and elapsed times, excluding one warm-up per case.
 
 ## Installing a versioned contract
 
+See the [complete module API and worked example](MODULES.md).
 Pass `module` to `makeOwnedBackend` for an authority with an explicit upgrade path.
 `ir` still opens unversioned stores. See [planning a module upgrade](../ontology-storage/README.md#planning-a-module-upgrade)
 for the Notes release used here.
@@ -375,13 +376,13 @@ replay values and attachment bytes stable on retry.
 Ordinary metadata is read-only. The `/meta` export also provides
 `makeModuleMetadataBackend` and `moduleMetadataOntology`. Supply this separate
 administrative endpoint with the namespace's tables, blob store, immutable staged
-releases and an `authorize` effect. The effect authenticates each read and patch,
+releases and an `authorize` effect. The effect authenticates each read and activation,
 returning the principal's stable receipt partition. Read the active `Module` row,
-then apply `patchOntology` with `expectedRevision`, `expectedGeneration` and
-the target `revision`. Each command needs a unique invocation ID. The change
+then apply `activateModule` with `ifMatch: active.version` and the target `revision`.
+The version is an opaque token for this installation. Read it again after any deployment. Each command needs a unique invocation ID. The change
 and its receipt commit together. Retry the original request after a lost reply.
 
-A patch can only select a staged schema with an unchanged implementation.
+Activation can only select a staged schema with an unchanged implementation.
 Code deployment resolves function bindings, installs the release and opens the
 new service. Keep the old release in the registry until outstanding retries
 have drained. The endpoint makes no changes to external services.

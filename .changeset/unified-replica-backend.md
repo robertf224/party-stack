@@ -87,7 +87,7 @@ Authorized feeds narrow simple parent grants to the affected children. Verify th
 
 Owned queries can use the project keys granted in a snapshot to read allowed child rows in batches, including per-parent windows. Conditional fields and competing paths retain separate policy evaluation. A page of child rows alone can reuse the relationship planner to visit selective parents first or check matching children in order.
 
-Pass a staged `module` to `makeOwnedBackend` to install a guarded upgrade and serve compatible callers with `atRevision`. Use `adopt` only for known unversioned layouts. Open a fresh backend on activation and refresh snapshots after a rewrite. `storage.read` now joins an existing snapshot. `withReadTransaction` continues to require a new boundary. The separate administrative metadata backend supports `patchOntology` for authorized staged changes.
+Pass a staged `module` to `makeOwnedBackend` to install a guarded upgrade and serve compatible callers with `atRevision`. Use `adopt` only for known unversioned layouts. Open a fresh backend on activation and refresh snapshots after a rewrite. `storage.read` now joins an existing snapshot. `withReadTransaction` continues to require a new boundary. The separate administrative metadata backend supports `activateModule` for authorized staged changes.
 
 Open a replica with `onDefinitionChange: { migrate: module }` to retain compatible offline rows and downloads across releases. The same upgrade plan translates queued actions, preserves already accepted requests and blocks unsafe retries. Stale coverage must be acquired again. With no known path, opening fails without erasing the cache. The existing `"error"` and `"reset"` policies remain available.
 
@@ -95,9 +95,13 @@ Owned stores can now supply exact whole-document execution, planning hints, nati
 
 Use the optional `store.capture` factory for commit-ordered native change logs. The initial choice is durable. The PostgreSQL `/postgres-capture` export is an experimental pgoutput reader for dedicated, externally managed test slots.
 
+Automatic query projections now expose build and usage measurements. Idle cleanup is bounded and keeps explicit indexes. Configure an owned backend with `maintenance.indexIdleMs` or a replica with `cache.indexes`, including optional module pins.
+
+SQLite and PostgreSQL can reduce exact aggregates and correlated existence queries before returning rows. PostgreSQL uses native booleans, named scalar domains and flat scalar arrays. Opening an existing typed layout can take a table lock to convert its columns.
+
 Versioned modules use typed scalar columns on SQLite and PostgreSQL with compound, membership and size access paths. Existing generic stores require explicit adoption. Finite document plans can project columns. Reads establishing entity coverage still load complete rows.
 
-Single-tag membership windows now seek directly to the cursor. IndexedDB and Web Runtime accept `indexLayout: "multiEntry"` for a one-time, opt-in v2 database upgrade. The exclusive conversion writes each indexed row once. Older v1 clients cannot open upgraded partitions. Without the option, new databases still use v1 and existing databases keep their installed layout. Failed native request creation now aborts the full batch, including earlier pages.
+Single-tag membership windows seek directly to the cursor. Built-in IndexedDB and Web Runtime tables upgrade to v3 automatically. This replaces the layout option. A v1 upgrade rewrites each indexed row once in an exclusive transaction. V2 rows already have the required format. Older writers cannot reopen upgraded partitions. Indexes added to populated tables use compact records. Failed native request creation aborts the full batch, including earlier pages.
 
 Use `prepareOwnedUpgrade` to deploy a versioned authority in resumable steps. A stable property rename can reuse the existing row encoding. Other changes can copy to a new layout while the old contract keeps serving. The host explicitly requests activation or cancellation.
 

@@ -4,10 +4,10 @@ import { Deferred, Effect, Exit, Fiber } from "effect";
 import { expect, vi } from "vitest";
 import { make } from "../tables.js";
 
-export const checkRequestLifetime = (indexLayout: "entries" | "multiEntry") =>
+export const checkRequestLifetime = () =>
     Effect.scoped(
         Effect.gen(function* () {
-            const tables = yield* make({ databaseName: crypto.randomUUID(), indexLayout });
+            const tables = yield* make({ databaseName: crypto.randomUUID() });
             const rows = Table.make<number>({ name: "request-lifetime" });
             yield* tables.transaction((tx) =>
                 Effect.gen(function* () {
@@ -81,8 +81,7 @@ export const checkRequestLifetime = (indexLayout: "entries" | "multiEntry") =>
             try {
                 yield* tables.put(indexed, "one", { name: "First", tags: ["old", "old"] });
                 yield* tables.put(indexed, "one", { name: "FIRST", tags: ["new"] });
-                if (indexLayout === "entries") expect(peak).toBeGreaterThan(1);
-                else expect(peak).toBe(0);
+                expect(peak).toBe(0);
                 expect(active).toBe(0);
                 yield* tables.putMany(
                     rows,
@@ -98,7 +97,7 @@ export const checkRequestLifetime = (indexLayout: "entries" | "multiEntry") =>
             expect(yield* tables.query(indexed, { where: ilike(field("name"), "first") })).toHaveLength(1);
             expect(yield* tables.query(indexed, { where: contains(field("tags"), "old") })).toEqual([]);
             expect(yield* tables.query(indexed, { where: contains(field("tags"), "new") })).toHaveLength(1);
-            if (indexLayout === "multiEntry") {
+            {
                 // A synchronous native exception after the first page must
                 // not commit a prefix, even if the application catches it.
                 let n = 0;

@@ -5,17 +5,19 @@ works on SQLite and PostgreSQL. Use the runtime's existing Tables service for
 both installation and subsequent calls.
 
 ```ts
-const tasks = defineModule({
-    revision: "2026-12",
-    ontology: tasksIR,
-    indexes: [
-        { name: "queue", objectType: "Task", kind: "ordered", properties: ["owner", "rank"] },
-        { name: "label", objectType: "Task", kind: "membership", property: "labels" },
-        { name: "length", objectType: "Task", kind: "size", property: "labels" },
-    ],
-});
+Effect.gen(function* () {
+    const tasks = defineModule({
+        revision: "2026-12",
+        ontology: tasksIR,
+        indexes: [
+            { name: "queue", objectType: "Task", kind: "ordered", properties: ["owner", "rank"] },
+            { name: "label", objectType: "Task", kind: "membership", property: "labels" },
+            { name: "length", objectType: "Task", kind: "size", property: "labels" },
+        ],
+    });
 
-const backend = yield * makeOwnedBackend({ module: tasks });
+    const backend = yield* makeOwnedBackend({ module: tasks });
+});
 ```
 
 An existing unversioned store requires explicit adoption. For example, pass
@@ -30,10 +32,16 @@ activation transaction. A failed deployment rolls back data, DDL and catalog.
 
 - A module has a physical relation for each object layout. Each top-level scalar
   uses a column named by a digest of its stable ID. Required numbers use their SQL
-  value directly for ordering. Booleans use 0 and 1. Dates and instants use ISO
-  text at full precision. SQL table names include the driver prefix and a digest
+  value directly for ordering. PostgreSQL stores booleans natively and SQLite
+  uses 0 and 1. Dates and instants use ISO text at full precision. SQL table names include the driver prefix and a digest
   of the object layout identity. A row rewrite allocates a separate generation.
-- `data` holds a sparse remainder including lists, maps, attachments, opaque
+- PostgreSQL creates a domain per named scalar and physical table. A representable
+  string enum also gets a database check. Other ontology constraints still run in
+  the codec. A one-dimensional list of required scalars uses a native array, including
+  arrays of domains. The driver reads array text through the PostgreSQL array parser
+  so a pool needs no global, deployment-specific OID registrations. Column and domain
+  comments record logical names. Physical identifiers remain stable across renames.
+- `data` holds a sparse remainder including unsupported lists, maps, attachments, opaque
   encrypted values, explicit nulls and text such as a string containing NUL.
   A null cell alone cannot distinguish every missing or exceptional value.
   Scalar projections read the remainder only if a selected cell needs it.
@@ -68,6 +76,23 @@ An existing native logical publication has to cover every target relation and
 its scalar columns. The owned constructor validates this before committing
 activation. Keep old physical tables until the application has drained users
 of the old generation, then call `retireLayouts`.
+
+## Reducing results in the database
+
+On both SQL engines, the planner can lower a positive correlated existence test
+to a semijoin. The inner equality must connect an integer or canonical string key
+to a primary key, with exact residual predicates on each side. Matching several
+children produces one parent. Root offsets and limits run after the existence
+test. The SQL optimizer chooses a join strategy. Per-parent windows use a separate
+partitioned row-number plan.
+
+Eligible reductions use `GROUP BY`, filtered counts, distinct counts, numeric or
+canonical-text extrema and bounded integer sums and averages. Group ordering and
+final pages retain the document executor's tie break. The driver can decline a
+plan if it cannot distinguish missing values, represent text or bound arithmetic
+error. Floating-point summation remains in the portable evaluator. Grouping,
+authorization and joins are planned from the query document alone. No action
+program or stored procedure is needed.
 
 ## Measured workload
 

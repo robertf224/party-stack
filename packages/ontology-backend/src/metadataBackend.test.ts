@@ -15,14 +15,14 @@ import { objectSubset } from "./subset.js";
 import { ownedFixture } from "./testing.js";
 
 const { v1, contentAndPins } = notesUpgradeFixture;
-const request = {
-    name: "patchOntology",
+const activate = (ifMatch: unknown) => ({
+    name: "activateModule",
     id: "install",
-    parameters: { expectedRevision: "1", expectedGeneration: 1, revision: "2" },
-};
+    parameters: { ifMatch, revision: "2" },
+});
 
 it.effect(
-    "an authorized patch and deployment install the same release, recover a lost response and fence stale handles",
+    "an authorized activation and deployment install the same release, recover a lost response and fence stale handles",
     () =>
         Effect.gen(function* () {
             expect(validate(moduleMetadataOntology)).toMatchObject({ kind: "ok" });
@@ -42,26 +42,30 @@ it.effect(
                 });
             const meta = open();
             const module = objectSubset("Module");
-            expect((yield* meta.query(module)).rows[0]?.value).toEqual({
+            const active = (yield* meta.query(module)).rows[0]!.value;
+            const request = activate(active.version);
+            expect(active).toEqual({
                 id: "active",
-                generation: 1,
+                version: expect.any(String),
                 revision: "1",
             });
             const check = meta.check!({ select: [] })!;
-            expect(yield* check.version).toBe("1");
+            expect(yield* check.version).toBe(active.version);
             const patch = yield* meta.applyAction(request);
             expect(patch).toEqual({
                 operationId: "install",
                 outcome: "committed",
-                result: { revision: "2", generation: 2 },
+                result: { revision: "2", version: expect.any(String) },
             });
-            expect(yield* check.version).toBe("2");
+            const after = yield* check.version;
+            expect(after).not.toBe(active.version);
+            expect(patch.result).toEqual({ revision: "2", version: after });
             expect(yield* open().applyAction(request)).toEqual(patch);
             expect(
                 (yield* Effect.flip(
                     meta.applyAction({
                         ...request,
-                        parameters: { ...request.parameters, expectedGeneration: 2 },
+                        parameters: { ...request.parameters, ifMatch: after },
                     })
                 )).kind
             ).toBe("Conflict");
@@ -81,9 +85,9 @@ it.effect(
                 "edit-text"
             );
             expect((yield* Effect.flip(initial.query(objectSubset("Note")))).kind).toBe("SchemaMismatch");
-            const active = yield* ownedFixture({ ...options, module: contentAndPins });
-            expect(active.installation?.changed).toBe(false);
-            expect((yield* active.query(objectSubset("Note"))).rows[0]?.value).toEqual({
+            const current = yield* ownedFixture({ ...options, module: contentAndPins });
+            expect(current.installation?.changed).toBe(false);
+            expect((yield* current.query(objectSubset("Note"))).rows[0]?.value).toEqual({
                 id: "a",
                 content: "hello",
                 pinned: false,
@@ -92,7 +96,7 @@ it.effect(
 );
 
 it.effect(
-    "patches cannot install new code or an unstaged definition, or add write access to ordinary metadata",
+    "activations cannot install new code or an unstaged definition, or add write access to ordinary metadata",
     () =>
         Effect.gen(function* () {
             const options = { namespace: "code", tables: yield* memory() };
@@ -102,6 +106,7 @@ it.effect(
                 releases: [v1, { ...contentAndPins, implementation: { id: "new" } }],
                 authorize: () => Effect.succeed("admin"),
             });
+            const request = activate(yield* meta.check!({ select: [] })!.version);
             expect((yield* Effect.flip(meta.applyAction(request))).kind).toBe("InvalidRequest");
             expect(
                 (yield* Effect.flip(

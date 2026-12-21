@@ -13,7 +13,7 @@ import {
     ontologyDefinitionContractSignature,
     ontologyDefinitionContractHash,
 } from "@party-stack/ontology-storage";
-import { tableUsage } from "@party-stack/ontology-storage/tables";
+import { tableUsage, indexSweep } from "@party-stack/ontology-storage/tables";
 import { alwaysOnlineConnectivity } from "@party-stack/runtime";
 import { pendingActionRecord, sessionOntology } from "./systemOntology.js";
 import type { ConnectionLifecycle, ConnectionMonitor } from "@party-stack/connect";
@@ -53,6 +53,7 @@ import {
     inValues,
     not,
     indexesForQuery,
+    indexesForModule,
     cursorOf,
     lte,
     OntologyStorageError,
@@ -506,6 +507,10 @@ interface ReplicaCommonOptions {
     readonly demand?: DemandPolicy;
     readonly outbox?: ReplicaOutboxPolicy;
     /** Replica cache eviction only; owned storage is never collected by this policy. */
+    readonly indexCache?: {
+        readonly pinned?: readonly import("@party-stack/ontology-spec").ModuleIndex[];
+        readonly maxIdleMs?: number;
+    };
     readonly objectCacheGc?: false | ObjectCacheGcPolicy;
     readonly storeBroaderSubsets?: boolean;
     readonly publish?: Effect.Effect<void>;
@@ -882,6 +887,18 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
     // cleared overlay and nothing has written that overlay since. Unknown at startup, where the
     // first rebase clears them all.
     const overlaysInUse = new Set(views.keys());
+    const indexIdleMs = options.indexCache?.maxIdleMs;
+    if (indexIdleMs !== undefined && (!Number.isSafeInteger(indexIdleMs) || indexIdleMs < 0))
+        return yield* fault("InvalidConfiguration", "Invalid index idle time.");
+    const pinnedIndexes = yield* Effect.try({
+        try: () =>
+            options.indexCache?.pinned?.length ? indexesForModule(options.ir, options.indexCache.pinned) : [],
+        catch: (cause) => fault("InvalidConfiguration", "Invalid replica index pin.", cause),
+    });
+    const sweepIndexes = indexSweep(
+        Array.from(views, ([name, view]) => [name, view.base] as const),
+        indexIdleMs
+    );
     const overlayWrites = new Map<string, number>();
     const notePrediction = (type: string) => {
         overlaysInUse.add(type);
@@ -2102,6 +2119,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
                 );
                 // One designated owner opens this namespace. Query/read leases from
                 // a previous incarnation are volatile; pins and outbox roots are separate.
+                for (const { objectType, index } of pinnedIndexes)
+                    yield* tx.ensureIndex(views.get(objectType)!.base, index, { automatic: true });
                 const startedAt = yield* Clock.currentTimeMillis;
                 previousDemand = (yield* tx.query(roots))
                     .filter(
@@ -3278,7 +3297,34 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             })
         )
     );
+    let lastIndexSweep: number | undefined;
+    const maintainIndexes = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        if (
+            lastIndexSweep !== undefined &&
+            now >= lastIndexSweep &&
+            now - lastIndexSweep < maintenanceIntervalMs
+        )
+            return;
+        const keep = new Map<string, Set<string>>();
+        const retain = (name: string, index: Index) => {
+            const names = keep.get(name) ?? new Set<string>();
+            names.add(index.name);
+            keep.set(name, names);
+        };
+        for (const { objectType, index } of pinnedIndexes) retain(objectType, index);
+        for (const { subset } of demands.values())
+            for (const index of indexesForQuery(
+                subset.query ?? {},
+                options.ir,
+                definitions.get(subset.objectType)!
+            ))
+                retain(subset.objectType, index);
+        yield* access(tables.transaction((tx) => sweepIndexes(tx, keep)));
+        lastIndexSweep = now;
+    });
     const maintain = Effect.fn("Replica.maintenance")(function* () {
+        yield* maintainIndexes;
         const clients = yield* service.collectClientGarbage;
         const records = yield* collectResults;
         yield* committedDeliveries.collectGarbage;
@@ -5689,7 +5735,8 @@ export const makeReplicaKernel = Effect.fn("Replica.make")(function* (options: R
             },
             catch: (cause) => fault("InvalidRequest", "Invalid subset query.", cause),
         });
-        for (const index of prepared.indexes) yield* service.ensureIndex(subset.objectType, index);
+        for (const index of prepared.indexes)
+            yield* access(tables.ensureIndex(views.get(subset.objectType)!.base, index, { automatic: true }));
         const { key, copy } = prepared;
         yield* retain(subset.objectType, "remote", key, copy);
         yield* Effect.makeSpanScoped("Replica.demand", {

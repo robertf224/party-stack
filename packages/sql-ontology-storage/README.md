@@ -21,6 +21,10 @@ module to use [typed tables and compound indexes](./COLUMNS.md). Unversioned mod
 keep the generic layout. Their array projections use GIN on PostgreSQL and
 `json_each` on SQLite. A query is paginated in SQL only when its order and
 predicates are exact. Residual filtering always precedes the final limit.
+Both dialects support [exact semijoins and grouped reductions](COLUMNS.md#reducing-results-in-the-database).
+PostgreSQL modules also use native booleans, named domains and flat scalar arrays.
+Opening a module with an older physical description may take a write lock while
+existing values are converted. Include this when budgeting a deployment window.
 
 The main `make(model, options)` / `layer(model, options)` expose `OntologyStorage`.
 The explicit `/tables` entry retains the raw engine `make(options)` / `layer(options)`
@@ -38,16 +42,16 @@ for the experimental PostgreSQL logical capture provider.
 import { prepareOwnedUpgrade } from "@party-stack/ontology-backend/owned";
 import { makePostgresMigrations } from "@party-stack/sql-ontology-storage/postgres-migrations";
 
-const migrations = yield * makePostgresMigrations({ prefix });
-const deployment =
-    yield *
-    prepareOwnedUpgrade({
+Effect.gen(function* () {
+    const migrations = yield* makePostgresMigrations({ prefix });
+    const deployment = yield* prepareOwnedUpgrade({
         namespace,
         operationId,
         expected: { revision: "1", generation: 1 },
         module: releaseWithCompoundOrder,
         store: { migrations },
     });
+});
 ```
 
 Use the PostgreSQL `SqlClient` and prefix that supply the serving Tables service.

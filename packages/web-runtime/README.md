@@ -29,10 +29,10 @@ and memory replicas. BroadcastChannel carries storage invalidations for local
 private-state projections; it is not an RPC transport or leader-election service.
 Missing Web Locks fail explicitly for persistent storage.
 
-To opt a partition into the [native multi-entry layout](../indexeddb-ontology-storage/TABLES.md#choosing-an-index-layout),
-use `indexLayout: "multiEntry"`. This upgrades its built-in tables in one IndexedDB version change.
-Older clients that only open v1 will no longer be able to open that partition. Omit this
-option to keep an existing layout. It has no effect on memory or custom tables.
+Built-in persistent tables use the [native multiEntry layout](../indexeddb-ontology-storage/TABLES.md#native-multientry-layout).
+Opening an old partition upgrades the database to v3. Close old tabs first.
+Older writers cannot reopen it. Attachment bytes stay in OPFS. This upgrade
+does not affect memory or custom tables.
 
 `storage: "memory"` selects isolated in-process storage. This is
 an explicit fallback choice, with memory lifetime; it does not recover pending

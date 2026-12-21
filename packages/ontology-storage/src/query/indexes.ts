@@ -1,8 +1,9 @@
+import { field } from "../model.js";
 import { validateField } from "../ontology/fields.js";
 import { candidateKeys, filterOperand } from "./filter.js";
 import { primaryKeyOrder } from "./primaryKeyOrder.js";
 import type { Field, Index, Query, Filter } from "../model.js";
-import type { ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
+import type { ModuleIndex, ObjectTypeDef, OntologyIR } from "@party-stack/ontology-spec";
 
 const indexModes = { scalar: false, elements: true, size: "list", presence: "size" } as const;
 
@@ -30,12 +31,8 @@ export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectType
             if (!points) indexes.set("primaryKey", { name: "primaryKey", field, unique: true });
             return true;
         }
-        const name = `query:${kind}:${JSON.stringify(field.path)}`;
-        indexes.set(name, {
-            name,
-            field,
-            ...(kind === "elements" ? { multiEntry: true } : kind === "scalar" ? {} : { size: true }),
-        });
+        const index = queryIndex(field, kind);
+        indexes.set(index.name, index);
         return true;
     };
     const visit = (p: Filter): void => {
@@ -63,4 +60,51 @@ export function indexesForQuery(query: Query, ir: OntologyIR, object: ObjectType
     if (query.where) visit(query.where);
     primaryKeyOrder(query, object.primaryKey).orderBy?.forEach((order) => add(order.field, "scalar"));
     return [...indexes.values()];
+}
+
+function queryIndex(field: Field, kind: keyof typeof indexModes): Index {
+    const name = `query:${kind}:${JSON.stringify(field.path)}`;
+    return {
+        name,
+        field,
+        ...(kind === "elements" ? { multiEntry: true } : kind === "scalar" ? {} : { size: true }),
+    };
+}
+
+/** The same validation for server and replica access paths. A replica can
+ * service a compound order from its leading key plus a residual sort. */
+export function indexesForModule(ir: OntologyIR, indexes: readonly ModuleIndex[]) {
+    const projections = new Map<string, { objectType: string; index: Index }>();
+    const objects = new Map(ir.objectTypes.map((o) => [o.name, o]));
+    const names = new Set<string>();
+    for (const index of indexes) {
+        const object = objects.get(index.objectType);
+        if (!object || !index.name || names.has(index.name))
+            throw new Error(`Unknown object or duplicate index "${index.name}".`);
+        names.add(index.name);
+        if (!["ordered", "membership", "size"].includes(index.kind))
+            throw new Error(`Unsupported index kind for "${index.name}".`);
+        const properties = index.kind === "ordered" ? index.properties : [index.property];
+        if (!properties.length || new Set(properties).size !== properties.length)
+            throw new Error("An index requires distinct fields.");
+        for (const property of properties)
+            validateField(
+                ir,
+                { definition: object, name: object.name },
+                field(property),
+                index.kind === "membership" ? true : index.kind === "size" ? "size" : false
+            );
+
+        const head = properties[0]!;
+        if (index.kind === "ordered" && head === object.primaryKey) continue;
+        const projection = queryIndex(
+            field(head),
+            index.kind === "membership" ? "elements" : index.kind === "size" ? "size" : "scalar"
+        );
+        projections.set(JSON.stringify([object.name, projection.name]), {
+            objectType: object.name,
+            index: projection,
+        });
+    }
+    return [...projections.values()];
 }

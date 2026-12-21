@@ -70,6 +70,13 @@ export interface QueryReader<E> {
         foreignKey: string,
         limit: number
     ) => Effect.Effect<readonly Key[] | undefined, E>;
+    /** An exact conjunction of positive EXISTS correlations. Only the root
+     * rows are returned, in the requested order and after the requested page. */
+    readonly semijoin?: (
+        objectType: string,
+        scan: Scan,
+        targets: readonly Target[]
+    ) => Effect.Effect<readonly Row<Record<string, unknown>>[] | undefined, E>;
     /** Optional exact per-partition window, after this reader's filtering.
      * Authorization wrappers must omit this unless they can preserve that order. */
     readonly loadGroupedSubset?: (
@@ -82,7 +89,7 @@ export interface QueryReader<E> {
     readonly aggregateSubset?: (
         objectType: string,
         query: AggregateQuery
-    ) => Effect.Effect<AggregateResult, E>;
+    ) => Effect.Effect<AggregateResult | undefined, E>;
 }
 export interface QueryEntity {
     readonly source?: string;
@@ -1064,6 +1071,7 @@ export function queryExecutor<E>(options: QueryExecutionOptions<E>) {
         const plan = yield* lowerGroup(q, parent);
         if (!plan) return undefined;
         const result = yield* reader.aggregateSubset(objectType(q.from.source), plan.query);
+        if (!result) return undefined;
         if ((q.accuracy ?? "exact") === "exact" && (result.approximate || result.truncated))
             return yield* fail("An exact aggregate returned an estimate.", "InvalidResponse");
         const groups = result.rows.map((row) => {

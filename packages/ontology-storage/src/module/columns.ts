@@ -5,34 +5,52 @@ import type { Transaction } from "../tables.js";
 import type { Installation, Prepared } from "./layout.js";
 import type { ModuleIndex, OntologyIR, TypeDef } from "@party-stack/ontology-spec";
 
+type Scalar = "string" | "integer" | "double" | "boolean" | "date" | "timestamp";
+interface ValueDomain {
+    readonly id: string;
+    readonly name: string;
+    /** The portable string enum has exactly these members. Other constraints stay in the codec. */
+    readonly values?: readonly string[];
+}
+interface ColumnType {
+    readonly kind: Scalar | "encoded";
+    readonly optional: boolean;
+    readonly domain?: ValueDomain;
+    /** A flat list of non-null scalars. Drivers without arrays keep the portable value. */
+    readonly element?: { readonly kind: Scalar; readonly domain?: ValueDomain };
+}
+
 /** All coordinates are logical. Physical SQL identifiers belong to the driver.
  * Keep every property ID, including fields stored with a portable codec. */
 export interface ColumnLayout {
     readonly table: string;
+    readonly objectType?: string;
     readonly primaryKey: string;
-    readonly columns: readonly {
+    readonly columns: readonly (ColumnType & {
         readonly name: string;
         readonly id: string;
         /** The portable remainder can still carry the original property name. */
         readonly storedAs?: string;
-        readonly kind: "string" | "integer" | "double" | "boolean" | "date" | "timestamp" | "encoded";
-        readonly optional: boolean;
-    }[];
+    })[];
     readonly indexes: readonly ModuleIndex[];
 }
 
-function columnType(ir: OntologyIR, input: TypeDef) {
+function columnType(ir: OntologyIR, input: TypeDef, allowList = true): ColumnType {
     let type = input;
     let optional = false;
+    let domain: ValueDomain | undefined;
     const seen = new Set<TypeDef>();
     for (;;) {
         if (seen.has(type)) throw new Error("Circular column reference.");
         seen.add(type);
         const current = type;
         switch (current.kind) {
-            case "ref":
-                type = ir.types.find((t) => t.name === current.value.name)!.type;
+            case "ref": {
+                const named = ir.types.find((t) => t.name === current.value.name)!;
+                domain ??= { id: named.id ?? named.name, name: named.name };
+                type = named.type;
                 break;
+            }
             case "objectReference": {
                 const target = ir.objectTypes.find((t) => t.name === current.value.objectType)!;
                 type = target.properties.find((p) => p.name === target.primaryKey)!.type;
@@ -42,17 +60,38 @@ function columnType(ir: OntologyIR, input: TypeDef) {
                 optional = true;
                 type = current.value.type;
                 break;
+            case "list": {
+                if (allowList) {
+                    const item = columnType(ir, current.value.elementType, false);
+                    if (!item.optional && item.kind !== "encoded")
+                        return {
+                            optional,
+                            kind: "encoded",
+                            element: { kind: item.kind, ...(item.domain && { domain: item.domain }) },
+                        };
+                }
+                return { optional, kind: "encoded" };
+            }
             case "integer":
             case "boolean":
             case "date":
             case "timestamp":
             case "string":
-                return { optional, kind: current.kind };
             case "float":
-            case "double":
-                return { optional, kind: "double" as const };
+            case "double": {
+                if (domain && current.kind === "string" && current.value.constraint?.kind === "enum")
+                    domain = {
+                        ...domain,
+                        values: current.value.constraint.value.options.map((o) => o.value),
+                    };
+                return {
+                    optional,
+                    kind: current.kind === "float" ? "double" : current.kind,
+                    ...(domain && { domain }),
+                };
+            }
             default:
-                return { optional, kind: "encoded" as const };
+                return { optional, kind: "encoded" };
         }
     }
 }
@@ -64,6 +103,7 @@ export function columnLayouts({
     const { stores, ir } = compiledModel(model);
     return Array.from(stores, ([object, store]) => ({
         table: store.table.name,
+        objectType: object.name,
         primaryKey: object.definition.primaryKey,
         columns: object.definition.properties.map((p) => ({
             id: p.id ?? p.name,

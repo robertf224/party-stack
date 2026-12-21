@@ -68,17 +68,23 @@ export const checkPlanner = () =>
                 backfillGets.mockRestore();
             }
             const gets = vi.spyOn(IDBObjectStore.prototype, "get");
-            const nativeScan = IDBObjectStore.prototype.getAll;
+            const nativeScan = IDBIndex.prototype.getAllKeys;
+            const indexKeys = vi.spyOn(IDBIndex.prototype, "getAllKeys");
             const scans = vi.spyOn(IDBObjectStore.prototype, "getAll");
             const indexScans = vi.spyOn(IDBIndex.prototype, "getAll");
-            const counts = vi.spyOn(IDBObjectStore.prototype, "count");
-            const cursors = vi.spyOn(IDBObjectStore.prototype, "openCursor");
+            const projections = () =>
+                indexScans.mock.calls.filter(
+                    (_, i) => (indexScans.mock.contexts[i] as IDBIndex).name === "projections"
+                );
+            const counts = vi.spyOn(IDBIndex.prototype, "count");
+            const cursors = vi.spyOn(IDBIndex.prototype, "openKeyCursor");
             const check = (query: Query, rows: number | undefined) =>
                 Effect.gen(function* () {
                     gets.mockClear();
                     scans.mockClear();
                     counts.mockClear();
                     indexScans.mockClear();
+                    indexKeys.mockClear();
                     cursors.mockClear();
                     expect(yield* tables.query(table, query)).toEqual(applyQuery(all, query));
                     const hydrated = gets.mock.calls.filter(
@@ -90,9 +96,9 @@ export const checkPlanner = () =>
             try {
                 let active = 0;
                 let peak = 0;
-                scans.mockImplementation(function (this: IDBObjectStore, ...args) {
+                indexKeys.mockImplementation(function (this: IDBIndex, ...args) {
                     const request = Reflect.apply(nativeScan, this, args);
-                    if (this.name === "entries") {
+                    if (this.name === "projections") {
                         active++;
                         peak = Math.max(peak, active);
                         const finished = () => {
@@ -131,7 +137,7 @@ export const checkPlanner = () =>
                 };
                 const sorted = applyQuery(all, { orderBy: ordered.orderBy });
                 yield* check({ ...ordered, after: cursorOf(sorted[720]!, ordered) }, 7);
-                expect(scans.mock.calls.map(([, limit]) => limit)).toEqual([7]);
+                expect(projections().map(([, limit]) => limit)).toEqual([7]);
                 yield* check(
                     { where: inArray(field("category"), [7, ...Array.from({ length: 160 }, (_, i) => i)]) },
                     1000
@@ -139,7 +145,7 @@ export const checkPlanner = () =>
                 expect(peak).toBeGreaterThan(1);
                 expect(peak).toBeLessThanOrEqual(128);
                 expect(active).toBe(0);
-                scans.mockImplementation(nativeScan);
+                indexKeys.mockImplementation(nativeScan);
                 yield* check({ where: contains(field("tags"), "urgent") }, 1);
                 yield* check(
                     { where: or(ilike(field("name"), "prefix-99%"), contains(field("tags"), "urgent")) },
@@ -148,19 +154,11 @@ export const checkPlanner = () =>
                 yield* check({ where: eq(42, field("category")) }, 10);
                 yield* check({ where: and(gte(field("n"), 0), eq(field("category"), -1)) }, 0);
                 expect(counts.mock.calls.length).toBe(2);
-                expect(
-                    scans.mock.contexts.filter((store) => (store as IDBObjectStore).name === "entries")
-                ).toHaveLength(0);
+                expect(indexKeys.mock.calls).toHaveLength(0);
                 yield* check({ where: and(gte(field("n"), 0), eq(field("category"), 42)) }, 10);
-                expect(
-                    scans.mock.contexts.filter((store) => (store as IDBObjectStore).name === "entries")
-                ).toHaveLength(1);
+                expect(indexKeys.mock.calls).toHaveLength(1);
                 yield* check({ where: gte(field("n"), 0) }, 1000);
-                expect(
-                    scans.mock.calls
-                        .filter((_, i) => (scans.mock.contexts[i] as IDBObjectStore).name === "entries")
-                        .every(([, limit]) => limit === 128)
-                ).toBe(true);
+                expect(cursors.mock.calls.length).toBeGreaterThan(0);
                 // A discriminating leading sort can read one bounded prefix,
                 // without enumerating the predicate and secondary index maps.
                 yield* check(
@@ -171,9 +169,7 @@ export const checkPlanner = () =>
                     },
                     128
                 );
-                expect(
-                    scans.mock.contexts.filter((store) => (store as IDBObjectStore).name === "entries")
-                ).toHaveLength(0);
+                expect(indexKeys.mock.calls).toHaveLength(0);
                 expect(cursors.mock.calls).toHaveLength(2);
                 expect(counts.mock.calls).toHaveLength(2);
                 // A scalar DESC query restores its implicit ascending key
@@ -200,8 +196,8 @@ export const checkPlanner = () =>
                     54
                 );
                 expect(cursors.mock.calls).toHaveLength(1);
-                expect(scans.mock.calls).toHaveLength(1);
-                expect(scans.mock.calls[0]![1]).toBe(54);
+                expect(projections()).toHaveLength(1);
+                expect(projections()[0]![1]).toBe(54);
                 // A delivery scan advances by key, so each matching value
                 // should be hydrated once across all pages, not once per page.
                 let after: Query["after"];
@@ -282,14 +278,10 @@ export const checkPlanner = () =>
                 const deletes = vi.spyOn(IDBObjectStore.prototype, "delete");
                 const oldEntries = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
                 try {
-                    // A non-indexed field edit must not clear/rebuild every index.
+                    // An edit must only replace the affected row and its compact projections.
                     yield* tables.put(table, 500, { ...all[500]!.value, keep: true });
-                    expect(
-                        puts.mock.contexts.filter((store) => (store as IDBObjectStore).name === "entries")
-                    ).toHaveLength(0);
-                    expect(
-                        deletes.mock.contexts.filter((store) => (store as IDBObjectStore).name === "entries")
-                    ).toHaveLength(0);
+                    expect(puts.mock.calls.filter(([row]) => row.key !== undefined)).toHaveLength(6);
+                    expect(deletes.mock.calls).toHaveLength(0);
                     expect(oldEntries.mock.calls).toHaveLength(0);
                     // A new key has no old index entries to remove.
                     yield* tables.put(table, 1001, {
@@ -315,9 +307,7 @@ export const checkPlanner = () =>
                         name: "New row",
                         tags: ["new", "new"],
                     });
-                    expect(
-                        puts.mock.contexts.filter((store) => (store as IDBObjectStore).name === "entries")
-                    ).toHaveLength(0);
+                    expect(puts.mock.calls.filter(([row]) => row.key !== undefined)).toHaveLength(6);
                 } finally {
                     puts.mockRestore();
                     deletes.mockRestore();
@@ -328,6 +318,7 @@ export const checkPlanner = () =>
                 scans.mockRestore();
                 counts.mockRestore();
                 indexScans.mockRestore();
+                indexKeys.mockRestore();
                 cursors.mockRestore();
             }
         })

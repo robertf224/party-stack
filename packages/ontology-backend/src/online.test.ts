@@ -5,6 +5,8 @@ import {
     installModule,
     readModuleState,
     readUpgradeProgress,
+    readPendingUpgrade,
+    revisionGuard,
     retireLayouts,
 } from "@party-stack/ontology-storage/module";
 import { field } from "@party-stack/ontology-storage/tables";
@@ -157,6 +159,51 @@ it.effect("a checked alias can activate immediately and still handles an earlier
         expect((yield* current.query(all)).rows[0]!.value).toEqual({ id: "a", content: "old" });
         yield* (yield* current.atRevision("1")).backend.applyAction(edit("offline", "a", "translated"));
         expect((yield* current.query(all)).rows[0]!.value).toEqual({ id: "a", content: "translated" });
+    })
+);
+
+it.effect("a host can discover a stranded copy, finish a physical rename and replay its receipt", () =>
+    Effect.gen(function* () {
+        const tables = yield* memory();
+        const options = { namespace, tables };
+        const source = yield* ownedFixture({ ...options, module: v1 });
+        yield* source.applyAction({ id: "initial", name: "create", parameters: { id: "a", body: "old" } });
+        const module = {
+            ...notes("1", "content"),
+            revision: "rename",
+            transitions: [{ from: v1, id: "rename" }],
+        };
+        const alias = yield* ownedFixture({ ...options, module });
+        const state = alias.installation!.state;
+        expect(state.layout.objects.Note!.fields).toEqual({ content: "body" });
+        const request = {
+            ...options,
+            operationId,
+            expected: revisionGuard(state),
+            module,
+            rewriteRenames: true,
+        };
+        const deployment = yield* upgradeFixture(request);
+        expect((yield* deployment.advance()).copiedRows).toBe(1);
+        const active = yield* readPendingUpgrade(tables, namespace);
+        expect(active).toMatchObject({ operationId, from: request.expected, copiedRows: 1 });
+        expect(
+            Exit.isFailure(yield* Effect.exit(upgradeFixture({ ...request, rewriteRenames: false })))
+        ).toBe(true);
+        yield* (yield* alias.atRevision("1")).backend.applyAction(edit("during-copy", "a", "new"));
+        const resumed = yield* upgradeFixture({ ...request, operationId: active!.operationId });
+        yield* resumed.advance();
+        const finished = yield* resumed.advance({ desired: "active" });
+        expect(finished).toMatchObject({ phase: "active", to: { revision: module.revision, generation: 3 } });
+        expect(yield* readPendingUpgrade(tables, namespace)).toBeUndefined();
+        expect(yield* (yield* upgradeFixture(request)).status).toEqual(finished);
+        const next = yield* ownedFixture({ ...options, module, rewriteRenames: true });
+        expect(next.installation!.changed).toBe(false);
+        expect(next.installation!.state.layout.objects.Note!.fields).toBeUndefined();
+        expect(next.installation!.state.layout.objects.Note!.table).not.toBe(
+            state.layout.objects.Note!.table
+        );
+        expect((yield* next.query(all)).rows[0]!.value).toEqual({ id: "a", content: "new" });
     })
 );
 

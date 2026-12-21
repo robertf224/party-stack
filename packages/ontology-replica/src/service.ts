@@ -136,6 +136,12 @@ export interface ReplicaConfiguration {
     /** Only used when this replica serves speculative children. */
     readonly clientSessions?: ClientPolicy;
     readonly cache?: {
+        /** Lazy by default. Pass selected module indexes to prepare and retain
+         * locally. Ordered indexes use their first key plus a residual sort. */
+        readonly indexes?: {
+            readonly pinned?: readonly import("@party-stack/ontology-spec").ModuleIndex[];
+            readonly maxIdleMs?: number;
+        };
         readonly objects?: ObjectCachePolicy | false;
         readonly attachments?:
             | {
@@ -501,6 +507,7 @@ export const makeReplica = Effect.fn("Replica.open")(function* (
                 }).pipe(Effect.scoped),
         },
         startSync: options.live !== false,
+        indexCache: options.cache?.indexes,
         objectCacheGc: options.cache?.objects,
         storeBroaderSubsets:
             options.cache?.objects !== false && options.cache?.objects?.storeBroaderSubsets === true,

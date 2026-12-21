@@ -8,7 +8,15 @@ import {
 } from "@party-stack/ontology-storage/driver";
 import { Effect } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
-import { compileColumns, identifier as q, type ColumnRow, type ObjectColumns } from "./columns.js";
+import {
+    compileColumns,
+    identifier as q,
+    safeValue,
+    storedColumns,
+    type ColumnRow,
+    type ObjectColumns,
+} from "./columns.js";
+import { literal } from "./compiler.js";
 import { inspectIndex } from "./postgres-index.js";
 import type { Dialect } from "./compiler.js";
 import type { SqlClient } from "effect/sql/SqlClient";
@@ -20,7 +28,7 @@ const run = <A extends object>(query: Effect.Effect<readonly A[], unknown>) =>
         )
     );
 
-const contents = (layout: ColumnLayout) => JSON.stringify(layout);
+const contents = (layout: ColumnLayout & { postgresFormat?: 2 }) => JSON.stringify(layout);
 const chunked = <A>(values: readonly A[], size: number) => {
     const result: A[][] = [];
     for (let i = 0; i < values.length; i += size) result.push(values.slice(i, i + size));
@@ -37,7 +45,7 @@ export function columnCodecs(prefix: string, dialect: Dialect) {
     return (data: string) => {
         const found = cache.get(data);
         if (found) return found;
-        const compiled = compileColumns(prefix, JSON.parse(data) as ColumnLayout, dialect);
+        const compiled = storedColumns(prefix, data, dialect);
         if (data.length <= 65536) {
             while (size + data.length > 2_000_000 || cache.size >= 512) {
                 const first = cache.keys().next().value!;
@@ -161,6 +169,7 @@ export function columnStore(
         if (!layout) return;
         for (const member of layout.members.values()) yield* run(sql`DROP TABLE ${sql(member.table)}`);
         yield* run(sql`DROP TABLE ${sql(layout.name)}`);
+        for (const id of layout.domains.keys()) yield* run(sql`DROP DOMAIN ${sql(id)}`);
         yield* run(sql`DELETE FROM ${sql(definitions)} WHERE table_name=${table}`);
         layouts.delete(table);
     });
@@ -176,7 +185,9 @@ export function columnStore(
     const backfill = Effect.fnUntraced(function* (previous: ObjectColumns | undefined, next: ObjectColumns) {
         const from = q(previous?.name ?? rows);
         const table = next.spec.table;
-        const selected = previous?.select ?? "row_key,data";
+        // Existing scalar columns have already been converted by ALTER TABLE.
+        // The old codec still decodes their logical values and sparse payload.
+        const selected = previous ? next.select : "row_key,data";
         const projection = dialect === "pg" ? "projection::text" : "projection";
         const first = dialect === "pg" ? "$1" : "?";
         const second = dialect === "pg" ? "$2" : "?";
@@ -208,7 +219,7 @@ export function columnStore(
     });
     const prepare = Effect.fnUntraced(function* (spec: ColumnLayout) {
         const previous = yield* load(spec.table);
-        if (previous && contents(previous.spec) === contents(spec)) return false;
+        if (previous && !previous.legacy && contents(previous.spec) === contents(spec)) return false;
         const next = compileColumns(prefix, spec, dialect);
         if (next.columns.size + 5 > (dialect === "pg" ? 1500 : 1900)) {
             if (!previous) return false;
@@ -218,6 +229,12 @@ export function columnStore(
             );
         }
         const name = q(next.name);
+        for (const [id, domain] of next.domains) {
+            const prior = previous?.domains.get(id);
+            if (!prior) yield* run(sql.unsafe(`CREATE DOMAIN ${q(id)} AS ${domain.base}${domain.check}`));
+            if (prior?.label !== domain.label && safeValue(domain.label))
+                yield* run(sql.unsafe(`COMMENT ON DOMAIN ${q(id)} IS ${literal("pg", domain.label)}`));
+        }
         let refill = !previous;
         // A renamed list can keep exactly the same membership relation.
         const members = new Set(Array.from(next.members.values(), (m) => m.table));
@@ -240,6 +257,24 @@ export function columnStore(
             for (const [column, type] of previous.columns) {
                 const target = next.columns.get(column);
                 if (target === type) continue;
+                // A codec upgrade can retain a field's logical type while
+                // PostgreSQL adopts a domain or a native boolean. All names and
+                // casts here are built by compileColumns from the type allowlist.
+                if (target && dialect === "pg" && column.startsWith("c_")) {
+                    const prior = previous.fields.find((f) => f.column === column);
+                    const field = next.fields.find((f) => f.column === column);
+                    if (prior && field && field.kind === prior.kind && field.array === prior.array) {
+                        const base = target.split(" COLLATE ")[0]!;
+                        const cast =
+                            previous.legacy && field.kind === "boolean" ? `(${q(column)} <> 0)` : q(column);
+                        yield* run(
+                            sql.unsafe(
+                                `ALTER TABLE ${name} ALTER COLUMN ${q(column)} TYPE ${target} USING ${cast}::${base}`
+                            )
+                        );
+                        continue;
+                    }
+                }
                 // Changes to application data use a new physical generation.
                 if (column.startsWith("c_") || target)
                     return yield* configurationError(
@@ -253,8 +288,26 @@ export function columnStore(
                 yield* run(sql.unsafe(`ALTER TABLE ${name} ADD COLUMN ${q(column)} ${type}`));
                 // Plain optional fields start absent. Comparison keys for existing
                 // rows need a value even for missing properties.
-                refill ||= !column.startsWith("c_");
+                refill ||=
+                    !column.startsWith("c_") ||
+                    (previous.legacy && next.fields.some((f) => f.column === column && f.array));
             }
+        }
+        if (dialect === "pg") {
+            for (const id of previous?.domains.keys() ?? [])
+                if (!next.domains.has(id)) yield* run(sql`DROP DOMAIN ${sql(id)}`);
+            if (
+                spec.objectType &&
+                spec.objectType !== previous?.spec.objectType &&
+                safeValue(spec.objectType)
+            )
+                yield* run(sql.unsafe(`COMMENT ON TABLE ${name} IS ${literal("pg", spec.objectType)}`));
+            const old = new Map(previous?.fields.map((f) => [f.column, f.field]));
+            for (const { column, field } of next.fields)
+                if (old.get(column) !== field && safeValue(field))
+                    yield* run(
+                        sql.unsafe(`COMMENT ON COLUMN ${name}.${q(column)} IS ${literal("pg", field)}`)
+                    );
         }
         for (const table of members)
             if (!priorMembers.has(table)) {
@@ -277,7 +330,7 @@ export function columnStore(
             );
         }
         yield* run(sql`INSERT INTO ${sql(definitions)} (table_name,index_name,data)
-            VALUES (${spec.table},${columnRecord},${contents(spec)})
+            VALUES (${spec.table},${columnRecord},${contents(dialect === "pg" ? { ...spec, postgresFormat: 2 } : spec)})
             ON CONFLICT (table_name,index_name) DO UPDATE SET data=excluded.data`);
         layouts.set(spec.table, next);
         return !previous;

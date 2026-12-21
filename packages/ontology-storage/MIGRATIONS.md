@@ -3,46 +3,55 @@
 Use [`installModule`](README.md#installing-and-retiring-layouts) for a new store, adoption
 or a change that can run in one write transaction. For a large existing authority,
 let the host open a resumable operation. It is separate from opening the backend
-that serves traffic. Read `revision` and `layout.generation` from `readModuleState`
-and keep both with the deployment request. A revision names a definition. A generation
+that serves traffic. Capture `revisionGuard(state)` from `readModuleState` once
+and keep it with the deployment request. A revision names a definition. A generation
 identifies a particular installation, including its code and indexes.
 
 ## Running a deployment
 
 ```ts
 import { prepareOwnedUpgrade, makeOwnedBackend } from "@party-stack/ontology-backend/owned";
-import { readUpgradeProgress, retireLayouts } from "@party-stack/ontology-storage/module";
+import {
+    readModuleState,
+    revisionGuard,
+    readPendingUpgrade,
+    readUpgradeProgress,
+    retireLayouts,
+} from "@party-stack/ontology-storage/module";
 
-// Use the same Runtime, blob store and change capture as the serving authority.
-// Persist this request once. Retries use the same source, operation ID and target.
-const request = {
-    namespace: "notes",
-    operationId: "deploy-2",
-    expected: { revision: "1", generation: 1 },
-    module: notesWithPins,
-};
+Effect.gen(function* () {
+    const installed = yield* readModuleState(tables, "notes");
+    if (!installed) throw new Error("An online change needs an installed source");
 
-// One worker invocation, with the Runtime supplied by the host.
-const deployment = yield * prepareOwnedUpgrade(request);
-const progress = yield * deployment.advance({ limit: 256, desired: "prepared" });
+    // Use the same Runtime, blob store and change capture as the serving authority.
+    // Persist this request once. Retries use the same source, operation ID and target.
+    const request = {
+        namespace: "notes",
+        operationId: "deploy-2",
+        expected: revisionGuard(installed),
+        module: notesWithPins,
+    };
 
-// The operator can inspect an operation from a separate process.
-const status = yield * readUpgradeProgress(tables, "notes", "deploy-2");
+    // One worker invocation, with the Runtime supplied by the host.
+    const deployment = yield* prepareOwnedUpgrade(request);
+    const progress = yield* deployment.advance({ limit: 256, desired: "prepared" });
 
-// When approved, request activation on each subsequent invocation.
-const next = yield * deployment.advance({ desired: "active" });
-if (next.phase === "active") {
-    // Reacquire in the serving scope. Guard against a later deployment winning.
-    const current =
-        yield *
-        makeOwnedBackend({
+    // The operator can inspect an operation from a separate process.
+    const status = yield* readUpgradeProgress(tables, "notes", "deploy-2");
+
+    // When approved, request activation on each subsequent invocation.
+    const next = yield* deployment.advance({ desired: "active" });
+    if (next.phase === "active") {
+        // Reacquire in the serving scope. Guard against a later deployment winning.
+        const current = yield* makeOwnedBackend({
             namespace: "notes",
             module: notesWithPins,
             expected: next.to,
         });
-    const earlier = yield * current.atRevision("1");
-    // Bind the appropriate revision for each caller, applying access policies.
-}
+        const earlier = yield* current.atRevision("1");
+        // Bind the appropriate revision for each caller, applying access policies.
+    }
+});
 ```
 
 The host drives progress. Repeat `advance` from a worker, scheduler or deployment tool.
@@ -51,6 +60,19 @@ including a lost reply to its final call. Concurrent workers can share an operat
 Only one can commit a given checkpoint. Reusing an ID for different inputs or starting
 a competing release while the namespace is reserved fails. Each operation keeps a
 durable record of its outcome.
+
+Use `readPendingUpgrade(tables, namespace)` on restart. It returns the nonterminal
+reservation, if any, with its operation ID and progress. Keep the reviewed request in
+a deployment registry. The checkpoint contains fingerprints and progress, so it cannot
+supply a missing deployment artifact. An orphan does not time out. Resolve its
+provider outcome before resuming it or requesting cancellation. Retiring old physical
+layouts after activation is a separate operation. It leaves operation receipts intact.
+
+The default rename path preserves a field's stored spelling indefinitely. Set
+`rewriteRenames: true` on the reviewed request to copy aliased fields into their
+current spellings, either immediately or as a later operation on the same revision.
+A subsequent identical open is a no-op. SQL uses identity-derived names, with
+logical names in PostgreSQL comments. Rewriting a row does not change these IDs.
 
 - `status` is a read. Opening the portable operation reserves its source. `advance`
   commits at most one page of rows or one page of whole commits. `limit` defaults

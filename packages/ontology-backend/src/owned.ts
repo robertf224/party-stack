@@ -25,7 +25,7 @@ import {
     scopedByteSource,
     sliceByteSource,
 } from "@party-stack/ontology-storage/blobs";
-import { configurationError } from "@party-stack/ontology-storage/driver";
+import { configurationError, compiledModel } from "@party-stack/ontology-storage/driver";
 import { makeEncryptedValues } from "@party-stack/ontology-storage/encrypted";
 import {
     installModuleIn,
@@ -36,7 +36,7 @@ import {
     type RevisionGuard,
     type UpgradeRequest,
 } from "@party-stack/ontology-storage/module";
-import { Table, transactionMode } from "@party-stack/ontology-storage/tables";
+import { Table, transactionMode, indexSweep } from "@party-stack/ontology-storage/tables";
 import { Runtime } from "@party-stack/runtime";
 import { Clock, Effect, PubSub, Redacted, Schema, Semaphore, Stream } from "effect";
 import { Temporal } from "temporal-polyfill";
@@ -52,7 +52,7 @@ import {
 } from "./policy.js";
 import { projectionCheckpoints } from "./policy/changes.js";
 import { documentIndexes } from "./policy/indexes.js";
-import { boundedReader, queryHandler, liveQueryHandler } from "./query.js";
+import { boundedReader, queryHandler, liveQueryHandler, type QueryReader } from "./query.js";
 import { planQuery, type QueryAdapter, type DocumentQuery, type MaintainQuery } from "./query.js";
 import { queryPlanner, validateMaintenance } from "./queryPlanner.js";
 import {
@@ -77,6 +77,8 @@ import type { ActionRequest, ActionReceipt, AttachmentUpload, OntologyBackendSer
 import type { OntologyIR, QueryDocument } from "@party-stack/ontology-spec";
 import type { attachment } from "@party-stack/ontology-spec/values";
 import type {
+    AggregateQuery,
+    AggregateResult,
     Index,
     Key,
     Query,
@@ -89,6 +91,11 @@ import type { TablesService } from "@party-stack/ontology-storage/tables";
 import type { Scope } from "effect";
 
 export interface OwnedReadTransaction {
+    readonly semijoin?: QueryReader["semijoin"];
+    readonly aggregateSubset?: (
+        objectType: string,
+        query: AggregateQuery
+    ) => Effect.Effect<AggregateResult | undefined, BackendError>;
     /** Exact grouped-read capability for the finite query executor, when available. */
     readonly loadGroupedSubset?: (
         objectType: string,
@@ -184,6 +191,7 @@ export interface OwnedStoreAdapter
 
 /** The core's options: rows, actions, journal, receipts and delivery over tables. */
 interface OwnedCoreOptions {
+    readonly indexIdleMs?: number;
     /** Optional storage engine capabilities for this binding. */
     readonly store?: OwnedStoreAdapter;
     /** Per-type row lifetime, independent of journal and receipt retention.
@@ -392,6 +400,11 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                         : native.query(store, query)
                 )
             ),
+        ...(native.semijoin && { semijoin: (...args) => boundary(native.semijoin!(...args)) }),
+        ...(native.aggregate && {
+            aggregateSubset: (name: string, query: AggregateQuery) =>
+                boundary(Effect.flatMap(object(name), (store) => native.aggregate!(store, query))),
+        }),
         ...(native.queryGrouped
             ? {
                   loadGroupedSubset: (name: string, partition: Field, query: Query) =>
@@ -522,7 +535,8 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             storage.transaction((tx) =>
                 Effect.forEach(
                     missing.values(),
-                    ({ objectType, index }) => tx.ensureIndex(model.objects[objectType]!, index),
+                    ({ objectType, index }) =>
+                        tx.ensureIndex(model.objects[objectType]!, index, { automatic: true }),
                     { discard: true }
                 )
             )
@@ -940,7 +954,19 @@ const makeOwnedCore = Effect.fnUntraced(function* (
             );
         }
     });
+    const sweepIndexes = indexSweep(
+        Array.from(compiledModel(model).stores, ([object, store]) => [object.name, store.table] as const),
+        options.indexIdleMs
+    );
+    const maintainIndexes = boundary(storage.transaction(() => sweepIndexes(tables))).pipe(
+        Effect.tap((removed) =>
+            Effect.sync(() => {
+                if (removed) preparedIndexes.delete(JSON.stringify([removed.objectType, removed.index]));
+            })
+        )
+    );
     const maintenance = expireRows.pipe(
+        Effect.andThen(maintainIndexes),
         Effect.andThen(collectGarbage),
         Effect.andThen(deliveries.collectGarbage),
         Effect.andThen(projections.collectGarbage),
@@ -973,6 +999,16 @@ const makeOwnedCore = Effect.fnUntraced(function* (
                 const tx: OwnedReadTransaction = {
                     get: (...args) => Effect.flatMap(bound, (read) => read.get(...args)),
                     loadSubset: (...args) => Effect.flatMap(bound, (read) => read.loadSubset(...args)),
+                    semijoin: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.semijoin?.(...args) ?? Effect.succeed(undefined)
+                        ),
+                    aggregateSubset: (...args) =>
+                        Effect.flatMap(
+                            bound,
+                            (read) => read.aggregateSubset?.(...args) ?? Effect.succeed(undefined)
+                        ),
                     loadGroupedSubset: (...args) =>
                         Effect.flatMap(
                             bound,
@@ -1169,6 +1205,7 @@ export interface OwnedBackendOptions extends Omit<
     | "tables"
     | "installation"
     | "installedHistory"
+    | "indexIdleMs"
 > {
     /** Defaults to the runtime partition's namespace. */
     readonly namespace?: string;
@@ -1183,6 +1220,8 @@ export interface OwnedBackendOptions extends Omit<
      */
     readonly maintenance?: {
         readonly intervalMs?: number;
+        /** Unused automatic query indexes only. Defaults to seven days. */
+        readonly indexIdleMs?: number;
         readonly orphanGraceMs?: number;
         readonly limit?: number;
     };
@@ -1280,6 +1319,11 @@ const ownedBinding = Effect.fnUntraced(function* (request: OwnedBackendOptions |
         ));
     const maintenancePolicy = options.maintenance;
     const interval = yield* maintenanceInterval(maintenancePolicy);
+    if (
+        maintenancePolicy?.indexIdleMs !== undefined &&
+        (!Number.isSafeInteger(maintenancePolicy.indexIdleMs) || maintenancePolicy.indexIdleMs < 0)
+    )
+        return yield* fault("maintenance", "InvalidConfiguration", "Invalid index idle time.");
     const actionScope = yield* Effect.try({
         try: () =>
             options.actionScope ??
@@ -1351,6 +1395,7 @@ export const prepareOwnedUpgrade = Effect.fn("OwnedBackend.prepareUpgrade")(func
         prepareOnlineUpgrade({
             operationId: request.operationId,
             expected: request.expected,
+            rewriteRenames: request.rewriteRenames,
             module: module!,
             tables,
             namespace,
@@ -1493,6 +1538,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
                               module: module!,
                               adopt: request.adopt,
                               expected: request.expected,
+                              rewriteRenames: request.rewriteRenames,
                           });
                           // A publication covering only the old physical tables cannot
                           // serve the new layout. Roll back activation if binding fails.
@@ -1506,6 +1552,7 @@ export const makeOwnedBackend = Effect.fn("OwnedBackend.make")(function* (
     const customActions = new Set(Object.keys(options.mutators ?? {}));
     const revisions = installation && revisionHistory(installation, customActions);
     const core: OwnedCoreService = yield* makeOwnedCore({
+        indexIdleMs: maintenancePolicy?.indexIdleMs,
         store: options.store,
         rowRetention,
         customActions,

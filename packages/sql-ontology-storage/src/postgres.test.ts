@@ -1,9 +1,15 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
+import { executeQuery } from "@party-stack/ontology-backend/query";
 import { objectSubset } from "@party-stack/ontology-backend/subset";
 import { ownedFixture, upgradeFixture } from "@party-stack/ontology-backend/testing";
-import { o, type OntologyIR } from "@party-stack/ontology-spec";
+import { defineModule, o, type TypeDef, type OntologyIR } from "@party-stack/ontology-spec";
 import * as q from "@party-stack/ontology-spec/query/ir";
-import { transactionError } from "@party-stack/ontology-storage/driver";
+import {
+    encodeValue,
+    keyCode,
+    transactionError,
+    type ColumnLayout,
+} from "@party-stack/ontology-storage/driver";
 import {
     installModule,
     columnLayouts,
@@ -1399,6 +1405,286 @@ test("managed PostgreSQL reuses the existing string sort key and activates a com
             expect(
                 (yield* current.query(objectSubset("Note", { orderBy, limit: 3 }))).rows.map((r) => r.key)
             ).toEqual(["c", "b", "a"]);
+        })
+    );
+});
+
+test.each([8, 128])(
+    "PostgreSQL named domains and arrays agree with pgoutput (budget %i)",
+    async (maxParameters) => {
+        await run(
+            Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                const id = prefix();
+                const namespace = "domain-types";
+                const list = (elementType: TypeDef) => o.list({ elementType });
+                const marker = "a'b\\c";
+                const status = o.ref({ name: "Status" });
+                const prop = (name: string, type: TypeDef) => ({ name, displayName: name, type });
+                const module = defineModule({
+                    revision: "1",
+                    ontology: {
+                        types: [
+                            {
+                                name: "Status",
+                                id: "stored-state",
+                                type: o.string({
+                                    constraint: o.StringConstraint.enum({
+                                        options: [{ value: "ok" }, { value: marker }],
+                                    }),
+                                }),
+                            },
+                        ],
+                        objectTypes: [
+                            {
+                                ...ir.objectTypes[0]!,
+                                properties: [
+                                    prop("id", o.string({})),
+                                    prop("state", status),
+                                    prop("states", list(status)),
+                                    prop("flags", list(o.boolean({}))),
+                                    prop("names", list(o.string({}))),
+                                    prop("counts", list(o.integer({}))),
+                                    prop("prices", list(o.double({}))),
+                                    prop("large", o.optional({ type: list(o.string({})) })),
+                                ],
+                            },
+                        ],
+                        functions: [],
+                        actionTypes: [],
+                        linkTypes: [],
+                    },
+                });
+                const tables = yield* make({ prefix: id, maxParameters });
+                const schema = yield* installModule({ tables, namespace, module });
+                const relation = compileColumns(id, columnLayouts(schema)[0]!, "pg");
+                const column = (property: string) =>
+                    sql(relation.fields.find((field) => field.field === property)!.column);
+                const { capture } = yield* logical(id, relation.name);
+                const owner = yield* ownedFixture({ namespace, tables, module, store: { capture } });
+                const first = yield* owner.query(objectSubset("Counter"));
+                const a = {
+                    id: "a",
+                    state: marker,
+                    states: ["ok", marker],
+                    flags: [true, false],
+                    names: ["x,y", "NULL", "null", "", " ", '"', "\\", "{X}", "🚀", "\n"],
+                    counts: [-123, 0, 2147483647],
+                    prices: [0.125, -4e-6],
+                    large: ["hidden\0value", "untouched"],
+                };
+                const b = { id: "a", state: "ok", states: [], flags: [], names: [], counts: [], prices: [] };
+                yield* owner.storage.transaction((tx) => tx.put("Counter", a));
+                const raw = yield* sql`SELECT pg_typeof(${column("state")})::text AS domain,
+            pg_typeof(${column("states")})::text AS sequence,
+            pg_typeof(${column("flags")})::text AS flags, pg_typeof(${column("counts")})::text AS counts,
+            pg_typeof(${column("prices")})::text AS prices, pg_typeof(${column("names")})::text AS names,
+            cardinality(${column("states")}) AS n, ${column("large")} IS NULL AS residual
+            FROM ${sql(relation.name)}`;
+                const [domain] = relation.domains.keys();
+                expect(relation.domains.size).toBe(1);
+                expect(raw).toEqual([
+                    {
+                        domain,
+                        sequence: domain + "[]",
+                        flags: "boolean[]",
+                        counts: "integer[]",
+                        prices: "double precision[]",
+                        names: "text[]",
+                        n: 2,
+                        residual: true,
+                    },
+                ]);
+                expect(
+                    yield* sql`SELECT col_description(attrelid,attnum) AS label FROM pg_attribute WHERE
+            attrelid = to_regclass(${relation.name}) AND attname = ${relation.fields.find((f) => f.field === "state")!.column}`
+                ).toEqual([{ label: "state" }]);
+                // A direct SQL writer also sees the constraints, for scalars and elements.
+                yield* Effect.flip(sql`UPDATE ${sql(relation.name)} SET ${column("state")}='unknown'`);
+                yield* Effect.flip(sql`UPDATE ${sql(relation.name)} SET ${column("states")}='{ok,unknown}'`);
+                expect(yield* owner.storage.read((tx) => tx.get("Counter", "a"))).toEqual(a);
+                yield* owner.storage.transaction((tx) => tx.put("Counter", b));
+                expect(yield* owner.storage.read((tx) => tx.get("Counter", "a"))).toEqual(b);
+                const page = yield* owner.changes!.pull({ cursor: first.cursor });
+                expect(page.commits.map((c) => c.changes)).toEqual(
+                    [a, b].map((value) => [{ kind: "put", objectType: "Counter", key: "a", value }])
+                );
+                expect(
+                    yield* tables.query(
+                        Table.make({ name: JSON.stringify(["backend", namespace, "journal"]) })
+                    )
+                ).toHaveLength(0);
+            })
+        );
+    }
+);
+
+test("a column format upgrade backfills encoded lists, adopts a domain and retires it atomically", async () => {
+    await run(
+        Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const prefixId = prefix();
+            const tables = yield* make({ prefix: prefixId });
+            const table = Table.make<{ id: string; active: boolean; tags: string[]; rank: number }>({
+                name: "entry",
+                keyField: "id",
+            });
+            const spec: ColumnLayout = {
+                table: table.name,
+                primaryKey: "id",
+                columns: [
+                    { name: "id", id: "id", kind: "string", optional: false },
+                    { name: "rank", id: "rank", kind: "integer", optional: false },
+                    { name: "active", id: "active", kind: "boolean", optional: false },
+                    { name: "tags", id: "tags", kind: "encoded", optional: false },
+                ],
+                indexes: [],
+            };
+            // Recreate the first driver's format directly, without invoking the new writer.
+            const initial = compileColumns(prefixId, spec, "pg", true);
+            const labels = ["first", "a,b", "last"];
+            const expected = { id: "abc", active: true, rank: 23, tags: labels };
+            const relation = sql(initial.name);
+            const metadata = sql(prefixId + "_definitions");
+            const column = (name: string) => sql(initial.fields.find((f) => f.field === name)!.column);
+            yield* sql`CREATE TABLE ${relation} (table_name TEXT, row_key TEXT PRIMARY KEY,
+            data TEXT, projection JSONB, stored_bytes INTEGER, ${column("id")} TEXT, ${column("rank")} INTEGER, ${column("active")} INTEGER)`;
+            yield* sql`INSERT INTO ${relation} VALUES (${table.name}, ${keyCode("abc")}, ${encodeValue({ tags: labels })}, '{}', 100, 'abc', 23, 1)`;
+            yield* sql`INSERT INTO ${metadata} (table_name,index_name,data) VALUES (${table.name},'',${JSON.stringify(spec)})`;
+            expect(yield* tables.get(table, "abc")).toEqual(expected);
+            const next: ColumnLayout = {
+                ...spec,
+                objectType: "Entry",
+                columns: spec.columns.map((f) =>
+                    f.name === "tags"
+                        ? { ...f, element: { kind: "string" } }
+                        : f.name === "rank"
+                          ? { ...f, domain: { name: "Rank", id: "rank" } }
+                          : f
+                ),
+            };
+            const layout = compileColumns(prefixId, next, "pg");
+            const [domain] = layout.domains.keys();
+            const exists = sql`SELECT to_regtype(${domain!}) IS NOT NULL AS present`;
+            yield* Effect.flip(
+                tables.transaction((tx) =>
+                    tx.prepareColumns!(next).pipe(
+                        Effect.andThen(Effect.fail(transactionError("Backend", "abort upgrade")))
+                    )
+                )
+            );
+            expect(yield* exists).toEqual([{ present: false }]);
+            expect(yield* tables.get(table, "abc")).toEqual(expected);
+            yield* tables.transaction((tx) => tx.prepareColumns!(next));
+            expect(yield* exists).toEqual([{ present: true }]);
+            const tags = sql(layout.fields.find((f) => f.field === "tags")!.column);
+            expect(
+                yield* sql`SELECT cardinality(${tags}) AS n, ${column("active")} AS active FROM ${relation}`
+            ).toEqual([{ n: 3, active: true }]);
+            expect(yield* tables.get(table, "abc")).toEqual(expected);
+            yield* tables.transaction((tx) => tx.dropColumns!(table.name));
+            expect(yield* exists).toEqual([{ present: false }]);
+        })
+    );
+});
+
+test("native PostgreSQL reduces and semijoins requested roots without reading candidate objects", async () => {
+    await run(
+        Effect.gen(function* () {
+            const tables = yield* make({ prefix: prefix() });
+            const definition: OntologyIR = {
+                ...ir,
+                objectTypes: [
+                    {
+                        ...ir.objectTypes[0]!,
+                        properties: [
+                            ...ir.objectTypes[0]!.properties,
+                            { name: "parent", displayName: "Parent", type: o.string({}) },
+                        ],
+                    },
+                ],
+                actionTypes: [],
+            };
+            const module = defineModule({
+                revision: "1",
+                ontology: definition,
+                indexes: [
+                    { name: "family", kind: "ordered", objectType: "Counter", properties: ["parent"] },
+                    { name: "size", kind: "ordered", objectType: "Counter", properties: ["count"] },
+                ],
+            });
+            const owner = yield* ownedFixture({ namespace: "native", tables, module });
+            yield* owner.storage.transaction((tx) =>
+                tx.append("Counter", [
+                    { id: "a", parent: "outside", count: 4 },
+                    { id: "b", parent: "a", count: 5 },
+                    { id: "c", parent: "a", count: 8 },
+                    { id: "d", parent: "b", count: 2 },
+                ])
+            );
+            const from = (binding: string) => ({ binding, source: { objectType: "Counter" } });
+            const document = {
+                select: [
+                    q.sub("parents", {
+                        from: from("p"),
+                        where: q.and(
+                            q.gt(q.field("p", "count"), q.literal(1)),
+                            q.exists({
+                                from: from("i"),
+                                where: q.and(
+                                    q.eq(q.field("i", "parent"), q.field("p", "id")),
+                                    q.gt(q.field("i", "count"), q.literal(3))
+                                ),
+                                select: [],
+                            })
+                        ),
+                        page: { limit: 2 },
+                        select: [q.selectField("id", q.field("p", "id"))],
+                    }),
+                    q.sub("totals", {
+                        from: from("t"),
+                        groupBy: {
+                            binding: "g",
+                            keys: [{ name: "key", expression: q.field("t", "parent") }],
+                        },
+                        where: q.gte(q.field("t", "count"), q.literal(2)),
+                        orderBy: [{ expression: q.field("g", "key") }],
+                        select: [
+                            q.selectField("parent", q.field("g", "key")),
+                            q.selectField(
+                                "count",
+                                q.count(undefined, { where: q.gt(q.field("t", "count"), q.literal(4)) })
+                            ),
+                            q.selectField(
+                                "avg",
+                                q.avg(q.field("t", "count"), {
+                                    where: q.lt(q.field("t", "count"), q.literal(8)),
+                                })
+                            ),
+                            q.selectField("sum", q.sum(q.field("t", "count"))),
+                        ],
+                    }),
+                ],
+            };
+            const result = yield* owner.storage.read((tx) =>
+                executeQuery(document, {
+                    reader: {
+                        ir: definition,
+                        semijoin: tx.semijoin,
+                        aggregateSubset: tx.aggregateSubset,
+                        loadSubset: () => Effect.die("Expected both operations to run inside PostgreSQL"),
+                    },
+                })
+            );
+            expect(result.value).toEqual({
+                parents: [{ id: "a" }],
+                totals: [
+                    { parent: "a", count: 2, avg: 5, sum: 13 },
+                    { parent: "b", count: 0, avg: 2, sum: 2 },
+                    { parent: "outside", count: 0, avg: 4, sum: 4 },
+                ],
+            });
+            expect(yield* owner.query(document)).toEqual(result.value);
         })
     );
 });

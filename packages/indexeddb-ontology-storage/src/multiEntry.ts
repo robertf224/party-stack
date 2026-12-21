@@ -2,8 +2,8 @@ import { UniqueConstraint } from "@party-stack/ontology-storage";
 import {
     caseInsensitiveIndex,
     scalarKey,
-    INDEX_BACKFILL_BATCH_SIZE,
     storageError,
+    INDEX_BACKFILL_BATCH_SIZE,
     type DriverTransaction,
     type Entry,
     type Range,
@@ -11,7 +11,6 @@ import {
     type StoredIndex,
     type IndexUpdate,
 } from "@party-stack/ontology-storage/driver";
-import { queryRows } from "@party-stack/ontology-storage/planner";
 import { OntologyStorageError } from "@party-stack/ontology-storage/tables";
 import { Effect } from "effect";
 
@@ -44,6 +43,7 @@ const projections = (table: string, key: string, values: IndexUpdate["indexValue
  * codecs that are no longer installed in the application. */
 export function installMultiEntry(tx: IDBTransaction, previous: number, keyRange: typeof IDBKeyRange) {
     const rows = tx.objectStore("rows");
+    if (previous === 2) return; // Inline rows are already compatible.
     rows.createIndex(field, field, { multiEntry: true });
     if (previous === 0) return;
     const entries = tx.objectStore("entries");
@@ -115,24 +115,81 @@ export function installMultiEntry(tx: IDBTransaction, previous: number, keyRange
     };
 }
 
-export const indexedRow = ({ table, key, data, indexValues }: StoredRow): IndexedRow => ({
-    table,
-    key,
-    data,
-    projections: projections(table, key, indexValues ?? {}),
-});
-
+// One native multiEntry index, two kinds of record. Early indexes ride on the
+// row for a single-request read. Adding an index to a populated table writes
+// compact records instead, so adding or dropping it never rewrites every payload.
+// Array table keys cannot collide with string table names. Both record shapes
+// have the same row key suffix and the same native projection order.
+type Auxiliary = { table: [string, string]; key: string; projections: readonly Projection[] };
+export type IndexedRecord = IndexedRow | Auxiliary;
+type Definition = StoredIndex & { readonly auxiliary?: true };
 type Request = <A>(body: () => IDBRequest<A>) => Effect.Effect<A, OntologyStorageError>;
-export function withMultiEntry(
-    base: DriverTransaction,
+export function indexOperations(
     tx: IDBTransaction,
     run: Request,
+    writePage: (rows: readonly IndexedRecord[]) => Effect.Effect<void, OntologyStorageError>,
+    deletePage: (keys: readonly IDBValidKey[]) => Effect.Effect<void, OntologyStorageError>,
+    keyRange: typeof IDBKeyRange,
     bounds: (table: string, index: string, range: Range) => IDBKeyRange
-): DriverTransaction {
+) {
+    const auxiliary = new Map<string, Set<string>>();
     const source = () => tx.objectStore("rows").index(field);
-    const get = (table: string, key: string) =>
-        run(() => tx.objectStore("rows").get([table, key]) as IDBRequest<IndexedRow | undefined>);
-    const write = (row: IndexedRow) => run(() => tx.objectStore("rows").put(row)).pipe(Effect.asVoid);
+    const records = ({ table, key, data, indexValues }: StoredRow): IndexedRecord[] => {
+        const items = projections(table, key, indexValues ?? {});
+        const separate = auxiliary.get(table);
+        if (!separate?.size) return [{ table, key, data, projections: items }];
+        const inline: Projection[] = [];
+        const groups = new Map<string, Projection[]>();
+        for (const name of separate) groups.set(name, []);
+        for (const p of items) {
+            const name = p[1].startsWith(folded) ? p[1].slice(folded.length) : p[1];
+            (groups.get(name) ?? inline).push(p);
+        }
+        const output: IndexedRecord[] = [{ table, key, data, projections: inline }];
+        for (const [index, projections] of groups) output.push({ table: [table, index], key, projections });
+        return output;
+    };
+    // Refreshes commonly replace a dense page without changing the indexed
+    // fields. Compare only compact records, with one bounded read per late index.
+    // Sparse and out-of-order pages can always fall back to blind writes.
+    const putMany = Effect.fnUntraced(function* (rows: readonly StoredRow[]) {
+        const table = rows[0]?.table;
+        const indexes = table && auxiliary.get(table);
+        if (
+            !indexes ||
+            !indexes.size ||
+            rows.length < 32 ||
+            !rows.every((row, i) => row.table === table && (!i || rows[i - 1]!.key < row.key))
+        )
+            return yield* writePage(rows.flatMap(records));
+        for (let i = 0; i < rows.length; i += INDEX_BACKFILL_BATCH_SIZE) {
+            const batch = rows.slice(i, i + INDEX_BACKFILL_BATCH_SIZE);
+            const existing = new Map<string, Map<string, readonly Projection[]>>();
+            for (const index of indexes) {
+                const key = [table, index];
+                const range = keyRange.bound([key, batch[0]!.key], [key, batch.at(-1)!.key]);
+                const stored = yield* run(
+                    () => tx.objectStore("rows").getAll(range, batch.length) as IDBRequest<Auxiliary[]>
+                );
+                existing.set(index, new Map(stored.map((r) => [r.key, r.projections])));
+            }
+            yield* writePage(
+                batch.flatMap(records).filter((r) => {
+                    if ("data" in r) return true;
+                    const old = existing.get(r.table[1])?.get(r.key);
+                    return (
+                        old?.length !== r.projections.length ||
+                        old.some((p, j) => p[1] !== r.projections[j]![1] || p[2] !== r.projections[j]![2])
+                    );
+                })
+            );
+        }
+    });
+    const erase = (table: string, key: string): IDBValidKey[] => {
+        const keys: IDBValidKey[] = [[table, key]];
+        for (const name of auxiliary.get(table) ?? []) keys.push([[table, name], key]);
+        return keys;
+    };
     const entries: DriverTransaction["entries"] = Effect.fnUntraced(function* (
         table: string,
         index: string,
@@ -144,13 +201,13 @@ export function withMultiEntry(
             // For a membership lookup the equality bound identifies the
             // matching key. Only scalar indexes can ask for an ordered window.
             const rows = yield* run(
-                () => source().getAll(bounds(table, index, range), range.limit) as IDBRequest<IndexedRow[]>
+                () => source().getAll(bounds(table, index, range), range.limit) as IDBRequest<IndexedRecord[]>
             );
             return rows.map((row): Entry => ({
                 table,
                 index,
                 key: row.key,
-                row,
+                row: "data" in row ? row : undefined,
                 value: equal ? range.lower! : row.projections!.find((p) => p[1] === index)![2],
             }));
         }
@@ -159,7 +216,7 @@ export function withMultiEntry(
             return keys.map((primary): Entry => ({
                 table,
                 index,
-                key: (primary as [string, string])[1],
+                key: (primary as [IDBValidKey, string])[1],
                 value: range.lower!,
             }));
         }
@@ -181,35 +238,37 @@ export function withMultiEntry(
         }
         return result;
     });
-    const update = Effect.fnUntraced(function* (
-        table: string,
-        key: string,
-        transform: (existing: readonly Projection[]) => readonly Projection[]
-    ) {
-        const row = yield* get(table, key);
-        if (!row)
-            return yield* Effect.fail(storageError("indexeddb", "projection", "Missing row during backfill"));
-        yield* write({ ...row, projections: transform(row.projections ?? []) });
-    });
-    const deleteEntries = Effect.fnUntraced(function* (table: string, index: string, key?: string) {
-        const remove = (items: readonly Projection[]) => items.filter((p) => p[1] !== index);
-        if (key !== undefined) {
-            const row = yield* get(table, key);
-            if (row) yield* write({ ...row, projections: remove(row.projections ?? []) });
-            return;
-        }
+    // Fetch one page including its row payload. Remove the folded companion in
+    // the same write. A membership row may have several entries in this page.
+    const remove = Effect.fnUntraced(function* (table: string, index: string, companion?: string) {
         for (;;) {
-            const keys = yield* run(() =>
-                source().getAllKeys(bounds(table, index, {}), INDEX_BACKFILL_BATCH_SIZE)
+            const rows = yield* run(
+                () =>
+                    source().getAll(bounds(table, index, {}), INDEX_BACKFILL_BATCH_SIZE) as IDBRequest<
+                        IndexedRow[]
+                    >
             );
-            const distinct = new Set(keys.map((primary) => (primary as [string, string])[1]));
-            yield* Effect.forEach(distinct, (id) => update(table, id, remove), {
-                concurrency: 32,
-                discard: true,
-            });
-            if (keys.length < INDEX_BACKFILL_BATCH_SIZE) break;
+            const unique = new Map(rows.map((row) => [row.key, row]));
+            if (unique.size)
+                yield* writePage(
+                    Array.from(unique.values(), (row) => ({
+                        ...row,
+                        projections: row.projections!.filter((p) => p[1] !== index && p[1] !== companion),
+                    }))
+                );
+            if (rows.length < INDEX_BACKFILL_BATCH_SIZE) return;
         }
     });
+    const removeAuxiliary = (table: string, index: string) => {
+        const key = [table, index];
+        return run(() => tx.objectStore("rows").delete(keyRange.bound([key], [key, []])));
+    };
+    const replaceDefinition = (definition: StoredIndex) => {
+        const stored: Definition = auxiliary.get(definition.table)?.has(definition.name)
+            ? { ...definition, auxiliary: true }
+            : definition;
+        return run(() => tx.objectStore("definitions").put(stored)).pipe(Effect.asVoid);
+    };
     const putIndex = Effect.fnUntraced(function* (definition: StoredIndex) {
         const { table, name: index } = definition;
         if (definition.unique) {
@@ -233,34 +292,61 @@ export function withMultiEntry(
                 if (page.length < INDEX_BACKFILL_BATCH_SIZE) break;
             }
         }
-        yield* base.putIndex(definition);
+        yield* replaceDefinition(definition);
     });
-    const raw: DriverTransaction = {
-        ...base,
+    return {
         nativeIndexes: true,
         nativeUnique: false,
-        query: (table, indexes, query) => queryRows(raw, table, indexes, query),
-        put: (row) => write(indexedRow(row)),
+        indexes: (table: string) =>
+            run(
+                () => tx.objectStore("definitions").index("table").getAll(table) as IDBRequest<Definition[]>
+            ).pipe(
+                Effect.tap((definitions) =>
+                    Effect.sync(() => {
+                        auxiliary.set(
+                            table,
+                            new Set(definitions.filter((d) => d.auxiliary).map((d) => d.name))
+                        );
+                    })
+                )
+            ),
+        put: (row) => writePage(records(row)),
+        putMany,
+        delete: (table, key) => deletePage(erase(table, key)),
+        deleteMany: (table, keys) => deletePage(keys.flatMap((key) => erase(table, key))),
+        clear: Effect.fnUntraced(function* (table: string) {
+            yield* run(() => tx.objectStore("rows").delete(keyRange.bound([table], [table, []])));
+            if (auxiliary.get(table)?.size)
+                yield* run(() => tx.objectStore("rows").delete(keyRange.bound([[table]], [[table, []]])));
+        }),
         putIndex,
+        replaceDefinition,
         owners: (table, index, values) =>
             Effect.forEach(values, (value) => entries(table, index, { lower: value, upper: value }), {
                 concurrency: 64,
             }).pipe(Effect.map((pages) => pages.flat())),
-        backfill: (table, updates) =>
-            Effect.forEach(
-                updates,
-                ({ key, indexValues }) =>
-                    update(table, key, (current) => [...current, ...projections(table, key, indexValues)]),
-                { concurrency: 32, discard: true }
-            ),
-        deleteEntries,
+        backfill: (table, updates, index) => {
+            auxiliary.get(table)!.add(index.name);
+            return writePage(
+                updates.map(({ key, indexValues }) => ({
+                    table: [table, index.name],
+                    key,
+                    projections: projections(table, key, indexValues),
+                }))
+            );
+        },
+        // A failed, unpublished build only ever touched auxiliary records.
+        deleteEntries: (table, index) => {
+            if (!auxiliary.get(table)?.delete(index)) return Effect.void;
+            return removeAuxiliary(table, index);
+        },
         deleteIndex: Effect.fnUntraced(function* (table: string, name: string) {
-            yield* deleteEntries(table, name);
-            yield* deleteEntries(table, caseInsensitiveIndex(name));
-            yield* base.deleteIndex(table, name);
+            if (auxiliary.get(table)?.delete(name)) yield* removeAuxiliary(table, name);
+            else yield* remove(table, name, caseInsensitiveIndex(name));
+            yield* run(() => tx.objectStore("definitions").delete([table, name]));
         }),
+        putEntry: () => Effect.fail(storageError("indexeddb", "projection", "Use native index backfill.")),
         countEntries: (table, index, range = {}) => run(() => source().count(bounds(table, index, range))),
         entries,
-    };
-    return raw;
+    } satisfies Partial<DriverTransaction>;
 }

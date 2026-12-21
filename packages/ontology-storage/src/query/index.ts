@@ -7,6 +7,7 @@ export {
     scalarKey,
 } from "./evaluate.js";
 export { batchCorrelation, conjuncts, correlationBatchSize } from "./batch.js";
+export type { Target as RelationshipTarget } from "./relationships.js";
 export { existenceChanges } from "./existenceChanges.js";
 export { correlatedChanges } from "./correlatedChanges.js";
 export { groupChanges, type GroupValue } from "./groupChanges.js";

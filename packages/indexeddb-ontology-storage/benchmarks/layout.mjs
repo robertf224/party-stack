@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 import { build } from "vite-plus";
 
 const mode = process.argv[2] ?? "disk";
-if (!["disk", "private", "upgrade"].includes(mode)) throw new Error("Expected disk, private or upgrade.");
+if (!["disk", "private", "churn"].includes(mode)) throw new Error("Expected disk, private or churn.");
 const result = await build({
     configFile: false,
     logLevel: "error",
@@ -34,10 +34,9 @@ try {
             await page.addScriptTag({ content: code });
             await page.evaluate(async (profile) => {
                 console.log(JSON.stringify({ profile, agent: navigator.userAgent }));
-                const { measure, measureUpgrade, sizes, iterations, warmupIterations } =
-                    globalThis.LayoutBench;
-                if (profile === "upgrade") {
-                    for (const count of sizes) await measureUpgrade(count);
+                const { measure, sizes, iterations, warmupIterations } = globalThis.LayoutBench;
+                if (profile === "churn") {
+                    await globalThis.LayoutBench.measureChurn();
                     return;
                 }
                 for (const count of sizes)

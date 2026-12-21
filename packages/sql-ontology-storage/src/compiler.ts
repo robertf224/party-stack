@@ -85,12 +85,14 @@ export function compileQuery(
     dialect: Dialect,
     indexes: readonly StoredIndex[],
     query: Query,
-    columns?: ObjectColumns
+    columns?: ObjectColumns,
+    parameterOffset = 0,
+    useIndex?: (name: string) => void
 ) {
     const params: (string | number)[] = [];
     const bind = (value: string | number): string => {
         params.push(value);
-        return dialect === "pg" ? `$${params.length}` : "?";
+        return dialect === "pg" ? `$${parameterOffset + params.length}` : "?";
     };
     const number = (value: number) => {
         const parameter = bind(value);
@@ -114,6 +116,7 @@ export function compileQuery(
                 i.field.path.length === field.path.length &&
                 i.field.path.every((part, n) => part === field.path[n])
         );
+        if (index) useIndex?.(index.name);
         return index
             ? native(indexExpression(dialect, insensitive ? caseInsensitiveIndex(index.name) : index.name))
             : undefined;
@@ -125,7 +128,9 @@ export function compileQuery(
     /** Size index keys within any of the ranges. */
     const sizeCondition = (field: Field, ranges: readonly Range[] | undefined): Fragment | undefined => {
         const index = sizeIndex(field);
-        const expr = columns?.size(field) ?? (index && native(indexExpression(dialect, index.name)));
+        const direct = columns?.size(field);
+        if (!direct && index) useIndex?.(index.name);
+        const expr = direct ?? (index && native(indexExpression(dialect, index.name)));
         if (!expr || !ranges) return undefined;
         const terms = ranges.map((range) => {
             const bounds = [
@@ -145,6 +150,7 @@ export function compileQuery(
     const lengthExpression = (field: Field): string | undefined => {
         const index = arrayIndex(field);
         if (!index) return undefined;
+        useIndex?.(index.name);
         return dialect === "pg"
             ? `jsonb_array_length(${arrayIndexExpression(dialect, index.name)})`
             : `COALESCE(json_array_length(projection, '$.${projectionKey(index.name)}'), 0)`;
@@ -197,6 +203,7 @@ export function compileQuery(
                     complete: true,
                 };
             if (!index) return unsupported();
+            useIndex?.(index.name);
             const array = arrayIndexExpression(dialect, index.name);
             return {
                 sql:
@@ -267,6 +274,17 @@ export function compileQuery(
         }
         // A list has no field index; its size index keys a missing list as the missing value.
         const [checked, other] = left.kind === "field" ? [left, right] : [right, left];
+        // Lowering an ontology range adds explicit guards against null and
+        // absence. Required scalar properties cannot be either, even when
+        // a string uses the portable remainder instead of a SQL cell.
+        if (
+            (p.kind === "eq" || p.kind === "ne") &&
+            checked.kind === "field" &&
+            other.kind === "literal" &&
+            other.value == null &&
+            columns?.scalar(checked.field)?.optional === false
+        )
+            return { sql: p.kind === "ne" ? "1=1" : "1=0", complete: true };
         if (
             (p.kind === "eq" || p.kind === "ne") &&
             checked.kind === "field" &&
@@ -378,26 +396,47 @@ export function compileQuery(
 
 /** Rank only after the complete predicate and portable ordering are native.
  * Unsupported predicates/projections must never consume a partition's window. */
+/** Canonical scalar key from either a declared path or a lazy projection. */
+export function orderedExpression(
+    dialect: Dialect,
+    columns: ObjectColumns | undefined,
+    indexes: readonly StoredIndex[],
+    field: Field,
+    useIndex?: (name: string) => void
+) {
+    const column = columns?.orderBy(field);
+    if (column) return column;
+    const index = indexes.find(
+        (index) =>
+            fieldIndex(index) &&
+            index.field.path.length === field.path.length &&
+            index.field.path.every((part, i) => part === field.path[i])
+    );
+    if (!index) return;
+    useIndex?.(index.name);
+    return indexExpression(dialect, index.name);
+}
+
 export function compileGroupedQuery(
     dialect: Dialect,
     indexes: readonly StoredIndex[],
     partition: Field,
     query: Query,
-    columns?: ObjectColumns
+    columns?: ObjectColumns,
+    useIndex?: (name: string) => void
 ) {
     if (query.after) return;
-    const index = indexes.find(
-        (index) =>
-            fieldIndex(index) &&
-            index.field.path.length === partition.path.length &&
-            index.field.path.every((part, i) => part === partition.path[i])
-    );
     const partitionExpression =
-        columns?.numeric(partition) ??
-        columns?.orderBy(partition) ??
-        (index && indexExpression(dialect, index.name));
+        columns?.numeric(partition) ?? orderedExpression(dialect, columns, indexes, partition, useIndex);
     if (!partitionExpression) return;
-    const plan = compileQuery(dialect, indexes, { ...query, limit: undefined, offset: undefined }, columns);
+    const plan = compileQuery(
+        dialect,
+        indexes,
+        { ...query, limit: undefined, offset: undefined },
+        columns,
+        0,
+        useIndex
+    );
     if (!plan.complete) return;
     const offset = query.offset ?? 0;
     const end = query.limit === undefined ? undefined : offset + query.limit;

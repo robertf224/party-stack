@@ -250,6 +250,37 @@ or a later one. Dropping a missing index does nothing. `indexes(table)` lists th
 current definitions, for example to drop every index of a table being reset. On
 PostgreSQL, `DROP INDEX` locks the shared rows table exclusively until commit.
 
+## Retaining useful indexes
+
+Explicit declarations, module indexes, unique constraints and preexisting indexes without
+usage metadata remain until explicitly removed. A planner can pass `{ automatic: true }` as
+the third argument to `ensureIndex` for a disposable, nonunique `query:` projection.
+Re-declaring it explicitly pins it. A declared access path can satisfy a later automatic
+request without another backfill.
+
+`indexes(table)` exposes optional `usage` per automatic build. It includes a fresh ID,
+`builtAt`, `buildMs`, `rowsAtBuild`, `keysAtBuild`, `keyBytesAtBuild`, `lastUsedAt`,
+`reads` and `rowsReturned`. Times are milliseconds. Key bytes estimate the encoded keys
+at build time. They exclude physical pages and compression. The counters observe logical
+probes and rows returned to the driver boundary. A SQL optimizer can choose a different
+physical scan. A semijoin counts its inner probe without estimating inner rows. These
+measurements cannot establish how much time the index saved.
+
+Reads and repeated demand refresh a bounded in-memory cache (4,096 builds per service).
+`maintainIndexes(table, { maxIdleMs, limit, keep })` checkpoints observations and drops
+eligible indexes in the same transaction. It returns their names. The default removes
+at most one after seven days idle. Pass `limit: 0` to checkpoint only. Use `keep` for
+active demand. A restart, cache pressure or concurrent owners can lose recent samples.
+Only disposable access paths may depend on these estimates. An owner scans up to eight
+object types per maintenance pass and removes at most one index. A single large removal
+can still take a write lock.
+
+An owned backend sets `maintenance.indexIdleMs`. A replica starts lazy and keeps its
+current demand. To prebuild selected upstream access paths use
+`cache: { indexes: { pinned: module.indexes, maxIdleMs } }` at replica construction.
+A selected compound order on a single-field driver uses its leading key and sorts ties
+locally. Removing a pin on a later open allows collection once the path is idle.
+
 ## Optional memory backend and planner
 
 ```ts
@@ -372,7 +403,7 @@ same transaction.
   that participates in tracking. Coordinate upgrades before enabling it.
   Direct SQL writes bypass this contract.
 
-Drivers can implement `replaceSchema` to update a table's schema record
+Drivers can implement `replaceDefinition` to update a table's schema record
 inside its transaction. Drivers without it always use ordinary reads.
 `tx.prepareTables` is a separate optional batch optimization for concurrent
 writers. PostgreSQL registers absent table versions up front so two first

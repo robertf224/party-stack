@@ -34,7 +34,8 @@
         }
     },
     "dependencies": {
-        "@party-stack/ontology-storage": "workspace:*"
+        "@party-stack/ontology-storage": "workspace:*",
+        "postgres-array": "^3.0.4"
     },
     "devDependencies": {
         "@effect/sql-pg": "^4.1.7",

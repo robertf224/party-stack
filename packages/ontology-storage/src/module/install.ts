@@ -160,8 +160,7 @@ export const installIndexes = Effect.fnUntraced(function* (
                 const target = prepared.plan.property(objectType, index.field.path);
                 if (!target || target.path[0] === index.field.path[0]) continue;
                 yield* tx.dropIndex(table, index.name);
-                if (index.unique || !index.name.startsWith("query:"))
-                    yield* tx.ensureIndex(table, { ...index, field: field(...target.path) });
+                if (!index.usage) yield* tx.ensureIndex(table, { ...index, field: field(...target.path) });
             }
         }
     const wanted = new Map(state.indexes.map((i) => [i.name, i]));

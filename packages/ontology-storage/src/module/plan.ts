@@ -7,11 +7,11 @@ import {
 } from "@party-stack/ontology-spec/query/ir";
 import { Schema } from "effect";
 import { ontologyDefinitionSignature } from "../definition.js";
-import { field, type Query } from "../model.js";
-import { validateField } from "../ontology/fields.js";
 import { mapFilterFields } from "../query/filter.js";
+import { indexesForModule } from "../query/indexes.js";
 import { planActions } from "./actions.js";
 import { compileFields, named, requireKeys } from "./fields.js";
+import type { Query } from "../model.js";
 import type { ActionUpgrade } from "./actions.js";
 import type { FieldPlan, Values } from "./fields.js";
 import type {
@@ -57,26 +57,7 @@ function checkRevision(revision: OntologyRevision) {
 
 function checkRequirements(module: OntologyModule) {
     const { ontology: ir, implementation } = module;
-    const objects = named(ir.objectTypes, "objects");
-    const names = new Set<string>();
-    for (const index of module.indexes ?? []) {
-        const object = objects.names.get(index.objectType);
-        if (!object || !index.name || names.has(index.name))
-            throw new Error(`Unknown object or duplicate index "${index.name}".`);
-        names.add(index.name);
-        if (!["ordered", "membership", "size"].includes(index.kind))
-            throw new Error(`Unsupported index kind for "${index.name}".`);
-        const properties = index.kind === "ordered" ? index.properties : [index.property];
-        if (!properties.length || new Set(properties).size !== properties.length)
-            throw new Error("An index requires distinct fields.");
-        for (const property of properties)
-            validateField(
-                ir,
-                { definition: object, name: object.name },
-                field(property),
-                index.kind === "membership" ? true : index.kind === "size" ? "size" : false
-            );
-    }
+    if (module.indexes) indexesForModule(ir, module.indexes);
     if (implementation) {
         if (!implementation.id) throw new Error("An implementation must have an immutable identity.");
         const functions = named(ir.functions, "functions");

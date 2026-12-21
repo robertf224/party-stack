@@ -142,6 +142,19 @@ const outermost = (tables: TablesService) =>
 export const readUpgradeProgress = (tables: TablesService, namespace: string, operationId: string) =>
     tables.get(operations(namespace), operationId).pipe(Effect.map((value) => value && progress(value)));
 
+/** Discover a reservation after losing the initiating worker. Read the owner and
+ * its checkpoint in one snapshot, so cancellation cannot leave a stale pairing. */
+export const readPendingUpgrade = (tables: TablesService, namespace: string) =>
+    tables.read((tx) =>
+        Effect.gen(function* () {
+            const id = yield* tx.get(pendingUpgrade(namespace), "active");
+            if (id === undefined) return undefined;
+            const row = yield* tx.get(operations(namespace), id);
+            if (!row || terminal(row)) return yield* invalid("Missing active upgrade checkpoint.");
+            return progress(row);
+        })
+    );
+
 function alreadyFinished(row: Checkpoint, desired?: UpgradeRequest["desired"]) {
     if (terminal(row) && desired && desired !== "prepared" && row.phase !== desired)
         return Effect.fail(invalid(`Cannot change an already ${row.phase} operation.`));
@@ -446,7 +459,12 @@ export const prepareOnlineUpgrade = Effect.fn("Module.prepareOnlineUpgrade")(fun
     const ledger = operations(namespace);
     const owner = pendingUpgrade(namespace);
     const intent = yield* checked(() =>
-        fingerprint([expected.revision, expected.generation, moduleIdentity(options.module).release])
+        fingerprint([
+            expected.revision,
+            expected.generation,
+            moduleIdentity(options.module).release,
+            ...(options.rewriteRenames ? ["rewriteRenames"] : []),
+        ])
     );
     const prior = yield* tables.get(ledger, operationId);
     if (prior && prior.intent !== intent)

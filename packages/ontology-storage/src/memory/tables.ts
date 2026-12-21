@@ -144,7 +144,8 @@ export const make = () =>
                                 definitionsForWrite(definition.table).set(definition.name, definition);
                             });
                         const raw: DriverTransaction = {
-                            query: (table, indexes, query) => queryRows(raw, table, indexes, query),
+                            query: (table, indexes, query, useIndex) =>
+                                queryRows(raw, table, indexes, query, useIndex),
                             get: (table, key) =>
                                 run(false, () => {
                                     const rows = get(working.rows, table);
@@ -247,7 +248,7 @@ export const make = () =>
                                 }),
                             indexes: (table) =>
                                 run(false, () => [...(working.definitions.get(table)?.values() ?? [])]),
-                            replaceSchema: writeDefinition,
+                            replaceDefinition: writeDefinition,
                             putIndex: writeDefinition,
                             deleteIndex: (table, name) =>
                                 run(true, () => {

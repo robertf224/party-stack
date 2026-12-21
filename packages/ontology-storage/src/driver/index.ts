@@ -1,4 +1,13 @@
-import type { Field, Index, Query, ReadTable, Row, OntologyStorageError } from "../model.js";
+import type {
+    AggregateQuery,
+    AggregateResult,
+    Field,
+    Index,
+    Query,
+    ReadTable,
+    Row,
+    OntologyStorageError,
+} from "../model.js";
 /** Backend implementor API. Versioned with the core package, not an application API. */
 import type { Effect, Stream } from "effect";
 export const INDEX_BACKFILL_BATCH_SIZE = 128;
@@ -16,7 +25,7 @@ export { digestBytesSync } from "../blobs/bytes.js";
 export { compiledModel } from "../ontology/model.js";
 export { makeTables } from "../tables.js";
 // Encoding and native projection naming are part of the driver storage contract.
-export { scalarKey, keyCode, caseInsensitiveIndex, fieldIndex } from "../query/evaluate.js";
+export { scalarKey, decodeKey, keyCode, caseInsensitiveIndex, fieldIndex } from "../query/evaluate.js";
 export { sizeRanges } from "../planner/plan.js";
 export interface StoredRow {
     readonly table: string;
@@ -28,6 +37,7 @@ export interface StoredRow {
  * and every other projection. Entries for array indexes can be empty. */
 export type IndexUpdate = Required<Pick<StoredRow, "key" | "indexValues">>;
 export interface StoredIndex extends Index {
+    readonly usage?: import("../indexUsage.js").QueryIndexUsage;
     /** Opaque row change token on a tracked table's schema record only. */
     readonly changeToken?: string;
     readonly table: string;
@@ -71,7 +81,25 @@ export interface DriverQueryResult<A> {
      */
     readonly orderedBatch?: { readonly exhausted: boolean };
 }
+export interface JoinTarget {
+    readonly table: ReadTable<unknown>;
+    readonly rootKey: string;
+    readonly relatedKey: string;
+    readonly where?: Query["where"];
+}
 export interface DriverTransaction {
+    /** Both sides belong to this database and snapshot. A successful plan
+     * applies the page only after every join and predicate. */
+    readonly semijoin?: (
+        table: ReadTable<unknown>,
+        indexes: readonly StoredIndex[],
+        scan: Query,
+        targets: readonly (JoinTarget & {
+            readonly indexes: readonly StoredIndex[];
+            readonly useIndex?: (name: string) => void;
+        })[],
+        useIndex?: (name: string) => void
+    ) => Effect.Effect<readonly StoredRow[] | undefined, OntologyStorageError>;
     /** Optional physical object tables. Implementations can use the generic
      * row layout for unsupported shapes. Every operation joins this transaction. */
     readonly prepareColumns?: (
@@ -81,13 +109,22 @@ export interface DriverTransaction {
     /** A declared access path can satisfy a lazy query index without a second
      * projection and backfill. Application-defined indexes still use the full API. */
     readonly coversIndex?: (table: string, index: Index) => boolean;
+    /** A driver may decline any shape before returning groups. Never
+     * expose partially reduced or truncated results as exact. */
+    readonly aggregate?: (
+        table: ReadTable<unknown>,
+        indexes: readonly StoredIndex[],
+        query: AggregateQuery,
+        useIndex?: (name: string) => void
+    ) => Effect.Effect<AggregateResult | undefined, OntologyStorageError>;
     /** Exact per-partition windows only. Undefined declines the optimization;
      * callers must keep the ordinary per-parent execution path. */
     readonly queryGrouped?: <A>(
         table: ReadTable<A>,
         indexes: readonly StoredIndex[],
         partition: Field,
-        query: Query
+        query: Query,
+        useIndex?: (name: string) => void
     ) => Effect.Effect<readonly StoredRow[] | undefined, OntologyStorageError>;
     /** Native atomic insert-if-absent, avoiding a missing-key predicate read. */
     readonly insert?: (row: StoredRow) => Effect.Effect<boolean, OntologyStorageError>;
@@ -172,14 +209,16 @@ export interface DriverTransaction {
      * must still be removable via deleteEntries, including folded companions. */
     readonly backfill?: (
         table: string,
-        updates: readonly IndexUpdate[]
+        updates: readonly IndexUpdate[],
+        /** The unpublished index, even when every array in the page is empty. */
+        index: StoredIndex
     ) => Effect.Effect<void, OntologyStorageError>;
     /** Publish only after backfill. Native drivers validate uniqueness before DDL so
      * expected conflicts can be caught without aborting the native transaction. */
     readonly putIndex: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
-    /** Atomically replace the table's internal schema record without DDL.
-     * Enables cheap change checks on rarely-written tables. */
-    readonly replaceSchema?: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
+    /** Replace just the index metadata without DDL, preserving any driver
+     * attributes. Used for schema tokens and automatic index statistics. */
+    readonly replaceDefinition?: (index: StoredIndex) => Effect.Effect<void, OntologyStorageError>;
     /** Insert missing schema records as a batch without replacing existing
      * versions. Use for stores that coordinate first writes across connections. */
     readonly prepareSchemas?: (tables: readonly StoredIndex[]) => Effect.Effect<void, OntologyStorageError>;
@@ -191,7 +230,9 @@ export interface DriverTransaction {
     readonly query: <A>(
         table: ReadTable<A>,
         indexes: readonly StoredIndex[],
-        query: Query
+        query: Query,
+        /** Report logical index names probed or emitted into a SQL plan. */
+        useIndex?: (name: string) => void
     ) => Effect.Effect<DriverQueryResult<A>, OntologyStorageError>;
     readonly countEntries: (
         table: string,

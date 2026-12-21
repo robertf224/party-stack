@@ -54,37 +54,34 @@ pnpm exec vp run @party-stack/indexeddb-ontology-storage#bench:browser
 See the [core README](../ontology-storage/README.md) for value support, query semantics,
 transaction rules, and the separate sparse-overlay helpers.
 
-## Choosing an index layout
+## Native multiEntry layout
 
-`make({ databaseName })` opens the current version or creates a v1 database. The
-default layout stores sorted [table, index, value, key] entries separately from the
-encoded row. The explicit `indexLayout: "entries"` setting requires v1.
+`make({ databaseName })` opens version 3. Each logical index contributes
+`[table, index, value, key]` tuples to a single native multiEntry index.
+An index created on an empty table is stored on the row. Forward scalar
+windows and single membership buckets can fetch keys and payloads in one
+`getAll`. Ownership probes use `getAllKeys`. Key cursors provide continuation
+tokens and reverse scans without cloning the entire row.
 
-`make({ databaseName, indexLayout: "multiEntry" })` opts into v2. It stores the same
-tuples on each row and maintains one IndexedDB multiEntry index across logical tables.
-A scalar window or a single membership bucket can retrieve the rows along with
-their keys in one forward `getAll`. Equality probes that only need ownership use
-`getAllKeys`. General metadata ranges and descending scans use key cursors. Each
-logical index can be added and removed independently in a Tables transaction.
-Building a new one rewrites existing rows. Large payloads and frequent index
-changes can make separate entries a better choice.
+Adding an index to a populated table stores compact records alongside the rows.
+Their primary keys start with `[table, index]` instead of a string, so they cannot
+collide with a data row. The planner fetches the selected rows separately.
+Installation decodes each existing row once. Removal deletes a range of compact
+records, leaving the original payloads intact. For sorted bulk writes, the driver
+compares bounded pages of compact records and skips unchanged projections.
+Dropping an inline index still rewrites the affected rows.
 
-The first v2 open converts v1 keys in pages of 128 rows in one exclusive browser version
-change. The conversion reads the existing row-to-entry index, writes each indexed row
-once and removes the entries store on success. It does not need application codecs. Plan space and time for a copy. Another client can block that change,
-and old v1 clients cannot reopen after it commits. Closing the blocking client
-does not silently resume a failed open. Retry explicitly. Transaction aborts
-leave the previous version intact. Reopening without a preference keeps v2.
+The upgrade from v1 converts the old entries in pages of 128 rows in one exclusive
+version change. It writes each indexed row once, requires no application codecs and
+deletes the entries store on success. Plan for temporary disk space and a long
+exclusive transaction on large stores. An existing v2 store already has inline
+projections. The version bump fences out both v1 and v2 writers. Close other
+clients and retry a blocked open explicitly. Aborts preserve the previous version.
 No change to the partition name, encryption keys or OPFS is required.
 
-The [layout measurements](benchmarks/2026-12-20-layouts.md) compare fresh persistent
-and private profiles and include the cost of a one-time upgrade. Run
-`vp run @party-stack/indexeddb-ontology-storage#bench:profile` at the repository root
-to test a temporary disk-backed browser profile. For a Vitest comparison run
-`vp test bench --project browser src/layout.browser.bench.ts --reporter verbose --silent=false`
-in this package. The two layouts alternate batches and query order. The benchmark
-checks every ID on an ordered page and a membership page at 90% depth, then
-checks the memberships of all rows after 5,000 updates.
+See [measurements and reproduction](benchmarks/2026-12-21-multi-entry.md) for
+deep reads, index creation, edits and removal. The [v1/v2 comparison](benchmarks/2026-12-20-layouts.md)
+includes the original cost of converting the entries store.
 
 ## Planner and measurements
 

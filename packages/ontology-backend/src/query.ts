@@ -114,6 +114,31 @@ export function boundedReader(reader: QueryReader, limits?: ReadLimits): QueryRe
     const byType = new Map(reader.ir.objectTypes.map((type) => [type.name, type.primaryKey]));
     return {
         ...reader,
+        ...(reader.semijoin && {
+            semijoin: (type, query, targets) => {
+                const pk = byType.get(type);
+                if (!pk || query.limit !== undefined) return reader.semijoin!(type, query, targets);
+                const named = requestedRows(query, pk);
+                const budget = readBudget(limits, named);
+                if (named <= budget || budget >= Number.MAX_SAFE_INTEGER)
+                    return reader.semijoin!(type, query, targets);
+                return reader.semijoin!(type, { ...query, limit: budget + 1 }, targets).pipe(
+                    Effect.flatMap((rows) =>
+                        !rows || rows.length <= budget
+                            ? Effect.succeed(rows)
+                            : Effect.fail(
+                                  readLimitExceeded({
+                                      operation: "query",
+                                      subject: "This read of " + type,
+                                      budget,
+                                      limits,
+                                      reason: "Narrow the filter or request an explicit window.",
+                                  })
+                              )
+                    )
+                );
+            },
+        }),
         loadSubset(type, query, select, residualRows) {
             const pk = byType.get(type);
             if (!pk || query?.limit !== undefined)

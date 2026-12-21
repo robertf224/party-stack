@@ -176,6 +176,10 @@ export const readRelationships = Effect.fnUntraced(function* <E>(
 ): Effect.fn.Return<readonly ObjectRow[], E> {
     if (scan.limit === 0) return [];
     const { objectType } = root;
+    if (reader.semijoin) {
+        const result = yield* reader.semijoin(objectType, scan, targets);
+        if (result !== undefined) return result;
+    }
     const offset = scan.offset ?? 0;
     const wanted = offset + (scan.limit ?? Infinity);
     const bounded = Number.isFinite(wanted);
