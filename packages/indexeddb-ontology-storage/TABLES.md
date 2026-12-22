@@ -66,6 +66,11 @@ tokens and reverse scans without cloning the entire row.
 Adding an index to a populated table stores compact records alongside the rows.
 Their primary keys start with `[table, index]` instead of a string, so they cannot
 collide with a data row. The planner fetches the selected rows separately.
+When the engine supports `IDBIndex.getAllRecords`, scalar range scans and
+descending pages fetch at most 128 compact records per request. Each record
+includes the exact index key for continuation. Engines without that method,
+indexes stored inline and multi-value projections use key cursors for these
+scans so the driver avoids cloning large values while selecting candidates.
 Installation decodes each existing row once. Removal deletes a range of compact
 records, leaving the original payloads intact. For sorted bulk writes, the driver
 compares bounded pages of compact records and skips unchanged projections.

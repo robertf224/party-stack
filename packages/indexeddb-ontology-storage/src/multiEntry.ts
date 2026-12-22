@@ -16,6 +16,15 @@ import { Effect } from "effect";
 
 // Array-valued IDB keys keep the exact ordering of the portable entries store,
 // including the ascending key suffix. Logical indexes do not require new DDL.
+// The DOM declarations in this workspace predate IDBIndex.getAllRecords.
+// Older engines still use native key cursors for these requests.
+type RecordIndex = IDBIndex & {
+    getAllRecords?(options: {
+        query: IDBKeyRange;
+        count: number;
+        direction: "next" | "prev";
+    }): IDBRequest<{ readonly key: IDBValidKey }[]>;
+};
 type Projection = [table: string, index: string, value: string, key: string];
 interface IndexedRow extends StoredRow {
     readonly projections?: readonly Projection[];
@@ -132,15 +141,15 @@ export function indexOperations(
     keyRange: typeof IDBKeyRange,
     bounds: (table: string, index: string, range: Range) => IDBKeyRange
 ) {
-    const auxiliary = new Map<string, Set<string>>();
-    const source = () => tx.objectStore("rows").index(field);
+    const auxiliary = new Map<string, Map<string, "scalar" | "array">>();
+    const source = (): RecordIndex => tx.objectStore("rows").index(field);
     const records = ({ table, key, data, indexValues }: StoredRow): IndexedRecord[] => {
         const items = projections(table, key, indexValues ?? {});
         const separate = auxiliary.get(table);
         if (!separate?.size) return [{ table, key, data, projections: items }];
         const inline: Projection[] = [];
         const groups = new Map<string, Projection[]>();
-        for (const name of separate) groups.set(name, []);
+        for (const name of separate.keys()) groups.set(name, []);
         for (const p of items) {
             const name = p[1].startsWith(folded) ? p[1].slice(folded.length) : p[1];
             (groups.get(name) ?? inline).push(p);
@@ -165,7 +174,7 @@ export function indexOperations(
         for (let i = 0; i < rows.length; i += INDEX_BACKFILL_BATCH_SIZE) {
             const batch = rows.slice(i, i + INDEX_BACKFILL_BATCH_SIZE);
             const existing = new Map<string, Map<string, readonly Projection[]>>();
-            for (const index of indexes) {
+            for (const index of indexes.keys()) {
                 const key = [table, index];
                 const range = keyRange.bound([key, batch[0]!.key], [key, batch.at(-1)!.key]);
                 const stored = yield* run(
@@ -187,7 +196,7 @@ export function indexOperations(
     });
     const erase = (table: string, key: string): IDBValidKey[] => {
         const keys: IDBValidKey[] = [[table, key]];
-        for (const name of auxiliary.get(table) ?? []) keys.push([[table, name], key]);
+        for (const name of auxiliary.get(table)?.keys() ?? []) keys.push([[table, name], key]);
         return keys;
     };
     const entries: DriverTransaction["entries"] = Effect.fnUntraced(function* (
@@ -219,6 +228,32 @@ export function indexOperations(
                 key: (primary as [IDBValidKey, string])[1],
                 value: range.lower!,
             }));
+        }
+        // A late scalar index lives in compact records separate from the row.
+        // Get its full page (including direction and exact continuation keys)
+        // in one request. Inline or array indexes would also clone each payload
+        // or an entire array per membership, so keep their key-only cursors.
+        const logical = index.startsWith(folded) ? index.slice(folded.length) : index;
+        const count = range.limit;
+        if (
+            count !== undefined &&
+            count <= INDEX_BACKFILL_BATCH_SIZE &&
+            auxiliary.get(table)?.get(logical) === "scalar"
+        ) {
+            const dbIndex = source();
+            if (typeof dbIndex.getAllRecords === "function") {
+                const page = yield* run(() =>
+                    dbIndex.getAllRecords!({
+                        query: bounds(table, index, range),
+                        count,
+                        direction: range.direction === "desc" ? "prev" : "next",
+                    })
+                );
+                return page.map((record): Entry => {
+                    const [, , value, key] = record.key as Projection;
+                    return { table, index, key, value };
+                });
+            }
         }
         // getAllKeys returns primary keys here, not the index key we need for
         // a continuation. Key cursors also avoid cloning every candidate row.
@@ -303,9 +338,10 @@ export function indexOperations(
             ).pipe(
                 Effect.tap((definitions) =>
                     Effect.sync(() => {
+                        const compact = definitions.filter((d) => d.auxiliary);
                         auxiliary.set(
                             table,
-                            new Set(definitions.filter((d) => d.auxiliary).map((d) => d.name))
+                            new Map(compact.map((d) => [d.name, d.multiEntry ? "array" : "scalar"]))
                         );
                     })
                 )
@@ -326,7 +362,7 @@ export function indexOperations(
                 concurrency: 64,
             }).pipe(Effect.map((pages) => pages.flat())),
         backfill: (table, updates, index) => {
-            auxiliary.get(table)!.add(index.name);
+            auxiliary.get(table)!.set(index.name, index.multiEntry ? "array" : "scalar");
             return writePage(
                 updates.map(({ key, indexValues }) => ({
                     table: [table, index.name],
